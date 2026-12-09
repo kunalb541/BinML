@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import subprocess
 import time
@@ -24,9 +25,49 @@ from typing import Any, Dict, List, Tuple
 
 import numpy as np
 
-from .classes_v2 import CLASS_NAMES_V2, DEFAULT_SHARD_MIX_V2, label_of_v2
+from .classes_v2 import CLASS_NAMES_V2, DEFAULT_SHARD_MIX_V2, N_CLASSES_V2, label_of_v2
 from .generators_v2 import SurveyConfigV2, bin_event_v6, simulate_event_v2
 from .model_v2 import BAND_BINS_V6, IN_CH_V6
+
+
+# Draw proposals oversample NonPSPL & Transit (which have lower natural detectability) while
+# per-label quota caps keep all 10 observable classes richly represented (~8-12% each) and
+# record `keep_prob` so evaluation can recover unbiased Galactic Bulge population priors!
+_PROPOSAL_MIX: Dict[str, float] = {
+    "Flat": 0.05,
+    "PSPL": 0.04,
+    "FFP": 0.08,
+    "NonPSPL": 0.46,
+    "Transit": 0.14,
+    "EclipsingBinary": 0.05,
+    "Pulsator": 0.05,
+    "LongPeriodVar": 0.04,
+    "Eruptive": 0.04,
+    "StellarFlare": 0.05,
+}
+
+
+def _causal_label_at_cut(ev, t_cut: float) -> int:
+    """Ensure a truncated prefix [0, t_cut] never carries a future unrevealed event label."""
+    if t_cut >= 71.99 or ev.label == "Flat":
+        return ev.label_index
+    p = ev.params
+    lbl = ev.label
+    if lbl == "StellarFlare":
+        if p.get("t_peak", 0.0) > t_cut:
+            return 0  # Flat: flare has not started yet
+    elif lbl == "Eruptive":
+        if p.get("t_rise", 0.0) - 2.0 * p.get("tau_r", 1.0) > t_cut:
+            return 0  # Flat: outburst has not begun yet
+    elif lbl in ("PSPL", "FFP", "NonPSPL"):
+        t0 = p.get("t0", 36.0)
+        tE = max(p.get("tE", 10.0), 0.1)
+        if t0 - 1.5 * tE > t_cut:
+            return 0  # Flat: magnification wing has not entered window yet
+    elif lbl == "Transit":
+        if p.get("t0", 0.0) > t_cut:
+            return 0  # Flat: first transit not yet observed
+    return ev.label_index
 
 
 def _generate_chunk(args: Tuple[int, int, int, bool]) -> Dict[str, np.ndarray]:
@@ -34,9 +75,15 @@ def _generate_chunk(args: Tuple[int, int, int, bool]) -> Dict[str, np.ndarray]:
     rng = np.random.default_rng(seed)
     cfg = SurveyConfigV2(apply_rmdc_pauses=apply_pauses)
 
-    names = list(DEFAULT_SHARD_MIX_V2.keys())
-    probs = np.array([DEFAULT_SHARD_MIX_V2[k] for k in names], dtype=np.float64)
+    names = list(_PROPOSAL_MIX.keys())
+    probs = np.array([_PROPOSAL_MIX[k] for k in names], dtype=np.float64)
     probs /= probs.sum()
+
+    # Cap over-abundant observable classes (especially PSPL from demoted NonPSPL & Flat)
+    # so every shard maintains balanced support across all 10 classes.
+    per_class_cap = max(int(math.ceil(n_target * 0.12)), 4) if n_target >= 50 else n_target
+    obs_counts = np.zeros(N_CLASSES_V2, dtype=np.int64)
+    obs_seen = np.zeros(N_CLASSES_V2, dtype=np.int64)
 
     f146 = np.zeros((n_target, BAND_BINS_V6["F146"], IN_CH_V6), dtype=np.float16)
     f087 = np.zeros((n_target, BAND_BINS_V6["F087"], IN_CH_V6), dtype=np.float16)
@@ -47,13 +94,25 @@ def _generate_chunk(args: Tuple[int, int, int, bool]) -> Dict[str, np.ndarray]:
     true_cls = np.zeros(n_target, dtype=np.int16)
     m_base = np.zeros(n_target, dtype=np.float32)
     t_cut_arr = np.full(n_target, 72.0, dtype=np.float32)
+    keep_prob = np.ones(n_target, dtype=np.float32)
 
     kept = 0
     attempts = 0
-    max_attempts = n_target * 4
+    max_attempts = n_target * 8
     while kept < n_target and attempts < max_attempts:
         attempts += 1
-        cls = str(rng.choice(names, p=probs))
+        # Once easier classes fill up, focus remaining budget on under-filled classes (NonPSPL, Transit, etc.)
+        if n_target >= 50 and kept > n_target * 0.45:
+            under = [i for i in range(N_CLASSES_V2) if obs_counts[i] < per_class_cap]
+            if under:
+                w_dyn = np.array([probs[names.index(CLASS_NAMES_V2[i])] for i in under], dtype=np.float64)
+                w_dyn /= w_dyn.sum()
+                cls = CLASS_NAMES_V2[int(rng.choice(under, p=w_dyn))]
+            else:
+                cls = str(rng.choice(names, p=probs))
+        else:
+            cls = str(rng.choice(names, p=probs))
+
         ev = simulate_event_v2(cls, rng, cfg)
         if ev is None:
             continue
@@ -62,6 +121,11 @@ def _generate_chunk(args: Tuple[int, int, int, bool]) -> Dict[str, np.ndarray]:
             t_cut = float(rng.uniform(4.0, 72.0))
         else:
             t_cut = 72.0
+        eff_label = _causal_label_at_cut(ev, t_cut)
+        obs_seen[eff_label] += 1
+        if obs_counts[eff_label] >= per_class_cap and attempts < max_attempts * 0.88:
+            continue
+
         feats, pmap, cols = bin_event_v6(ev, t_cut_days=t_cut)
         if not pmap["F146"]:
             continue
@@ -73,11 +137,17 @@ def _generate_chunk(args: Tuple[int, int, int, bool]) -> Dict[str, np.ndarray]:
         pres[kept, 1] = pmap["F087"]
         pres[kept, 2] = pmap["F213"]
         colours[kept] = cols.astype(np.float16)
-        labels[kept] = ev.label_index
+        labels[kept] = eff_label
         true_cls[kept] = label_of_v2(ev.true_class)
         m_base[kept] = float(ev.params.get("m_base_f146", 21.0))
         t_cut_arr[kept] = t_cut
+        obs_counts[eff_label] += 1
         kept += 1
+
+    # Record empirical keep_prob per observable class so population reweighting is exact
+    for i in range(kept):
+        c = int(labels[i])
+        keep_prob[i] = float(obs_counts[c] / max(obs_seen[c], 1))
 
     return {
         "F146": f146[:kept],
@@ -89,6 +159,7 @@ def _generate_chunk(args: Tuple[int, int, int, bool]) -> Dict[str, np.ndarray]:
         "true_class": true_cls[:kept],
         "m_base": m_base[:kept],
         "t_cut": t_cut_arr[:kept],
+        "keep_prob": keep_prob[:kept],
     }
 
 
