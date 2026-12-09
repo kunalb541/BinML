@@ -13,12 +13,11 @@ from __future__ import annotations
 import os
 import operator
 from dataclasses import dataclass
-from typing import Dict, Optional, Tuple, Union
+from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
-from pipeline.model import BAND_BINS, BinMLv5, ModelConfigV5
-from .preprocess import Tokens, to_tokens
+from .preprocess import BAND_BINS, Tokens, to_tokens
 
 _HERE = os.path.dirname(__file__)
 _DEFAULT_WEIGHTS = os.path.join(_HERE, "weights", "binml.pt")
@@ -63,24 +62,50 @@ class Prediction:
 class Classifier:
     """Load BinML and classify Roman light curves into six classes."""
 
-    def __init__(self, weights: Optional[str] = None, device: str = "cpu"):
-        """``weights``: a checkpoint path, ``"shipped"`` (default) or ``"gapaware"`` (for gapped schedules; use it
-        with ``GAPAWARE_THRESHOLD``, not the shipped operating threshold)."""
-        import torch
-        self._torch = torch
+    def __init__(self, weights: Optional[str] = None, device: str = "cpu",
+                 backend: str = "auto", intra_op_threads: Optional[int] = None):
+        """``weights``: a checkpoint path (``.pt`` or ``.onnx``), ``"shipped"`` (default) or
+        ``"gapaware"`` (for gapped schedules; use it with ``GAPAWARE_THRESHOLD``, not the shipped
+        operating threshold). ``backend``: ``"auto"``, ``"torch"``, or ``"onnx"``."""
+        resolved = _NAMED_WEIGHTS.get(weights, weights) or _DEFAULT_WEIGHTS
+        if backend not in ("auto", "torch", "onnx"):
+            raise ValueError(f"backend must be 'auto', 'torch', or 'onnx', got {backend!r}")
+        use_onnx = backend == "onnx" or (backend == "auto" and str(resolved).lower().endswith(".onnx"))
         self.device = device
-        ck = torch.load(_NAMED_WEIGHTS.get(weights, weights) or _DEFAULT_WEIGHTS, map_location="cpu")
-        cfg = ModelConfigV5(**{k: v for k, v in ck["config"].items()
-                               if k in ModelConfigV5.__dataclass_fields__})
-        net = BinMLv5(cfg).to(device)
-        net.load_state_dict(ck["model"])
-        net.eval()
-        self._net = net
-        self._mag_scale = float(ck.get("mag_scale", 1.0))
-        self.class_names = list(ck.get("class_names", CLASS_NAMES))
+        self.backend = "onnx" if use_onnx else "torch"
+        self.weights_path = resolved
+
+        if use_onnx:
+            if not str(resolved).lower().endswith(".onnx"):
+                raise ValueError(
+                    f"backend='onnx' requires an .onnx model path, got {resolved!r}. "
+                    "Export one first with `python -m binml.onnx_export --weights gapaware --out binml-gapaware.onnx`."
+                )
+            from .onnx_export import OnnxForward
+            self._onnx = OnnxForward(resolved, intra_op_threads=intra_op_threads)
+            self._torch = None
+            self._net = None
+            self._mag_scale = self._onnx.mag_scale
+            self.class_names = list(self._onnx.class_names)
+        else:
+            import torch
+            from pipeline.model import BinMLv5, ModelConfigV5
+            self._torch = torch
+            self._onnx = None
+            ck = torch.load(resolved, map_location="cpu")
+            cfg = ModelConfigV5(**{k: v for k, v in ck["config"].items()
+                                   if k in ModelConfigV5.__dataclass_fields__})
+            net = BinMLv5(cfg).to(device)
+            net.load_state_dict(ck["model"])
+            net.eval()
+            self._net = net
+            self._mag_scale = float(ck.get("mag_scale", 1.0))
+            self.class_names = list(ck.get("class_names", CLASS_NAMES))
 
     # -- core: tokens -> probabilities (one or many events) -------------------------------
     def _forward(self, feats_np: Dict[str, np.ndarray], present_np: Dict[str, np.ndarray]):
+        if self._onnx is not None:
+            return self._onnx(feats_np, present_np)
         torch = self._torch
         feats, present = {}, {}
         for b, L in BAND_BINS.items():
@@ -105,6 +130,55 @@ class Classifier:
         return Prediction(probabilities=probs,
                           label=self.class_names[int(p.argmax())],
                           n_points=tok.n_points)
+
+    def predict_probs_batch(self, tokens_list: Sequence[Tokens],
+                            batch_size: int = 256) -> np.ndarray:
+        """Score a batch of :class:`Tokens` objects, returning ``(N, n_classes)`` float32 probs."""
+        n = len(tokens_list)
+        if n == 0:
+            return np.empty((0, len(self.class_names)), dtype=np.float32)
+        if batch_size <= 0:
+            raise ValueError(f"batch_size must be positive, got {batch_size!r}")
+        out = np.empty((n, len(self.class_names)), dtype=np.float32)
+        for i in range(0, n, batch_size):
+            chunk = tokens_list[i:i + batch_size]
+            feats = {b: np.stack([tok.feat[b] for tok in chunk], axis=0) for b in BAND_BINS}
+            frac = {b: np.stack([tok.frac[b] for tok in chunk], axis=0) for b in BAND_BINS}
+            out[i:i + len(chunk)] = self._forward(feats, frac)
+        return out
+
+    def predict_tokens_batch(self, tokens_list: Sequence[Tokens],
+                             batch_size: int = 256) -> List[Prediction]:
+        """Score a sequence of :class:`Tokens` in batches and return :class:`Prediction` objects."""
+        probs_mat = self.predict_probs_batch(tokens_list, batch_size=batch_size)
+        preds: List[Prediction] = []
+        for tok, p in zip(tokens_list, probs_mat):
+            probs = {c: float(p[j]) for j, c in enumerate(self.class_names)}
+            preds.append(Prediction(probabilities=probs,
+                                    label=self.class_names[int(p.argmax())],
+                                    n_points=tok.n_points))
+        return preds
+
+    def predict_batch(self,
+                      events: Sequence[BandInput],
+                      m_base_refs: Optional[Sequence[Optional[float]]] = None,
+                      t_starts: Optional[Sequence[Optional[float]]] = None,
+                      batch_size: int = 256) -> List[Prediction]:
+        """Tokenise and classify a batch of multi-band events in one batched forward pass."""
+        n = len(events)
+        if n == 0:
+            return []
+        if m_base_refs is None:
+            m_base_refs = [None] * n
+        if t_starts is None:
+            t_starts = [None] * n
+        if len(m_base_refs) != n or len(t_starts) != n:
+            raise ValueError("m_base_refs and t_starts must match len(events)")
+        toks = [
+            to_tokens(self._coerce_bands(ev), m_base_ref=mb, t_start=ts)
+            for ev, mb, ts in zip(events, m_base_refs, t_starts)
+        ]
+        return self.predict_tokens_batch(toks, batch_size=batch_size)
 
     def predict(self,
                 light_curve: Union[BandInput, np.ndarray],
@@ -160,13 +234,23 @@ class Classifier:
         m_base_ref = full.m_base["ref"]
         fracs = np.linspace(1.0 / n_steps, 1.0, n_steps)
         out = np.full((n_steps, len(self.class_names)), np.nan, np.float32)
+        step146 = 72.0 / (BAND_BINS["F146"] * 8)
+        valid_idx: List[int] = []
+        valid_toks: List[Tokens] = []
         for k, fr in enumerate(fracs):
             cut = t_start + fr * 72.0
             revealed = {b: (t[t <= cut], m[t <= cut]) for b, (t, m) in bands.items()}
             t146, m146 = revealed["F146"]
-            if not np.any(np.isfinite(t146) & np.isfinite(m146)):
+            ok146 = np.isfinite(t146) & np.isfinite(m146)
+            if not np.any(ok146):
                 continue
-            tok = to_tokens(revealed, m_base_ref=m_base_ref, t_start=t_start)
-            out[k] = self._forward({b: tok.feat[b][None] for b in BAND_BINS},
-                                   {b: tok.frac[b][None] for b in BAND_BINS})[0]
+            ep146 = np.round((t146[ok146] - t_start) / step146).astype(int)
+            if not np.any((ep146 >= 0) & (ep146 < BAND_BINS["F146"] * 8)):
+                continue
+            valid_idx.append(k)
+            valid_toks.append(to_tokens(revealed, m_base_ref=m_base_ref, t_start=t_start))
+        if valid_toks:
+            probs = self.predict_probs_batch(valid_toks, batch_size=256)
+            for k, row in zip(valid_idx, probs):
+                out[k] = row
         return fracs * 72.0, out

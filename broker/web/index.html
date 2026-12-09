@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Roman·BinML Broker — Galactic Bulge Stellar Time-Domain Monitor</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" defer></script>
+  <script src="https://aladin.cds.unistra.fr/AladinLite/api/v3/latest/aladin.js" defer></script>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="bg-glow" aria-hidden="true"></div>
+
+  <!-- Top Mission Header -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">✦</div>
+      <div>
+        <div class="brand-title">
+          ROMAN·BINML <span class="brand-sub">BROKER</span>
+          <span class="pill pill-mode" id="modeBadge">REPLAY</span>
+        </div>
+        <div class="brand-caption">
+          Galactic Bulge 6-Class Stellar Monitor · Microlensing · Eruptive Outbursts · Periodic &amp; Long-Period Variables ·
+          <span class="mono" id="domainBadge">roman.bramhaand.com</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="replay-bar" id="replayControls">
+      <div class="season-meter">
+        <div class="season-meter-top">
+          <span>GBTDS Season Day</span>
+          <strong class="mono" id="seasonDayLabel">Day 0.0 / 72.0</strong>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" id="seasonProgress" style="width: 0%"></div>
+        </div>
+      </div>
+      <button class="btn btn-primary" id="btnStep" title="Advance telemetry by +2 days (Roman L2 cadence)">
+        +2 Days
+      </button>
+      <button class="btn btn-ghost" id="btnAutoPlay" title="Automatically step +2 days every 1.6s">
+        ▶ Auto
+      </button>
+      <button class="btn btn-ghost" id="btnReset" title="Reset season replay to Day 16">
+        ↺ Reset
+      </button>
+    </div>
+
+    <div class="header-actions">
+      <button class="btn btn-ghost btn-sm" id="btnTimeline">Timeline &amp; Provenance</button>
+      <a class="btn btn-ghost btn-sm" href="/docs" target="_blank" rel="noopener">OpenAPI ↗</a>
+    </div>
+  </header>
+
+  <!-- KPI Telemetry Strip -->
+  <section class="kpi-strip">
+    <div class="kpi-card">
+      <div class="kpi-label">Monitored Bulge Stars</div>
+      <div class="kpi-value mono" id="kpiTotal">—</div>
+      <div class="kpi-meta" id="kpiSource">Roman GBTDS · 6 WFI Fields</div>
+    </div>
+    <div class="kpi-card kpi-anomaly">
+      <div class="kpi-label">Confirmed Anomalies</div>
+      <div class="kpi-value mono" id="kpiConfirmed">—</div>
+      <div class="kpi-meta">P(NonPSPL) ≥ <span class="mono" id="kpiThresh">0.956</span> · 2× persisted</div>
+    </div>
+    <div class="kpi-card kpi-candidate">
+      <div class="kpi-label">Eruptive Outbursts</div>
+      <div class="kpi-value mono" id="kpiEruptive">—</div>
+      <div class="kpi-meta">Dwarf novae &amp; Be outbursts (P ≥ 0.85)</div>
+    </div>
+    <div class="kpi-card kpi-micro">
+      <div class="kpi-label">Microlensing + Variables</div>
+      <div class="kpi-value mono" id="kpiMicro">—</div>
+      <div class="kpi-meta" id="kpiVarBreakdown">PSPL · PeriodicVar · LongPeriodVar</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Inference Telemetry</div>
+      <div class="kpi-value mono" id="kpiLatency">—</div>
+      <div class="kpi-meta" id="kpiBackend">CPU · BinMLv5 (505k params)</div>
+    </div>
+  </section>
+
+  <!-- Navigation Tabs & Filter Bar -->
+  <section class="toolbar">
+    <div class="nav-tabs">
+      <button class="tab active" data-view="stream">Live Alert Stream</button>
+      <button class="tab" data-view="skymap">Galactic Bulge Sky Map</button>
+      <button class="tab" data-view="api">API &amp; Collaboration</button>
+    </div>
+
+    <div class="filter-controls" id="streamFilters">
+      <div class="pill-group" id="tierPills">
+        <button class="filter-pill active" data-tier="ALERTS">All Active</button>
+        <button class="filter-pill" data-tier="ANOMALIES">Anomalies</button>
+        <button class="filter-pill" data-tier="MICROLENSING">PSPL</button>
+        <button class="filter-pill" data-tier="ERUPTIVE">Eruptive</button>
+        <button class="filter-pill" data-tier="PERIODIC">Periodic</button>
+        <button class="filter-pill" data-tier="LPV">Long-Period</button>
+        <button class="filter-pill" data-tier="ALL">All Stars</button>
+      </div>
+
+      <div class="input-group">
+        <input type="text" id="searchInput" placeholder="Search OID, Field, or ra,dec,deg..." />
+        <select id="sortSelect" title="Sort order">
+          <option value="priority">Sort: Alert Priority</option>
+          <option value="p_nonpspl">Sort: P(NonPSPL)</option>
+          <option value="p_micro">Sort: P(Microlensing)</option>
+          <option value="delta_p">Sort: Rising ΔP</option>
+          <option value="persistence">Sort: Persistence</option>
+          <option value="latest">Sort: Latest MJD</option>
+        </select>
+        <label class="range-label" title="Minimum anomaly probability">
+          P(Anom) ≥ <span class="mono" id="minPVal">0.00</span>
+          <input type="range" id="minPSlider" min="0" max="0.98" step="0.02" value="0" />
+        </label>
+        <label class="toggle-label" id="truthToggleWrap" title="Reveal simulation ground truth (replay mode only)">
+          <input type="checkbox" id="truthToggle" />
+          <span>Sim Truth</span>
+        </label>
+        <a class="btn btn-ghost btn-sm" id="btnExportCsv" href="/api/v1/alerts.csv?tier=ALERTS">CSV ↓</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- VIEW 1: Split Live Alert Stream + Deep Star Inspector -->
+  <main class="workspace" id="view-stream">
+    <section class="panel table-panel">
+      <div class="panel-header">
+        <div>
+          <h2>Live 6-Class Stellar Time-Domain Stream</h2>
+          <span class="muted" id="tableCount">Loading telemetry…</span>
+        </div>
+        <span class="muted mono" id="lastIngestLabel"></span>
+      </div>
+      <div class="table-wrap">
+        <table class="alert-table">
+          <thead>
+            <tr>
+              <th>Tier</th>
+              <th>Event / Field</th>
+              <th>6-Class Mix</th>
+              <th class="num">P(NonPSPL)</th>
+              <th class="num">ΔP (2d)</th>
+              <th class="num">P(Micro)</th>
+              <th class="center">Persist</th>
+              <th>Catalog Match</th>
+              <th class="truth-col hidden">Truth</th>
+            </tr>
+          </thead>
+          <tbody id="alertTableBody">
+            <tr><td colspan="9" class="empty-cell">Loading alert stream…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <aside class="panel inspector-panel" id="inspectorPanel">
+      <div class="inspector-empty" id="inspectorEmpty">
+        <div class="empty-icon">◎</div>
+        <h3>Select a star to inspect</h3>
+        <p>Click any alert in the stream or Galactic Bulge sky map to inspect its multi-band Roman light curve, live 6-class probability evolution, sky cutout, and SIMBAD / AAVSO VSX / Gaia DR3 cross-matches.</p>
+      </div>
+
+      <div class="inspector-content hidden" id="inspectorContent">
+        <div class="inspector-head">
+          <div>
+            <div class="inspector-title-row">
+              <h2 class="mono" id="inspOid">—</h2>
+              <span class="tier-badge" id="inspTier">—</span>
+              <span class="class-badge" id="inspLabel">—</span>
+            </div>
+            <div class="inspector-coords mono" id="inspCoords">—</div>
+            <div class="inspector-baseline" id="inspBaseline">—</div>
+          </div>
+          <div class="inspector-actions">
+            <button class="btn btn-ghost btn-sm" id="btnShareLink" title="Copy shareable link to this star">🔗 Share</button>
+            <a class="btn btn-ghost btn-sm" id="btnOpenBrahmaand" href="#" target="_blank" rel="noopener">✦ Brahmaand ↗</a>
+            <a class="btn btn-ghost btn-sm" id="btnEventCsv" href="#">CSV ↓</a>
+          </div>
+        </div>
+
+        <!-- Multi-band Light Curve -->
+        <div class="subcard">
+          <div class="subcard-head">
+            <h3>Multi-Band Roman Photometry (F146 / F087 / F213)</h3>
+            <span class="muted mono" id="inspNdet">—</span>
+          </div>
+          <div id="lcPlot" class="plot-box"></div>
+        </div>
+
+        <!-- Live Probability Evolution -->
+        <div class="subcard">
+          <div class="subcard-head">
+            <h3>Streaming 6-Class Probability Evolution</h3>
+            <span class="muted">Dashed line: calibrated anomaly threshold (<span class="mono" id="evoThreshLabel">0.9563</span>)</span>
+          </div>
+          <div id="evoPlot" class="plot-box plot-box-sm"></div>
+        </div>
+
+        <!-- Current 6-Class Probabilities -->
+        <div class="subcard">
+          <div class="subcard-head">
+            <h3>Current Classification Breakdown</h3>
+            <span class="muted mono" id="inspTruthBadge"></span>
+          </div>
+          <div class="prob-bars" id="inspProbBars"></div>
+        </div>
+
+        <!-- Catalog Cross-Matching (SIMBAD / VSX / Gaia DR3) -->
+        <div class="subcard">
+          <div class="subcard-head">
+            <h3>Catalog Cross-Matching (SIMBAD · AAVSO VSX · Gaia DR3)</h3>
+            <button class="btn btn-primary btn-sm" id="btnRunXmatch">Run Live Cross-Match</button>
+          </div>
+          <div class="xmatch-grid" id="inspXmatchGrid">
+            <div class="muted">Click "Run Live Cross-Match" to query SIMBAD TAP, AAVSO VSX, and ESA Gaia DR3 (cached in SQLite).</div>
+          </div>
+        </div>
+
+        <!-- Aladin Lite Sky Cutout -->
+        <div class="subcard">
+          <div class="subcard-head">
+            <h3>Galactic Bulge Sky Cutout (Aladin Lite)</h3>
+            <select id="aladinSurvey" class="select-sm">
+              <option value="P/2MASS/color">2MASS Near-IR (Color)</option>
+              <option value="P/DSS2/color">DSS2 Optical (Color)</option>
+              <option value="P/allWISE/color">AllWISE Mid-IR</option>
+              <option value="P/PanSTARRS/DR1/color-z-zg-g">Pan-STARRS DR1</option>
+            </select>
+          </div>
+          <div id="aladinContainer" class="aladin-box"></div>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- VIEW 2: Galactic Bulge Sky Map -->
+  <section class="panel skymap-view hidden" id="view-skymap">
+    <div class="panel-header">
+      <div>
+        <h2>Roman GBTDS Galactic Bulge Fields (6 WFI Pointings)</h2>
+        <span class="muted">Click any star marker to open its light curve, probability evolution, and catalog cross-matches.</span>
+      </div>
+      <select id="skymapColorBy">
+        <option value="p_nonpspl">Color by: P(NonPSPL) Anomaly Score</option>
+        <option value="p_micro">Color by: P(Microlensing)</option>
+        <option value="tier">Color by: Alert Tier</option>
+      </select>
+    </div>
+    <div id="skymapPlot" class="skymap-box"></div>
+  </section>
+
+  <!-- VIEW 3: API & Collaboration -->
+  <section class="api-view hidden" id="view-api">
+    <div class="api-grid">
+      <div class="panel api-card">
+        <h2>Collaborator API &amp; Python Access</h2>
+        <p class="muted">Every alert, multi-band light curve, probability time-series, and catalog cross-match is publicly accessible with CORS enabled and full model SHA-256 provenance.</p>
+        <pre class="code-block" id="pythonSnippet"></pre>
+        <div class="api-links">
+          <a class="btn btn-ghost btn-sm" href="/api/v1/alerts?tier=ALERTS" target="_blank" rel="noopener">GET /api/v1/alerts ↗</a>
+          <a class="btn btn-ghost btn-sm" href="/api/v1/snapshot/tonight-roman.json" target="_blank" rel="noopener">GET /api/v1/snapshot/tonight-roman.json ↗</a>
+          <a class="btn btn-ghost btn-sm" href="/api/v1/status" target="_blank" rel="noopener">GET /api/v1/status ↗</a>
+          <a class="btn btn-ghost btn-sm" href="/api/v1/alerts.csv?tier=ALERTS">Download Bulk CSV ↓</a>
+        </div>
+      </div>
+
+      <div class="panel api-card">
+        <h2>Scientific Provenance &amp; Operating Policy</h2>
+        <div id="provenanceDetails" class="prov-list"></div>
+        <div class="notice-box" id="scientificNotice"></div>
+      </div>
+
+      <div class="panel api-card api-wide">
+        <h2>Recent 2-Day Ingest &amp; Inference Telemetry Runs</h2>
+        <div class="table-wrap">
+          <table class="alert-table">
+            <thead>
+              <tr>
+                <th>Run</th>
+                <th>UTC</th>
+                <th>Source</th>
+                <th>Window (Days)</th>
+                <th class="num">Events</th>
+                <th class="num">New Epochs</th>
+                <th class="num">Confirmed</th>
+                <th class="num">Inference (ms)</th>
+                <th>Backend</th>
+              </tr>
+            </thead>
+            <tbody id="runsTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Timeline & Provenance Modal -->
+  <div class="modal-backdrop hidden" id="timelineModal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>Roman GBTDS Operational Timeline &amp; Model Provenance</h2>
+        <button class="btn btn-ghost btn-sm" id="btnCloseModal">✕</button>
+      </div>
+      <div class="timeline-list" id="timelineBody"></div>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toast"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

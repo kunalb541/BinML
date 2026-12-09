@@ -1,0 +1,33 @@
+services:
+  roman-broker:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args:
+        # Switch to "onnx" after running `binml-broker export-onnx` for ~180 MB RAM footprint
+        BUILD_BACKEND: torch
+    container_name: roman-binml-broker
+    restart: unless-stopped
+    ports:
+      # Bind localhost only when fronted by Nginx/Caddy on roman.bramhaand.com
+      - "127.0.0.1:8080:8080"
+    environment:
+      BINML_BROKER_DB: /data/roman_broker.db
+      BINML_BROKER_REPLAY_CACHE: /data/rmdc26_replay.parquet
+      BINML_BROKER_WEIGHTS: gapaware
+      BINML_BROKER_BACKEND: auto
+      BINML_BROKER_MODE: replay          # switch to "live" when Roman Season 1 begins (Feb 2027)
+      BINML_BROKER_REPLAY_SOURCE: synthetic  # "synthetic" | "rmdc26" | "hybrid"
+      BINML_BROKER_REPLAY_N: "120"
+      BINML_BROKER_PUBLIC_URL: https://roman.bramhaand.com
+      BINML_BROKER_BRAHMAAND_URL: https://kunalb541.github.io/Brahmaand/
+      BINML_BROKER_CORS: "*"
+    volumes:
+      - broker_data:/data
+    deploy:
+      resources:
+        limits:
+          memory: 1500M
+
+volumes:
+  broker_data:
