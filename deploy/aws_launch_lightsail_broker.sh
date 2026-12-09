@@ -19,9 +19,8 @@ BUCKET="${BINML_V2_BUCKET:-roman-binml-v2-036281891592-us-east-1}"
 PRESIGNED_URL=$(aws s3 presign "s3://$BUCKET/code/binml_v2_bundle.tgz" --region us-east-1 --expires-in 1800)
 
 USER_DATA=$(cat <<EOF
-#!/bin/bash
 exec > /var/log/roman_binml_bootstrap.log 2>&1
-set -euxo pipefail
+set -eux
 
 # Add 2 GB swap so Stage-1 PyTorch->ONNX export runs comfortably on 2 GB RAM
 fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
