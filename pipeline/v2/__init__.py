@@ -8,8 +8,7 @@ Extends BinML v1 (6 classes, 15-min legacy cadence, error-agnostic 5-ch bins) to
   * BinMLv6 architecture (1024->256 F146 tokens, 4 extrema carry lanes, LogitNorm, prior-season tokens)
   * Temperature + Prior-Bias calibration, Mahalanobis OOD, and Mondrian Split Conformal sets
 """
-from .classes_v2 import CLASS_NAMES_V2, CLASS_TO_IDX_V2, N_CLASSES_V2, label_of_v2
-from .model_v2 import BAND_BINS_V6, IN_CH_V6, BinMLv6, ModelConfigV6
+from .classes_v2 import BAND_BINS_V6, CLASS_NAMES_V2, CLASS_TO_IDX_V2, IN_CH_V6, N_CLASSES_V2, label_of_v2
 
 __all__ = [
     "CLASS_NAMES_V2",
@@ -18,6 +17,4 @@ __all__ = [
     "label_of_v2",
     "BAND_BINS_V6",
     "IN_CH_V6",
-    "ModelConfigV6",
-    "BinMLv6",
 ]

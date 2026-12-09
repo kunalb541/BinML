@@ -48,8 +48,7 @@ WORKDIR /app
 
 COPY pyproject.toml README.md LICENSE ./
 COPY binml ./binml
-COPY pipeline/model.py ./pipeline/model.py
-COPY pipeline/__init__.py ./pipeline/__init__.py
+COPY pipeline ./pipeline
 COPY broker ./broker
 COPY --from=exporter /build/binml-gapaware.onnx /app/models/binml-gapaware.onnx
 

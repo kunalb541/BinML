@@ -20,6 +20,10 @@ CLASS_NAMES_V2: List[str] = [
 CLASS_TO_IDX_V2: Dict[str, int] = {name: i for i, name in enumerate(CLASS_NAMES_V2)}
 N_CLASSES_V2: int = len(CLASS_NAMES_V2)
 
+# 9-channel BinMLv6 binning constants (kept here so CPU shard workers need zero PyTorch!)
+BAND_BINS_V6: Dict[str, int] = {"F146": 1024, "F087": 96, "F213": 96}
+IN_CH_V6: int = 9
+
 
 @dataclass(frozen=True)
 class DetectabilityRuleV2:

@@ -25,9 +25,8 @@ from typing import Any, Dict, List, Tuple
 
 import numpy as np
 
-from .classes_v2 import CLASS_NAMES_V2, DEFAULT_SHARD_MIX_V2, N_CLASSES_V2, label_of_v2
+from .classes_v2 import BAND_BINS_V6, CLASS_NAMES_V2, DEFAULT_SHARD_MIX_V2, IN_CH_V6, N_CLASSES_V2, label_of_v2
 from .generators_v2 import SurveyConfigV2, bin_event_v6, simulate_event_v2
-from .model_v2 import BAND_BINS_V6, IN_CH_V6
 
 
 # Draw proposals oversample NonPSPL & Transit (which have lower natural detectability) while

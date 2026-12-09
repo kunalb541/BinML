@@ -29,8 +29,7 @@ from pipeline.photometry import (
     observe,
     photometric_sigma,
 )
-from .classes_v2 import CLASS_NAMES_V2, DetectabilityRuleV2, label_of_v2
-from .model_v2 import BAND_BINS_V6, IN_CH_V6
+from .classes_v2 import BAND_BINS_V6, CLASS_NAMES_V2, IN_CH_V6, DetectabilityRuleV2, label_of_v2
 
 WINDOW_DAYS_V2 = 72.0
 _BAND_ORDER = ("F146", "F087", "F213")
