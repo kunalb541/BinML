@@ -146,7 +146,13 @@ def train_binml_v2(
         tr_loss_sum, tr_n = 0.0, 0
         for x146, x087, x213, pres, y in train_loader:
             feats = {"F146": x146.to(device), "F087": x087.to(device), "F213": x213.to(device)}
-            pmap = {"F146": pres[:, 0].to(device), "F087": pres[:, 1].to(device), "F213": pres[:, 2].to(device)}
+            drop87 = torch.rand(pres.shape[0], device=device) < 0.20
+            drop213 = torch.rand(pres.shape[0], device=device) < 0.20
+            pmap = {
+                "F146": pres[:, 0].to(device),
+                "F087": pres[:, 1].to(device) & ~drop87,
+                "F213": pres[:, 2].to(device) & ~drop213,
+            }
             yt = y.to(device)
             opt.zero_grad(set_to_none=True)
             lg = model(feats, pmap)

@@ -33,40 +33,17 @@ from .generators_v2 import SurveyConfigV2, bin_event_v6, simulate_event_v2
 # per-label quota caps keep all 10 observable classes richly represented (~8-12% each) and
 # record `keep_prob` so evaluation can recover unbiased Galactic Bulge population priors!
 _PROPOSAL_MIX: Dict[str, float] = {
-    "Flat": 0.05,
+    "Flat": 0.11,
     "PSPL": 0.04,
     "FFP": 0.08,
-    "NonPSPL": 0.46,
-    "Transit": 0.14,
-    "EclipsingBinary": 0.05,
-    "Pulsator": 0.05,
-    "LongPeriodVar": 0.04,
-    "Eruptive": 0.04,
-    "StellarFlare": 0.05,
+    "NonPSPL": 0.44,
+    "Transit": 0.15,
+    "EclipsingBinary": 0.04,
+    "Pulsator": 0.04,
+    "LongPeriodVar": 0.03,
+    "Eruptive": 0.03,
+    "StellarFlare": 0.04,
 }
-
-
-def _causal_label_at_cut(ev, t_cut: float) -> int:
-    """Ensure a truncated prefix [0, t_cut] never carries a future unrevealed event label."""
-    if t_cut >= 71.99 or ev.label == "Flat":
-        return ev.label_index
-    p = ev.params
-    lbl = ev.label
-    if lbl == "StellarFlare":
-        if p.get("t_peak", 0.0) > t_cut:
-            return 0  # Flat: flare has not started yet
-    elif lbl == "Eruptive":
-        if p.get("t_rise", 0.0) - 2.0 * p.get("tau_r", 1.0) > t_cut:
-            return 0  # Flat: outburst has not begun yet
-    elif lbl in ("PSPL", "FFP", "NonPSPL"):
-        t0 = p.get("t0", 36.0)
-        tE = max(p.get("tE", 10.0), 0.1)
-        if t0 - 1.5 * tE > t_cut:
-            return 0  # Flat: magnification wing has not entered window yet
-    elif lbl == "Transit":
-        if p.get("t0", 0.0) > t_cut:
-            return 0  # Flat: first transit not yet observed
-    return ev.label_index
 
 
 def _generate_chunk(args: Tuple[int, int, int, bool]) -> Dict[str, np.ndarray]:
@@ -112,15 +89,13 @@ def _generate_chunk(args: Tuple[int, int, int, bool]) -> Dict[str, np.ndarray]:
         else:
             cls = str(rng.choice(names, p=probs))
 
-        ev = simulate_event_v2(cls, rng, cfg)
+        # Draw streaming truncation BEFORE simulation so detectability & NonPSPL refit are
+        # evaluated strictly on the revealed causal prefix [0, t_cut] (zero future leakage!).
+        t_cut = float(rng.uniform(6.0, 72.0)) if (trunc_mode and rng.random() < 0.5) else 72.0
+        ev = simulate_event_v2(cls, rng, cfg, t_cut_days=t_cut)
         if ev is None:
             continue
-        # Optionally draw streaming truncation day (50% full 72d, 50% partial [4, 72]d)
-        if trunc_mode and rng.random() < 0.5:
-            t_cut = float(rng.uniform(4.0, 72.0))
-        else:
-            t_cut = 72.0
-        eff_label = _causal_label_at_cut(ev, t_cut)
+        eff_label = ev.label_index
         obs_seen[eff_label] += 1
         if obs_counts[eff_label] >= per_class_cap and attempts < max_attempts * 0.88:
             continue

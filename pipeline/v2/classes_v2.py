@@ -38,11 +38,11 @@ class DetectabilityRuleV2:
       * Standard microlensing / variables keep dchi2_event >= 250 and amplitude >= 0.015 mag.
     """
     dchi2_event_std: float = 250.0
-    dchi2_transit: float = 100.0
+    dchi2_transit: float = 180.0
     dchi2_impulsive: float = 80.0
     dchi2_anomaly: float = 160.0
     min_amp_std: float = 0.015
-    min_amp_transit: float = 0.0025
+    min_amp_transit: float = 0.0030
     min_amp_anomaly: float = 0.015
 
 

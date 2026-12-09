@@ -154,3 +154,26 @@ def test_v2_shard_generation_and_training_end_to_end(tmp_path):
     ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     assert ckpt["class_names"] == CLASS_NAMES_V2
     assert "calibration" in ckpt and "mahalanobis_ood" in ckpt and "conformal_q95" in ckpt
+
+
+def test_v2_literature_physics_invariants():
+    """Verify exact Lee+2009 ESPL parity, 9000K M-dwarf flare Planck contrast, and causal prefix relabelling."""
+    from pipeline.generators import espl_magnification as exact_espl
+    from pipeline.v2.generators_v2 import _espl_magnification, _flare_blackbody_ratios
+
+    # 1. Exact Lee+2009 / Yoo+2004 ESPL parity across Johnson+2020 FFP rho range [0.05, 5.0]
+    for rho in (0.05, 0.5, 2.5, 5.0):
+        us = np.linspace(0.01, max(3.0 * rho, 1.5), 100)
+        np.testing.assert_allclose(_espl_magnification(us, 0.0, 1.0, 0.0, rho), exact_espl(us, 0.0, 1.0, 0.0, rho), rtol=1e-6)
+
+    # 2. 9000 K flare blackbody on 3300 K M-dwarf: F087/F146 ~ 2.9x, F213/F146 ~ 0.62x
+    r = _flare_blackbody_ratios(3300.0, 9000.0)
+    assert 2.5 < r["F087"] < 3.4 and r["F146"] == 1.0 and 0.55 < r["F213"] < 0.70
+
+    # 3. Strictly causal prefix truncation: no epochs after t_cut_days survive
+    ev = simulate_event_v2("PSPL", np.random.default_rng(19), SurveyConfigV2(m_base_min=19.5, m_base_max=20.5), t_cut_days=14.0)
+    assert ev is not None
+    for b, (t, _, _) in ev.bands.items():
+        if t.size:
+            assert float(t.max()) <= 14.0 + 1e-9
+

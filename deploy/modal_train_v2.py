@@ -215,7 +215,10 @@ def train_v2_on_gpu(
                     "F213": torch.from_numpy(f213[idx]).to(device, dtype=torch.float32),
                 }
                 pr = torch.from_numpy(pres[idx]).to(device)
-                pmap = {"F146": pr[:, 0], "F087": pr[:, 1], "F213": pr[:, 2]}
+                # 20% random colour-band dropout during training prevents F087/F213 presence shortcuts
+                drop87 = torch.rand(pr.shape[0], device=device) < 0.20
+                drop213 = torch.rand(pr.shape[0], device=device) < 0.20
+                pmap = {"F146": pr[:, 0], "F087": pr[:, 1] & ~drop87, "F213": pr[:, 2] & ~drop213}
                 yt = torch.from_numpy(lab[idx]).to(device)
                 opt.zero_grad(set_to_none=True)
                 with torch.amp.autocast("cuda", dtype=torch.bfloat16):

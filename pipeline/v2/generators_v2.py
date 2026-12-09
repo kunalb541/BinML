@@ -20,7 +20,7 @@ from typing import Dict, Optional, Tuple
 import numpy as np
 
 from pipeline.assemble import _pspl_refit_dchi2
-from pipeline.generators import GENERATORS as V1_GENERATORS, pspl_magnification
+from pipeline.generators import GENERATORS as V1_GENERATORS, espl_magnification, pspl_magnification
 from pipeline.photometry import (
     ROMAN_BANDS_AUDITED,
     Band,
@@ -109,15 +109,17 @@ def _audited_band_grid(
             d_left = np.where(idx > 0, np.abs(col_all[np.maximum(idx - 1, 0)] - t146), 1.0)
             t146 = t146[np.minimum(d_left, d_right) > 0.45 * dt146]
 
-    # RMDC26-style ~6.2 h station-keeping / momentum-dump observing pauses
+    # RMDC26-style ~6.2 h station-keeping / momentum-dump observing pauses + season-end cutoff
+    # (validation/gulls/rmdc26_schedule.json: 7 pauses of 6.07-6.27 h, season length ~70.73 d)
     if cfg.apply_rmdc_pauses:
-        n_pauses = int(rng.integers(3, 7))
-        p_starts = rng.uniform(2.0, w - 2.0, size=n_pauses)
-        p_durs = rng.uniform(0.20, 0.34, size=n_pauses)
+        season_end = float(rng.uniform(70.5, w))
+        n_pauses = int(rng.integers(5, 9))
+        p_starts = rng.uniform(0.8, season_end - 0.8, size=n_pauses)
+        p_durs = rng.uniform(0.22, 0.29, size=n_pauses)
         def _drop_pauses(arr: np.ndarray) -> np.ndarray:
             if arr.size == 0:
                 return arr
-            keep = np.ones(arr.size, dtype=bool)
+            keep = arr <= season_end
             for ps, pd in zip(p_starts, p_durs):
                 keep &= ~((arr >= ps) & (arr <= ps + pd))
             return arr[keep]
@@ -128,18 +130,29 @@ def _audited_band_grid(
 
 # --------------------------------------------------------------------------- Analytic Signal Models
 def _espl_magnification(t: np.ndarray, t0: float, tE: float, u0: float, rho: float) -> np.ndarray:
-    """Fast smooth finite-source single-lens magnification (Yoo+2004 / Lee+2009 approximation)."""
-    u = np.hypot(max(abs(u0), 1e-6), (t - t0) / max(tE, 1e-4))
-    a_pspl = (u * u + 2.0) / (u * np.sqrt(u * u + 4.0))
+    """Exact Lee et al. (2009) / Yoo et al. (2004) finite-source single-lens magnification.
+
+    Delegates directly to `pipeline.generators.espl_magnification` so Earth/Mars-mass FFPs
+    (Johnson et al. 2020, rho in [0.1, 5.0]) match published finite-source photometry exactly.
+    """
     if rho <= 1e-4:
-        return a_pspl
-    # Limb-darkened finite-source cap at u <= rho (~sqrt(1 + 4/rho^2)), blended smoothly across z = u/rho
-    a_cap = np.sqrt(1.0 + 4.0 / (rho * rho))
-    z = u / rho
-    # Smooth Witt-Mao / Yoo transition: inside disc (z<1) approaches a_cap with limb-darkening dome
-    dome = np.clip(1.0 - 0.18 * (z * z), 0.72, 1.0)
-    w_in = 1.0 / (1.0 + np.exp(np.clip(6.0 * (z - 1.02), -40.0, 40.0)))
-    return w_in * (a_cap * dome) + (1.0 - w_in) * a_pspl
+        return pspl_magnification(t, t0, tE, max(abs(u0), 1e-6))
+    return espl_magnification(t, t0, tE, max(abs(u0), 1e-6), rho)
+
+
+def _flare_blackbody_ratios(teff_k: float, t_flare_k: float = 9000.0) -> Dict[str, float]:
+    """Self-consistent 9,000 K flare / host Planck contrast ratios normalized to F146 = 1.0."""
+    def _bnu(lam_um: float, temp: float) -> float:
+        x = min(14387.77 / max(lam_um * temp, 1.0), 80.0)
+        return (lam_um ** -3.0) / max(math.expm1(x), 1e-12)
+
+    c146 = _bnu(ROMAN_BANDS_AUDITED["F146"].wavelength_um, t_flare_k) / _bnu(ROMAN_BANDS_AUDITED["F146"].wavelength_um, teff_k)
+    out = {}
+    for b in _BAND_ORDER:
+        lam = ROMAN_BANDS_AUDITED[b].wavelength_um
+        cb = _bnu(lam, t_flare_k) / _bnu(lam, teff_k)
+        out[b] = float(cb / max(c146, 1e-12))
+    return out
 
 
 def _transit_flux_delta(
@@ -194,6 +207,7 @@ def _eval_class_delta(
     t_dict: Dict[str, np.ndarray],
     rng: np.random.Generator,
     window_days: float,
+    teff_k: float = 3500.0,
 ) -> Tuple[Dict[str, np.ndarray], Dict[str, float]]:
     """Sample physical parameters for ``true_class`` and evaluate fractional flux delta per band."""
     params: Dict[str, float] = {}
@@ -214,10 +228,10 @@ def _eval_class_delta(
         return out, params
 
     if true_class == "FFP":
-        # Sub-day to 1.5-day Free-Floating Planet (finite-source ESPL dominant!)
+        # Sub-day to 1.5-day Free-Floating Planet (Johnson et al. 2020 finite-source ESPL!)
         tE = float(10.0 ** rng.uniform(math.log10(0.05), math.log10(1.5)))
         u0 = float(rng.uniform(0.01, 1.15))
-        rho = float(10.0 ** rng.uniform(math.log10(0.02), math.log10(2.5)))
+        rho = float(10.0 ** rng.uniform(math.log10(0.05), math.log10(5.0)))
         t0 = float(rng.uniform(1.0, window_days - 1.0))
         params.update(t0=t0, tE=tE, u0=u0, rho=rho)
         for b, t in t_dict.items():
@@ -314,14 +328,20 @@ def _eval_class_delta(
     if true_class == "StellarFlare":
         n_flares = int(rng.choice([1, 1, 1, 2, 3]))
         t_peaks = rng.uniform(1.0, window_days - 1.0, size=n_flares)
-        amps_mag = rng.uniform(0.06, 2.2, size=n_flares)
+        # Power-law / log-uniform NIR F146 flare amplitude (0.04-1.5 mag; Davenport+2014 / Mendoza+2022)
+        amps_mag = 10.0 ** rng.uniform(math.log10(0.04), math.log10(1.5), size=n_flares)
         amps_flux = 10.0 ** (0.4 * amps_mag) - 1.0
-        tau_rise = rng.uniform(0.003, 0.03, size=n_flares)     # 4 - 43 min
-        tau_fast = rng.uniform(0.012, 0.12, size=n_flares)     # 17 min - 3 h
+        tau_rise = rng.uniform(0.003, 0.025, size=n_flares)    # 4 - 36 min
+        tau_fast = rng.uniform(0.012, 0.10, size=n_flares)     # 17 min - 2.4 h
         tau_slow = tau_fast * rng.uniform(2.5, 5.0, size=n_flares)
-        params.update(n_flares=float(n_flares), peak_amp_mag=float(amps_mag.max()), t_peak=float(t_peaks[0]))
-        # Hot ~9000 K flare blackbody on cool M-dwarf -> strongly blue-peaked!
-        band_scale = {"F087": 2.35, "F146": 1.0, "F213": 0.45}
+        t_flare = float(rng.uniform(8000.0, 11000.0))
+        band_scale = _flare_blackbody_ratios(teff_k, t_flare)
+        params.update(
+            n_flares=float(n_flares),
+            peak_amp_mag=float(amps_mag.max()),
+            t_peak=float(t_peaks.min()),
+            t_flare_k=t_flare,
+        )
         for b, t in t_dict.items():
             out[b] = _flare_flux_delta(t, t_peaks, amps_flux, tau_rise, tau_fast, tau_slow, band_scale[b])
         return out, params
@@ -335,21 +355,32 @@ def simulate_event_v2(
     rng: np.random.Generator,
     cfg: SurveyConfigV2 = SurveyConfigV2(),
     ext: Optional[BulgeExtinction] = None,
+    t_cut_days: float = WINDOW_DAYS_V2,
 ) -> Optional[EventV2]:
-    """Simulate one audited 10-class Roman GBTDS event with SNR-conditioned observability labelling."""
+    """Simulate one audited 10-class Roman GBTDS event with STRICTLY CAUSAL prefix labelling.
+
+    When ``t_cut_days < 72.0``, detectability (``dchi2_event``, ``max_amp_mag``, and NonPSPL
+    multi-start PSPL refit ``dchi2_anomaly``) is evaluated ONLY on epochs with ``t <= t_cut_days``
+    so a pre-caustic PSPL prefix is honestly labelled ``PSPL`` and an unrevealed transit/flare
+    prefix is honestly labelled ``Flat`` (zero future label leakage!).
+    """
     ext = ext or BulgeExtinction()
     ref_band = ROMAN_BANDS_AUDITED["F146"]
     a_ks = ext.sample_a_ks(rng)
     ext_ref = ext.extinction_mag(ref_band, a_ks)
 
-    m_base_ref_obs = float(rng.uniform(cfg.m_base_min, cfg.m_base_max))
+    # Match bright Flat coverage to bright Transit hosts (18.5-22.5) to eliminate m_base shortcuts!
+    if true_class == "Flat" and rng.random() < 0.65:
+        m_base_ref_obs = float(rng.uniform(cfg.m_base_min, min(22.5, cfg.m_base_max)))
+    else:
+        m_base_ref_obs = float(rng.uniform(cfg.m_base_min, cfg.m_base_max))
     teff = _sample_teff_for_class(true_class, rng)
     f_s_ref = float(rng.uniform(0.15, 1.0)) if true_class in ("PSPL", "FFP", "NonPSPL") else float(rng.uniform(0.5, 1.0))
     blend_colour = float(rng.normal(0.0, 0.6))
     bkg_mult = float(10.0 ** rng.uniform(math.log10(cfg.bkg_mult_min), math.log10(cfg.bkg_mult_max)))
 
     t_dict = _audited_band_grid(rng, cfg)
-    deltas, params = _eval_class_delta(true_class, t_dict, rng, cfg.window_days)
+    deltas, params = _eval_class_delta(true_class, t_dict, rng, cfg.window_days, teff_k=teff)
 
     bands_obs: Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
     m_base_bands: Dict[str, float] = {}
@@ -374,14 +405,16 @@ def simulate_event_v2(
         usable, mag_obs, mag_err = observe(band, mag_true, rng, cfg.snr_threshold, noise_mult=1.0)
         sigma = photometric_sigma(band, mag_true, noise_mult=1.0)
 
-        if usable.any():
-            resid = (mag_true[usable] - m_base_b) / sigma[usable]
+        # Strictly causal prefix mask for both observations & detectability relabelling
+        vis = usable & (t <= t_cut_days)
+        if vis.any():
+            resid = (mag_true[vis] - m_base_b) / sigma[vis]
             dchi2_event += float(np.sum(resid * resid))
-            max_amp_mag = max(max_amp_mag, float(np.max(np.abs(mag_true[usable] - m_base_b))))
+            max_amp_mag = max(max_amp_mag, float(np.max(np.abs(mag_true[vis] - m_base_b))))
 
         if bname == "F146":
-            ref_truth = (t[usable], mag_true[usable], sigma[usable], m_base_b, f_s_b)
-        bands_obs[bname] = (t[usable], mag_obs[usable], mag_err[usable])
+            ref_truth = (t[vis], mag_true[vis], sigma[vis], m_base_b, f_s_b)
+        bands_obs[bname] = (t[vis], mag_obs[vis], mag_err[vis])
 
     if bands_obs["F146"][0].size < cfg.min_usable_epochs:
         return None
