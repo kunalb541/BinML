@@ -142,22 +142,20 @@ def _epochs(band_name: str, window_days: float) -> np.ndarray:
     return np.arange(n) * step
 
 
-def _band_stride(ref_band: str, band: str) -> int:
-    """How many reference-band epochs there are per ``band`` epoch.
+def _band_stride(ref_band: str, band: str) -> Optional[int]:
+    """How many reference-band epochs there are per ``band`` epoch, or ``None`` if non-integer.
 
-    Roman's colour bands sample on a 360-minute cycle against F146's 15 minutes, an exact
-    factor of 24, so a coarse band's epochs are a strict subset of the reference grid. This
-    is what lets an achromatic signal be evaluated once and indexed down.
+    Roman's legacy 15-min F146 vs 360-min colour cycle has exact stride 24; the audited
+    ROTAC 2025 cadence (12.1-min F146 vs 360-min colour, ratio 29.752) is non-integer, so
+    callers fall back to evaluating the achromatic signal directly on the band timestamps.
     """
     step_ref = ROMAN_BANDS[ref_band].cadence_minutes
     step_b = ROMAN_BANDS[band].cadence_minutes
     ratio = step_b / step_ref
     stride = int(round(ratio))
-    if stride < 1 or abs(ratio - stride) > 1e-9:
-        raise ValueError(
-            f"band {band} cadence ({step_b} min) is not an integer multiple of the reference "
-            f"band {ref_band} ({step_ref} min); the achromatic fast path assumes it is")
-    return stride
+    if stride >= 1 and abs(ratio - stride) <= 1e-9:
+        return stride
+    return None
 
 
 _REFIT_MAX_POINTS = 400     # subsample cap: the fit needs shape, not every epoch
@@ -201,20 +199,38 @@ def _pspl_refit_dchi2(t: np.ndarray, mag_true: np.ndarray, sigma: np.ndarray,
         t_fit, mag_fit, sig_fit = t, mag_true, sigma
 
     fs0 = min(max(f_s, 1e-3), 1.0 - 1e-3)
-    p0 = np.array([params["t0"], math.log(max(params["tE"], 1e-3)),
-                   max(abs(params["u0"]), 1e-4),
-                   math.log(fs0 / (1.0 - fs0)), m_base])
+    logit_fs0 = math.log(fs0 / (1.0 - fs0))
+    tE0 = max(params["tE"], 1e-3)
+    p0 = np.array([params["t0"], math.log(tE0), max(abs(params["u0"]), 1e-4), logit_fs0, m_base])
+
+    # Multi-start seeds: (1) center-of-mass truth seed, plus (2) in-window peak seed for wide
+    # binaries (s > 2.9, q >= 0.1) where the primary/secondary lens peaks far from the CM t0
+    # and a single CM-seeded LM gets trapped in a false basin (~71% of wide-binary misses).
+    seeds = [p0]
+    i_peak = int(np.argmin(mag_fit))
+    t_peak = float(t_fit[i_peak])
+    if abs(t_peak - params["t0"]) > 0.05 * tE0:
+        dm_peak = max(float(m_base - mag_fit[i_peak]), 0.02)
+        amp_peak = 10.0 ** (0.4 * dm_peak)
+        u0_peak = max(min(1.0 / max(amp_peak, 1.05), 1.5), 1e-4)
+        # Estimate half-maximum width for local lens tE
+        half_m = m_base - 0.5 * dm_peak
+        above = t_fit[mag_fit <= half_m]
+        tE_peak = max(float(above[-1] - above[0]) if above.size >= 2 else 0.5 * tE0, 0.05)
+        seeds.append(np.array([t_peak, math.log(tE_peak), u0_peak, logit_fs0, m_base]))
 
     best = p0
-    try:
-        fit = least_squares(lambda p: (mag_fit - model_mag(p, t_fit)) / sig_fit,
-                            p0, method="lm", max_nfev=400)
-        # LM can return a WORSE solution than the seed; keep whichever actually fits better.
-        seed_cost = float(np.sum(((mag_fit - model_mag(p0, t_fit)) / sig_fit) ** 2))
-        if float(np.sum(fit.fun ** 2)) < seed_cost:
-            best = fit.x
-    except (ValueError, FloatingPointError, np.linalg.LinAlgError):
-        pass                                               # keep the seed model
+    best_cost = float(np.sum(((mag_fit - model_mag(p0, t_fit)) / sig_fit) ** 2))
+    for seed in seeds:
+        try:
+            fit = least_squares(lambda p: (mag_fit - model_mag(p, t_fit)) / sig_fit,
+                                seed, method="lm", max_nfev=400)
+            cost = float(np.sum(fit.fun ** 2))
+            if cost < best_cost:
+                best = fit.x
+                best_cost = cost
+        except (ValueError, FloatingPointError, np.linalg.LinAlgError):
+            continue
 
     dev = mag_true - model_mag(best, t)                    # FULL-resolution residual
     if return_resid:
@@ -366,7 +382,10 @@ def simulate_event(true_class: str, rng: np.random.Generator,
 
         if fine_delta is not None:
             stride = _band_stride(cfg.reference_band, bname)
-            delta = fine_delta[::stride][:t.size]         # achromatic: identical by construction
+            if stride is not None:
+                delta = fine_delta[::stride][:t.size]     # exact integer cadence fast path
+            else:
+                delta = gen.delta(t, params, bname)       # non-integer audited 12.1-min cadence
         else:
             delta = gen.delta(t, params, bname)           # chromatic: per-band by design
         flux_ratio = 1.0 + f_s_b * delta                  # SHARED dilution machinery

@@ -61,19 +61,29 @@ binml-broker serve --weights deploy/binml-gapaware.onnx --backend onnx --port 80
 
 ---
 
-## 3. Alert Tiers, Persistence Policy & Reproducibility
+## 3. Alert Tiers, OOD Guardrails, Persistence & Reproducibility
 
 Every run records exact scientific provenance in SQLite (`meta_state` + `ingest_runs`) and exposes it at `GET /api/v1/status`:
-- **Model & Weights SHA-256:** `binml-gapaware.pt` (`GAPAWARE_THRESHOLD = 0.9563422799110413`, chosen at 90% purity on gapped simulated seasons).
-- **Persistence Rule:** Promoting an event to `ANOMALY_CONFIRMED` requires **2 consecutive 2-day updates** (`persistence_required = 2`) above `GAPAWARE_THRESHOLD` to suppress single-epoch false alerts under low real-world microlensing prevalence.
+- **Model & Weights SHA-256:** `binml-gapaware.pt` (`GAPAWARE_THRESHOLD = 0.9563422799110413`, chosen at 90% purity on gapped simulated seasons), with optional **3-seed ensemble** (`--weights gapaware_ensemble` reporting `epistemic_std`) and optional **Temperature + Prior-Bias** calibration (`BINML_CAL_TEMPERATURE` / `BINML_CAL_BIAS`).
+- **Time-Gated Persistence Rule:** Promoting an event to `ANOMALY_CONFIRMED` requires **2 consecutive updates spaced ≥ 1.5 days apart** (`persistence_required = 2`, `min_persistence_gap_days = 1.5`) above `GAPAWARE_THRESHOLD`, preventing rapid 12-minute Kafka re-deliveries from double-confirming a single transient spike.
+- **Logit Energy OOD & Faintness Guardrails:** Out-of-distribution bulge transients (such as impulsive M-dwarf flares with Logit Energy $E(x) > -5.5$) are automatically routed to **`OOD_NOVELTY`** instead of falsely triggering planetary microlensing alerts; faint low-SNR stars (`m_base_ref > 24.5`) are capped at `WATCH` with tag `faint_source_caution`.
 - **All-Star Alert Tiers (`broker/alerts.py`):**
-  - `ANOMALY_CONFIRMED`: `P(NonPSPL) >= 0.9563` for ≥ 2 consecutive updates
+  - `ANOMALY_CONFIRMED`: `P(NonPSPL) >= 0.9563` for ≥ 2 time-gated updates (≥ 1.5 d apart)
   - `ANOMALY_CANDIDATE`: 1st crossing of `0.9563`, or `P(NonPSPL) >= 0.65` with rising `ΔP >= +0.15`
+  - `OOD_NOVELTY`: active non-Flat star with Logit Energy `E(x) > -5.5` (e.g. impulsive M-dwarf flares, unmodeled rapid events)
   - `ERUPTIVE_OUTBURST`: `P(Eruptive) >= 0.85` (dwarf novae, Be outbursts)
   - `MICROLENSING`: `P(PSPL) + P(NonPSPL) >= 0.80` (persisted or `>= 0.90`)
   - `VARIABLE_ACTIVE`: `max(P(PeriodicVar), P(LongPeriodVar)) >= 0.85`
-  - `WATCH`: elevated activity (`P(Micro) >= 0.45`, `P(NonPSPL) >= 0.35`, or `P(Eruptive) >= 0.50`)
+  - `WATCH`: elevated activity or faint low-SNR guard (`m_base_ref > 24.5`)
+- **100k-Star Storage & Streaming Scale:** Light curves are stored as compact dip+spike-preserving zlib columnar blobs (`lc_blobs`, preserving both narrow transit dips and caustic spikes) with automatic `bin_state` reconstruction fallback, streamed in 256-star micro-batches (< 80 MB peak RAM), and served via per-thread read-only SQLite WAL connections.
 - **Causal Baseline Updates:** During GBTDS Season 1 (when no prior Roman season exists yet), `IncrementalEventBins.shift_baseline()` updates a star's `m_base_ref` in $O(1)$ whenever IPAC MSOS refines its L4 Fiducial Catalog, without re-reading raw epochs.
+
+### Scientific Workbench & Collaborator Tools
+- **Observatory Photometry Inspector:** Toggle **`Δmag Aligned | Raw AB Mag`** (aligning reddened `F087`/`F213` onto `Δm=0` so 0.03-mag transits stand out), clickable `F146/F087/F213` band toggles, **`±1σ` error bars**, shaded ~6.2 h Roman observing pauses, bidirectional LC ↔ Evolution zoom sync, and linear (overshoot-free) probability trajectories.
+- **Generalized Lomb–Scargle Periodogram + 2-Cycle Phase Fold:** Pure-NumPy floating-mean GLS periodogram with analytic Baluev 1% / 0.1% FAP thresholds, clickable top-5 peaks, 30-bin phase-averaged curve, and `×½` / `×2` harmonic folding controls.
+- **Event Simulator Lab + Custom CSV / ASCII Light-Curve Upload:** Simulate 10 Roman GBTDS families (transits, binary/planetary caustics, FFPs, M-dwarf flares, dwarf novae, eclipsing binaries, RR Lyrae, Miras, PSPL, Flat) OR drag-and-drop any Roman / OGLE / KMTNet / TESS CSV/TSV/ASCII light curve for instant stateless classification (`POST /api/v1/classify/upload`).
+- **Collaborator Vetting Log & Atom/RSS Subscriptions:** 1-click disposition pills (`FOLLOW_UP`, `CONFIRMED_PLANET`, `BINARY_LENS`, `CONFIRMED_PSPL`, `TRANSIT_CAND`, `KNOWN_VARIABLE`, `ARTIFACT`) stamped with reviewer handle and model SHA-256 (`GET /api/v1/vetting/export.csv`), plus filterable **Atom/RSS alert feeds** (`GET /api/v1/feeds/alerts.atom`).
+- **10-Class `BinML v2` Upgrade Path:** See [`docs/aws_v2_credits_plan.md`](aws_v2_credits_plan.md) for the AWS Spot CPU + GPU training pipeline (`pipeline/v2/`) upgrading to 10 audited Galactic Bulge classes (`Transit`, `StellarFlare`, `FFP`, `EclipsingBinary`, `IN_CH=9`) ahead of GBTDS Season 1.
 
 ### Scientific Scope & Honest Caveats
 1. **Triage & monitoring, not autonomous rapid follow-up triggering:** Given Roman's ~2-day L2 downlink/calibration cadence plus BinML's measured conditional onset latency (~+5 days in simulation), use outputs to prioritise modelling, catalog vetting, and stellar monitoring.
@@ -88,19 +98,26 @@ All endpoints return JSON (or CSV) with CORS enabled and interactive Swagger doc
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /api/v1/status` | Live health, season day, model SHA-256, alert counts, verified Roman timeline, recent ingest latencies |
-| `GET /api/v1/alerts` | Filterable stream (`tier`, `label`, `min_p_nonpspl`, `min_p_micro`, `search`, spherical cone search `ra,dec,radius`, `sort`) |
-| `GET /api/v1/alerts.csv` | Bulk CSV export with `#` provenance header comments |
-| `GET /api/v1/alerts/{oid}` | Event summary, 6-class probabilities, full streaming evolution, cached catalog matches, Brahmaand deep link |
-| `GET /api/v1/alerts/{oid}/lightcurve` | Multi-band photometry (`F146`, `F087`, `F213`) in both native and `Brahmaand` `Lightcurve` schemas |
-| `GET /api/v1/alerts/{oid}/probabilities` | `ClassProb[]` (`?format=brahmaand` for drop-in Brahmaand array) + full streaming `evolution` |
-| `POST /api/v1/alerts/{oid}/xmatch` | Live rate-limited cross-match against **SIMBAD TAP**, **AAVSO VSX**, and **ESA Gaia DR3 TAP** (cached in SQLite) |
+| `GET /api/v1/ready` | Production readiness probe (SQLite WAL size, DB health, free disk GB, last ingest UTC) |
+| `GET /api/v1/status` | Live health, season day, model SHA-256, alert/OOD/vetting counts, verified Roman timeline, ingest latencies |
+| `GET /api/v1/alerts` | Filterable stream (`tier`, `label`, `vetting=UNVETTED\|VETTED`, `min_p_nonpspl`, `search`, spherical cone `ra,dec,radius`, `sort`) |
+| `GET /api/v1/alerts.csv` | Streaming bulk CSV export honoring all active search/cone/sort filters + `#` provenance headers |
+| `GET /api/v1/feeds/alerts.atom` | Native Atom/RSS subscription feed honoring active tier, probability, and cone filters |
+| `GET /api/v1/alerts/{oid}` | Event summary, 6-class probs, Energy/OOD/epistemic diagnostics, evolution, catalog matches, vetting log, Brahmaand link |
+| `GET /api/v1/alerts/{oid}/lightcurve` | Dip+spike-preserving multi-band photometry (`F146`, `F087`, `F213`) in native & `Brahmaand` schemas |
+| `GET /api/v1/alerts/{oid}/periodogram` | Generalized Lomb–Scargle periodogram, analytic Baluev 1%/0.1% FAP thresholds, and top-5 peaks |
+| `GET /api/v1/alerts/{oid}/probabilities` | `ClassProb[]` (`?format=brahmaand` drop-in array) + Energy/OOD + streaming `evolution` |
+| `POST /api/v1/alerts/{oid}/xmatch` | Rate-limited cached cross-match against **SIMBAD TAP**, **AAVSO VSX**, and **ESA Gaia DR3 TAP** (`BINML_ADMIN_TOKEN` in live mode) |
+| `GET / POST /api/v1/alerts/{oid}/vetting` | Read/record collaborator dispositions + notes stamped with model SHA-256 (`BINML_ADMIN_TOKEN` guarded when set) |
+| `GET /api/v1/vetting/export.csv` | Full collaborator vetting log CSV export |
 | `GET /api/v1/alerts/{oid}/export.csv` | Per-star photometry CSV with model provenance header |
 | `GET /api/v1/snapshot/tonight-roman.json` | Exact `kunalb541/Brahmaand` static snapshot schema |
-| `GET /api/v1/skymap` | Compact coordinates + scores for all monitored Galactic Bulge stars |
-| `GET /api/v1/simulate/presets` | 10 Roman GBTDS time-series event templates (transits, planetary caustics, FFPs, M-dwarf flares, dwarf novae, eclipsing binaries, RR Lyrae, Miras, PSPL, Flat) |
-| `POST /api/v1/simulate/preview` | Stateless 72-day multi-band simulation + full BinML streaming evolution (safe in live & replay modes) |
-| `POST /api/v1/simulate/inject` | Inject a custom simulated star into the live replay stream (replay mode only; 403 in live mode) |
+| `GET /api/v1/skymap` | Bounded sky-map payload (active/alerted stars + 2D background density grid at 10k–100k star scale) |
+| `GET /api/v1/simulate/presets` | 10 Roman GBTDS time-series event templates (transits, planetary caustics, FFPs, M-dwarf flares, dwarf novae, EBs, RR Lyrae, Miras, PSPL, Flat) |
+| `POST /api/v1/simulate/preview` | Stateless 72-day multi-band simulation + BinML streaming evolution + OOD diagnostics |
+| `POST /api/v1/simulate/periodogram` | Stateless Generalized Lomb–Scargle periodogram on custom/simulated arrays |
+| `POST /api/v1/classify/upload` | Stateless drag-and-drop CSV/TSV/ASCII light-curve classifier + 72-day evolution + OOD diagnostics |
+| `POST /api/v1/simulate/inject` | Inject a custom simulated star into the live replay stream (replay mode only; `BINML_ADMIN_TOKEN` guarded) |
 
 See [`deploy/brahmaand-integration.md`](../deploy/brahmaand-integration.md) for the exact 4-file patch connecting `roman.bramhaand.com` to `kunalb541/Brahmaand`.
 

@@ -1,4 +1,4 @@
-/* Roman·BinML Observatory Dashboard Client */
+/* Roman·BinML Observatory Dashboard Client (v1.5) */
 const CLASS_COLORS = {
   NonPSPL: '#ff6b4a',
   PSPL: '#38bdf8',
@@ -8,17 +8,40 @@ const CLASS_COLORS = {
   Flat: '#475569',
 };
 
+const TIER_COLORS = {
+  ANOMALY_CONFIRMED: '#ff6b4a',
+  ANOMALY_CANDIDATE: '#f59e0b',
+  OOD_NOVELTY: '#f472b6',
+  ERUPTIVE_OUTBURST: '#34d399',
+  MICROLENSING: '#38bdf8',
+  VARIABLE_ACTIVE: '#c084fc',
+  WATCH: '#818cf8',
+  NONE: '#475569',
+};
+
 const BAND_COLORS = {
   F146: '#38bdf8',
   F087: '#f59e0b',
   F213: '#f43f5e',
 };
 
+/* Approximate 6 Roman WFI Galactic Bulge Field centers (matching broker/ingest/rmdc26_replay.py) */
+const ROMAN_WFI_FIELDS = [
+  { name: 'F1', ra: 267.25, dec: -29.65, w: 0.72, h: 0.44 },
+  { name: 'F2', ra: 268.05, dec: -29.55, w: 0.72, h: 0.44 },
+  { name: 'F3', ra: 267.45, dec: -29.15, w: 0.72, h: 0.44 },
+  { name: 'F4', ra: 268.25, dec: -29.05, w: 0.72, h: 0.44 },
+  { name: 'F5', ra: 267.65, dec: -28.65, w: 0.72, h: 0.44 },
+  { name: 'F6', ra: 268.45, dec: -28.55, w: 0.72, h: 0.44 },
+];
+
 const state = {
+  activeView: 'stream',
   status: null,
   alerts: [],
   selectedOid: null,
   tier: 'ALERTS',
+  vettingFilter: 'ALL',
   sort: 'priority',
   minPNonpspl: 0,
   search: '',
@@ -26,13 +49,33 @@ const state = {
   autoPlayActive: false,
   autoPlayTimer: null,
   stepping: false,
+  selectAbort: null,
   aladinInstance: null,
   aladinInitializing: false,
   aladinTarget: null,
+  aladinFov: 0.025,
+  aladinRetryCount: 0,
   currentDetail: null,
+  currentLc: null,
+  inspLcMode: 'time',
+  inspMagScale: 'delta',
+  inspShowErr: false,
+  inspBands: { F146: true, F087: true, F213: true },
+  inspPeriod: 1.0,
+  inspPeriodogram: null,
+  selectedDisp: 'FOLLOW_UP',
+  simMode: 'presets',
   simPresets: null,
   simType: 'transit',
   simSeed: 20261210,
+  lastSimResult: null,
+  simLcMode: 'time',
+  simMagScale: 'delta',
+  simShowErr: false,
+  simBands: { F146: true, F087: true, F213: true },
+  simPeriod: 2.4,
+  simPeriodogram: null,
+  uploadFilename: 'uploaded.csv',
 };
 
 function esc(str) {
@@ -44,12 +87,10 @@ function esc(str) {
     .replace(/'/g, '&#39;');
 }
 
-function fmtProb(v) {
-  return Number(v ?? 0).toFixed(3);
-}
+function fmtProb(v) { return Number(v ?? 0).toFixed(3); }
 
 function raToHms(raDeg) {
-  const hrs = ((Number(raDeg) % 360) + 360) % 360 / 15;
+  const hrs = (((Number(raDeg) % 360) + 360) % 360) / 15;
   const h = Math.floor(hrs);
   const m = Math.floor((hrs - h) * 60);
   const s = ((hrs - h) * 60 - m) * 60;
@@ -65,16 +106,40 @@ function decToDms(decDeg) {
   return `${sign}${String(d).padStart(2, '0')}° ${String(m).padStart(2, '0')}′ ${s.toFixed(0).padStart(2, '0')}″`;
 }
 
+function medianOf(arr) {
+  const clean = arr.filter((v) => Number.isFinite(v)).sort((a, b) => a - b);
+  if (!clean.length) return 0;
+  const mid = Math.floor(clean.length / 2);
+  return clean.length % 2 ? clean[mid] : 0.5 * (clean[mid - 1] + clean[mid]);
+}
+
 function showToast(msg) {
   const el = document.getElementById('toast');
   el.textContent = msg;
   el.classList.remove('hidden');
   clearTimeout(el._t);
-  el._t = setTimeout(() => el.classList.add('hidden'), 2800);
+  el._t = setTimeout(() => el.classList.add('hidden'), 3200);
+}
+
+function getAuthHeaders(extra = {}) {
+  const h = { ...extra };
+  const tok = sessionStorage.getItem('roman_binml_admin_token');
+  if (tok) h.Authorization = `Bearer ${tok}`;
+  return h;
 }
 
 async function apiJson(url, opts = {}) {
   const resp = await fetch(url, opts);
+  if ((resp.status === 401 || resp.status === 403) && state.status?.admin_protected && opts.method === 'POST') {
+    const tok = window.prompt('Admin Bearer token required for this action (stored for this browser tab only):');
+    if (tok && tok.trim()) {
+      sessionStorage.setItem('roman_binml_admin_token', tok.trim());
+      const retryOpts = { ...opts, headers: getAuthHeaders(opts.headers || {}) };
+      const resp2 = await fetch(url, retryOpts);
+      if (!resp2.ok) throw new Error(`HTTP ${resp2.status}: ${await resp2.text()}`);
+      return resp2.json();
+    }
+  }
   if (!resp.ok) {
     const txt = await resp.text();
     throw new Error(`HTTP ${resp.status}: ${txt}`);
@@ -88,6 +153,26 @@ function parseConeSearch(text) {
   return { ra: parseFloat(m[1]), dec: parseFloat(m[2]), radius: m[3] ? parseFloat(m[3]) : 0.25 };
 }
 
+function buildFilterQueryParams({ includeLimit = false, includeTruth = false } = {}) {
+  const params = new URLSearchParams({
+    tier: state.tier,
+    sort: state.sort,
+    min_p_nonpspl: String(state.minPNonpspl),
+  });
+  if (state.vettingFilter !== 'ALL') params.set('vetting', state.vettingFilter);
+  if (includeLimit) params.set('limit', '300');
+  if (includeTruth && state.includeTruth) params.set('include_truth', 'true');
+  const cone = parseConeSearch(state.search);
+  if (cone) {
+    params.set('ra', String(cone.ra));
+    params.set('dec', String(cone.dec));
+    params.set('radius', String(cone.radius));
+  } else if (state.search.trim()) {
+    params.set('search', state.search.trim());
+  }
+  return params;
+}
+
 function setActiveTier(tier) {
   state.tier = tier;
   document.querySelectorAll('#tierPills .filter-pill').forEach((p) => {
@@ -98,6 +183,55 @@ function setActiveTier(tier) {
   });
 }
 
+/* Detect Roman F146 observing pauses (dt > 0.12 days ~= 2.9 hours) */
+function detectPauseShapes(f146Days) {
+  if (!f146Days || f146Days.length < 3) return [];
+  const sorted = [...f146Days].sort((a, b) => a - b);
+  const shapes = [];
+  for (let i = 1; i < sorted.length; i++) {
+    const dt = sorted[i] - sorted[i - 1];
+    if (dt > 0.12 && dt < 15.0) {
+      shapes.push({
+        type: 'rect',
+        xref: 'x',
+        yref: 'paper',
+        x0: sorted[i - 1],
+        x1: sorted[i],
+        y0: 0,
+        y1: 1,
+        fillcolor: 'rgba(148,163,184,0.09)',
+        line: { width: 0 },
+        layer: 'below',
+      });
+    }
+  }
+  return shapes.slice(0, 60);
+}
+
+/* Bidirectional X-axis zoom/pan synchronization between Light Curve & Evolution plots */
+function bindSyncZoom(lcEl, evoEl) {
+  if (!lcEl || !evoEl) return;
+  let syncing = false;
+  const link = (src, dst) => {
+    src.removeAllListeners?.('plotly_relayout');
+    src.on('plotly_relayout', (ev) => {
+      if (syncing || !ev) return;
+      if (ev['xaxis.range[0]'] !== undefined && ev['xaxis.range[1]'] !== undefined) {
+        syncing = true;
+        Plotly.relayout(dst, { 'xaxis.range': [ev['xaxis.range[0]'], ev['xaxis.range[1]']] })
+          .finally(() => { syncing = false; });
+      } else if (ev['xaxis.autorange'] === true) {
+        syncing = true;
+        Plotly.relayout(dst, { 'xaxis.autorange': true })
+          .finally(() => { syncing = false; });
+      }
+    });
+  };
+  link(lcEl, evoEl);
+  link(evoEl, lcEl);
+}
+
+/* ---------------------------------------------------------------------- Status & Feed */
 async function refreshStatus() {
   const s = await apiJson('/api/v1/status');
   state.status = s;
@@ -113,6 +247,7 @@ async function refreshStatus() {
   const injBtn = document.getElementById('btnSimInject');
   if (injBtn) injBtn.classList.toggle('hidden', !s.replay_enabled);
 
+  if (s.season_id) document.getElementById('seasonLabel').textContent = s.season_id.toUpperCase();
   const day = Number(s.current_day || 0);
   document.getElementById('seasonDayLabel').textContent = `Day ${day.toFixed(1)} / 72.0`;
   document.getElementById('seasonProgress').style.width = `${Math.min(100, (day / 72) * 100)}%`;
@@ -122,15 +257,18 @@ async function refreshStatus() {
   const total = Number(c.total || 0);
   const nConf = Number(c.anomaly_confirmed || 0);
   const nCand = Number(c.anomaly_candidate || 0);
+  const nOod = Number(c.ood_novelty || 0);
   const nPspl = Number(c.microlensing || 0);
   const nErupt = Number(c.eruptive_outburst ?? c.eruptive ?? 0);
   const nPer = Number(c.periodic_var || 0);
   const nLpv = Number(c.long_period_var || 0);
-  const nFlat = Math.max(0, total - (nConf + nCand + nPspl + nErupt + nPer + nLpv));
+  const nVetted = Number(c.vetted || 0);
 
   document.getElementById('kpiTotal').textContent = total;
+  document.getElementById('kpiVettedSub').textContent = nVetted;
   document.getElementById('kpiConfirmed').textContent = nConf;
   document.getElementById('kpiCandSub').textContent = nCand;
+  document.getElementById('kpiOodSub').textContent = nOod;
   document.getElementById('kpiPspl').textContent = nPspl;
   document.getElementById('kpiEruptive').textContent = nErupt;
   document.getElementById('kpiPeriodic').textContent = nPer;
@@ -142,22 +280,20 @@ async function refreshStatus() {
   if (evoLbl) evoLbl.textContent = anomThresh.toFixed(4);
 
   const msPerEv = prov.last_ms_per_event != null ? `${Number(prov.last_ms_per_event).toFixed(2)} ms/star` : 'ready';
-  document.getElementById('kpiLatencyInline').textContent = `${msPerEv} (${(prov.backend || 'cpu').toUpperCase()})`;
+  const ensTag = prov.n_ensemble > 1 ? ` · ${prov.n_ensemble}×Ens` : '';
+  document.getElementById('kpiLatencyInline').textContent = `${msPerEv} (${(prov.backend || 'cpu').toUpperCase()}${ensTag})`;
   document.getElementById('kpiBackendShort').textContent = (prov.backend || 'CPU').toUpperCase();
+  document.getElementById('lastIngestLabel').textContent = prov.last_ingest_utc ? `UTC ${prov.last_ingest_utc.slice(11, 19)}` : '';
 
-  document.getElementById('lastIngestLabel').textContent = prov.last_ingest_utc
-    ? `UTC ${prov.last_ingest_utc.slice(11, 19)}`
-    : '';
-
-  // Render live 6-class population spectrum bar
+  // Exact 6-class population spectrum bar using disjoint label_* counts
   const denom = Math.max(total, 1);
   const segs = [
-    ['NonPSPL', nConf + nCand],
-    ['PSPL', nPspl],
-    ['Eruptive', nErupt],
+    ['NonPSPL', Number(c.label_nonpspl ?? (nConf + nCand))],
+    ['PSPL', Number(c.label_pspl ?? nPspl)],
+    ['Eruptive', Number(c.eruptive ?? nErupt)],
     ['PeriodicVar', nPer],
     ['LongPeriodVar', nLpv],
-    ['Flat', nFlat],
+    ['Flat', Number(c.label_flat ?? 0)],
   ].filter(([, v]) => v > 0);
   document.getElementById('populationSpectrum').innerHTML = segs
     .map(([k, v]) => `<div class="spectrum-seg" style="width:${(v / denom * 100).toFixed(2)}%;background:${CLASS_COLORS[k]}" title="${k}: ${v} stars (${(v / denom * 100).toFixed(1)}%)"></div>`)
@@ -167,27 +303,13 @@ async function refreshStatus() {
 }
 
 async function refreshAlerts() {
-  const params = new URLSearchParams({
-    tier: state.tier,
-    sort: state.sort,
-    min_p_nonpspl: String(state.minPNonpspl),
-    limit: '300',
-    include_truth: state.includeTruth ? 'true' : 'false',
-  });
-  const cone = parseConeSearch(state.search);
-  if (cone) {
-    params.set('ra', String(cone.ra));
-    params.set('dec', String(cone.dec));
-    params.set('radius', String(cone.radius));
-  } else if (state.search.trim()) {
-    params.set('search', state.search.trim());
-  }
-
+  const params = buildFilterQueryParams({ includeLimit: true, includeTruth: true });
   const data = await apiJson(`/api/v1/alerts?${params.toString()}`);
   state.alerts = data.alerts || [];
   document.getElementById('tableCount').textContent = `${data.count} / ${data.total} stars`;
-  document.getElementById('btnExportCsv').href =
-    `/api/v1/alerts.csv?tier=${encodeURIComponent(state.tier)}&min_p_nonpspl=${state.minPNonpspl}`;
+
+  const csvParams = buildFilterQueryParams({ includeLimit: false, includeTruth: false });
+  document.getElementById('btnExportCsv').href = `/api/v1/alerts.csv?${csvParams.toString()}`;
 
   renderAlertTable();
 
@@ -226,25 +348,25 @@ function renderAlertTable() {
     const xmCls = xm.startsWith('VSX') || xm.startsWith('SIMBAD_VAR')
       ? 'xmatch-badge xmatch-var'
       : (xm.startsWith('GAIA') || xm.startsWith('SIMBAD') ? 'xmatch-badge xmatch-gaia' : 'xmatch-badge');
+    const vetTag = ev.human_disposition
+      ? `<div><span class="vet-tag">${esc(ev.human_disposition)}</span></div>`
+      : '';
 
     const segs = [
-      ['NonPSPL', ev.p_nonpspl],
-      ['PSPL', ev.p_pspl],
-      ['Eruptive', ev.p_eruptive],
-      ['PeriodicVar', ev.p_periodic],
-      ['LongPeriodVar', ev.p_lpv],
-      ['Flat', ev.p_flat],
+      ['NonPSPL', ev.p_nonpspl], ['PSPL', ev.p_pspl], ['Eruptive', ev.p_eruptive],
+      ['PeriodicVar', ev.p_periodic], ['LongPeriodVar', ev.p_lpv], ['Flat', ev.p_flat],
     ].map(([k, v]) =>
       `<div class="mix-seg" style="width:${(Number(v) * 100).toFixed(1)}%;background:${CLASS_COLORS[k]}" title="${k}: ${(Number(v) * 100).toFixed(1)}%"></div>`
     ).join('');
 
     const tierLabel = String(ev.alert_tier || 'NONE')
       .replace('ANOMALY_', '')
+      .replace('OOD_NOVELTY', 'OOD')
       .replace('ERUPTIVE_OUTBURST', 'ERUPTIVE')
       .replace('VARIABLE_ACTIVE', ev.latest_label === 'PeriodicVar' ? 'PERIODIC' : 'LONG-PER');
 
     const truthTd = state.includeTruth
-      ? `<td class="truth-col mono" style="font-size:11px;color:#fde68a">${esc(ev.sim_truth || '—')}</td>`
+      ? `<td class="truth-col mono" style="font-size:10.5px;color:#fde68a">${esc(ev.sim_truth || '—')}</td>`
       : '';
 
     return `
@@ -258,8 +380,8 @@ function renderAlertTable() {
         <td class="num mono" style="color:${ev.p_nonpspl >= anomThresh ? 'var(--c-nonpspl)' : '#f8fafc'};font-weight:${ev.p_nonpspl >= 0.5 ? 600 : 400}">${fmtProb(ev.p_nonpspl)}</td>
         <td class="num mono ${dCls}">${dStr}</td>
         <td class="num mono" style="color:var(--c-pspl)">${fmtProb(ev.p_micro)}</td>
-        <td class="center persist-dots" title="${pers} consecutive updates ≥ threshold">${dots}</td>
-        <td><span class="${xmCls}">${esc(xm)}</span></td>
+        <td class="center persist-dots" title="${pers} time-gated updates ≥ threshold">${dots}</td>
+        <td><span class="${xmCls}">${esc(xm)}</span>${vetTag}</td>
         ${truthTd}
       </tr>
     `;
@@ -270,15 +392,23 @@ function renderAlertTable() {
   });
 }
 
+/* ---------------------------------------------------------------------- Star Inspector */
 async function selectStar(oid, { silentMissing = false } = {}) {
+  if (state.selectAbort) state.selectAbort.abort();
+  const ctrl = new AbortController();
+  state.selectAbort = ctrl;
   try {
     const truthQ = state.includeTruth ? '?include_truth=true' : '';
     const [detail, lc] = await Promise.all([
-      apiJson(`/api/v1/alerts/${encodeURIComponent(oid)}${truthQ}`),
-      apiJson(`/api/v1/alerts/${encodeURIComponent(oid)}/lightcurve`),
+      apiJson(`/api/v1/alerts/${encodeURIComponent(oid)}${truthQ}`, { signal: ctrl.signal }),
+      apiJson(`/api/v1/alerts/${encodeURIComponent(oid)}/lightcurve`, { signal: ctrl.signal }),
     ]);
+    if (ctrl.signal.aborted) return;
+
     state.selectedOid = oid;
     state.currentDetail = detail;
+    state.currentLc = lc;
+    state.inspPeriodogram = null;
 
     const u = new URL(window.location.href);
     u.searchParams.set('oid', oid);
@@ -290,6 +420,7 @@ async function selectStar(oid, { silentMissing = false } = {}) {
 
     renderInspector(detail, lc);
   } catch (err) {
+    if (err.name === 'AbortError') return;
     if (!silentMissing) showToast(`Failed to load ${oid}: ${err.message}`);
   }
 }
@@ -307,23 +438,39 @@ function renderInspector(detail, lc) {
   lblEl.textContent = ev.latest_label;
   lblEl.style.color = CLASS_COLORS[ev.latest_label] || '#f8fafc';
 
+  const oodEl = document.getElementById('inspOodBadge');
+  oodEl.classList.toggle('hidden', !ev.ood_flag);
+
   document.getElementById('inspCoords').textContent =
     `${raToHms(ev.ra_deg)}  ${decToDms(ev.dec_deg)}  ·  (${Number(ev.ra_deg).toFixed(4)}°, ${Number(ev.dec_deg).toFixed(4)}°)  ·  l=${Number(ev.galactic_l).toFixed(2)}° b=${Number(ev.galactic_b).toFixed(2)}°`;
 
   document.getElementById('inspBaseline').textContent =
-    `F146 Base: ${Number(ev.m_base_ref).toFixed(3)} mag (${ev.baseline_source})`;
+    `F146 Base: ${Number(ev.m_base_ref).toFixed(3)} (${ev.baseline_source})`;
 
-  // Compute observed F146 peak brightening relative to baseline
+  // Signed max-excursion Peak ΔF146 (captures BOTH brightening spikes ↑ AND transit/eclipse dips ↓!)
   const f146Pts = (lc.bands && lc.bands.F146) || [];
-  let peakDeltaStr = 'Δm —';
+  let peakDeltaStr = 'ΔF146 —';
   if (f146Pts.length) {
-    const brightest = Math.min(...f146Pts.map((p) => Number(p.mag)));
-    const dm = brightest - Number(ev.m_base_ref);
-    peakDeltaStr = `Peak ΔF146: ${dm >= 0 ? '+' : ''}${dm.toFixed(2)} mag`;
+    const base = Number(ev.m_base_ref);
+    const mags = f146Pts.map((p) => Number(p.mag));
+    const brightDm = Math.min(...mags) - base; // negative = brighter
+    const dimDm = Math.max(...mags) - base;    // positive = dimmer
+    const dm = Math.abs(dimDm) > Math.abs(brightDm) ? dimDm : brightDm;
+    const arrow = dm <= 0 ? '↑' : '↓';
+    peakDeltaStr = `Peak ΔF146: ${arrow} ${dm >= 0 ? '+' : ''}${dm.toFixed(3)} mag`;
   }
   document.getElementById('inspPeakDelta').textContent = peakDeltaStr;
-  document.getElementById('inspNdet').textContent =
-    `Epochs F146:${ev.n_f146} · F087:${ev.n_f087} · F213:${ev.n_f213}`;
+  document.getElementById('inspNdet').textContent = `F146:${ev.n_f146} · F087:${ev.n_f087} · F213:${ev.n_f213}`;
+
+  const eEl = document.getElementById('inspEnergy');
+  if (ev.energy_score != null) {
+    const ensPart = ev.epistemic_std != null ? ` · σ_ens=${Number(ev.epistemic_std).toFixed(3)}` : '';
+    eEl.textContent = `E=${Number(ev.energy_score).toFixed(2)}${ensPart}`;
+    eEl.className = ev.ood_flag ? 'meta-chip meta-chip-ood mono' : 'meta-chip mono';
+  } else {
+    eEl.textContent = 'E —';
+    eEl.className = 'meta-chip mono';
+  }
 
   document.getElementById('btnOpenBrahmaand').href = detail.brahmaand_deep_link || '#';
   document.getElementById('btnEventCsv').href = `/api/v1/alerts/${encodeURIComponent(ev.oid)}/export.csv`;
@@ -342,8 +489,8 @@ function renderInspector(detail, lc) {
     : '—';
 
   renderProbBars(probs);
-  renderLightcurvePlot(ev, lc);
-  renderEvolutionPlot(detail.evolution || []);
+  renderVettingHistory(detail.vetting || [], ev.human_disposition || '');
+  renderInspectorLightcurveView();
   renderXmatchCards(detail.catalogs || []);
   renderAladinCutout(ev.ra_deg, ev.dec_deg);
 }
@@ -359,131 +506,367 @@ function renderProbBars(classes) {
           <span style="color:${Number(c.prob) > 0.2 ? '#f8fafc' : '#94a3b8'}">${esc(c.cls)}</span>
           <strong class="mono">${pct}%</strong>
         </div>
-        <div class="pbar-track">
-          <div class="pbar-fill" style="width:${pct}%;background:${col}"></div>
-        </div>
-      </div>
-    `;
+        <div class="pbar-track"><div class="pbar-fill" style="width:${pct}%;background:${col}"></div></div>
+      </div>`;
   }).join('');
 }
 
-function renderLightcurvePlot(ev, lc) {
-  const el = document.getElementById('lcPlot');
-  if (!window.Plotly) {
-    el.innerHTML = '<div class="muted" style="padding:20px">Plotly.js unavailable offline.</div>';
-    return;
-  }
-  const t0 = Number(lc.t_start_mjd || 0);
-  const traces = [];
+/* ---------------------------------------------------------------------- Shared Scientific Plotters */
+function normalizeLcBands(lcObj, t0Mjd) {
+  const out = {};
   for (const band of ['F146', 'F087', 'F213']) {
-    const pts = (lc.bands && lc.bands[band]) || [];
-    if (!pts.length) continue;
-    traces.push({
-      x: pts.map((p) => +(p.mjd - t0).toFixed(4)),
-      y: pts.map((p) => p.mag),
-      mode: 'markers',
-      type: 'scattergl',
-      name: band,
-      marker: {
-        color: BAND_COLORS[band],
-        size: band === 'F146' ? 4.2 : 6,
-        opacity: band === 'F146' ? 0.85 : 0.95,
-      },
-      hovertemplate: `<b>${band}</b> Day %{x:.2f} · <b>%{y:.3f} mag</b><extra></extra>`,
-    });
+    const raw = (lcObj.bands && lcObj.bands[band]) || [];
+    out[band] = raw.map((p) => ({
+      day: p.day !== undefined ? Number(p.day) : +(Number(p.mjd) - t0Mjd).toFixed(5),
+      mag: Number(p.mag),
+      err: p.mag_err != null ? Number(p.mag_err) : (p.magErr != null ? Number(p.magErr) : null),
+    }));
   }
-
-  const maxDay = Math.max(Number(state.status?.current_day || 2), 4);
-  const xEnd = Math.min(72, maxDay + 1.5);
-  const layout = {
-    paper_bgcolor: 'rgba(0,0,0,0)',
-    plot_bgcolor: 'rgba(4,7,15,0.6)',
-    font: { color: '#94a3b8', size: 11, family: 'Inter, sans-serif' },
-    margin: { l: 50, r: 14, t: 8, b: 36 },
-    hovermode: 'closest',
-    xaxis: {
-      title: 'Season Day',
-      range: [0, xEnd],
-      gridcolor: 'rgba(148,163,184,0.08)',
-      zeroline: false,
-    },
-    yaxis: {
-      title: 'AB Mag (bright ↑)',
-      autorange: 'reversed',
-      gridcolor: 'rgba(148,163,184,0.08)',
-    },
-    showlegend: false,
-    shapes: [{
-      type: 'line',
-      x0: 0, x1: xEnd,
-      y0: ev.m_base_ref, y1: ev.m_base_ref,
-      line: { color: 'rgba(148,163,184,0.45)', width: 1.1, dash: 'dash' },
-    }],
-    annotations: [{
-      x: xEnd * 0.98,
-      y: ev.m_base_ref,
-      xanchor: 'right',
-      yanchor: 'bottom',
-      text: `m_base ${Number(ev.m_base_ref).toFixed(2)}`,
-      showarrow: false,
-      font: { size: 9.5, color: '#94a3b8', family: 'JetBrains Mono, monospace' },
-    }],
-  };
-  Plotly.react(el, traces, layout, { displayModeBar: false, responsive: true });
+  return out;
 }
 
-function renderEvolutionPlot(evo) {
-  const el = document.getElementById('evoPlot');
-  if (!window.Plotly) return;
-  const days = evo.map((r) => r.day);
+function renderLightcurveShared({
+  lcPlotId, evoPlotId, bandsObj, mBaseRef, xEnd, evolution, threshold,
+  mode, magScale, showErr, visibleBands, period, periodogram, onPickPeriod,
+}) {
+  const lcEl = document.getElementById(lcPlotId);
+  const evoEl = document.getElementById(evoPlotId);
+  if (!window.Plotly || !lcEl) return;
+
+  const f146Days = (bandsObj.F146 || []).map((p) => p.day);
+  const pauseShapes = detectPauseShapes(f146Days);
+
+  if (mode === 'periodogram') {
+    if (!periodogram || !periodogram.periods || !periodogram.periods.length) {
+      lcEl.innerHTML = '<div class="muted" style="padding:24px;text-align:center">Computing Generalized Lomb–Scargle periodogram…</div>';
+    } else {
+      const trace = {
+        x: periodogram.periods,
+        y: periodogram.powers,
+        mode: 'lines',
+        type: 'scatter',
+        name: 'GLS Power',
+        line: { color: '#818cf8', width: 1.7 },
+        fill: 'tozeroy',
+        fillcolor: 'rgba(129, 140, 248, 0.14)',
+        hovertemplate: 'Period <b>%{x:.4f} d</b> · Power <b>%{y:.3f}</b><extra></extra>',
+      };
+      const peakTrace = {
+        x: (periodogram.peaks || []).map((pk) => pk.period_d),
+        y: (periodogram.peaks || []).map((pk) => pk.power),
+        mode: 'markers+text',
+        type: 'scatter',
+        text: (periodogram.peaks || []).slice(0, 3).map((pk) => `${pk.period_d.toFixed(3)}d`),
+        textposition: 'top center',
+        textfont: { size: 9.5, color: '#f8fafc', family: 'JetBrains Mono, monospace' },
+        marker: { color: '#ff6b4a', size: 7, symbol: 'diamond' },
+        hovertemplate: 'Peak <b>%{x:.4f} d</b> · Power %{y:.3f} (click to phase-fold)<extra></extra>',
+      };
+      const shapes = [];
+      if (periodogram.fap_1pct_power > 0) {
+        shapes.push({
+          type: 'line', xref: 'paper', x0: 0, x1: 1,
+          y0: periodogram.fap_1pct_power, y1: periodogram.fap_1pct_power,
+          line: { color: 'rgba(245,158,11,0.65)', width: 1.1, dash: 'dash' },
+        });
+      }
+      if (periodogram.fap_01pct_power > 0) {
+        shapes.push({
+          type: 'line', xref: 'paper', x0: 0, x1: 1,
+          y0: periodogram.fap_01pct_power, y1: periodogram.fap_01pct_power,
+          line: { color: 'rgba(255,107,74,0.75)', width: 1.1, dash: 'dot' },
+        });
+      }
+      const maxPw = Math.max(0.25, ...periodogram.powers, periodogram.fap_01pct_power || 0);
+      Plotly.react(lcEl, [trace, peakTrace], {
+        paper_bgcolor: 'rgba(0,0,0,0)',
+        plot_bgcolor: 'rgba(4,7,15,0.6)',
+        font: { color: '#94a3b8', size: 11, family: 'Inter, sans-serif' },
+        margin: { l: 56, r: 16, t: 10, b: 36 },
+        hovermode: 'closest',
+        showlegend: false,
+        xaxis: { title: 'Trial Period (days, log scale)', type: 'log', gridcolor: 'rgba(148,163,184,0.08)' },
+        yaxis: { title: 'GLS Power', range: [0, Math.min(1.08, maxPw * 1.16)], gridcolor: 'rgba(148,163,184,0.08)' },
+        shapes,
+        annotations: periodogram.fap_01pct_power > 0 ? [{
+          xref: 'paper', x: 0.99, y: periodogram.fap_01pct_power, xanchor: 'right', yanchor: 'bottom',
+          text: '0.1% / 1% FAP', showarrow: false, font: { size: 9, color: '#fbbf24', family: 'JetBrains Mono, monospace' },
+        }] : [],
+      }, { displayModeBar: false, responsive: true });
+
+      lcEl.removeAllListeners?.('plotly_click');
+      lcEl.on('plotly_click', (evt) => {
+        const px = evt.points?.[0]?.x;
+        if (px && Number.isFinite(px) && onPickPeriod) onPickPeriod(Number(px));
+      });
+    }
+  } else if (mode === 'phase') {
+    const P = Math.max(0.04, Number(period || 1.0));
+    const t0Ref = periodogram?.peaks?.[0]?.t0_ref || 0;
+    const traces = [];
+    let f146Folded = [];
+    for (const band of ['F146', 'F087', 'F213']) {
+      if (!visibleBands[band]) continue;
+      const pts = bandsObj[band] || [];
+      if (!pts.length) continue;
+      const refMag = magScale === 'delta' ? (band === 'F146' ? mBaseRef : medianOf(pts.map((p) => p.mag))) : 0;
+      const xs = [], ys = [], errs = [];
+      for (const p of pts) {
+        const ph = ((((p.day - t0Ref) / P) % 1) + 1) % 1;
+        const yv = magScale === 'delta' ? (p.mag - refMag) : p.mag;
+        xs.push(ph); ys.push(yv); errs.push(p.err ?? 0);
+        if (ph > 0.75) { xs.push(ph - 1); ys.push(yv); errs.push(p.err ?? 0); }
+        if (ph < 0.25) { xs.push(ph + 1); ys.push(yv); errs.push(p.err ?? 0); }
+        if (band === 'F146') f146Folded.push([ph, yv]);
+      }
+      const tr = {
+        x: xs, y: ys, mode: 'markers', type: showErr ? 'scatter' : 'scattergl', name: band,
+        marker: { color: BAND_COLORS[band], size: band === 'F146' ? 3.8 : 5.5, opacity: band === 'F146' ? 0.58 : 0.88 },
+        customdata: errs,
+        hovertemplate: `<b>${band}</b> φ=%{x:.3f} · <b>%{y:.4f}</b> (±%{customdata:.4f})<extra></extra>`,
+      };
+      if (showErr) tr.error_y = { type: 'data', array: errs, visible: true, thickness: 1, width: 0, color: 'rgba(148,163,184,0.35)' };
+      traces.push(tr);
+    }
+    // 30-bin phase average curve on F146 (makes 0.015-mag transits & eclipses crystal clear!)
+    if (f146Folded.length >= 20) {
+      const nBins = 30;
+      const sums = new Array(nBins).fill(0), cnts = new Array(nBins).fill(0);
+      for (const [ph, yv] of f146Folded) {
+        const bi = Math.min(nBins - 1, Math.floor(ph * nBins));
+        sums[bi] += yv; cnts[bi] += 1;
+      }
+      const bx = [], by = [];
+      for (let cycle = -1; cycle <= 1; cycle++) {
+        for (let bi = 0; bi < nBins; bi++) {
+          if (!cnts[bi]) continue;
+          const phi = cycle + (bi + 0.5) / nBins;
+          if (phi >= -0.25 && phi <= 1.25) {
+            bx.push(phi); by.push(sums[bi] / cnts[bi]);
+          }
+        }
+      }
+      traces.push({
+        x: bx, y: by, mode: 'lines', type: 'scatter', name: 'F146 Binned',
+        line: { color: '#f8fafc', width: 2.1 },
+        hovertemplate: 'Binned φ=%{x:.3f} · <b>%{y:.4f}</b><extra></extra>',
+      });
+    }
+    Plotly.react(lcEl, traces, {
+      paper_bgcolor: 'rgba(0,0,0,0)',
+      plot_bgcolor: 'rgba(4,7,15,0.6)',
+      font: { color: '#94a3b8', size: 11, family: 'Inter, sans-serif' },
+      margin: { l: 56, r: 16, t: 10, b: 36 },
+      hovermode: 'closest',
+      showlegend: false,
+      xaxis: { title: `Orbital / Pulsation Phase (P = ${P.toFixed(4)} d)`, range: [-0.25, 1.25], gridcolor: 'rgba(148,163,184,0.08)' },
+      yaxis: { title: magScale === 'delta' ? 'Δmag (bright ↑)' : 'AB Mag (bright ↑)', autorange: 'reversed', gridcolor: 'rgba(148,163,184,0.08)' },
+      shapes: [
+        { type: 'line', x0: 0, x1: 0, yref: 'paper', y0: 0, y1: 1, line: { color: 'rgba(148,163,184,0.25)', width: 1, dash: 'dot' } },
+        { type: 'line', x0: 1, x1: 1, yref: 'paper', y0: 0, y1: 1, line: { color: 'rgba(148,163,184,0.25)', width: 1, dash: 'dot' } },
+        ...(magScale === 'delta' ? [{ type: 'line', x0: -0.25, x1: 1.25, y0: 0, y1: 0, line: { color: 'rgba(148,163,184,0.4)', width: 1, dash: 'dash' } }] : []),
+      ],
+    }, { displayModeBar: false, responsive: true });
+  } else {
+    // Time Series Mode (Δmag Aligned OR Raw AB Mag, ±1σ error bars, shaded F146 pauses)
+    const traces = [];
+    for (const band of ['F146', 'F087', 'F213']) {
+      if (!visibleBands[band]) continue;
+      const pts = bandsObj[band] || [];
+      if (!pts.length) continue;
+      const refMag = magScale === 'delta' ? (band === 'F146' ? mBaseRef : medianOf(pts.map((p) => p.mag))) : 0;
+      const xs = pts.map((p) => p.day);
+      const ys = pts.map((p) => magScale === 'delta' ? +(p.mag - refMag).toFixed(5) : p.mag);
+      const errs = pts.map((p) => p.err ?? 0);
+      const tr = {
+        x: xs, y: ys, mode: 'markers', type: showErr ? 'scatter' : 'scattergl', name: band,
+        marker: { color: BAND_COLORS[band], size: band === 'F146' ? 4.0 : 5.8, opacity: band === 'F146' ? 0.86 : 0.95 },
+        customdata: errs,
+        hovertemplate: magScale === 'delta'
+          ? `<b>${band}</b> Day %{x:.2f} · <b>Δ%{y:+.4f}</b> (±%{customdata:.4f})<extra></extra>`
+          : `<b>${band}</b> Day %{x:.2f} · <b>%{y:.4f} mag</b> (±%{customdata:.4f})<extra></extra>`,
+      };
+      if (showErr) tr.error_y = { type: 'data', array: errs, visible: true, thickness: 1, width: 0, color: 'rgba(148,163,184,0.45)' };
+      traces.push(tr);
+    }
+    const baseY = magScale === 'delta' ? 0 : mBaseRef;
+    Plotly.react(lcEl, traces, {
+      paper_bgcolor: 'rgba(0,0,0,0)',
+      plot_bgcolor: 'rgba(4,7,15,0.6)',
+      font: { color: '#94a3b8', size: 11, family: 'Inter, sans-serif' },
+      margin: { l: 56, r: 16, t: 8, b: 36 },
+      hovermode: 'closest',
+      showlegend: false,
+      xaxis: { title: 'Season Day', range: [0, xEnd], gridcolor: 'rgba(148,163,184,0.08)', zeroline: false },
+      yaxis: { title: magScale === 'delta' ? 'Δmag Aligned (bright ↑)' : 'AB Mag (bright ↑)', autorange: 'reversed', gridcolor: 'rgba(148,163,184,0.08)' },
+      shapes: [
+        ...pauseShapes,
+        { type: 'line', x0: 0, x1: xEnd, y0: baseY, y1: baseY, line: { color: 'rgba(148,163,184,0.45)', width: 1.1, dash: 'dash' } },
+      ],
+      annotations: [{
+        x: xEnd * 0.99, y: baseY, xanchor: 'right', yanchor: 'bottom',
+        text: magScale === 'delta' ? `baseline Δm=0 (F146 ${Number(mBaseRef).toFixed(2)})` : `m_base ${Number(mBaseRef).toFixed(2)}`,
+        showarrow: false, font: { size: 9.5, color: '#94a3b8', family: 'JetBrains Mono, monospace' },
+      }],
+    }, { displayModeBar: false, responsive: true });
+  }
+
+  // Always render Evolution plot with aligned margins, linear curves (no spline overshoot!), and pause shading
+  if (evoEl && evolution) {
+    const days = evolution.map((r) => r.day);
+    const series = [
+      ['NonPSPL', 'p_nonpspl', 2.4],
+      ['PSPL', 'p_pspl', 2.0],
+      ['Eruptive', 'p_eruptive', 1.8],
+      ['PeriodicVar', 'p_periodic', 1.6],
+      ['LongPeriodVar', 'p_lpv', 1.6],
+      ['Flat', 'p_flat', 1.1],
+    ];
+    const evoTraces = series.map(([name, key, width]) => ({
+      x: days,
+      y: evolution.map((r) => r[key]),
+      mode: 'lines+markers',
+      name,
+      line: { color: CLASS_COLORS[name], width, shape: 'linear' },
+      marker: { size: 4 },
+      hovertemplate: '%{y:.3f}',
+    }));
+    Plotly.react(evoEl, evoTraces, {
+      paper_bgcolor: 'rgba(0,0,0,0)',
+      plot_bgcolor: 'rgba(4,7,15,0.6)',
+      font: { color: '#94a3b8', size: 11, family: 'Inter, sans-serif' },
+      margin: { l: 56, r: 16, t: 6, b: 34 },
+      hovermode: 'x unified',
+      xaxis: { title: 'Season Day (2-day cadence)', range: [0, xEnd], gridcolor: 'rgba(148,163,184,0.08)' },
+      yaxis: { title: 'Prob', range: [-0.02, 1.05], gridcolor: 'rgba(148,163,184,0.08)' },
+      legend: { orientation: 'h', y: 1.19, x: 0, font: { size: 10 } },
+      shapes: [
+        ...pauseShapes,
+        { type: 'line', x0: 0, x1: xEnd, y0: threshold, y1: threshold, line: { color: 'rgba(255,107,74,0.75)', width: 1.2, dash: 'dot' } },
+      ],
+    }, { displayModeBar: false, responsive: true });
+
+    if (mode === 'time') bindSyncZoom(lcEl, evoEl);
+  }
+}
+
+async function ensureInspectorPeriodogram() {
+  if (!state.selectedOid || state.inspPeriodogram) return;
+  try {
+    const pg = await apiJson(`/api/v1/alerts/${encodeURIComponent(state.selectedOid)}/periodogram`);
+    state.inspPeriodogram = pg;
+    if (pg.best_period) {
+      state.inspPeriod = pg.best_period;
+      document.getElementById('inspPeriodInput').value = pg.best_period.toFixed(4);
+    }
+    renderPeakChips('inspPeakChips', pg.peaks || [], (p) => {
+      state.inspPeriod = p;
+      document.getElementById('inspPeriodInput').value = p.toFixed(4);
+      setInspLcMode('phase');
+    });
+  } catch (err) {
+    showToast(`Periodogram error: ${err.message}`);
+  }
+}
+
+function renderPeakChips(containerId, peaks, onClick) {
+  const el = document.getElementById(containerId);
+  if (!el) return;
+  el.innerHTML = (peaks || []).slice(0, 4).map((pk) =>
+    `<button class="peak-chip" data-p="${pk.period_d}" title="Power ${pk.power} · FAP ${pk.fap}">P=${pk.period_d.toFixed(3)}d</button>`
+  ).join('');
+  el.querySelectorAll('.peak-chip').forEach((b) => {
+    b.addEventListener('click', () => onClick(parseFloat(b.dataset.p)));
+  });
+}
+
+function setInspLcMode(mode) {
+  state.inspLcMode = mode;
+  document.querySelectorAll('#inspLcModeTabs .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.lcMode === mode));
+  document.getElementById('inspPhaseBar').classList.toggle('hidden', mode === 'time');
+  renderInspectorLightcurveView();
+}
+
+async function renderInspectorLightcurveView() {
+  if (!state.currentDetail || !state.currentLc) return;
+  const ev = state.currentDetail.event;
+  const t0 = Number(state.currentLc.t_start_mjd || 0);
+  const bandsObj = normalizeLcBands(state.currentLc, t0);
+  const maxDay = Math.max(Number(state.status?.current_day || 4), 4);
+  const xEnd = Math.min(72, maxDay + 1.5);
   const thresh = Number(state.status?.provenance?.anomaly_threshold || 0.9563);
 
-  const series = [
-    ['NonPSPL', 'p_nonpspl', 2.5],
-    ['PSPL', 'p_pspl', 2.0],
-    ['Eruptive', 'p_eruptive', 1.8],
-    ['PeriodicVar', 'p_periodic', 1.5],
-    ['LongPeriodVar', 'p_lpv', 1.5],
-    ['Flat', 'p_flat', 1.1],
-  ];
-
-  const traces = series.map(([name, key, width]) => ({
-    x: days,
-    y: evo.map((r) => r[key]),
-    mode: 'lines+markers',
-    name,
-    line: { color: CLASS_COLORS[name], width, shape: 'spline', smoothing: 0.4 },
-    marker: { size: 4 },
-    hovertemplate: `%{y:.3f}`,
-  }));
-
-  const xMax = Math.max(10, Math.min(72, (days[days.length - 1] || 2) + 2));
-  const layout = {
-    paper_bgcolor: 'rgba(0,0,0,0)',
-    plot_bgcolor: 'rgba(4,7,15,0.6)',
-    font: { color: '#94a3b8', size: 11, family: 'Inter, sans-serif' },
-    margin: { l: 44, r: 14, t: 6, b: 34 },
-    hovermode: 'x unified',
-    xaxis: {
-      title: 'Season Day (2-day cadence)',
-      range: [0, xMax],
-      gridcolor: 'rgba(148,163,184,0.08)',
+  if ((state.inspLcMode === 'periodogram' || state.inspLcMode === 'phase') && !state.inspPeriodogram) {
+    await ensureInspectorPeriodogram();
+  }
+  renderLightcurveShared({
+    lcPlotId: 'lcPlot',
+    evoPlotId: 'evoPlot',
+    bandsObj,
+    mBaseRef: Number(ev.m_base_ref),
+    xEnd,
+    evolution: state.currentDetail.evolution || [],
+    threshold: thresh,
+    mode: state.inspLcMode,
+    magScale: state.inspMagScale,
+    showErr: state.inspShowErr,
+    visibleBands: state.inspBands,
+    period: state.inspPeriod,
+    periodogram: state.inspPeriodogram,
+    onPickPeriod: (p) => {
+      state.inspPeriod = p;
+      document.getElementById('inspPeriodInput').value = p.toFixed(4);
+      setInspLcMode('phase');
     },
-    yaxis: {
-      title: 'Prob',
-      range: [-0.03, 1.06],
-      gridcolor: 'rgba(148,163,184,0.08)',
-    },
-    legend: { orientation: 'h', y: 1.18, x: 0, font: { size: 10 } },
-    shapes: [{
-      type: 'line',
-      x0: 0, x1: xMax, y0: thresh, y1: thresh,
-      line: { color: 'rgba(255,107,74,0.75)', width: 1.2, dash: 'dot' },
-    }],
-  };
-  Plotly.react(el, traces, layout, { displayModeBar: false, responsive: true });
+  });
 }
 
+/* ---------------------------------------------------------------------- Collaborator Vetting */
+function renderVettingHistory(records, currentDisp) {
+  if (currentDisp) {
+    state.selectedDisp = currentDisp;
+  }
+  document.querySelectorAll('#vetDispPills .vet-pill').forEach((p) => {
+    p.classList.toggle('active', p.dataset.disp === state.selectedDisp);
+  });
+  const list = document.getElementById('vetHistoryList');
+  if (!records || !records.length) {
+    list.innerHTML = `<div class="muted" style="font-size:10.5px">No dispositions yet — select a classification above and click Save.</div>`;
+    return;
+  }
+  list.innerHTML = records.slice(0, 6).map((r) => `
+    <div class="vet-entry">
+      <span><strong class="vet-tag">${esc(r.disposition)}</strong> <span class="mono" style="color:#cbd5e1">${esc(r.reviewer)}</span> ${r.note ? `— ${esc(r.note)}` : ''}</span>
+      <span class="muted mono">${esc((r.created_utc || '').slice(5, 16))}</span>
+    </div>`).join('');
+}
+
+async function submitVetting() {
+  if (!state.selectedOid) return;
+  const reviewer = (document.getElementById('vetReviewerInput').value || 'observer').trim();
+  localStorage.setItem('roman_binml_reviewer', reviewer);
+  const note = document.getElementById('vetNoteInput').value.trim();
+  const btn = document.getElementById('btnSubmitVet');
+  btn.disabled = true;
+  try {
+    const res = await apiJson(`/api/v1/alerts/${encodeURIComponent(state.selectedOid)}/vetting`, {
+      method: 'POST',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ reviewer, disposition: state.selectedDisp, note }),
+    });
+    document.getElementById('vetNoteInput').value = '';
+    renderVettingHistory(res.records || [], state.selectedDisp);
+    showToast(`Saved ${state.selectedDisp} for ${state.selectedOid}`);
+    await refreshStatus();
+    await refreshAlerts();
+  } catch (err) {
+    showToast(`Vetting failed: ${err.message}`);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+/* ---------------------------------------------------------------------- Cross-Match & Aladin */
 function renderXmatchCards(matches) {
   const el = document.getElementById('inspXmatchGrid');
   if (!matches || !matches.length) {
@@ -512,31 +895,38 @@ function renderXmatchCards(matches) {
         <div class="xm-cat">${esc(m.catalog)}</div>
         <div class="xm-main">${esc(main)}</div>
         <div class="xm-sub mono">${esc(sub)}</div>
-      </div>
-    `;
+      </div>`;
   }).join('');
 }
 
 function renderAladinCutout(raDeg, decDeg) {
   const box = document.getElementById('aladinContainer');
+  const survey = document.getElementById('aladinSurvey').value;
+  state.aladinTarget = { raDeg, decDeg, survey, fov: state.aladinFov };
   if (!window.A) {
-    box.innerHTML = `<div class="muted" style="padding:20px">Aladin Lite unavailable offline.<br>${Number(raDeg).toFixed(5)}°, ${Number(decDeg).toFixed(5)}°</div>`;
+    if (state.aladinRetryCount < 10) {
+      state.aladinRetryCount += 1;
+      setTimeout(() => {
+        if (state.aladinTarget) renderAladinCutout(state.aladinTarget.raDeg, state.aladinTarget.decDeg);
+      }, 450);
+    } else {
+      box.innerHTML = `<div class="muted" style="padding:18px">Aladin Lite unavailable offline.<br>${Number(raDeg).toFixed(5)}°, ${Number(decDeg).toFixed(5)}°</div>`;
+    }
     return;
   }
-  const survey = document.getElementById('aladinSurvey').value;
-  state.aladinTarget = { raDeg, decDeg, survey };
   if (state.aladinInstance) {
     state.aladinInstance.setImageSurvey(survey);
+    state.aladinInstance.setFoV(state.aladinFov);
     state.aladinInstance.gotoRaDec(raDeg, decDeg);
     return;
   }
   if (state.aladinInitializing) return;
   state.aladinInitializing = true;
   window.A.init.then(() => {
-    const tgt = state.aladinTarget || { raDeg, decDeg, survey };
+    const tgt = state.aladinTarget || { raDeg, decDeg, survey, fov: state.aladinFov };
     state.aladinInstance = window.A.aladin('#aladinContainer', {
       survey: tgt.survey,
-      fov: 0.08,
+      fov: tgt.fov,
       target: `${tgt.raDeg} ${tgt.decDeg}`,
       showReticle: true,
       showZoomControl: true,
@@ -545,75 +935,128 @@ function renderAladinCutout(raDeg, decDeg) {
       showGotoControl: false,
     });
     state.aladinInitializing = false;
-  }).catch(() => {
-    state.aladinInitializing = false;
-  });
+  }).catch(() => { state.aladinInitializing = false; });
 }
 
+/* ---------------------------------------------------------------------- Sky Map */
 async function renderSkymap() {
   const data = await apiJson('/api/v1/skymap');
   const stars = data.stars || [];
+  const bgGrid = data.background_grid || [];
   const el = document.getElementById('skymapPlot');
   if (!window.Plotly) return;
   const colorBy = document.getElementById('skymapColorBy').value;
 
-  const tierColors = {
-    ANOMALY_CONFIRMED: '#ff6b4a',
-    ANOMALY_CANDIDATE: '#f59e0b',
-    ERUPTIVE_OUTBURST: '#34d399',
-    MICROLENSING: '#38bdf8',
-    VARIABLE_ACTIVE: '#c084fc',
-    WATCH: '#818cf8',
-    NONE: '#475569',
-  };
-
-  let marker;
-  if (colorBy === 'label') {
-    marker = {
-      color: stars.map((s) => CLASS_COLORS[s.latest_label] || '#64748b'),
-      size: stars.map((s) => s.latest_label === 'Flat' ? 6 : (8.5 + Number(s.tier_rank || 0) * 1.4)),
-      line: { width: 0.9, color: 'rgba(255,255,255,0.45)' },
-    };
-  } else if (colorBy === 'tier') {
-    marker = {
-      color: stars.map((s) => tierColors[s.alert_tier] || '#475569'),
-      size: stars.map((s) => 6.5 + Number(s.tier_rank || 0) * 2.2),
-      line: { width: 0.8, color: 'rgba(255,255,255,0.4)' },
-    };
-  } else {
-    const vals = stars.map((s) => Number(s[colorBy] || 0));
-    marker = {
-      color: vals,
-      colorscale: [[0, '#334155'], [0.45, '#38bdf8'], [0.85, '#f59e0b'], [1, '#ff6b4a']],
-      cmin: 0, cmax: 1,
-      colorbar: { title: colorBy === 'p_nonpspl' ? 'P(NonPSPL)' : 'P(Micro)', thickness: 12 },
-      size: vals.map((v) => 6 + v * 11),
-      line: { width: 0.7, color: 'rgba(255,255,255,0.35)' },
-    };
+  const traces = [];
+  // Optional background density underlay at 10k-100k star scale
+  if (bgGrid.length) {
+    traces.push({
+      x: bgGrid.map((g) => g.ra_bin),
+      y: bgGrid.map((g) => g.dec_bin),
+      mode: 'markers',
+      type: 'scattergl',
+      name: `Quiescent Grid (${data.total} total)`,
+      marker: {
+        color: bgGrid.map((g) => Math.log10(1 + g.n)),
+        colorscale: [[0, 'rgba(30,41,59,0.2)'], [1, 'rgba(100,116,139,0.55)']],
+        size: 6,
+        symbol: 'square',
+      },
+      hoverinfo: 'skip',
+    });
   }
 
-  const trace = {
-    x: stars.map((s) => s.ra_deg),
-    y: stars.map((s) => s.dec_deg),
-    text: stars.map((s) =>
-      `<b>${esc(s.oid)}</b> (${esc(s.field)})<br>Class: <b>${esc(s.latest_label)}</b> · Tier: ${esc(s.alert_tier)}<br>P(NonPSPL): ${fmtProb(s.p_nonpspl)} · P(Micro): ${fmtProb(s.p_micro)}`
-    ),
-    customdata: stars.map((s) => s.oid),
-    mode: 'markers',
-    type: 'scattergl',
-    marker,
-    hovertemplate: '%{text}<extra></extra>',
-  };
+  if (colorBy === 'label' || colorBy === 'tier') {
+    const groups = new Map();
+    const order = colorBy === 'label'
+      ? ['Flat', 'LongPeriodVar', 'PeriodicVar', 'Eruptive', 'PSPL', 'NonPSPL']
+      : ['NONE', 'WATCH', 'VARIABLE_ACTIVE', 'MICROLENSING', 'ERUPTIVE_OUTBURST', 'OOD_NOVELTY', 'ANOMALY_CANDIDATE', 'ANOMALY_CONFIRMED'];
+    for (const key of order) groups.set(key, []);
+    for (const s of stars) {
+      const k = colorBy === 'label' ? (s.latest_label || 'Flat') : (s.alert_tier || 'NONE');
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(s);
+    }
+    const palette = colorBy === 'label' ? CLASS_COLORS : TIER_COLORS;
+    for (const [k, arr] of groups.entries()) {
+      if (!arr.length) continue;
+      traces.push({
+        x: arr.map((s) => s.ra_deg),
+        y: arr.map((s) => s.dec_deg),
+        text: arr.map((s) =>
+          `<b>${esc(s.oid)}</b> (${esc(s.field)})<br>Class: <b>${esc(s.latest_label)}</b> · Tier: ${esc(s.alert_tier)}<br>P(NonPSPL): ${fmtProb(s.p_nonpspl)} · P(Micro): ${fmtProb(s.p_micro)}`
+        ),
+        customdata: arr.map((s) => s.oid),
+        mode: 'markers',
+        type: 'scattergl',
+        name: `${k} (${arr.length})`,
+        marker: {
+          color: palette[k] || '#94a3b8',
+          size: arr.map((s) => (k === 'Flat' || k === 'NONE') ? 6 : (8.5 + Number(s.tier_rank || 0) * 1.4)),
+          opacity: (k === 'Flat' || k === 'NONE') ? 0.55 : 0.94,
+          line: { width: 0.8, color: 'rgba(255,255,255,0.42)' },
+        },
+        hovertemplate: '%{text}<extra></extra>',
+      });
+    }
+  } else {
+    const vals = stars.map((s) => Number(s[colorBy] || 0));
+    traces.push({
+      x: stars.map((s) => s.ra_deg),
+      y: stars.map((s) => s.dec_deg),
+      text: stars.map((s) =>
+        `<b>${esc(s.oid)}</b> (${esc(s.field)})<br>Class: <b>${esc(s.latest_label)}</b> · Tier: ${esc(s.alert_tier)}<br>P(NonPSPL): ${fmtProb(s.p_nonpspl)} · P(Micro): ${fmtProb(s.p_micro)}`
+      ),
+      customdata: stars.map((s) => s.oid),
+      mode: 'markers',
+      type: 'scattergl',
+      name: 'Stars',
+      marker: {
+        color: vals,
+        colorscale: [[0, '#334155'], [0.45, '#38bdf8'], [0.85, '#f59e0b'], [1, '#ff6b4a']],
+        cmin: 0, cmax: 1,
+        colorbar: { title: colorBy === 'p_nonpspl' ? 'P(NonPSPL)' : 'P(Micro)', thickness: 12 },
+        size: vals.map((v) => 6 + v * 11),
+        line: { width: 0.7, color: 'rgba(255,255,255,0.35)' },
+      },
+      hovertemplate: '%{text}<extra></extra>',
+    });
+  }
 
-  const layout = {
+  // 6 Roman WFI Bulge Field outlines & labels
+  const shapes = ROMAN_WFI_FIELDS.map((f) => ({
+    type: 'rect',
+    x0: f.ra - f.w / 2, x1: f.ra + f.w / 2,
+    y0: f.dec - f.h / 2, y1: f.dec + f.h / 2,
+    line: { color: 'rgba(56,189,248,0.28)', width: 1.1, dash: 'dot' },
+    fillcolor: 'rgba(56,189,248,0.025)',
+    layer: 'below',
+  }));
+  const annotations = ROMAN_WFI_FIELDS.map((f) => ({
+    x: f.ra + f.w / 2 - 0.04, y: f.dec + f.h / 2 - 0.03,
+    text: f.name, showarrow: false, xanchor: 'left', yanchor: 'top',
+    font: { size: 10, color: 'rgba(125,211,252,0.75)', family: 'JetBrains Mono, monospace' },
+  }));
+
+  const cosDec = Math.cos((-29 * Math.PI) / 180);
+  await Plotly.react(el, traces, {
     paper_bgcolor: 'rgba(0,0,0,0)',
     plot_bgcolor: 'rgba(4,7,15,0.72)',
-    font: { color: '#cbd5e1', size: 12 },
-    margin: { l: 60, r: 24, t: 18, b: 48 },
-    xaxis: { title: 'Right Ascension — ICRS (deg, East ←)', autorange: 'reversed', gridcolor: 'rgba(148,163,184,0.1)' },
+    font: { color: '#cbd5e1', size: 11.5 },
+    margin: { l: 58, r: 20, t: 18, b: 46 },
+    legend: { orientation: 'h', y: 1.07, x: 0, font: { size: 10.5 } },
+    xaxis: {
+      title: 'Right Ascension — ICRS (deg, East ←)',
+      autorange: 'reversed',
+      gridcolor: 'rgba(148,163,184,0.1)',
+      scaleanchor: 'y',
+      scaleratio: 1 / cosDec,
+    },
     yaxis: { title: 'Declination — ICRS (deg)', gridcolor: 'rgba(148,163,184,0.1)' },
-  };
-  await Plotly.react(el, [trace], layout, { responsive: true });
+    shapes,
+    annotations,
+  }, { responsive: true });
+
   el.removeAllListeners?.('plotly_click');
   el.on('plotly_click', (evt) => {
     const oid = evt.points?.[0]?.customdata;
@@ -624,6 +1067,276 @@ async function renderSkymap() {
   });
 }
 
+/* ---------------------------------------------------------------------- Simulator Lab & CSV Upload */
+async function initSimulatorLab() {
+  if (!state.simPresets) {
+    const data = await apiJson('/api/v1/simulate/presets');
+    state.simPresets = data.presets || {};
+    renderSimPresetCards();
+    selectSimPreset(state.simType);
+    await runSimPreview();
+  }
+}
+
+function renderSimPresetCards() {
+  const el = document.getElementById('simPresetCards');
+  el.innerHTML = Object.entries(state.simPresets || {}).map(([key, info]) => `
+    <button class="preset-card ${key === state.simType ? 'active' : ''}" data-sim-type="${esc(key)}">
+      <div class="preset-cat">${esc(info.category)}</div>
+      <div class="preset-title">${esc(info.title)}</div>
+    </button>`).join('');
+  el.querySelectorAll('.preset-card').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      selectSimPreset(btn.dataset.simType);
+      runSimPreview();
+    });
+  });
+}
+
+function selectSimPreset(key) {
+  state.simType = key;
+  document.querySelectorAll('.preset-card').forEach((c) => c.classList.toggle('active', c.dataset.simType === key));
+  const info = state.simPresets[key];
+  if (!info) return;
+  document.getElementById('simSelectedTitle').textContent = info.title;
+  document.getElementById('simSelectedDesc').textContent = info.description;
+
+  const grid = document.getElementById('simParamInputs');
+  grid.innerHTML = Object.entries(info.defaults || {}).map(([k, v]) => {
+    if (typeof v === 'boolean') {
+      return `
+        <div class="sim-field">
+          <label>${esc(k)}</label>
+          <label class="toggle-chip" style="justify-content:space-between">
+            <span>Enabled</span>
+            <input type="checkbox" data-sim-param="${esc(k)}" ${v ? 'checked' : ''} />
+          </label>
+        </div>`;
+    }
+    const step = Number.isInteger(v) ? '1' : '0.01';
+    return `
+      <div class="sim-field">
+        <label>${esc(k)}</label>
+        <input type="number" step="${step}" value="${esc(v)}" data-sim-param="${esc(k)}" />
+      </div>`;
+  }).join('');
+}
+
+function collectSimParams() {
+  const params = {};
+  document.querySelectorAll('[data-sim-param]').forEach((inp) => {
+    const k = inp.dataset.simParam;
+    if (inp.type === 'checkbox') params[k] = inp.checked;
+    else {
+      const val = parseFloat(inp.value);
+      if (Number.isFinite(val)) params[k] = val;
+    }
+  });
+  return params;
+}
+
+function renderSimResults(res) {
+  state.lastSimResult = res;
+  state.simPeriodogram = null;
+  if (res.params?.period) {
+    state.simPeriod = Number(res.params.period);
+    document.getElementById('simPeriodInput').value = state.simPeriod.toFixed(4);
+  }
+
+  const lblEl = document.getElementById('simVerdictLabel');
+  lblEl.textContent = `BinML: ${res.final_label}`;
+  lblEl.style.color = CLASS_COLORS[res.final_label] || '#f8fafc';
+  document.getElementById('simOodBadge').classList.toggle('hidden', !res.ood_flag);
+
+  const topP = Number(res.final_probabilities?.[res.final_label] || 0);
+  document.getElementById('simVerdictMeta').textContent =
+    `${res.label_hint} · Conf ${(topP * 100).toFixed(1)}% · m_base ${Number(res.m_base_ref).toFixed(2)}`;
+
+  const eStr = res.energy_score != null ? `Logit Energy E = ${Number(res.energy_score).toFixed(2)} (OOD > ${res.ood_energy_threshold})` : '';
+  const hStr = res.entropy_score != null ? ` · H = ${Number(res.entropy_score).toFixed(2)}` : '';
+  document.getElementById('simDiagMeta').textContent = eStr + hStr;
+
+  const pairs = Object.entries(res.final_probabilities || {}).sort((a, b) => b[1] - a[1]);
+  document.getElementById('simProbBars').innerHTML = pairs.map(([cls, p]) => {
+    const pct = (Number(p) * 100).toFixed(1);
+    return `
+      <div class="pbar-row">
+        <div class="pbar-top"><span>${esc(cls)}</span><strong class="mono">${pct}%</strong></div>
+        <div class="pbar-track"><div class="pbar-fill" style="width:${pct}%;background:${CLASS_COLORS[cls] || '#94a3b8'}"></div></div>
+      </div>`;
+  }).join('');
+
+  renderSimLightcurveView();
+}
+
+async function ensureSimPeriodogram() {
+  if (!state.lastSimResult || state.simPeriodogram) return;
+  const pts = (state.lastSimResult.bands && state.lastSimResult.bands.F146) || [];
+  if (pts.length < 12) return;
+  try {
+    const pg = await apiJson('/api/v1/simulate/periodogram', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        time_days: pts.map((p) => p.day),
+        mag: pts.map((p) => p.mag),
+        mag_err: pts.map((p) => p.mag_err ?? 0.01),
+      }),
+    });
+    state.simPeriodogram = pg;
+    if (pg.best_period) {
+      state.simPeriod = pg.best_period;
+      document.getElementById('simPeriodInput').value = pg.best_period.toFixed(4);
+    }
+    renderPeakChips('simPeakChips', pg.peaks || [], (p) => {
+      state.simPeriod = p;
+      document.getElementById('simPeriodInput').value = p.toFixed(4);
+      setSimLcMode('phase');
+    });
+  } catch (err) {
+    showToast(`Periodogram error: ${err.message}`);
+  }
+}
+
+function setSimLcMode(mode) {
+  state.simLcMode = mode;
+  document.querySelectorAll('#simLcModeTabs .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.simLcMode === mode));
+  document.getElementById('simPhaseBar').classList.toggle('hidden', mode === 'time');
+  renderSimLightcurveView();
+}
+
+async function renderSimLightcurveView() {
+  const res = state.lastSimResult;
+  if (!res) return;
+  const bandsObj = normalizeLcBands(res, 0);
+  if ((state.simLcMode === 'periodogram' || state.simLcMode === 'phase') && !state.simPeriodogram) {
+    await ensureSimPeriodogram();
+  }
+  renderLightcurveShared({
+    lcPlotId: 'simLcPlot',
+    evoPlotId: 'simEvoPlot',
+    bandsObj,
+    mBaseRef: Number(res.m_base_ref),
+    xEnd: 72,
+    evolution: res.evolution || [],
+    threshold: Number(res.threshold || 0.9563),
+    mode: state.simLcMode,
+    magScale: state.simMagScale,
+    showErr: state.simShowErr,
+    visibleBands: state.simBands,
+    period: state.simPeriod,
+    periodogram: state.simPeriodogram,
+    onPickPeriod: (p) => {
+      state.simPeriod = p;
+      document.getElementById('simPeriodInput').value = p.toFixed(4);
+      setSimLcMode('phase');
+    },
+  });
+}
+
+async function runSimPreview() {
+  const btn = document.getElementById('btnSimPreview');
+  btn.disabled = true;
+  try {
+    const res = await apiJson('/api/v1/simulate/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        event_type: state.simType,
+        params: collectSimParams(),
+        seed: state.simSeed,
+        n_steps: 18,
+      }),
+    });
+    renderSimResults(res);
+  } catch (err) {
+    showToast(`Simulation error: ${err.message}`);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function classifyUploadedCsv() {
+  const text = document.getElementById('csvTextarea').value.trim();
+  if (!text) { showToast('Paste or drop a CSV/ASCII light curve first'); return; }
+  const btn = document.getElementById('btnClassifyUpload');
+  btn.disabled = true;
+  try {
+    const mBaseRaw = parseFloat(document.getElementById('uploadMBase').value);
+    const tStartRaw = parseFloat(document.getElementById('uploadTStart').value);
+    const payload = { text, filename: state.uploadFilename || 'uploaded.csv', n_steps: 18 };
+    if (Number.isFinite(mBaseRaw)) payload.m_base_ref = mBaseRaw;
+    if (Number.isFinite(tStartRaw)) payload.t_start = tStartRaw;
+
+    const res = await apiJson('/api/v1/classify/upload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    renderSimResults(res);
+    showToast(`Classified ${payload.filename} → ${res.final_label}`);
+  } catch (err) {
+    showToast(`Upload classify error: ${err.message}`);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function loadSampleTransitCsv() {
+  const rows = ['band,day,mag,mag_err'];
+  const P = 2.45;
+  for (let d = 0.02; d <= 36.0; d += 0.03) {
+    const phase = ((d - 0.8) % P + P) % P;
+    const inTr = Math.abs(phase - 0.0) < 0.055 || Math.abs(phase - P) < 0.055;
+    const noise = (Math.sin(d * 97.1) * 0.003);
+    const mag = 19.6 + (inTr ? 0.042 : 0.0) + noise;
+    rows.push(`F146,${d.toFixed(4)},${mag.toFixed(4)},0.005`);
+  }
+  state.uploadFilename = 'sample_hot_jupiter.csv';
+  document.getElementById('csvTextarea').value = rows.join('\n');
+  document.getElementById('uploadFileStatus').textContent = `${rows.length - 1} epochs loaded`;
+  classifyUploadedCsv();
+}
+
+async function injectSimulatedStar() {
+  const btn = document.getElementById('btnSimInject');
+  btn.disabled = true;
+  try {
+    const res = await apiJson('/api/v1/simulate/inject', {
+      method: 'POST',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ event_type: state.simType, params: collectSimParams(), seed: state.simSeed }),
+    });
+    showToast(`Injected ${res.oid} into live stream at Day ${Number(res.current_day).toFixed(1)}!`);
+    setActiveTier('ALL');
+    switchView('stream');
+    await refreshStatus();
+    await refreshAlerts();
+    await selectStar(res.oid);
+  } catch (err) {
+    showToast(`Inject failed: ${err.message}`);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+/* ---------------------------------------------------------------------- Replay, Subscribe & Provenance */
+function openSubscribeModal() {
+  const origin = window.location.origin;
+  const qp = buildFilterQueryParams();
+  const atomUrl = `${origin}/api/v1/feeds/alerts.atom?${qp.toString()}`;
+  const jsonUrl = `${origin}/api/v1/alerts?${qp.toString()}`;
+  document.getElementById('subFilterSummary').textContent = qp.toString();
+  document.getElementById('subAtomUrl').value = atomUrl;
+  document.getElementById('subJsonUrl').value = jsonUrl;
+  document.getElementById('subSlackSnippet').textContent =
+`import requests
+r = requests.get("${jsonUrl}").json()
+for a in r["alerts"][:5]:
+    print(f"[{a['alert_tier']}] {a['oid']} {a['latest_label']} P_anom={a['p_nonpspl']:.3f} E={a.get('energy_score')}")`;
+  document.getElementById('subscribeModal').classList.remove('hidden');
+}
+
 function renderProvenanceAndApi(s) {
   const prov = s.provenance || {};
   const origin = window.location.origin;
@@ -632,24 +1345,23 @@ function renderProvenanceAndApi(s) {
 `import requests, pandas as pd
 
 BASE = "${origin}"
-# 1. Fetch active 6-class Galactic Bulge alerts (Anomalies, PSPL, Eruptive, Variables)
+# 1. Fetch active 6-class Galactic Bulge alerts (Anomalies, OOD, PSPL, Eruptive, Variables)
 alerts = requests.get(f"{BASE}/api/v1/alerts", params={"tier": "ALERTS"}).json()["alerts"]
 df = pd.DataFrame(alerts)
 
-# 2. Cone search in Galactic Bulge (RA, Dec, radius in deg)
-near = requests.get(f"{BASE}/api/v1/alerts", params={"ra": 267.8, "dec": -29.3, "radius": 0.5}).json()["transients"]
-
-# 3. Pull multi-band photometry + streaming 6-class probability history
+# 2. Cone search in Galactic Bulge + Lomb-Scargle periodogram
+near = requests.get(f"{BASE}/api/v1/alerts", params={"ra": 267.8, "dec": -29.3, "radius": 0.5}).json()["alerts"]
 oid = alerts[0]["oid"] if alerts else near[0]["oid"]
 lc = requests.get(f"{BASE}/api/v1/alerts/{oid}/lightcurve").json()
-evo = requests.get(f"{BASE}/api/v1/alerts/{oid}/probabilities").json()["evolution"]`;
+pg = requests.get(f"{BASE}/api/v1/alerts/{oid}/periodogram").json()`;
 
   const rows = [
     ['BinML Version', esc(prov.binml_version || '1.0.0')],
-    ['Checkpoint', `${esc(prov.weights_name)} (${esc(prov.backend)})`],
+    ['Checkpoint / Ensemble', `${esc(prov.weights_name)} (${esc(prov.backend)}, ${prov.n_ensemble || 1}×)`],
     ['Weights SHA-256', `<span class="mono">${esc((prov.weights_sha256 || '').slice(0, 24))}…</span>`],
     ['Anomaly Threshold (90% purity)', `<span class="mono">${Number(prov.anomaly_threshold || 0).toFixed(6)}</span>`],
-    ['Persistence Policy', `${esc(prov.persistence_required)} consecutive ${esc(s.step_days)}d updates`],
+    ['OOD Energy / Faint Guard', `<span class="mono">E > ${prov.ood_energy_threshold ?? -5.5} · m_base > ${prov.faint_mag_guard ?? 24.5}</span>`],
+    ['Time-Gated Persistence', `${esc(prov.persistence_required)}× updates ≥ ${prov.min_persistence_gap_days ?? 1.5} d apart`],
     ['Replay Seed / Source', prov.replay_source ? `${esc(prov.replay_source)} (seed ${esc(prov.replay_seed)})` : 'Live Roman Feed'],
   ];
   document.getElementById('provenanceDetails').innerHTML = rows.map(
@@ -690,211 +1402,16 @@ evo = requests.get(f"{BASE}/api/v1/alerts/{oid}/probabilities").json()["evolutio
 }
 
 function switchView(name) {
+  state.activeView = name;
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.view === name));
   document.getElementById('view-stream').classList.toggle('hidden', name !== 'stream');
   document.getElementById('view-skymap').classList.toggle('hidden', name !== 'skymap');
   document.getElementById('view-simulator').classList.toggle('hidden', name !== 'simulator');
   document.getElementById('view-api').classList.toggle('hidden', name !== 'api');
   document.getElementById('streamFilters').classList.toggle('hidden', name !== 'stream');
+  document.getElementById('telemetrySection').classList.toggle('hidden', name !== 'stream');
   if (name === 'skymap') renderSkymap();
   if (name === 'simulator') initSimulatorLab();
-}
-
-async function initSimulatorLab() {
-  if (!state.simPresets) {
-    const data = await apiJson('/api/v1/simulate/presets');
-    state.simPresets = data.presets || {};
-    renderSimPresetCards();
-    selectSimPreset(state.simType);
-    await runSimPreview();
-  }
-}
-
-function renderSimPresetCards() {
-  const el = document.getElementById('simPresetCards');
-  el.innerHTML = Object.entries(state.simPresets || {}).map(([key, info]) => `
-    <button class="preset-card ${key === state.simType ? 'active' : ''}" data-sim-type="${esc(key)}">
-      <div class="preset-cat">${esc(info.category)}</div>
-      <div class="preset-title">${esc(info.title)}</div>
-    </button>
-  `).join('');
-  el.querySelectorAll('.preset-card').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      selectSimPreset(btn.dataset.simType);
-      runSimPreview();
-    });
-  });
-}
-
-function selectSimPreset(key) {
-  state.simType = key;
-  document.querySelectorAll('.preset-card').forEach((c) => c.classList.toggle('active', c.dataset.simType === key));
-  const info = state.simPresets[key];
-  if (!info) return;
-  document.getElementById('simSelectedTitle').textContent = info.title;
-  document.getElementById('simSelectedDesc').textContent = info.description;
-
-  const grid = document.getElementById('simParamInputs');
-  const entries = Object.entries(info.defaults || {});
-  grid.innerHTML = entries.map(([k, v]) => {
-    if (typeof v === 'boolean') {
-      return `
-        <div class="sim-field">
-          <label>${esc(k)}</label>
-          <label class="toggle-chip" style="justify-content:space-between">
-            <span>Enabled</span>
-            <input type="checkbox" data-sim-param="${esc(k)}" ${v ? 'checked' : ''} />
-          </label>
-        </div>
-      `;
-    }
-    const step = Number.isInteger(v) ? '1' : '0.01';
-    return `
-      <div class="sim-field">
-        <label>${esc(k)}</label>
-        <input type="number" step="${step}" value="${esc(v)}" data-sim-param="${esc(k)}" />
-      </div>
-    `;
-  }).join('');
-}
-
-function collectSimParams() {
-  const params = {};
-  document.querySelectorAll('[data-sim-param]').forEach((inp) => {
-    const k = inp.dataset.simParam;
-    if (inp.type === 'checkbox') {
-      params[k] = inp.checked;
-    } else {
-      const val = parseFloat(inp.value);
-      if (Number.isFinite(val)) params[k] = val;
-    }
-  });
-  return params;
-}
-
-async function runSimPreview() {
-  const btn = document.getElementById('btnSimPreview');
-  btn.disabled = true;
-  try {
-    const res = await apiJson('/api/v1/simulate/preview', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        event_type: state.simType,
-        params: collectSimParams(),
-        seed: state.simSeed,
-        n_steps: 18,
-      }),
-    });
-    const lblEl = document.getElementById('simVerdictLabel');
-    lblEl.textContent = `BinML: ${res.final_label}`;
-    lblEl.style.color = CLASS_COLORS[res.final_label] || '#f8fafc';
-    const topP = Number(res.final_probabilities?.[res.final_label] || 0);
-    document.getElementById('simVerdictMeta').textContent =
-      `Simulated: ${res.label_hint} · Confidence ${(topP * 100).toFixed(1)}% · m_base ${Number(res.m_base_ref).toFixed(2)}`;
-
-    // Plot simulated multi-band light curve
-    if (window.Plotly) {
-      const traces = [];
-      for (const band of ['F146', 'F087', 'F213']) {
-        const pts = (res.bands && res.bands[band]) || [];
-        if (!pts.length) continue;
-        traces.push({
-          x: pts.map((p) => p.day),
-          y: pts.map((p) => p.mag),
-          mode: 'markers',
-          type: 'scattergl',
-          name: band,
-          marker: { color: BAND_COLORS[band], size: band === 'F146' ? 4 : 5.8, opacity: 0.88 },
-          hovertemplate: `<b>${band}</b> Day %{x:.2f} · %{y:.3f} mag<extra></extra>`,
-        });
-      }
-      Plotly.react('simLcPlot', traces, {
-        paper_bgcolor: 'rgba(0,0,0,0)',
-        plot_bgcolor: 'rgba(4,7,15,0.6)',
-        font: { color: '#94a3b8', size: 11 },
-        margin: { l: 50, r: 14, t: 8, b: 36 },
-        xaxis: { title: 'Season Day (0–72 d)', range: [0, 72], gridcolor: 'rgba(148,163,184,0.08)' },
-        yaxis: { title: 'AB Mag (bright ↑)', autorange: 'reversed', gridcolor: 'rgba(148,163,184,0.08)' },
-        showlegend: false,
-        shapes: [{
-          type: 'line', x0: 0, x1: 72, y0: res.m_base_ref, y1: res.m_base_ref,
-          line: { color: 'rgba(148,163,184,0.45)', width: 1.1, dash: 'dash' },
-        }],
-      }, { displayModeBar: false, responsive: true });
-
-      const evo = res.evolution || [];
-      const days = evo.map((r) => r.day);
-      const series = [
-        ['NonPSPL', 'p_nonpspl', 2.4],
-        ['PSPL', 'p_pspl', 2.0],
-        ['Eruptive', 'p_eruptive', 1.8],
-        ['PeriodicVar', 'p_periodic', 1.6],
-        ['LongPeriodVar', 'p_lpv', 1.6],
-        ['Flat', 'p_flat', 1.1],
-      ];
-      const evoTraces = series.map(([name, key, width]) => ({
-        x: days, y: evo.map((r) => r[key]), mode: 'lines+markers', name,
-        line: { color: CLASS_COLORS[name], width, shape: 'spline', smoothing: 0.35 },
-        marker: { size: 4 },
-      }));
-      Plotly.react('simEvoPlot', evoTraces, {
-        paper_bgcolor: 'rgba(0,0,0,0)',
-        plot_bgcolor: 'rgba(4,7,15,0.6)',
-        font: { color: '#94a3b8', size: 11 },
-        margin: { l: 44, r: 14, t: 6, b: 34 },
-        hovermode: 'x unified',
-        xaxis: { title: 'Season Day Revealed', range: [0, 72], gridcolor: 'rgba(148,163,184,0.08)' },
-        yaxis: { title: 'Prob', range: [-0.03, 1.06], gridcolor: 'rgba(148,163,184,0.08)' },
-        legend: { orientation: 'h', y: 1.18, x: 0, font: { size: 10 } },
-        shapes: [{
-          type: 'line', x0: 0, x1: 72, y0: Number(res.threshold || 0.9563), y1: Number(res.threshold || 0.9563),
-          line: { color: 'rgba(255,107,74,0.75)', width: 1.2, dash: 'dot' },
-        }],
-      }, { displayModeBar: false, responsive: true });
-    }
-
-    const pairs = Object.entries(res.final_probabilities || {}).sort((a, b) => b[1] - a[1]);
-    document.getElementById('simProbBars').innerHTML = pairs.map(([cls, p]) => {
-      const pct = (Number(p) * 100).toFixed(1);
-      return `
-        <div class="pbar-row">
-          <div class="pbar-top"><span>${esc(cls)}</span><strong class="mono">${pct}%</strong></div>
-          <div class="pbar-track"><div class="pbar-fill" style="width:${pct}%;background:${CLASS_COLORS[cls] || '#94a3b8'}"></div></div>
-        </div>
-      `;
-    }).join('');
-  } catch (err) {
-    showToast(`Simulation error: ${err.message}`);
-  } finally {
-    btn.disabled = false;
-  }
-}
-
-async function injectSimulatedStar() {
-  const btn = document.getElementById('btnSimInject');
-  btn.disabled = true;
-  try {
-    const res = await apiJson('/api/v1/simulate/inject', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        event_type: state.simType,
-        params: collectSimParams(),
-        seed: state.simSeed,
-      }),
-    });
-    showToast(`Injected ${res.oid} into live stream at Day ${Number(res.current_day).toFixed(1)}!`);
-    setActiveTier('ALL');
-    switchView('stream');
-    await refreshStatus();
-    await refreshAlerts();
-    await selectStar(res.oid);
-  } catch (err) {
-    showToast(`Inject failed: ${err.message}`);
-  } finally {
-    btn.disabled = false;
-  }
 }
 
 async function stepReplay() {
@@ -903,7 +1420,7 @@ async function stepReplay() {
   const btn = document.getElementById('btnStep');
   btn.disabled = true;
   try {
-    const res = await apiJson('/api/v1/replay/step', { method: 'POST' });
+    const res = await apiJson('/api/v1/replay/step', { method: 'POST', headers: getAuthHeaders() });
     await refreshStatus();
     await refreshAlerts();
     if (res.season_complete) {
@@ -923,10 +1440,7 @@ async function stepReplay() {
 
 function stopAutoPlay() {
   state.autoPlayActive = false;
-  if (state.autoPlayTimer) {
-    clearTimeout(state.autoPlayTimer);
-    state.autoPlayTimer = null;
-  }
+  if (state.autoPlayTimer) { clearTimeout(state.autoPlayTimer); state.autoPlayTimer = null; }
   const b = document.getElementById('btnAutoPlay');
   b.textContent = '▶ Play';
   b.classList.remove('btn-active');
@@ -941,10 +1455,7 @@ async function autoPlayLoop() {
 }
 
 function toggleAutoPlay() {
-  if (state.autoPlayActive) {
-    stopAutoPlay();
-    return;
-  }
+  if (state.autoPlayActive) { stopAutoPlay(); return; }
   state.autoPlayActive = true;
   const b = document.getElementById('btnAutoPlay');
   b.textContent = '⏸ Pause';
@@ -958,7 +1469,9 @@ async function runLiveXmatch() {
   btn.disabled = true;
   btn.textContent = 'Querying TAP…';
   try {
-    const res = await apiJson(`/api/v1/alerts/${encodeURIComponent(state.selectedOid)}/xmatch`, { method: 'POST' });
+    const res = await apiJson(`/api/v1/alerts/${encodeURIComponent(state.selectedOid)}/xmatch`, {
+      method: 'POST', headers: getAuthHeaders(),
+    });
     renderXmatchCards(res.matches || []);
     showToast(`Cross-match ${res.cached ? '(cached)' : 'complete'}: ${res.summary}`);
     await refreshAlerts();
@@ -970,31 +1483,24 @@ async function runLiveXmatch() {
   }
 }
 
+/* ---------------------------------------------------------------------- Wire UI Events */
 function wireEvents() {
-  document.querySelectorAll('.tab').forEach((t) => {
-    t.addEventListener('click', () => switchView(t.dataset.view));
-  });
+  document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => switchView(t.dataset.view)));
 
   document.querySelectorAll('#tierPills .filter-pill').forEach((p) => {
-    p.addEventListener('click', () => {
-      setActiveTier(p.dataset.tier);
-      refreshAlerts();
-    });
+    p.addEventListener('click', () => { setActiveTier(p.dataset.tier); refreshAlerts(); });
   });
-
-  // Clicking any of the 6-class KPI tiles filters the stream directly
   document.querySelectorAll('.kpi-tile').forEach((tile) => {
-    tile.addEventListener('click', () => {
-      switchView('stream');
-      setActiveTier(tile.dataset.kpiTier);
-      refreshAlerts();
-    });
+    tile.addEventListener('click', () => { switchView('stream'); setActiveTier(tile.dataset.kpiTier); refreshAlerts(); });
   });
 
-  document.getElementById('sortSelect').addEventListener('change', (e) => {
-    state.sort = e.target.value;
+  document.getElementById('btnUnvettedOnly').addEventListener('click', (e) => {
+    state.vettingFilter = state.vettingFilter === 'UNVETTED' ? 'ALL' : 'UNVETTED';
+    e.currentTarget.classList.toggle('active', state.vettingFilter === 'UNVETTED');
     refreshAlerts();
   });
+
+  document.getElementById('sortSelect').addEventListener('change', (e) => { state.sort = e.target.value; refreshAlerts(); });
 
   let searchDebounce = null;
   document.getElementById('searchInput').addEventListener('input', (e) => {
@@ -1011,11 +1517,144 @@ function wireEvents() {
     sliderDebounce = setTimeout(refreshAlerts, 150);
   });
 
-  document.getElementById('truthToggle').addEventListener('change', (e) => {
-    state.includeTruth = e.target.checked;
-    refreshAlerts();
+  document.getElementById('truthToggle').addEventListener('change', (e) => { state.includeTruth = e.target.checked; refreshAlerts(); });
+
+  // Inspector plot controls
+  document.querySelectorAll('#inspLcModeTabs .seg-btn').forEach((b) => {
+    b.addEventListener('click', () => setInspLcMode(b.dataset.lcMode));
+  });
+  document.querySelectorAll('#inspMagScale .seg-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.inspMagScale = b.dataset.scale;
+      document.querySelectorAll('#inspMagScale .seg-btn').forEach((x) => x.classList.toggle('active', x.dataset.scale === state.inspMagScale));
+      renderInspectorLightcurveView();
+    });
+  });
+  document.getElementById('btnInspErrBars').addEventListener('click', (e) => {
+    state.inspShowErr = !state.inspShowErr;
+    e.currentTarget.classList.toggle('active', state.inspShowErr);
+    renderInspectorLightcurveView();
+  });
+  document.querySelectorAll('#inspBandToggles .band-chip').forEach((b) => {
+    b.addEventListener('click', () => {
+      const band = b.dataset.band;
+      state.inspBands[band] = !state.inspBands[band];
+      b.classList.toggle('active', state.inspBands[band]);
+      renderInspectorLightcurveView();
+    });
+  });
+  document.getElementById('inspPeriodInput').addEventListener('change', (e) => {
+    const v = parseFloat(e.target.value);
+    if (Number.isFinite(v) && v >= 0.04) { state.inspPeriod = v; renderInspectorLightcurveView(); }
+  });
+  document.getElementById('btnInspHalfP').addEventListener('click', () => {
+    state.inspPeriod = Math.max(0.04, state.inspPeriod * 0.5);
+    document.getElementById('inspPeriodInput').value = state.inspPeriod.toFixed(4);
+    renderInspectorLightcurveView();
+  });
+  document.getElementById('btnInspDoubleP').addEventListener('click', () => {
+    state.inspPeriod = Math.min(72.0, state.inspPeriod * 2.0);
+    document.getElementById('inspPeriodInput').value = state.inspPeriod.toFixed(4);
+    renderInspectorLightcurveView();
   });
 
+  // Collaborator vetting controls
+  const savedRev = localStorage.getItem('roman_binml_reviewer');
+  if (savedRev) document.getElementById('vetReviewerInput').value = savedRev;
+  document.querySelectorAll('#vetDispPills .vet-pill').forEach((p) => {
+    p.addEventListener('click', () => {
+      state.selectedDisp = p.dataset.disp;
+      document.querySelectorAll('#vetDispPills .vet-pill').forEach((x) => x.classList.toggle('active', x.dataset.disp === state.selectedDisp));
+    });
+  });
+  document.getElementById('btnSubmitVet').addEventListener('click', submitVetting);
+
+  // Aladin FOV + Survey
+  document.querySelectorAll('#aladinFovGroup .seg-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.aladinFov = parseFloat(b.dataset.fov);
+      document.querySelectorAll('#aladinFovGroup .seg-btn').forEach((x) => x.classList.toggle('active', x === b));
+      if (state.currentDetail) renderAladinCutout(state.currentDetail.event.ra_deg, state.currentDetail.event.dec_deg);
+    });
+  });
+  document.getElementById('aladinSurvey').addEventListener('change', () => {
+    if (state.currentDetail) renderAladinCutout(state.currentDetail.event.ra_deg, state.currentDetail.event.dec_deg);
+  });
+
+  // Simulator Lab & CSV Upload controls
+  document.querySelectorAll('#simModeTabs .seg-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.simMode = b.dataset.simMode;
+      document.querySelectorAll('#simModeTabs .seg-btn').forEach((x) => x.classList.toggle('active', x.dataset.simMode === state.simMode));
+      document.getElementById('simPresetsPane').classList.toggle('hidden', state.simMode !== 'presets');
+      document.getElementById('simUploadPane').classList.toggle('hidden', state.simMode !== 'upload');
+    });
+  });
+  document.querySelectorAll('#simLcModeTabs .seg-btn').forEach((b) => {
+    b.addEventListener('click', () => setSimLcMode(b.dataset.simLcMode));
+  });
+  document.querySelectorAll('#simMagScale .seg-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.simMagScale = b.dataset.simScale;
+      document.querySelectorAll('#simMagScale .seg-btn').forEach((x) => x.classList.toggle('active', x.dataset.simScale === state.simMagScale));
+      renderSimLightcurveView();
+    });
+  });
+  document.getElementById('btnSimErrBars').addEventListener('click', (e) => {
+    state.simShowErr = !state.simShowErr;
+    e.currentTarget.classList.toggle('active', state.simShowErr);
+    renderSimLightcurveView();
+  });
+  document.querySelectorAll('#simBandToggles .band-chip').forEach((b) => {
+    b.addEventListener('click', () => {
+      const band = b.dataset.simBand;
+      state.simBands[band] = !state.simBands[band];
+      b.classList.toggle('active', state.simBands[band]);
+      renderSimLightcurveView();
+    });
+  });
+  document.getElementById('simPeriodInput').addEventListener('change', (e) => {
+    const v = parseFloat(e.target.value);
+    if (Number.isFinite(v) && v >= 0.04) { state.simPeriod = v; renderSimLightcurveView(); }
+  });
+  document.getElementById('btnSimHalfP').addEventListener('click', () => {
+    state.simPeriod = Math.max(0.04, state.simPeriod * 0.5);
+    document.getElementById('simPeriodInput').value = state.simPeriod.toFixed(4);
+    renderSimLightcurveView();
+  });
+  document.getElementById('btnSimDoubleP').addEventListener('click', () => {
+    state.simPeriod = Math.min(72.0, state.simPeriod * 2.0);
+    document.getElementById('simPeriodInput').value = state.simPeriod.toFixed(4);
+    renderSimLightcurveView();
+  });
+
+  // Dropzone file loading
+  const dz = document.getElementById('csvDropzone');
+  const readFileObj = (file) => {
+    if (!file) return;
+    state.uploadFilename = file.name;
+    const reader = new FileReader();
+    reader.onload = () => {
+      document.getElementById('csvTextarea').value = String(reader.result || '');
+      document.getElementById('uploadFileStatus').textContent = `Loaded ${file.name}`;
+      classifyUploadedCsv();
+    };
+    reader.readAsText(file);
+  };
+  dz.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('dragover'); });
+  dz.addEventListener('dragleave', () => dz.classList.remove('dragover'));
+  dz.addEventListener('drop', (e) => {
+    e.preventDefault();
+    dz.classList.remove('dragover');
+    if (e.dataTransfer?.files?.length) readFileObj(e.dataTransfer.files[0]);
+  });
+  document.getElementById('csvFileInput').addEventListener('change', (e) => {
+    if (e.target.files?.length) readFileObj(e.target.files[0]);
+  });
+  document.getElementById('btnLoadSampleCsv').addEventListener('click', loadSampleTransitCsv);
+  document.getElementById('btnClassifyUpload').addEventListener('click', classifyUploadedCsv);
+
+  // Replay & Misc buttons
   document.getElementById('btnStep').addEventListener('click', stepReplay);
   document.getElementById('btnAutoPlay').addEventListener('click', toggleAutoPlay);
   document.getElementById('btnReset').addEventListener('click', async () => {
@@ -1024,7 +1663,7 @@ function wireEvents() {
     btn.disabled = true;
     try {
       showToast('Resetting 72-day season to Day 16…');
-      await apiJson('/api/v1/replay/reset?bootstrap_days=16', { method: 'POST' });
+      await apiJson('/api/v1/replay/reset?bootstrap_days=16', { method: 'POST', headers: getAuthHeaders() });
       state.selectedOid = null;
       const u = new URL(window.location.href);
       u.searchParams.delete('oid');
@@ -1039,30 +1678,23 @@ function wireEvents() {
   });
 
   document.getElementById('btnRunXmatch').addEventListener('click', runLiveXmatch);
-  document.getElementById('aladinSurvey').addEventListener('change', () => {
-    if (state.currentDetail) {
-      const ev = state.currentDetail.event;
-      renderAladinCutout(ev.ra_deg, ev.dec_deg);
-    }
-  });
   document.getElementById('skymapColorBy').addEventListener('change', renderSkymap);
 
   document.getElementById('btnShareLink').addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText(window.location.href);
-      showToast('Shareable star link copied!');
-    } catch {
-      showToast(window.location.href);
-    }
+    try { await navigator.clipboard.writeText(window.location.href); showToast('Shareable star link copied!'); }
+    catch { showToast(window.location.href); }
   });
-
   document.getElementById('btnCopySnippet').addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText(document.getElementById('pythonSnippet').textContent);
-      showToast('Python API snippet copied!');
-    } catch {
-      showToast('Copy failed — select code manually');
-    }
+    try { await navigator.clipboard.writeText(document.getElementById('pythonSnippet').textContent); showToast('Python API snippet copied!'); }
+    catch { showToast('Copy failed'); }
+  });
+  document.getElementById('btnCopyAtom').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(document.getElementById('subAtomUrl').value); showToast('Atom/RSS feed URL copied!'); }
+    catch { showToast('Copy failed'); }
+  });
+  document.getElementById('btnCopyJson').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(document.getElementById('subJsonUrl').value); showToast('JSON feed URL copied!'); }
+    catch { showToast('Copy failed'); }
   });
 
   document.getElementById('btnSimPreview').addEventListener('click', runSimPreview);
@@ -1072,8 +1704,25 @@ function wireEvents() {
     runSimPreview();
   });
 
-  // Keyboard shortcuts for high-speed astronomer vetting (↑/↓ navigate stars, → step +2d, / search)
+  // Modals + Escape handling
+  const tlModal = document.getElementById('timelineModal');
+  const subModal = document.getElementById('subscribeModal');
+  document.getElementById('btnTimeline').addEventListener('click', () => tlModal.classList.remove('hidden'));
+  document.getElementById('btnCloseModal').addEventListener('click', () => tlModal.classList.add('hidden'));
+  tlModal.addEventListener('click', (e) => { if (e.target === tlModal) tlModal.classList.add('hidden'); });
+
+  document.getElementById('btnSubscribe').addEventListener('click', openSubscribeModal);
+  document.getElementById('btnCloseSubModal').addEventListener('click', () => subModal.classList.add('hidden'));
+  subModal.addEventListener('click', (e) => { if (e.target === subModal) subModal.classList.add('hidden'); });
+
+  // Scoped keyboard shortcuts (stream view only + global Escape for modals)
   window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      tlModal.classList.add('hidden');
+      subModal.classList.add('hidden');
+      return;
+    }
+    if (state.activeView !== 'stream') return;
     if (e.target && ['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) return;
     if (e.key === '/') {
       e.preventDefault();
@@ -1092,15 +1741,11 @@ function wireEvents() {
       stepReplay();
     }
   });
-
-  const modal = document.getElementById('timelineModal');
-  document.getElementById('btnTimeline').addEventListener('click', () => modal.classList.remove('hidden'));
-  document.getElementById('btnCloseModal').addEventListener('click', () => modal.classList.add('hidden'));
-  modal.addEventListener('click', (e) => { if (e.target === modal) modal.classList.add('hidden'); });
 }
 
 async function boot() {
   wireEvents();
+  setActiveTier(state.tier); // Ensures unified pill + KPI active highlight on boot (no dual active state!)
   try {
     await refreshStatus();
     await refreshAlerts();

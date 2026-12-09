@@ -39,6 +39,9 @@ class Prediction:
     probabilities: Dict[str, float]
     label: str
     n_points: Dict[str, int]
+    energy: Optional[float] = None
+    entropy: Optional[float] = None
+    epistemic_std: Optional[float] = None
 
     @property
     def confidence(self) -> float:
@@ -59,30 +62,105 @@ class Prediction:
                 f"microlensing {self.is_microlensing:.2f} anomalous {self.is_anomalous:.2f}>")
 
 
-class Classifier:
-    """Load BinML and classify Roman light curves into six classes."""
+@dataclass
+class BatchDiagnostics:
+    """Rich per-batch inference outputs including OOD & epistemic uncertainty diagnostics."""
+    probs: np.ndarray            # (N, C) calibrated probabilities
+    logits: np.ndarray           # (N, C) raw (or ensemble-averaged) pre-softmax logits
+    energy: np.ndarray           # (N,) Logit Energy E(x) = -T * logsumexp(z / T); higher => more OOD
+    entropy: np.ndarray          # (N,) Shannon predictive entropy H(p)
+    pooled: Optional[np.ndarray] # (N, D) penultimate pooled embedding (96-D for BinMLv5)
+    epistemic_std: np.ndarray    # (N,) max-class std across ensemble members (0.0 for single model)
 
-    def __init__(self, weights: Optional[str] = None, device: str = "cpu",
-                 backend: str = "auto", intra_op_threads: Optional[int] = None):
-        """``weights``: a checkpoint path (``.pt`` or ``.onnx``), ``"shipped"`` (default) or
-        ``"gapaware"`` (for gapped schedules; use it with ``GAPAWARE_THRESHOLD``, not the shipped
-        operating threshold). ``backend``: ``"auto"``, ``"torch"``, or ``"onnx"``."""
-        resolved = _NAMED_WEIGHTS.get(weights, weights) or _DEFAULT_WEIGHTS
+
+def _discover_gapaware_ensemble() -> List[str]:
+    """Return available multi-seed gap-aware checkpoints (falls back to single gapaware)."""
+    paths = [GAPAWARE_WEIGHTS]
+    repo_root = os.path.abspath(os.path.join(_HERE, os.pardir))
+    for seed_name in ("ft_fspl5s_seasons_g08_s2.pt", "ft_fspl5s_seasons_g08_s3.pt"):
+        cand = os.path.join(repo_root, "validation", "gulls", "weights", seed_name)
+        if os.path.isfile(cand):
+            paths.append(cand)
+    return paths
+
+
+def _softmax_with_cal(
+    logits: np.ndarray,
+    temperature: float = 1.0,
+    prior_bias: Optional[np.ndarray] = None,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Apply optional temperature & prior-bias calibration and return ``(probs, energy)``."""
+    t = max(float(temperature), 1e-4)
+    z = logits.astype(np.float64) / t
+    if prior_bias is not None:
+        z = z + prior_bias[None, :]
+    z_max = z.max(axis=1, keepdims=True)
+    shifted = z - z_max
+    exp_z = np.exp(shifted)
+    sum_exp = exp_z.sum(axis=1, keepdims=True)
+    probs = (exp_z / sum_exp).astype(np.float32)
+    # Logit energy E(x) = -T * log(sum_c exp(z_c / T)) on raw unshifted logits
+    z_raw = logits.astype(np.float64) / t
+    zm_raw = z_raw.max(axis=1)
+    lse = zm_raw + np.log(np.exp(z_raw - zm_raw[:, None]).sum(axis=1))
+    energy = (-t * lse).astype(np.float32)
+    return probs, energy
+
+
+class Classifier:
+    """Load BinML (single checkpoint or multi-seed ensemble) and classify Roman light curves."""
+
+    def __init__(
+        self,
+        weights: Optional[Union[str, Sequence[str]]] = None,
+        device: str = "cpu",
+        backend: str = "auto",
+        intra_op_threads: Optional[int] = None,
+        temperature: float = 1.0,
+        prior_bias: Optional[Sequence[float]] = None,
+    ):
+        """``weights``: a checkpoint path (``.pt`` or ``.onnx``), ``"shipped"`` (default),
+        ``"gapaware"``, ``"gapaware_ensemble"`` (3-seed ensemble when seed checkpoints are present),
+        or a sequence of checkpoint paths for ensemble inference."""
         if backend not in ("auto", "torch", "onnx"):
             raise ValueError(f"backend must be 'auto', 'torch', or 'onnx', got {backend!r}")
-        use_onnx = backend == "onnx" or (backend == "auto" and str(resolved).lower().endswith(".onnx"))
+        if temperature <= 0.0:
+            raise ValueError(f"temperature must be > 0, got {temperature!r}")
+
+        if isinstance(weights, (list, tuple)):
+            weight_paths = [_NAMED_WEIGHTS.get(w, w) or _DEFAULT_WEIGHTS for w in weights]
+        elif weights == "gapaware_ensemble":
+            weight_paths = _discover_gapaware_ensemble()
+        else:
+            weight_paths = [_NAMED_WEIGHTS.get(weights, weights) or _DEFAULT_WEIGHTS]
+
+        use_onnx = backend == "onnx" or (
+            backend == "auto" and all(str(p).lower().endswith(".onnx") for p in weight_paths)
+        )
         self.device = device
         self.backend = "onnx" if use_onnx else "torch"
-        self.weights_path = resolved
+        self.weights_path = weight_paths[0]
+        self.weights_paths = list(weight_paths)
+        self.n_ensemble = len(weight_paths)
+        self.temperature = float(temperature)
+        self.prior_bias = (
+            None if prior_bias is None else np.asarray(prior_bias, dtype=np.float64).ravel()
+        )
 
+        self._onnx_models = []
+        self._nets = []
         if use_onnx:
-            if not str(resolved).lower().endswith(".onnx"):
-                raise ValueError(
-                    f"backend='onnx' requires an .onnx model path, got {resolved!r}. "
-                    "Export one first with `python -m binml.onnx_export --weights gapaware --out binml-gapaware.onnx`."
-                )
+            for p in weight_paths:
+                if not str(p).lower().endswith(".onnx"):
+                    raise ValueError(
+                        f"backend='onnx' requires .onnx model path(s), got {p!r}. "
+                        "Export first with `python -m binml.onnx_export --weights gapaware --out binml-gapaware.onnx`."
+                    )
             from .onnx_export import OnnxForward
-            self._onnx = OnnxForward(resolved, intra_op_threads=intra_op_threads)
+            self._onnx_models = [
+                OnnxForward(p, intra_op_threads=intra_op_threads) for p in weight_paths
+            ]
+            self._onnx = self._onnx_models[0]
             self._torch = None
             self._net = None
             self._mag_scale = self._onnx.mag_scale
@@ -90,62 +168,174 @@ class Classifier:
         else:
             import torch
             from pipeline.model import BinMLv5, ModelConfigV5
+            if intra_op_threads is not None:
+                torch.set_num_threads(int(intra_op_threads))
             self._torch = torch
             self._onnx = None
-            ck = torch.load(resolved, map_location="cpu")
-            cfg = ModelConfigV5(**{k: v for k, v in ck["config"].items()
-                                   if k in ModelConfigV5.__dataclass_fields__})
-            net = BinMLv5(cfg).to(device)
-            net.load_state_dict(ck["model"])
-            net.eval()
-            self._net = net
-            self._mag_scale = float(ck.get("mag_scale", 1.0))
-            self.class_names = list(ck.get("class_names", CLASS_NAMES))
+            for p in weight_paths:
+                ck = torch.load(p, map_location="cpu")
+                cfg = ModelConfigV5(**{k: v for k, v in ck["config"].items()
+                                       if k in ModelConfigV5.__dataclass_fields__})
+                net = BinMLv5(cfg).to(device)
+                net.load_state_dict(ck["model"])
+                net.eval()
+                self._nets.append(net)
+                self._mag_scale = float(ck.get("mag_scale", 1.0))
+                self.class_names = list(ck.get("class_names", CLASS_NAMES))
+            self._net = self._nets[0]
 
-    # -- core: tokens -> probabilities (one or many events) -------------------------------
-    def _forward(self, feats_np: Dict[str, np.ndarray], present_np: Dict[str, np.ndarray]):
-        if self._onnx is not None:
-            return self._onnx(feats_np, present_np)
+        if self.prior_bias is not None and self.prior_bias.size != len(self.class_names):
+            raise ValueError(
+                f"prior_bias length {self.prior_bias.size} != n_classes {len(self.class_names)}"
+            )
+
+    def _torch_forward_one(
+        self, net, feats_np: Dict[str, np.ndarray], present_np: Dict[str, np.ndarray]
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """Run one PyTorch BinMLv5 member, returning ``(logits, pooled_96d)``."""
         torch = self._torch
         feats, present = {}, {}
         for b, L in BAND_BINS.items():
-            x = feats_np[b].astype(np.float32)                    # (B, L, 3) mean/min/max
-            fr = present_np[b].astype(np.float32)                 # (B, L) frac
-            obs = np.isfinite(x[:, :, 0]).astype(np.float32)      # mask BEFORE nan->0
+            x = feats_np[b].astype(np.float32)
+            fr = present_np[b].astype(np.float32)
+            obs = np.isfinite(x[:, :, 0]).astype(np.float32)
             x = np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
             t = np.concatenate([x / self._mag_scale, fr[:, :, None], obs[:, :, None]], axis=2)
             feats[b] = torch.tensor(t, dtype=torch.float32, device=self.device)
             present[b] = feats[b][..., 4].sum(dim=1) > 0
         with torch.inference_mode():
-            logits = self._net(feats, present).float().cpu().numpy()
-        z = logits - logits.max(1, keepdims=True)
-        e = np.exp(z)
-        return e / e.sum(1, keepdims=True)
+            toks, keypad = [], []
+            for b in net.cfg.bands:
+                t = net.stems[b](feats[b].transpose(1, 2)).transpose(1, 2)
+                toks.append(t)
+                keypad.append((~present[b]).unsqueeze(1).expand(-1, t.shape[1]))
+            h = torch.cat(toks, dim=1) + net.pos
+            pad = torch.cat(keypad, dim=1)
+            attn_mask = (~pad)[:, None, None, :]
+            for blk in net.blocks:
+                h = blk(h, attn_mask)
+            h = net.final_norm(h)
+            all_masked = pad.all(dim=1, keepdim=True)
+            eff_pad = pad & ~all_masked
+            w = net.attn_pool(h).squeeze(-1).masked_fill(eff_pad, float("-inf"))
+            w = torch.softmax(w, dim=1).unsqueeze(-1)
+            pooled = (h * w).sum(dim=1)
+            logits = net.head(pooled)
+            return logits.float().cpu().numpy(), pooled.float().cpu().numpy()
 
-    def predict_tokens(self, tok: Tokens) -> Prediction:
-        feats = {b: tok.feat[b][None] for b in BAND_BINS}     # add batch dim
-        frac = {b: tok.frac[b][None] for b in BAND_BINS}
-        p = self._forward(feats, frac)[0]
-        probs = {c: float(p[i]) for i, c in enumerate(self.class_names)}
-        return Prediction(probabilities=probs,
-                          label=self.class_names[int(p.argmax())],
-                          n_points=tok.n_points)
+    def _forward_diagnostics(
+        self, feats_np: Dict[str, np.ndarray], present_np: Dict[str, np.ndarray]
+    ) -> BatchDiagnostics:
+        all_probs: List[np.ndarray] = []
+        all_logits: List[np.ndarray] = []
+        all_energy: List[np.ndarray] = []
+        pooled_first: Optional[np.ndarray] = None
 
-    def predict_probs_batch(self, tokens_list: Sequence[Tokens],
-                            batch_size: int = 256) -> np.ndarray:
-        """Score a batch of :class:`Tokens` objects, returning ``(N, n_classes)`` float32 probs."""
+        if self._onnx_models:
+            for idx, om in enumerate(self._onnx_models):
+                p_raw, lg, pl = om.forward_diagnostics(feats_np, present_np)
+                if lg is not None:
+                    p_cal, en = _softmax_with_cal(lg, self.temperature, self.prior_bias)
+                    all_logits.append(lg)
+                    all_energy.append(en)
+                    all_probs.append(p_cal)
+                else:
+                    # Legacy probs-only ONNX fallback
+                    lg_approx = np.log(np.clip(p_raw, 1e-7, 1.0)).astype(np.float32)
+                    p_cal, en = _softmax_with_cal(lg_approx, self.temperature, self.prior_bias)
+                    all_logits.append(lg_approx)
+                    all_energy.append(en)
+                    all_probs.append(p_raw if (self.temperature == 1.0 and self.prior_bias is None) else p_cal)
+                if idx == 0 and pl is not None:
+                    pooled_first = pl
+        else:
+            for idx, net in enumerate(self._nets):
+                lg, pl = self._torch_forward_one(net, feats_np, present_np)
+                p_cal, en = _softmax_with_cal(lg, self.temperature, self.prior_bias)
+                all_logits.append(lg)
+                all_energy.append(en)
+                all_probs.append(p_cal)
+                if idx == 0:
+                    pooled_first = pl
+
+        probs_stack = np.stack(all_probs, axis=0)            # (M, B, C)
+        mean_probs = probs_stack.mean(axis=0).astype(np.float32)
+        mean_logits = np.stack(all_logits, axis=0).mean(axis=0).astype(np.float32)
+        mean_energy = np.stack(all_energy, axis=0).mean(axis=0).astype(np.float32)
+        epistemic_std = (
+            probs_stack.std(axis=0).max(axis=1).astype(np.float32)
+            if probs_stack.shape[0] > 1
+            else np.zeros(mean_probs.shape[0], dtype=np.float32)
+        )
+        p_clip = np.clip(mean_probs, 1e-9, 1.0)
+        entropy = (-np.sum(p_clip * np.log(p_clip), axis=1)).astype(np.float32)
+        return BatchDiagnostics(
+            probs=mean_probs,
+            logits=mean_logits,
+            energy=mean_energy,
+            entropy=entropy,
+            pooled=pooled_first,
+            epistemic_std=epistemic_std,
+        )
+
+    # -- core: tokens -> probabilities (one or many events) -------------------------------
+    def _forward(self, feats_np: Dict[str, np.ndarray], present_np: Dict[str, np.ndarray]):
+        return self._forward_diagnostics(feats_np, present_np).probs
+
+    def predict_diagnostics_batch(
+        self, tokens_list: Sequence[Tokens], batch_size: int = 256
+    ) -> BatchDiagnostics:
+        """Score a batch of :class:`Tokens`, returning calibrated probs + logits + OOD diagnostics."""
         n = len(tokens_list)
+        c = len(self.class_names)
         if n == 0:
-            return np.empty((0, len(self.class_names)), dtype=np.float32)
+            return BatchDiagnostics(
+                probs=np.empty((0, c), dtype=np.float32),
+                logits=np.empty((0, c), dtype=np.float32),
+                energy=np.empty((0,), dtype=np.float32),
+                entropy=np.empty((0,), dtype=np.float32),
+                pooled=None,
+                epistemic_std=np.empty((0,), dtype=np.float32),
+            )
         if batch_size <= 0:
             raise ValueError(f"batch_size must be positive, got {batch_size!r}")
-        out = np.empty((n, len(self.class_names)), dtype=np.float32)
+        chunks_out: List[BatchDiagnostics] = []
         for i in range(0, n, batch_size):
             chunk = tokens_list[i:i + batch_size]
             feats = {b: np.stack([tok.feat[b] for tok in chunk], axis=0) for b in BAND_BINS}
             frac = {b: np.stack([tok.frac[b] for tok in chunk], axis=0) for b in BAND_BINS}
-            out[i:i + len(chunk)] = self._forward(feats, frac)
-        return out
+            chunks_out.append(self._forward_diagnostics(feats, frac))
+        pooled = (
+            np.concatenate([x.pooled for x in chunks_out], axis=0)
+            if all(x.pooled is not None for x in chunks_out)
+            else None
+        )
+        return BatchDiagnostics(
+            probs=np.concatenate([x.probs for x in chunks_out], axis=0),
+            logits=np.concatenate([x.logits for x in chunks_out], axis=0),
+            energy=np.concatenate([x.energy for x in chunks_out], axis=0),
+            entropy=np.concatenate([x.entropy for x in chunks_out], axis=0),
+            pooled=pooled,
+            epistemic_std=np.concatenate([x.epistemic_std for x in chunks_out], axis=0),
+        )
+
+    def predict_tokens(self, tok: Tokens) -> Prediction:
+        diag = self.predict_diagnostics_batch([tok], batch_size=1)
+        p = diag.probs[0]
+        probs = {c: float(p[i]) for i, c in enumerate(self.class_names)}
+        return Prediction(
+            probabilities=probs,
+            label=self.class_names[int(p.argmax())],
+            n_points=tok.n_points,
+            energy=float(diag.energy[0]),
+            entropy=float(diag.entropy[0]),
+            epistemic_std=float(diag.epistemic_std[0]),
+        )
+
+    def predict_probs_batch(self, tokens_list: Sequence[Tokens],
+                            batch_size: int = 256) -> np.ndarray:
+        """Score a batch of :class:`Tokens` objects, returning ``(N, n_classes)`` float32 probs."""
+        return self.predict_diagnostics_batch(tokens_list, batch_size=batch_size).probs
 
     def predict_tokens_batch(self, tokens_list: Sequence[Tokens],
                              batch_size: int = 256) -> List[Prediction]:

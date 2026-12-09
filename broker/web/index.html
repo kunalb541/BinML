@@ -14,7 +14,7 @@
 <body>
   <div class="sky-backdrop" aria-hidden="true"></div>
 
-  <!-- Mission Control Header -->
+  <!-- Compact Mission Control Header -->
   <header class="topbar">
     <div class="brand">
       <div class="brand-crest" aria-hidden="true">
@@ -38,10 +38,10 @@
           <span class="display-font">ROMAN·BINML</span>
           <span class="status-pill" id="modeBadge"><span class="pulse-dot"></span> REPLAY</span>
           <span class="domain-chip mono" id="domainBadge">roman.bramhaand.com</span>
+          <span class="latency-chip mono" id="kpiLatencyInline">—</span>
         </div>
         <div class="brand-caption">
-          Nancy Grace Roman GBTDS · 6-Class Galactic Bulge Stellar Time-Domain Broker ·
-          <span class="mono" id="kpiLatencyInline">—</span>
+          Nancy Grace Roman GBTDS · 6-Class Galactic Bulge Stellar Broker &amp; OOD Monitor
         </div>
       </div>
     </div>
@@ -50,7 +50,7 @@
     <div class="replay-cluster" id="replayControls">
       <div class="season-scrubber">
         <div class="scrubber-meta">
-          <span class="scrubber-label">GBTDS SEASON 1</span>
+          <span class="scrubber-label" id="seasonLabel">GBTDS S1</span>
           <span class="scrubber-day mono" id="seasonDayLabel">Day 0.0 / 72.0</span>
         </div>
         <div class="scrubber-track">
@@ -61,56 +61,99 @@
         </div>
       </div>
       <div class="scrubber-btns">
-        <button class="btn btn-primary" id="btnStep" title="Advance telemetry by +2 days (Shortcut: →)">
-          <span>+2d</span>
-        </button>
-        <button class="btn btn-ghost" id="btnAutoPlay" title="Auto-step every 1.8s">
-          ▶ Play
-        </button>
-        <button class="btn btn-ghost btn-icon" id="btnReset" title="Reset season to Day 16">
-          ↺
-        </button>
+        <button class="btn btn-primary btn-sm" id="btnStep" title="Advance telemetry by +2 days (Shortcut: →)">+2d</button>
+        <button class="btn btn-ghost btn-sm" id="btnAutoPlay" title="Auto-step every 1.8s">▶ Play</button>
+        <button class="btn btn-ghost btn-sm btn-icon" id="btnReset" title="Reset season to Day 16">↺</button>
       </div>
     </div>
 
     <div class="header-actions">
+      <button class="btn btn-ghost btn-sm" id="btnSubscribe" title="Subscribe via Atom/RSS or Python webhook">🔔 Subscribe</button>
       <button class="btn btn-ghost btn-sm" id="btnTimeline">Timeline</button>
       <a class="btn btn-ghost btn-sm" href="https://kunalb541.github.io/Brahmaand/" target="_blank" rel="noopener">✦ Brahmaand ↗</a>
-      <a class="btn btn-ghost btn-sm" href="/docs" target="_blank" rel="noopener">API Docs ↗</a>
+      <a class="btn btn-ghost btn-sm" href="/docs" target="_blank" rel="noopener">API ↗</a>
     </div>
   </header>
 
-  <!-- 6-Class Stellar Telemetry Ribbon (Clickable Class Filters!) -->
-  <section class="telemetry-section">
+  <!-- Navigation & Filter Bar (Promoted directly under header for crisp laptop ergonomics) -->
+  <section class="toolbar">
+    <div class="nav-tabs">
+      <button class="tab active" data-view="stream">Live Stellar Stream</button>
+      <button class="tab" data-view="skymap">Galactic Bulge Sky Map</button>
+      <button class="tab" data-view="simulator">✦ Simulator &amp; CSV Upload</button>
+      <button class="tab" data-view="api">API &amp; Provenance</button>
+    </div>
+
+    <div class="filter-controls" id="streamFilters">
+      <div class="pill-group" id="tierPills">
+        <button class="filter-pill active" data-tier="ALERTS">All Active</button>
+        <button class="filter-pill" data-tier="ANOMALIES">Anomalies</button>
+        <button class="filter-pill pill-ood" data-tier="OOD">OOD Novelty</button>
+        <button class="filter-pill" data-tier="MICROLENSING">PSPL</button>
+        <button class="filter-pill" data-tier="ERUPTIVE">Eruptive</button>
+        <button class="filter-pill" data-tier="PERIODIC">Periodic</button>
+        <button class="filter-pill" data-tier="LPV">Long-Period</button>
+        <button class="filter-pill" data-tier="ALL">All Stars</button>
+      </div>
+
+      <div class="input-group">
+        <div class="search-wrap">
+          <span class="search-icon">⌕</span>
+          <input type="text" id="searchInput" placeholder="OID, field, or ra,dec,deg (/)" />
+        </div>
+        <select id="sortSelect" title="Sort order">
+          <option value="priority">Sort: Priority</option>
+          <option value="p_nonpspl">Sort: P(NonPSPL)</option>
+          <option value="p_micro">Sort: P(Micro)</option>
+          <option value="delta_p">Sort: Rising ΔP</option>
+          <option value="persistence">Sort: Persist</option>
+          <option value="latest">Sort: Latest MJD</option>
+        </select>
+        <label class="range-chip" title="Minimum anomaly probability">
+          <span>P(Anom) ≥ <strong class="mono" id="minPVal">0.00</strong></span>
+          <input type="range" id="minPSlider" min="0" max="0.98" step="0.02" value="0" />
+        </label>
+        <button class="filter-pill" id="btnUnvettedOnly" title="Show only stars without a collaborator disposition">Unvetted</button>
+        <label class="toggle-chip" id="truthToggleWrap" title="Reveal simulation ground truth (replay mode only)">
+          <input type="checkbox" id="truthToggle" />
+          <span>Truth</span>
+        </label>
+        <a class="btn btn-ghost btn-sm" id="btnExportCsv" href="/api/v1/alerts.csv?tier=ALERTS">CSV ↓</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- 6-Class Stellar Telemetry Ribbon (Stream View Only — saves vertical space in Sky Map / Simulator / API!) -->
+  <section class="telemetry-section" id="telemetrySection">
     <div class="kpi-grid">
-      <button class="kpi-tile active" data-kpi-tier="ALL" id="tileAll">
+      <button class="kpi-tile" data-kpi-tier="ALL" id="tileAll">
         <div class="kpi-accent" style="background: #94a3b8"></div>
         <div class="kpi-top">
           <span class="kpi-label">Monitored Stars</span>
           <span class="kpi-tag mono" id="kpiBackendShort">CPU</span>
         </div>
         <div class="kpi-value mono" id="kpiTotal">—</div>
-        <div class="kpi-sub">6 Roman WFI Bulge Fields</div>
+        <div class="kpi-sub"><span id="kpiVettedSub">0</span> vetted · 6 WFI Fields</div>
       </button>
 
       <button class="kpi-tile" data-kpi-tier="ANOMALIES" id="tileAnom">
         <div class="kpi-accent" style="background: var(--c-nonpspl)"></div>
         <div class="kpi-top">
-          <span class="kpi-label">Binary / Planet Anomalies</span>
+          <span class="kpi-label">Binary / Planet Anom</span>
           <span class="kpi-tag mono">NonPSPL</span>
         </div>
         <div class="kpi-value mono" style="color: var(--c-nonpspl)" id="kpiConfirmed">—</div>
-        <div class="kpi-sub">Confirmed (2× ≥ <span class="mono" id="kpiThresh">0.956</span>) · <span id="kpiCandSub">0</span> cand</div>
+        <div class="kpi-sub">≥ <span class="mono" id="kpiThresh">0.956</span> · <span id="kpiCandSub">0</span> cand · <span id="kpiOodSub">0</span> OOD</div>
       </button>
 
       <button class="kpi-tile" data-kpi-tier="MICROLENSING" id="tilePspl">
         <div class="kpi-accent" style="background: var(--c-pspl)"></div>
         <div class="kpi-top">
-          <span class="kpi-label">Single-Lens Microlensing</span>
+          <span class="kpi-label">Single-Lens Micro</span>
           <span class="kpi-tag mono">PSPL</span>
         </div>
         <div class="kpi-value mono" style="color: var(--c-pspl)" id="kpiPspl">—</div>
-        <div class="kpi-sub">Active Paczyński lensing curves</div>
+        <div class="kpi-sub">Active Paczyński lensing</div>
       </button>
 
       <button class="kpi-tile" data-kpi-tier="ERUPTIVE" id="tileErupt">
@@ -130,13 +173,13 @@
           <span class="kpi-tag mono">PeriodicVar</span>
         </div>
         <div class="kpi-value mono" style="color: var(--c-periodic)" id="kpiPeriodic">—</div>
-        <div class="kpi-sub">RR Lyrae, EBs &amp; δ Scuti</div>
+        <div class="kpi-sub">RR Lyrae, EBs &amp; transits</div>
       </button>
 
       <button class="kpi-tile" data-kpi-tier="LPV" id="tileLpv">
         <div class="kpi-accent" style="background: var(--c-lpv)"></div>
         <div class="kpi-top">
-          <span class="kpi-label">Long-Period Variables</span>
+          <span class="kpi-label">Long-Period Vars</span>
           <span class="kpi-tag mono">LongPeriod</span>
         </div>
         <div class="kpi-value mono" style="color: var(--c-lpv)" id="kpiLpv">—</div>
@@ -144,55 +187,9 @@
       </button>
     </div>
 
-    <!-- Live 6-Class Population Spectrum Bar -->
+    <!-- Live 6-Class Population Spectrum Bar (exact label_flat math) -->
     <div class="spectrum-wrap" title="Live 6-class Galactic Bulge population mix">
       <div class="spectrum-bar" id="populationSpectrum"></div>
-    </div>
-  </section>
-
-  <!-- Navigation & Filter Bar -->
-  <section class="toolbar">
-    <div class="nav-tabs">
-      <button class="tab active" data-view="stream">Live Stellar Stream</button>
-      <button class="tab" data-view="skymap">Galactic Bulge Sky Map</button>
-      <button class="tab" data-view="simulator">✦ Event Simulator Lab</button>
-      <button class="tab" data-view="api">API &amp; Provenance</button>
-    </div>
-
-    <div class="filter-controls" id="streamFilters">
-      <div class="pill-group" id="tierPills">
-        <button class="filter-pill active" data-tier="ALERTS">All Active</button>
-        <button class="filter-pill" data-tier="ANOMALIES">Anomalies</button>
-        <button class="filter-pill" data-tier="MICROLENSING">PSPL</button>
-        <button class="filter-pill" data-tier="ERUPTIVE">Eruptive</button>
-        <button class="filter-pill" data-tier="PERIODIC">Periodic</button>
-        <button class="filter-pill" data-tier="LPV">Long-Period</button>
-        <button class="filter-pill" data-tier="ALL">All Stars</button>
-      </div>
-
-      <div class="input-group">
-        <div class="search-wrap">
-          <span class="search-icon">⌕</span>
-          <input type="text" id="searchInput" placeholder="OID, field, or ra,dec,deg (press /)" />
-        </div>
-        <select id="sortSelect" title="Sort order">
-          <option value="priority">Sort: Alert Priority</option>
-          <option value="p_nonpspl">Sort: P(NonPSPL)</option>
-          <option value="p_micro">Sort: P(Microlensing)</option>
-          <option value="delta_p">Sort: Rising ΔP (2d)</option>
-          <option value="persistence">Sort: Persistence</option>
-          <option value="latest">Sort: Latest MJD</option>
-        </select>
-        <label class="range-chip" title="Minimum anomaly probability">
-          <span>P(Anom) ≥ <strong class="mono" id="minPVal">0.00</strong></span>
-          <input type="range" id="minPSlider" min="0" max="0.98" step="0.02" value="0" />
-        </label>
-        <label class="toggle-chip" id="truthToggleWrap" title="Reveal simulation ground truth (replay mode only)">
-          <input type="checkbox" id="truthToggle" />
-          <span>Truth</span>
-        </label>
-        <a class="btn btn-ghost btn-sm" id="btnExportCsv" href="/api/v1/alerts.csv?tier=ALERTS">CSV ↓</a>
-      </div>
     </div>
   </section>
 
@@ -215,12 +212,12 @@
             <tr>
               <th>Status</th>
               <th>Target · Field · Coords</th>
-              <th>Class Mix</th>
+              <th>Mix</th>
               <th class="num">P(Anom)</th>
               <th class="num">ΔP</th>
               <th class="num">P(Micro)</th>
               <th class="center">Persist</th>
-              <th>Catalogs</th>
+              <th>Catalog / Vet</th>
               <th class="truth-col hidden">Truth</th>
             </tr>
           </thead>
@@ -235,7 +232,7 @@
       <div class="inspector-empty" id="inspectorEmpty">
         <div class="empty-ring">◎</div>
         <h3>Select a Galactic Bulge star</h3>
-        <p>Inspect multi-band Roman F146 / F087 / F213 photometry, live 6-class probability evolution, real sky cutouts, and cached SIMBAD / AAVSO VSX / Gaia DR3 cross-matches.</p>
+        <p>Inspect multi-band Roman F146 / F087 / F213 photometry, Lomb–Scargle periodograms, phase-folded light curves, live 6-class evolution, sky cutouts, and SIMBAD / VSX / Gaia DR3 cross-matches.</p>
       </div>
 
       <div class="inspector-content hidden" id="inspectorContent">
@@ -245,6 +242,7 @@
               <h2 class="mono" id="inspOid">—</h2>
               <span class="tier-badge" id="inspTier">—</span>
               <span class="class-badge" id="inspLabel">—</span>
+              <span class="ood-badge mono hidden" id="inspOodBadge">OOD</span>
               <span class="truth-pill mono hidden" id="inspTruthBadge"></span>
             </div>
             <div class="inspector-coords mono" id="inspCoords">—</div>
@@ -252,6 +250,7 @@
               <span class="meta-chip" id="inspBaseline">—</span>
               <span class="meta-chip meta-chip-accent mono" id="inspPeakDelta">Δm —</span>
               <span class="meta-chip mono" id="inspNdet">—</span>
+              <span class="meta-chip mono" id="inspEnergy" title="Logit Energy E(x): higher values indicate out-of-distribution morphology">E —</span>
             </div>
           </div>
           <div class="inspector-actions">
@@ -261,16 +260,41 @@
           </div>
         </div>
 
-        <!-- Multi-band Light Curve -->
+        <!-- Multi-band Light Curve + Phase Fold + Lomb-Scargle Periodogram -->
         <div class="workbench-card">
-          <div class="card-head">
-            <h3>Multi-Band Roman Photometry</h3>
-            <div class="band-legend">
-              <span class="bleg"><i style="background:#38bdf8"></i>F146 (12m)</span>
-              <span class="bleg"><i style="background:#f59e0b"></i>F087 (6h)</span>
-              <span class="bleg"><i style="background:#f43f5e"></i>F213 (6h)</span>
+          <div class="card-head card-head-wrap">
+            <div class="card-title-row">
+              <h3>Roman Photometry</h3>
+              <div class="seg-group" id="inspLcModeTabs">
+                <button class="seg-btn active" data-lc-mode="time">Time Series</button>
+                <button class="seg-btn" data-lc-mode="phase">Phase Fold</button>
+                <button class="seg-btn" data-lc-mode="periodogram">Periodogram</button>
+              </div>
+            </div>
+            <div class="plot-tools">
+              <div class="seg-group" id="inspMagScale">
+                <button class="seg-btn active" data-scale="delta" title="Subtract per-band quiescent median so F146/F087/F213 align at Δm=0 (reveals 0.03-mag transits)">Δmag</button>
+                <button class="seg-btn" data-scale="raw" title="Raw AB magnitudes showing true Galactic Bulge reddening">AB Mag</button>
+              </div>
+              <button class="chip-toggle" id="btnInspErrBars" title="Toggle photometric ±1σ error bars">±1σ</button>
+              <div class="band-toggles" id="inspBandToggles">
+                <button class="band-chip active" data-band="F146"><i style="background:#38bdf8"></i>F146</button>
+                <button class="band-chip active" data-band="F087"><i style="background:#f59e0b"></i>F087</button>
+                <button class="band-chip active" data-band="F213"><i style="background:#f43f5e"></i>F213</button>
+              </div>
             </div>
           </div>
+
+          <!-- Inline Phase Fold / Periodogram Controls -->
+          <div class="phase-toolbar hidden" id="inspPhaseBar">
+            <label class="phase-label">Period (d)
+              <input type="number" step="0.001" min="0.04" max="72" id="inspPeriodInput" class="mono phase-input" value="1.000" />
+            </label>
+            <button class="btn btn-ghost btn-xs" id="btnInspHalfP" title="Halve folding period">×½</button>
+            <button class="btn btn-ghost btn-xs" id="btnInspDoubleP" title="Double folding period (useful for eclipsing binaries)">×2</button>
+            <div class="peak-chips" id="inspPeakChips"></div>
+          </div>
+
           <div id="lcPlot" class="plot-box"></div>
         </div>
 
@@ -278,9 +302,34 @@
         <div class="workbench-card">
           <div class="card-head">
             <h3>Live 6-Class Probability Evolution</h3>
-            <span class="muted">Threshold: <span class="mono" id="evoThreshLabel">0.9563</span> (90% purity)</span>
+            <span class="muted">Threshold: <span class="mono" id="evoThreshLabel">0.9563</span> (90% purity · pause-shaded)</span>
           </div>
           <div id="evoPlot" class="plot-box plot-box-sm"></div>
+        </div>
+
+        <!-- Collaborator Vetting & Disposition Bar -->
+        <div class="workbench-card vetting-bar-card">
+          <div class="card-head card-head-wrap">
+            <h3>Collaborator Vetting Log</h3>
+            <div class="vet-meta-tools">
+              <input type="text" id="vetReviewerInput" class="vet-reviewer mono" placeholder="Your handle (e.g. kunal)" title="Saved locally in browser" />
+              <a class="btn btn-ghost btn-xs" href="/api/v1/vetting/export.csv">Vetting CSV ↓</a>
+            </div>
+          </div>
+          <div class="vet-pills" id="vetDispPills">
+            <button class="vet-pill" data-disp="FOLLOW_UP">★ Follow-Up</button>
+            <button class="vet-pill" data-disp="CONFIRMED_PLANET">Planet</button>
+            <button class="vet-pill" data-disp="BINARY_LENS">Binary Lens</button>
+            <button class="vet-pill" data-disp="CONFIRMED_PSPL">PSPL</button>
+            <button class="vet-pill" data-disp="TRANSIT_CAND">Transit</button>
+            <button class="vet-pill" data-disp="KNOWN_VARIABLE">Variable</button>
+            <button class="vet-pill" data-disp="ARTIFACT">Artifact</button>
+          </div>
+          <div class="vet-note-row">
+            <input type="text" id="vetNoteInput" placeholder="Optional scientific vetting note (saved with model SHA-256)…" />
+            <button class="btn btn-primary btn-sm" id="btnSubmitVet">Save</button>
+          </div>
+          <div class="vet-history" id="vetHistoryList"></div>
         </div>
 
         <!-- Bottom 2-Column Vetting Grid: Class Breakdown + Sky Cutout -->
@@ -294,14 +343,22 @@
           </div>
 
           <div class="workbench-card">
-            <div class="card-head">
-              <h3>Sky Cutout (Aladin Lite)</h3>
-              <select id="aladinSurvey" class="select-sm">
-                <option value="P/2MASS/color">2MASS IR</option>
-                <option value="P/DSS2/color">DSS2 Color</option>
-                <option value="P/allWISE/color">AllWISE</option>
-                <option value="P/PanSTARRS/DR1/color-z-zg-g">Pan-STARRS</option>
-              </select>
+            <div class="card-head card-head-wrap">
+              <h3>Sky Cutout (Aladin)</h3>
+              <div class="aladin-controls">
+                <div class="seg-group" id="aladinFovGroup">
+                  <button class="seg-btn" data-fov="0.00833" title="0.5 arcmin">0.5′</button>
+                  <button class="seg-btn active" data-fov="0.025" title="1.5 arcmin">1.5′</button>
+                  <button class="seg-btn" data-fov="0.0833" title="5 arcmin">5′</button>
+                </div>
+                <select id="aladinSurvey" class="select-sm">
+                  <option value="P/2MASS/color">2MASS IR</option>
+                  <option value="P/DECaPS/DR2/color">DECaPS2</option>
+                  <option value="P/DSS2/color">DSS2 Color</option>
+                  <option value="P/allWISE/color">AllWISE</option>
+                  <option value="P/PanSTARRS/DR1/color-z-zg-g">Pan-STARRS</option>
+                </select>
+              </div>
             </div>
             <div id="aladinContainer" class="aladin-box"></div>
           </div>
@@ -326,30 +383,35 @@
     <div class="panel-header">
       <div class="panel-title-group">
         <h2>Roman GBTDS Galactic Bulge Fields (6 WFI Pointings)</h2>
-        <span class="muted">Click any star marker to jump directly into its vetting workbench.</span>
+        <span class="muted">True cos(−29°) sky aspect · Click legend classes to toggle · Click any star to vet.</span>
       </div>
       <select id="skymapColorBy">
         <option value="label">Color by: Dominant Stellar Class (All 6)</option>
+        <option value="tier">Color by: Alert Tier (incl. OOD)</option>
         <option value="p_nonpspl">Color by: P(NonPSPL) Anomaly Score</option>
         <option value="p_micro">Color by: P(Microlensing)</option>
-        <option value="tier">Color by: Alert Tier</option>
       </select>
     </div>
     <div id="skymapPlot" class="skymap-box"></div>
   </section>
 
-  <!-- VIEW 2.5: Interactive Event Simulator Lab (Transits, Flares, FFPs, Caustics, Variables) -->
+  <!-- VIEW 2.5: Interactive Event Simulator Lab + Custom CSV / ASCII Light-Curve Upload -->
   <section class="sim-view hidden" id="view-simulator">
     <div class="sim-grid">
       <div class="panel sim-controls-panel">
         <div class="panel-header">
           <div class="panel-title-group">
-            <h2>Roman GBTDS Time-Series Event Simulator</h2>
-            <span class="count-chip">10 Event Families</span>
+            <h2>Roman GBTDS Workbench</h2>
+            <div class="seg-group" id="simModeTabs">
+              <button class="seg-btn active" data-sim-mode="presets">10 Presets</button>
+              <button class="seg-btn" data-sim-mode="upload">↑ Upload CSV / ASCII</button>
+            </div>
           </div>
-          <span class="muted">12.1m F146 · 6h F087/F213 · 6.2h pauses</span>
+          <span class="muted">12.1m F146 · 6.2h pauses</span>
         </div>
-        <div class="sim-body">
+
+        <!-- Mode A: 10-Family Parametric Event Simulator -->
+        <div class="sim-body" id="simPresetsPane">
           <div class="sim-presets" id="simPresetCards"></div>
           <div class="sim-params-head">
             <h3 id="simSelectedTitle">Select a template above</h3>
@@ -362,6 +424,37 @@
             <button class="btn btn-ghost btn-sm" id="btnSimRandomSeed">🎲 New Seed</button>
           </div>
         </div>
+
+        <!-- Mode B: Drag-and-Drop Custom Light-Curve CSV / ASCII Upload -->
+        <div class="sim-body hidden" id="simUploadPane">
+          <div class="dropzone" id="csvDropzone">
+            <div class="dropzone-icon">⬆</div>
+            <div class="dropzone-title">Drop a Roman / OGLE / KMTNet / TESS light curve here</div>
+            <div class="muted">Accepts CSV, TSV, or whitespace ASCII (<code>time, mag[, err[, band]]</code> or headered columns).</div>
+            <div class="dropzone-actions">
+              <label class="btn btn-ghost btn-sm">
+                Choose File…
+                <input type="file" id="csvFileInput" accept=".csv,.tsv,.txt,.dat,.lc" class="hidden" />
+              </label>
+              <button class="btn btn-ghost btn-sm" id="btnLoadSampleCsv">Load Sample Transit CSV</button>
+            </div>
+          </div>
+          <textarea id="csvTextarea" class="csv-textarea mono" rows="7" placeholder="band,day,mag,mag_err&#10;F146,0.010,20.004,0.008&#10;F146,0.018,19.997,0.008&#10;..."></textarea>
+          <div class="sim-params-grid" style="margin-top:8px">
+            <div class="sim-field">
+              <label>m_base_ref override (optional)</label>
+              <input type="number" step="0.01" id="uploadMBase" placeholder="Auto (65th pct F146)" />
+            </div>
+            <div class="sim-field">
+              <label>t_start override (optional)</label>
+              <input type="number" step="0.1" id="uploadTStart" placeholder="Auto (min time)" />
+            </div>
+          </div>
+          <div class="sim-actions">
+            <button class="btn btn-primary" id="btnClassifyUpload">⚡ Classify Uploaded Light Curve</button>
+            <span class="muted mono" id="uploadFileStatus"></span>
+          </div>
+        </div>
       </div>
 
       <div class="panel sim-results-panel">
@@ -369,18 +462,41 @@
           <div class="panel-title-group">
             <h2>Live BinML Classifier Response</h2>
             <span class="class-badge" id="simVerdictLabel">—</span>
+            <span class="ood-badge mono hidden" id="simOodBadge">OOD NOVELTY</span>
           </div>
-          <span class="muted mono" id="simVerdictMeta">Click Simulate to run BinMLv5</span>
+          <span class="muted mono" id="simVerdictMeta">Click Simulate or Upload to run BinMLv5</span>
         </div>
         <div class="sim-results-body">
           <div class="workbench-card">
-            <div class="card-head">
-              <h3>Simulated Multi-Band Roman Light Curve</h3>
-              <div class="band-legend">
-                <span class="bleg"><i style="background:#38bdf8"></i>F146</span>
-                <span class="bleg"><i style="background:#f59e0b"></i>F087</span>
-                <span class="bleg"><i style="background:#f43f5e"></i>F213</span>
+            <div class="card-head card-head-wrap">
+              <div class="card-title-row">
+                <h3>Multi-Band Roman Light Curve</h3>
+                <div class="seg-group" id="simLcModeTabs">
+                  <button class="seg-btn active" data-sim-lc-mode="time">Time Series</button>
+                  <button class="seg-btn" data-sim-lc-mode="phase">Phase Fold</button>
+                  <button class="seg-btn" data-sim-lc-mode="periodogram">Periodogram</button>
+                </div>
               </div>
+              <div class="plot-tools">
+                <div class="seg-group" id="simMagScale">
+                  <button class="seg-btn active" data-sim-scale="delta">Δmag</button>
+                  <button class="seg-btn" data-sim-scale="raw">AB Mag</button>
+                </div>
+                <button class="chip-toggle" id="btnSimErrBars">±1σ</button>
+                <div class="band-toggles" id="simBandToggles">
+                  <button class="band-chip active" data-sim-band="F146"><i style="background:#38bdf8"></i>F146</button>
+                  <button class="band-chip active" data-sim-band="F087"><i style="background:#f59e0b"></i>F087</button>
+                  <button class="band-chip active" data-sim-band="F213"><i style="background:#f43f5e"></i>F213</button>
+                </div>
+              </div>
+            </div>
+            <div class="phase-toolbar hidden" id="simPhaseBar">
+              <label class="phase-label">Period (d)
+                <input type="number" step="0.001" min="0.04" max="72" id="simPeriodInput" class="mono phase-input" value="2.400" />
+              </label>
+              <button class="btn btn-ghost btn-xs" id="btnSimHalfP">×½</button>
+              <button class="btn btn-ghost btn-xs" id="btnSimDoubleP">×2</button>
+              <div class="peak-chips" id="simPeakChips"></div>
             </div>
             <div id="simLcPlot" class="plot-box"></div>
           </div>
@@ -393,7 +509,8 @@
           </div>
           <div class="workbench-card">
             <div class="card-head">
-              <h3>End-of-Season 6-Class Probabilities</h3>
+              <h3>End-of-Season 6-Class Probabilities &amp; Diagnostics</h3>
+              <span class="muted mono" id="simDiagMeta">—</span>
             </div>
             <div class="prob-bars sim-prob-grid" id="simProbBars"></div>
           </div>
@@ -410,13 +527,14 @@
           <h2>Collaborator REST &amp; Python API</h2>
           <button class="btn btn-ghost btn-sm" id="btnCopySnippet">Copy Python</button>
         </div>
-        <p class="muted">Open CORS JSON/CSV endpoints compatible with Python, AstroPy, and <span class="mono">kunalb541/Brahmaand</span>, stamped with full model SHA-256 provenance.</p>
+        <p class="muted">Open CORS JSON/CSV/Atom endpoints compatible with Python, AstroPy, and <span class="mono">kunalb541/Brahmaand</span>, stamped with full model SHA-256 provenance.</p>
         <pre class="code-block" id="pythonSnippet"></pre>
         <div class="api-links">
           <a class="btn btn-ghost btn-sm" href="/api/v1/alerts?tier=ALERTS" target="_blank" rel="noopener">GET /api/v1/alerts ↗</a>
+          <a class="btn btn-ghost btn-sm" href="/api/v1/feeds/alerts.atom?tier=ALERTS" target="_blank" rel="noopener">Atom/RSS Feed ↗</a>
           <a class="btn btn-ghost btn-sm" href="/api/v1/snapshot/tonight-roman.json" target="_blank" rel="noopener">Brahmaand Snapshot ↗</a>
-          <a class="btn btn-ghost btn-sm" href="/api/v1/status" target="_blank" rel="noopener">GET /api/v1/status ↗</a>
-          <a class="btn btn-ghost btn-sm" href="/api/v1/alerts.csv?tier=ALERTS">Download Bulk CSV ↓</a>
+          <a class="btn btn-ghost btn-sm" href="/api/v1/ready" target="_blank" rel="noopener">GET /api/v1/ready ↗</a>
+          <a class="btn btn-ghost btn-sm" href="/api/v1/vetting/export.csv">Vetting Log CSV ↓</a>
         </div>
       </div>
 
@@ -450,7 +568,7 @@
     </div>
   </section>
 
-  <!-- Mission Timeline & Provenance Modal -->
+  <!-- Mission Timeline Modal -->
   <div class="modal-backdrop hidden" id="timelineModal">
     <div class="modal-card">
       <div class="modal-head">
@@ -458,6 +576,35 @@
         <button class="btn btn-ghost btn-sm" id="btnCloseModal">✕</button>
       </div>
       <div class="timeline-list" id="timelineBody"></div>
+    </div>
+  </div>
+
+  <!-- Subscribe / Alert Feed Modal -->
+  <div class="modal-backdrop hidden" id="subscribeModal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>🔔 Subscribe to Roman·BinML Alerts</h2>
+        <button class="btn btn-ghost btn-sm" id="btnCloseSubModal">✕</button>
+      </div>
+      <p class="muted" style="margin-top:0">Pre-configured with your active stream filters (<span class="mono" id="subFilterSummary">ALERTS</span>). Paste into any RSS reader, Slack RSS app, or cron script.</p>
+      <div class="sub-block">
+        <div class="sub-label">Atom / RSS Feed URL</div>
+        <div class="sub-row">
+          <input type="text" readonly id="subAtomUrl" class="mono" />
+          <button class="btn btn-primary btn-sm" id="btnCopyAtom">Copy</button>
+        </div>
+      </div>
+      <div class="sub-block">
+        <div class="sub-label">Live JSON Endpoint URL</div>
+        <div class="sub-row">
+          <input type="text" readonly id="subJsonUrl" class="mono" />
+          <button class="btn btn-ghost btn-sm" id="btnCopyJson">Copy</button>
+        </div>
+      </div>
+      <div class="sub-block">
+        <div class="sub-label">Slack / Discord Poller (Python)</div>
+        <pre class="code-block" id="subSlackSnippet"></pre>
+      </div>
     </div>
   </div>
 

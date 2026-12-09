@@ -178,3 +178,73 @@ def test_predict_evolution_handles_pre_window_points_without_raising():
     assert np.all(np.isnan(evo[0]))      # day 6: only pre-window points -> NaN, no crash
     assert np.all(np.isfinite(evo[-1]))  # day 72: valid prediction
 
+
+def test_incremental_bins_open_bin_redelivery_deduplication_and_bmlb03():
+    """Re-delivering exact epochs inside an OPEN (unpruned) bin must be idempotent across BMLB03."""
+    t = np.arange(0.01, 0.08, 0.0084)  # stays inside bin 0 (0..0.0833 d)
+    m = 20.0 - 0.1 * np.sin(20.0 * t)
+    inc = IncrementalEventBins(m_base_ref=20.0, t_start=0.0, open_tail_bins=4)
+    added1 = inc.update({"F146": (t, m)})
+    assert added1["F146"] == t.size
+    blob = inc.to_bytes()
+    inc2 = IncrementalEventBins.from_bytes(blob)
+
+    # Re-deliver exact same timestamps + 1 new point in same open bin
+    t_dup = np.concatenate([t, [0.081]])
+    m_dup = np.concatenate([m, [19.85]])
+    added2 = inc2.update({"F146": (t_dup, m_dup)})
+    assert added2["F146"] == 1
+
+    # Compare against direct full binning (exact parity on n_points, frac, and feat)
+    ref = to_tokens({"F146": (t_dup, m_dup)}, m_base_ref=20.0, t_start=0.0)
+    got = inc2.to_tokens()
+    assert inc2.n_points["F146"] == ref.n_points["F146"]
+    np.testing.assert_allclose(got.frac["F146"], ref.frac["F146"], atol=1e-6)
+    np.testing.assert_allclose(got.feat["F146"], ref.feat["F146"], atol=1e-5, equal_nan=True)
+
+
+def test_classifier_diagnostics_calibration_ensemble_and_onnx_wrapper():
+    import torch
+
+    clf = binml.Classifier(weights="gapaware")
+    ev, mb = _make_dense_event(seed=55)
+    tok = to_tokens(ev, m_base_ref=mb, t_start=0.0)
+    diag = clf.predict_diagnostics_batch([tok])
+
+    assert diag.probs.shape == (1, 6)
+    assert diag.logits.shape == (1, 6)
+    assert diag.pooled.shape == (1, 96)
+    assert diag.energy.shape == (1,) and np.isfinite(diag.energy[0])
+    assert diag.entropy.shape == (1,) and 0.0 <= diag.entropy[0] <= np.log(6) + 1e-5
+
+    # ONNX diagnostics wrapper matches PyTorch (probs, logits, pooled)
+    wrapper = build_onnx_wrapper(clf._net, mag_scale=clf._mag_scale, return_diagnostics=True)
+    tensors = {}
+    for b in BAND_BINS:
+        x = tok.feat[b][None, :, :].astype(np.float32)
+        fr = tok.frac[b][None, :].astype(np.float32)
+        obs = np.isfinite(x[:, :, 0]).astype(np.float32)
+        x = np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
+        tensors[b] = torch.tensor(np.concatenate([x / clf._mag_scale, fr[:, :, None], obs[:, :, None]], axis=2))
+    with torch.inference_mode():
+        p_w, l_w, pool_w = wrapper(tensors["F146"], tensors["F087"], tensors["F213"])
+    np.testing.assert_allclose(p_w.numpy(), diag.probs, atol=1e-5)
+    np.testing.assert_allclose(l_w.numpy(), diag.logits, atol=1e-5)
+    np.testing.assert_allclose(pool_w.numpy(), diag.pooled, atol=1e-5)
+
+    # Temperature + prior_bias calibration transforms raw logits accurately
+    bias = [0.2, -0.1, 0.3, 0.0, -0.2, 0.1]
+    clf_cal = binml.Classifier(weights="gapaware", temperature=0.895, prior_bias=bias)
+    diag_cal = clf_cal.predict_diagnostics_batch([tok])
+    scaled = diag.logits[0] / 0.895 + np.asarray(bias)
+    expected_p = np.exp(scaled - scaled.max())
+    expected_p /= expected_p.sum()
+    np.testing.assert_allclose(diag_cal.probs[0], expected_p, atol=1e-5)
+
+    # Multi-checkpoint ensemble produces epistemic_std
+    clf_ens = binml.Classifier(weights=["gapaware", "shipped"])
+    assert clf_ens.n_ensemble == 2
+    diag_ens = clf_ens.predict_diagnostics_batch([tok])
+    assert diag_ens.epistemic_std is not None and diag_ens.epistemic_std[0] >= 0.0
+
+

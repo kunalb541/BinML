@@ -397,3 +397,183 @@ def test_event_simulator_all_ten_families_and_api(tmp_path):
 
     engine.db.close()
     eng_live.db.close()
+
+
+# --------------------------------------------------------------------------- 9. v1.5 OOD, Guardrails & Periodogram
+def test_v15_ood_energy_faint_guard_and_time_gated_persistence():
+    thresh = binml.GAPAWARE_THRESHOLD
+    p_anom = {"Flat": 0.01, "PSPL": 0.01, "NonPSPL": thresh + 0.02, "PeriodicVar": 0.0, "LongPeriodVar": 0.0, "Eruptive": 0.0}
+
+    # 1. Time-gated persistence: two updates only 0.02 days (29 min) apart must NOT double-confirm!
+    r1 = evaluate_alert(
+        p_anom, anomaly_threshold=thresh, persistence_required=2,
+        current_mjd=61460.0, prev_persistence_mjd=None, min_persistence_gap_days=1.5,
+    )
+    assert r1.alert_tier == "ANOMALY_CANDIDATE"
+    assert r1.persistence_nonpspl == 1
+
+    r_fast = evaluate_alert(
+        p_anom, prev_p_nonpspl=r1.p_nonpspl, prev_persistence_nonpspl=r1.persistence_nonpspl,
+        prev_persistence_mjd=r1.persistence_mjd, current_mjd=61460.02,
+        anomaly_threshold=thresh, persistence_required=2, min_persistence_gap_days=1.5,
+    )
+    assert r_fast.persistence_nonpspl == 1
+    assert r_fast.alert_tier == "ANOMALY_CANDIDATE"
+
+    r_ok = evaluate_alert(
+        p_anom, prev_p_nonpspl=r_fast.p_nonpspl, prev_persistence_nonpspl=r_fast.persistence_nonpspl,
+        prev_persistence_mjd=r_fast.persistence_mjd, current_mjd=61462.0,
+        anomaly_threshold=thresh, persistence_required=2, min_persistence_gap_days=1.5,
+    )
+    assert r_ok.persistence_nonpspl == 2
+    assert r_ok.alert_tier == "ANOMALY_CONFIRMED"
+
+    # 2. High Logit Energy (e.g. M-dwarf flare E=-4.8 > -5.5) routes to OOD_NOVELTY instead of false ANOMALY!
+    r_ood = evaluate_alert(
+        p_anom, anomaly_threshold=thresh, energy_score=-4.8, ood_energy_threshold=-5.5,
+        current_mjd=61460.0,
+    )
+    assert r_ood.ood_flag is True
+    assert r_ood.alert_tier == "OOD_NOVELTY"
+    assert "ood_novelty" in r_ood.tags
+
+    # 3. Faint-source guardrail (m_base_ref > 24.5) caps tier at WATCH
+    r_faint = evaluate_alert(
+        p_anom, anomaly_threshold=thresh, m_base_ref=25.2, faint_mag_guard=24.5,
+        current_mjd=61460.0,
+    )
+    assert r_faint.alert_tier == "WATCH"
+    assert "faint_source_caution" in r_faint.tags
+
+
+def test_generalized_lomb_scargle_periodogram_recovery():
+    from broker.periodogram import generalized_lomb_scargle
+    from broker.simulator import simulate_event
+
+    # RR Lyrae injected at P = 0.583 days
+    rr = simulate_event("rr_lyrae", params={"period": 0.583, "amp_mag": 0.65, "noise_mult": 0.3}, seed=11)
+    t, m, e = rr.bands["F146"]
+    res = generalized_lomb_scargle(t, m, e, p_min=0.1, p_max=5.0)
+    assert res["best_period"] is not None
+    assert abs(res["best_period"] - 0.583) / 0.583 < 0.015
+    assert res["fap_1pct_power"] > 0.0 and res["fap_01pct_power"] >= res["fap_1pct_power"] and len(res["peaks"]) >= 1
+
+    # Also test short-period eclipsing binary
+    eb = simulate_event("eclipsing_binary", params={"period": 1.84, "primary_depth": 0.45, "noise_mult": 0.2}, seed=12)
+    t2, m2, e2 = eb.bands["F146"]
+    res2 = generalized_lomb_scargle(t2, m2, e2, p_min=0.2, p_max=10.0)
+    assert res2["best_period"] is not None
+    # May detect P or P/2 (equal eclipses harmonic)
+    err_p = abs(res2["best_period"] - 1.84) / 1.84
+    err_half = abs(res2["best_period"] - 0.92) / 0.92
+    assert min(err_p, err_half) < 0.02
+
+
+def test_lc_blobs_dip_and_spike_preservation_and_bin_state_fallback(tmp_path):
+    from broker.db import pack_lc_blob, unpack_lc_blob_arrays
+
+    # 5000 F146 points with ONE sharp transit dip (+0.08 mag) and ONE sharp caustic spike (-1.2 mag)
+    rel = np.linspace(0.0, 72.0, 5000)
+    mag = np.full_like(rel, 20.0)
+    err = np.full_like(rel, 0.005)
+    mag[1234] = 20.08  # narrow dip
+    mag[3456] = 18.80  # narrow spike
+    blob, n_pts = pack_lc_blob({"F146": (rel, mag, err)}, max_points_per_band=400)
+    assert n_pts <= 460
+    unpacked = unpack_lc_blob_arrays(blob)
+    _, m_out, _ = unpacked["F146"]
+    assert float(np.max(m_out)) >= 20.079  # dip preserved!
+    assert float(np.min(m_out)) <= 18.801  # spike preserved!
+
+    # Test bin_state reconstruction fallback when lc_blobs row is pruned/missing
+    ing = BulgeReplayIngestor(source="synthetic", n_events=4, seed=7)
+    cfg = BrokerConfig(db_path=str(tmp_path / "fallback.db"), mode="replay", replay_n_events=4)
+    engine = BrokerEngine(config=cfg, ingestor=ing)
+    engine.reset_replay(bootstrap_days=10.0)
+    oid = engine.db.query_alerts(tier="ALL")[0][0]["oid"]
+    with engine.db.transaction() as conn:
+        conn.execute("DELETE FROM lc_blobs WHERE oid = ?", (oid,))
+    reconstructed = engine.db.get_lightcurve(oid)
+    assert "F146" in reconstructed and len(reconstructed["F146"]) > 20
+    engine.db.close()
+
+
+def test_v15_api_ready_atom_periodogram_upload_vetting_and_admin_auth(tmp_path):
+    import xml.etree.ElementTree as ET
+
+    ing = BulgeReplayIngestor(source="synthetic", n_events=16, seed=20261210)
+    cfg = BrokerConfig(
+        db_path=str(tmp_path / "v15.db"),
+        mode="replay",
+        replay_n_events=16,
+        admin_token="secret-roman-token-2027",
+    )
+    engine = BrokerEngine(config=cfg, ingestor=ing)
+    engine.reset_replay(bootstrap_days=18.0)
+    client = TestClient(create_app(engine))
+
+    # 1. Readiness probe
+    r_ready = client.get("/api/v1/ready")
+    assert r_ready.status_code == 200
+    assert r_ready.json()["db"]["db_ok"] is True
+
+    # 2. Atom/RSS alert feed returns valid Atom XML
+    r_atom = client.get("/api/v1/feeds/alerts.atom?tier=ALL")
+    assert r_atom.status_code == 200
+    assert "atom+xml" in r_atom.headers["content-type"]
+    root = ET.fromstring(r_atom.content)
+    assert root.tag.endswith("feed")
+    assert len(root.findall("{http://www.w3.org/2005/Atom}entry")) == 16
+
+    # 3. Periodogram endpoint on first star + custom POST periodogram
+    oid = client.get("/api/v1/alerts?tier=ALL").json()["alerts"][0]["oid"]
+    r_pg = client.get(f"/api/v1/alerts/{oid}/periodogram")
+    assert r_pg.status_code == 200
+    assert "periods" in r_pg.json() and "peaks" in r_pg.json()
+
+    t_s = np.linspace(0.0, 20.0, 400)
+    m_s = 19.5 + 0.25 * np.sin(2.0 * np.pi * t_s / 1.35)
+    r_pg_post = client.post("/api/v1/simulate/periodogram", json={
+        "time_days": t_s.tolist(), "mag": m_s.tolist(), "p_min": 0.2, "p_max": 5.0,
+    })
+    assert r_pg_post.status_code == 200
+    assert abs(r_pg_post.json()["best_period"] - 1.35) < 0.03
+
+    # 4. Stateless drag-and-drop CSV/ASCII light curve upload classifier
+    lines = ["band,day,mag,mag_err"] + [f"F146,{t:.4f},{m:.4f},0.01" for t, m in zip(t_s, m_s)]
+    r_up = client.post("/api/v1/classify/upload", json={
+        "text": "\n".join(lines), "filename": "test_rr.csv", "n_steps": 6,
+    })
+    assert r_up.status_code == 200
+    up_body = r_up.json()
+    assert up_body["final_label"] in binml.CLASS_NAMES
+    assert up_body["energy_score"] is not None
+    assert len(up_body["evolution"]) == 6
+
+    # 5. Admin Bearer token enforcement (401 missing, 403 invalid, 200 valid)
+    assert client.post("/api/v1/replay/step").status_code == 401
+    assert client.post("/api/v1/replay/step", headers={"Authorization": "Bearer wrong"}).status_code == 403
+    auth = {"Authorization": "Bearer secret-roman-token-2027"}
+    assert client.post("/api/v1/replay/step", headers=auth).status_code == 200
+
+    # 6. Collaborator Vetting Log (POST requires admin token, GET/export open, filter works)
+    assert client.post(f"/api/v1/alerts/{oid}/vetting", json={"disposition": "FOLLOW_UP"}).status_code == 401
+    r_vet = client.post(
+        f"/api/v1/alerts/{oid}/vetting",
+        headers=auth,
+        json={"reviewer": "kunal", "disposition": "FOLLOW_UP", "note": "Sharp caustic ingress"},
+    )
+    assert r_vet.status_code == 200
+    assert r_vet.json()["saved"] is True
+
+    r_vetted_list = client.get("/api/v1/alerts?tier=ALL&vetting=VETTED").json()
+    assert r_vetted_list["total"] == 1 and r_vetted_list["alerts"][0]["oid"] == oid
+    r_unvetted = client.get("/api/v1/alerts?tier=ALL&vetting=UNVETTED").json()
+    assert r_unvetted["total"] == 15
+
+    r_vcsv = client.get("/api/v1/vetting/export.csv")
+    assert r_vcsv.status_code == 200
+    assert "Sharp caustic ingress" in r_vcsv.text
+
+    engine.db.close()
+

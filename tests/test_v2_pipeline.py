@@ -1,0 +1,156 @@
+"""Tests for Sprint C: pipeline/assemble.py fixes + 10-Class BinML v2 (BinMLv6) pipeline."""
+from __future__ import annotations
+
+import numpy as np
+import pytest
+import torch
+
+from pipeline import assemble, photometry
+from pipeline.v2.calibrate import (
+    conformal_prediction_sets,
+    fit_mahalanobis_ood,
+    fit_mondrian_conformal,
+    fit_temperature_and_bias,
+)
+from pipeline.v2.classes_v2 import CLASS_NAMES_V2, N_CLASSES_V2
+from pipeline.v2.generators_v2 import SurveyConfigV2, bin_event_v6, simulate_event_v2
+from pipeline.v2.model_v2 import BAND_BINS_V6, IN_CH_V6, BinMLv6, ModelConfigV6
+from pipeline.v2.run_shard_v2 import generate_shard_v2
+from pipeline.v2.train_v2 import train_binml_v2
+
+
+def test_assemble_v1_fixes_audited_bands_and_multistart_pspl_refit():
+    # 1. Non-integer audited cadence (12.1-min F146 vs 360-min colour) no longer crashes _band_stride
+    photometry.use_band_set("audited")
+    try:
+        assert assemble._band_stride("F146", "F087") is None
+        rng = np.random.default_rng(7)
+        ev = assemble.simulate_event("PSPL", rng, assemble.SurveyConfig())
+        assert ev is not None
+        assert ev.bands["F146"].n_attempted > 8000  # 72d / 12.1m ~= 8569
+    finally:
+        photometry.use_band_set("trained")
+
+    # 2. Multi-start _pspl_refit_dchi2 absorbs an off-center wide-binary PSPL peak cleanly
+    t = np.linspace(0.0, 72.0, 1500)
+    t_peak_true = 48.0   # 24 days away from CM t0=24.0 (mimics wide binary s>3, q~0.5)
+    tE_true = 6.0
+    u0_true = 0.25
+    u = np.hypot(u0_true, (t - t_peak_true) / tE_true)
+    amp = (u * u + 2.0) / (u * np.sqrt(u * u + 4.0))
+    m_base = 20.5
+    mag_true = m_base - 2.5 * np.log10(amp)
+    sigma = np.full_like(t, 0.01)
+
+    # Misleading CM seed at t0=24.0, tE=12.0 -> multi-start peak seed finds exact PSPL at t=48.0!
+    dchi2, max_dev = assemble._pspl_refit_dchi2(
+        t, mag_true, sigma, m_base=m_base, f_s=1.0,
+        params={"t0": 24.0, "tE": 12.0, "u0": 0.5},
+    )
+    assert max_dev < 0.015, f"Multi-start PSPL refit failed to absorb off-center peak: max_dev={max_dev}"
+    assert dchi2 < 50.0
+
+
+def test_v2_all_ten_classes_and_9ch_uncertainty_binner():
+    rng = np.random.default_rng(2027)
+    cfg = SurveyConfigV2(m_base_min=19.5, m_base_max=22.5)
+    for cls in CLASS_NAMES_V2:
+        ev = None
+        for _ in range(10):
+            ev = simulate_event_v2(cls, rng, cfg)
+            if ev is not None:
+                break
+        assert ev is not None, f"Failed to simulate {cls}"
+        assert ev.label in CLASS_NAMES_V2
+        feats, pres, cols = bin_event_v6(ev)
+        assert pres["F146"] is True
+        assert cols.shape == (2,)
+        for b, nbins in BAND_BINS_V6.items():
+            assert feats[b].shape == (nbins, IN_CH_V6)
+            assert np.all(np.isfinite(feats[b]))
+
+    # Filter-wheel displacement drops coincident F146 slots (lower count than undisplaced 8569)
+    ev_fw = simulate_event_v2("Flat", np.random.default_rng(5), SurveyConfigV2(m_base_min=19.5, m_base_max=20.0, apply_rmdc_pauses=False))
+    assert ev_fw is not None
+    assert ev_fw.bands["F146"][0].size < 8400
+
+
+def test_binml_v6_model_forward_backward_and_prior_season_tokens():
+    cfg = ModelConfigV6(d_model=64, n_layers=2, n_heads=4, dim_ff=128, stem_channels=32)
+    model = BinMLv6(cfg)
+    B = 3
+    feats = {b: torch.randn(B, nbins, IN_CH_V6) for b, nbins in BAND_BINS_V6.items()}
+    pres = {
+        "F146": torch.tensor([True, True, True]),
+        "F087": torch.tensor([True, False, True]),
+        "F213": torch.tensor([True, True, False]),
+    }
+
+    # Season 1 mode (no prior seasons)
+    logits, pooled = model(feats, pres, return_pooled=True)
+    assert logits.shape == (B, N_CLASSES_V2)
+    assert pooled.shape == (B, cfg.d_model)
+    loss = model.logit_norm_loss(logits, torch.tensor([0, 4, 9]))
+    loss.backward()
+    assert torch.isfinite(loss)
+
+    # Season 2+ mode (with 6 prior-season summary tokens + partial mask)
+    prior_tok = torch.randn(B, cfg.n_prior_tokens, cfg.prior_feat_dim)
+    prior_mask = torch.tensor([
+        [True, True, False, False, False, False],
+        [True, False, False, False, False, False],
+        [False, False, False, False, False, False],
+    ])
+    logits2 = model(feats, pres, prior_tokens=prior_tok, prior_mask=prior_mask)
+    assert logits2.shape == (B, N_CLASSES_V2)
+    assert torch.all(torch.isfinite(logits2))
+
+
+def test_v2_calibration_mahalanobis_ood_and_mondrian_conformal():
+    rng = np.random.default_rng(42)
+    n, k, d = 600, 6, 32
+    y = rng.integers(0, k, size=n)
+    # Overconfident miscalibrated logits (too high temperature & class shift)
+    logits = rng.normal(0.0, 0.8, size=(n, k))
+    logits[np.arange(n), y] += 3.5
+    logits[:, 0] += 1.5  # systematic prior bias
+
+    cal = fit_temperature_and_bias(logits, y)
+    assert cal.nll_after <= cal.nll_before
+    assert cal.ece_after <= cal.ece_before + 1e-3
+
+    # Mahalanobis OOD separates far-away OOD embeddings from tight Gaussian clusters
+    centers = rng.normal(0.0, 4.0, size=(k, d))
+    emb_id = centers[y] + rng.normal(0.0, 0.5, size=(n, d))
+    emb_ood = rng.normal(12.0, 1.0, size=(40, d))
+    maha = fit_mahalanobis_ood(emb_id, y, n_classes=k)
+    assert float(np.median(maha.score(emb_ood))) > maha.threshold_99 * 5.0
+
+    # Mondrian Split Conformal achieves >= 95% empirical coverage on calibration data
+    probs = cal.apply(logits)
+    q95 = fit_mondrian_conformal(probs, y, n_classes=k, alpha=0.05)
+    sets = conformal_prediction_sets(probs, q95)
+    cov = np.mean([int(yi) in s for yi, s in zip(y, sets)])
+    assert cov >= 0.94
+
+
+def test_v2_shard_generation_and_training_end_to_end(tmp_path):
+    shard_path = str(tmp_path / "shard_0000.npz")
+    stats = generate_shard_v2(shard_id=0, n_events=30, out_path=shard_path, workers=1, base_seed=101)
+    assert stats["n_events"] == 30
+
+    ckpt_path = str(tmp_path / "binml_v2_test.pt")
+    tiny_cfg = ModelConfigV6(d_model=32, n_layers=1, n_heads=4, dim_ff=64, stem_channels=16)
+    res = train_binml_v2(
+        shard_paths=[shard_path],
+        out_path=ckpt_path,
+        epochs=2,
+        batch_size=10,
+        device_str="cpu",
+        cfg=tiny_cfg,
+        seed=7,
+    )
+    assert res["n_train"] + res["n_val"] == 30
+    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    assert ckpt["class_names"] == CLASS_NAMES_V2
+    assert "calibration" in ckpt and "mahalanobis_ood" in ckpt and "conformal_q95" in ckpt

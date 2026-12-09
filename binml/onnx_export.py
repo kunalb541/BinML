@@ -26,21 +26,23 @@ _BAND_ORDER: Tuple[str, ...] = ("F146", "F087", "F213")
 _DEFAULT_CLASS_NAMES = ["Flat", "PSPL", "NonPSPL", "PeriodicVar", "LongPeriodVar", "Eruptive"]
 
 
-def build_onnx_wrapper(net, mag_scale: float = 1.0):
+def build_onnx_wrapper(net, mag_scale: float = 1.0, return_diagnostics: bool = False):
     """Wrap an eval-mode ``BinMLv5`` module into an ONNX-friendly positional-tensor module.
 
     Replaces ``F.scaled_dot_product_attention`` with explicit matmul + additive float mask
     so export is rock-solid across PyTorch / ONNX Runtime opset versions without boolean-mask
-    SDPA quirks. Output is ``(B, n_classes)`` probabilities (post-softmax).
-    Note: ``mag_scale`` is applied before the forward pass (stored in ONNX model metadata).
+    SDPA quirks. When ``return_diagnostics=True``, returns ``(probs, logits, pooled)`` so
+    downstream brokers can compute Logit Energy, Temperature/Prior-Bias calibration, and
+    96-D Mahalanobis OOD distance at zero extra forward cost.
     """
     import torch
     import torch.nn as nn
 
     class OnnxBinMLv5(nn.Module):
-        def __init__(self, inner):
+        def __init__(self, inner, with_diag: bool):
             super().__init__()
             self.inner = inner
+            self.with_diag = bool(with_diag)
 
         def _block_forward(self, blk, x: torch.Tensor, add_mask: torch.Tensor) -> torch.Tensor:
             B, L, D = x.shape
@@ -54,7 +56,7 @@ def build_onnx_wrapper(net, mag_scale: float = 1.0):
             x = x + blk.proj(o.transpose(1, 2).reshape(B, L, D))
             return x + blk.ff(blk.n2(x))
 
-        def forward(self, f146: torch.Tensor, f087: torch.Tensor, f213: torch.Tensor) -> torch.Tensor:
+        def forward(self, f146: torch.Tensor, f087: torch.Tensor, f213: torch.Tensor):
             inputs = {"F146": f146, "F087": f087, "F213": f213}
             toks, keypad = [], []
             for b in self.inner.cfg.bands:
@@ -76,14 +78,17 @@ def build_onnx_wrapper(net, mag_scale: float = 1.0):
             w = torch.softmax(w, dim=1).unsqueeze(-1)
             pooled = (h * w).sum(dim=1)
             logits = self.inner.head(pooled)
-            return torch.softmax(logits, dim=-1)
+            probs = torch.softmax(logits, dim=-1)
+            if self.with_diag:
+                return probs, logits, pooled
+            return probs
 
     net.eval()
-    return OnnxBinMLv5(net).eval()
+    return OnnxBinMLv5(net, return_diagnostics).eval()
 
 
 def export_onnx(weights: str = "gapaware", out_path: str = "binml-gapaware.onnx",
-                opset: int = 17) -> str:
+                opset: int = 17, include_diagnostics: bool = True) -> str:
     """Export a BinML PyTorch checkpoint to a single self-contained ONNX file."""
     import torch
     from .classifier import _DEFAULT_WEIGHTS, _NAMED_WEIGHTS
@@ -99,7 +104,7 @@ def export_onnx(weights: str = "gapaware", out_path: str = "binml-gapaware.onnx"
     mag_scale = float(ck.get("mag_scale", 1.0))
     class_names = list(ck.get("class_names", _DEFAULT_CLASS_NAMES))
 
-    wrapper = build_onnx_wrapper(net, mag_scale=mag_scale)
+    wrapper = build_onnx_wrapper(net, mag_scale=mag_scale, return_diagnostics=include_diagnostics)
     dummy = (
         torch.zeros(2, BAND_BINS["F146"], 5, dtype=torch.float32),
         torch.zeros(2, BAND_BINS["F087"], 5, dtype=torch.float32),
@@ -108,22 +113,26 @@ def export_onnx(weights: str = "gapaware", out_path: str = "binml-gapaware.onnx"
     dummy[0][..., 4] = 1.0  # F146 present
 
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    out_names = ["probs", "logits", "pooled"] if include_diagnostics else ["probs"]
+    dyn_axes = {
+        "f146": {0: "batch"},
+        "f087": {0: "batch"},
+        "f213": {0: "batch"},
+        "probs": {0: "batch"},
+    }
+    if include_diagnostics:
+        dyn_axes["logits"] = {0: "batch"}
+        dyn_axes["pooled"] = {0: "batch"}
+
     export_kwargs = dict(
         input_names=["f146", "f087", "f213"],
-        output_names=["probs"],
-        dynamic_axes={
-            "f146": {0: "batch"},
-            "f087": {0: "batch"},
-            "f213": {0: "batch"},
-            "probs": {0: "batch"},
-        },
+        output_names=out_names,
+        dynamic_axes=dyn_axes,
         opset_version=opset,
         do_constant_folding=True,
     )
     sig = inspect.signature(torch.onnx.export)
     if "dynamo" in sig.parameters:
-        # Use legacy TorchScript exporter for PyTorch >= 2.9 so single-file .onnx
-        # export works reliably without onnxscript or external .onnx.data sidecars.
         export_kwargs["dynamo"] = False
 
     with torch.inference_mode():
@@ -161,6 +170,7 @@ class OnnxForward:
             opts.intra_op_num_threads = int(intra_op_threads)
         self._sess = ort.InferenceSession(onnx_path, sess_options=opts,
                                           providers=["CPUExecutionProvider"])
+        self._out_names = [o.name for o in self._sess.get_outputs()]
         meta = self._sess.get_modelmeta().custom_metadata_map or {}
         if mag_scale is None:
             mag_scale = float(meta.get("mag_scale", "1.0"))
@@ -169,8 +179,8 @@ class OnnxForward:
         self.mag_scale = float(mag_scale)
         self.class_names = list(class_names or _DEFAULT_CLASS_NAMES)
 
-    def __call__(self, feats_np: Dict[str, np.ndarray],
-                 present_np: Dict[str, np.ndarray]) -> np.ndarray:
+    def _build_feeds(self, feats_np: Dict[str, np.ndarray],
+                     present_np: Dict[str, np.ndarray]) -> Dict[str, np.ndarray]:
         feeds: Dict[str, np.ndarray] = {}
         for b in _BAND_ORDER:
             x = feats_np[b].astype(np.float32, copy=False)
@@ -179,7 +189,23 @@ class OnnxForward:
             x = np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
             t = np.concatenate([x / self.mag_scale, fr[:, :, None], obs[:, :, None]], axis=2)
             feeds[b.lower()] = np.ascontiguousarray(t, dtype=np.float32)
-        return np.asarray(self._sess.run(["probs"], feeds)[0], dtype=np.float32)
+        return feeds
+
+    def forward_diagnostics(
+        self, feats_np: Dict[str, np.ndarray], present_np: Dict[str, np.ndarray]
+    ) -> Tuple[np.ndarray, Optional[np.ndarray], Optional[np.ndarray]]:
+        feeds = self._build_feeds(feats_np, present_np)
+        outs = self._sess.run(self._out_names, feeds)
+        by_name = dict(zip(self._out_names, outs))
+        probs = np.asarray(by_name["probs"], dtype=np.float32)
+        logits = np.asarray(by_name["logits"], dtype=np.float32) if "logits" in by_name else None
+        pooled = np.asarray(by_name["pooled"], dtype=np.float32) if "pooled" in by_name else None
+        return probs, logits, pooled
+
+    def __call__(self, feats_np: Dict[str, np.ndarray],
+                 present_np: Dict[str, np.ndarray]) -> np.ndarray:
+        probs, _, _ = self.forward_diagnostics(feats_np, present_np)
+        return probs
 
 
 def main(argv: Optional[List[str]] = None) -> int:

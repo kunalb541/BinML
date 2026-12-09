@@ -1,28 +1,35 @@
 """FastAPI REST API & Observatory Dashboard server for the BinML Roman Broker.
 
-Exposes:
-  - Standalone Observatory Web UI at ``/`` (``broker/web/index.html``)
-  - Full Roman microlensing broker API at ``/api/v1/*``
-  - Direct ``kunalb541/Brahmaand`` compatibility (``/api/v1/alerts?ra=&dec=&radius=``,
-    ``/api/v1/alerts/{oid}/lightcurve``, ``/api/v1/alerts/{oid}/probabilities``,
-    ``/api/v1/snapshot/tonight-roman.json``) with CORS enabled
-  - Scientific provenance & reproducible CSV/JSON export for collaborators
+Endpoints:
+  - ``/``: Standalone Galactic Bulge Observatory Dashboard
+  - ``/api/v1/health`` & ``/api/v1/ready``: Liveness & deep readiness probes (DB, WAL, disk)
+  - ``/api/v1/status``: Live telemetry, 6-class counts, SHA-256 provenance, verified Roman timeline
+  - ``/api/v1/alerts`` & ``/api/v1/alerts.csv``: Full filterable/cone-searchable stream + streaming CSV
+  - ``/api/v1/feeds/alerts.atom``: Native Atom/RSS subscription feed honoring all alert filters
+  - ``/api/v1/alerts/{oid}``, ``/lightcurve``, ``/probabilities``, ``/periodogram``, ``/catalogs``, ``/xmatch``
+  - ``/api/v1/alerts/{oid}/vetting`` & ``/api/v1/vetting/export.csv``: Collaborator vetting log
+  - ``/api/v1/snapshot/tonight-roman.json``: Exact ``kunalb541/Brahmaand`` schema
+  - ``/api/v1/skymap``: Bounded alerted stars + 2D background density grid
+  - ``/api/v1/simulate/*`` & ``/api/v1/classify/upload``: 10-family Event Simulator + custom CSV classifier
 """
 from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
 import csv
+import hmac
 import io
 import math
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+import shutil
+from typing import Any, Dict, Iterator, List, Optional
+import xml.etree.ElementTree as ET
 
 import numpy as np
-from fastapi import Body, FastAPI, HTTPException, Query
+from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -30,14 +37,23 @@ import binml
 from .config import BrokerConfig
 from .db import utc_now_iso
 from .engine import BrokerEngine
+from .ingest.roman_live import normalize_roman_band
+from .periodogram import generalized_lomb_scargle
 from .simulator import EVENT_PRESETS, simulate_event
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
-
-# Roman WFI band -> Brahmaand fid integer extension (after 1..6 = g,r,i,z,y,u)
 BAND_TO_FID = {"F146": 7, "F087": 8, "F213": 9}
 
-# Verified Roman Space Telescope operational timeline (STScI / IPAC / ROTAC)
+VALID_DISPOSITIONS = {
+    "FOLLOW_UP",
+    "CONFIRMED_PLANET",
+    "BINARY_LENS",
+    "CONFIRMED_PSPL",
+    "TRANSIT_CAND",
+    "KNOWN_VARIABLE",
+    "ARTIFACT",
+}
+
 ROMAN_TIMELINE = {
     "launch_date": "2026-08-30",
     "commissioning_first_images": "2026-12-07",
@@ -52,8 +68,42 @@ ROMAN_TIMELINE = {
 }
 
 
+class SimulateRequest(BaseModel):
+    event_type: str = Field(..., description="One of EVENT_PRESETS keys (e.g. 'transit', 'binary_microlens', 'stellar_flare')")
+    params: Dict[str, Any] = Field(default_factory=dict)
+    seed: int = Field(default=20261210)
+    n_steps: int = Field(default=18, ge=4, le=24)
+    oid: Optional[str] = Field(default=None)
+    ra_deg: float = Field(default=267.82, ge=0.0, le=360.0)
+    dec_deg: float = Field(default=-29.22, ge=-90.0, le=90.0)
+    field: str = Field(default="GBTDS-SIM")
+
+
+class PeriodogramRequest(BaseModel):
+    time_days: List[float]
+    mag: List[float]
+    mag_err: Optional[List[Optional[float]]] = None
+    p_min: float = Field(default=0.08, gt=0.02, le=30.0)
+    p_max: float = Field(default=36.0, gt=0.1, le=72.0)
+
+
+class UploadLightcurveRequest(BaseModel):
+    text: str = Field(..., max_length=2_500_000, description="CSV, TSV, or whitespace-delimited light-curve table")
+    filename: str = Field(default="uploaded_lc.csv", max_length=120)
+    m_base_ref: Optional[float] = Field(default=None)
+    t_start: Optional[float] = Field(default=None)
+    n_steps: int = Field(default=18, ge=4, le=24)
+
+
+class VettingRequest(BaseModel):
+    reviewer: str = Field(default="observer", min_length=1, max_length=64)
+    disposition: str = Field(..., description="FOLLOW_UP | CONFIRMED_PLANET | BINARY_LENS | CONFIRMED_PSPL | TRANSIT_CAND | KNOWN_VARIABLE | ARTIFACT")
+    note: str = Field(default="", max_length=500)
+
+
 def _to_brahmaand_cls(ev: Dict[str, Any]) -> str:
-    """Map BinML 6-class labels cleanly to Brahmaand-friendly class strings."""
+    if ev.get("alert_tier") == "OOD_NOVELTY":
+        return "TRANSIENT_OOD"
     lbl = ev["latest_label"]
     if lbl == "NonPSPL":
         return "MICROLENSING_ANOMALY"
@@ -69,7 +119,6 @@ def _to_brahmaand_cls(ev: Dict[str, Any]) -> str:
 
 
 def _clean_comment(val: Any) -> str:
-    """Strip CR/LF from metadata interpolated into CSV `#` comment headers."""
     return str(val or "").replace("\r", " ").replace("\n", " ").strip()
 
 
@@ -79,7 +128,6 @@ def _classifier_version(cfg: BrokerConfig) -> str:
 
 
 def _decorate_alert(ev: Dict[str, Any], cfg: BrokerConfig, include_truth: bool = False) -> Dict[str, Any]:
-    """Attach Brahmaand-compatible aliases alongside rich BinML broker fields."""
     out = dict(ev)
     if not include_truth:
         out.pop("sim_truth", None)
@@ -124,20 +172,200 @@ def _class_probs_list(ev: Dict[str, Any], cfg: BrokerConfig) -> List[Dict[str, A
     ]
 
 
-class SimulateRequest(BaseModel):
-    event_type: str = Field(..., description="One of EVENT_PRESETS keys (e.g. 'transit', 'binary_microlens', 'stellar_flare')")
-    params: Dict[str, Any] = Field(default_factory=dict)
-    seed: int = Field(default=20261210)
-    n_steps: int = Field(default=18, ge=4, le=36)
-    oid: Optional[str] = Field(default=None)
-    ra_deg: float = Field(default=267.82, ge=0.0, le=360.0)
-    dec_deg: float = Field(default=-29.22, ge=-90.0, le=90.0)
-    field: str = Field(default="GBTDS-SIM")
+def _parse_uploaded_lightcurve(text: str) -> Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """Parse CSV / TSV / whitespace-delimited ASCII (OGLE, KMTNet, Roman, BinML export.csv)."""
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    if not lines:
+        raise ValueError("Uploaded file contains no data rows")
+    if len(lines) > 40_000:
+        raise ValueError("Uploaded file exceeds 40,000 rows limit")
+
+    # Detect delimiter
+    sample = lines[0]
+    delim = "," if "," in sample else ("\t" if "\t" in sample else None)
+
+    def _split(ln: str) -> List[str]:
+        return [c.strip() for c in (ln.split(delim) if delim else ln.split())]
+
+    first_cols = _split(lines[0])
+    has_header = False
+    try:
+        float(first_cols[0])
+    except ValueError:
+        has_header = True
+
+    idx_t, idx_m, idx_e, idx_b = 0, 1, None, None
+    data_lines = lines[1:] if has_header else lines
+    if has_header:
+        lower = [c.lower() for c in first_cols]
+        # Prefer day_since_season_start if present, else mjd/bjd/hjd/jd/time
+        for cand in ("day_since_season_start", "day", "time", "mjd", "bjd", "hjd", "jd", "t"):
+            if cand in lower:
+                idx_t = lower.index(cand)
+                break
+        for cand in ("mag", "magnitude", "mag_ab", "magpsf", "m"):
+            if cand in lower:
+                idx_m = lower.index(cand)
+                break
+        for cand in ("mag_err", "err", "magerr", "sigma", "sigmapsf", "e"):
+            if cand in lower:
+                idx_e = lower.index(cand)
+                break
+        for cand in ("band", "filter", "filt", "fid"):
+            if cand in lower:
+                idx_b = lower.index(cand)
+                break
+    else:
+        if len(first_cols) >= 3:
+            idx_e = 2
+
+    per_band: Dict[str, Tuple[List[float], List[float], List[float]]] = {}
+    for ln in data_lines:
+        cols = _split(ln)
+        if len(cols) <= max(idx_t, idx_m):
+            continue
+        try:
+            tv = float(cols[idx_t])
+            mv = float(cols[idx_m])
+        except ValueError:
+            continue
+        if not (math.isfinite(tv) and math.isfinite(mv)):
+            continue
+        ev = float("nan")
+        if idx_e is not None and idx_e < len(cols) and cols[idx_e] != "":
+            try:
+                v = float(cols[idx_e])
+                if math.isfinite(v) and v >= 0.0:
+                    ev = v
+            except ValueError:
+                pass
+        band = "F146"
+        if idx_b is not None and idx_b < len(cols):
+            nb = normalize_roman_band(cols[idx_b])
+            if nb is not None:
+                band = nb
+        tl, ml, el = per_band.setdefault(band, ([], [], []))
+        tl.append(tv)
+        ml.append(mv)
+        el.append(ev)
+
+    if "F146" not in per_band or len(per_band["F146"][0]) < 5:
+        raise ValueError("Need at least 5 finite F146 (or single-band) observations")
+
+    out: Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+    for b, (tl, ml, el) in per_band.items():
+        ta = np.asarray(tl, dtype=np.float64)
+        ma = np.asarray(ml, dtype=np.float64)
+        ea = np.asarray(el, dtype=np.float64)
+        order = np.argsort(ta)
+        out[b] = (ta[order], ma[order], ea[order])
+    return out
+
+
+def _score_and_pack_preview(
+    engine: BrokerEngine,
+    bands_full: Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]],
+    m_base_ref: float,
+    t_start: float,
+    n_steps: int,
+    event_type: str,
+    label_hint: str,
+    params: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Shared stateless scoring + evolution + dip/spike-preserving packing for simulator & upload."""
+    cfg = engine.config
+    bands_2tuple = {b: (t - t_start, m) for b, (t, m, _e) in bands_full.items()}
+    days, probs_mat = engine.clf.predict_evolution(
+        bands_2tuple, m_base_ref=m_base_ref, t_start=0.0, n_steps=n_steps
+    )
+    cls_names = engine.clf.class_names
+    evolution = []
+    for d_val, row in zip(days.tolist(), probs_mat.tolist()):
+        if not all(math.isfinite(x) for x in row):
+            continue
+        p_map = {c: round(float(v), 5) for c, v in zip(cls_names, row)}
+        evolution.append({
+            "day": round(float(d_val), 2),
+            "label": max(p_map.items(), key=lambda kv: kv[1])[0],
+            "p_flat": p_map["Flat"],
+            "p_pspl": p_map["PSPL"],
+            "p_nonpspl": p_map["NonPSPL"],
+            "p_periodic": p_map["PeriodicVar"],
+            "p_lpv": p_map["LongPeriodVar"],
+            "p_eruptive": p_map["Eruptive"],
+            "p_micro": round(min(1.0, p_map["PSPL"] + p_map["NonPSPL"]), 5),
+        })
+
+    final_pred = engine.clf.predict(bands_2tuple, m_base_ref=m_base_ref, t_start=0.0)
+    ood_flag = (
+        final_pred.energy is not None
+        and final_pred.energy > cfg.ood_energy_threshold
+        and final_pred.probabilities.get("Flat", 0.0) < 0.65
+    )
+
+    out_bands: Dict[str, List[Dict[str, Any]]] = {}
+    for b, (t, m, e) in bands_full.items():
+        rel = t - t_start
+        inw = (rel >= 0.0) & (rel <= 72.0)
+        rel, m_w, e_w = rel[inw], m[inw], e[inw]
+        if rel.size == 0:
+            continue
+        cap = 900 if b == "F146" else 300
+        stride = max(1, math.ceil(rel.size / cap)) if rel.size > cap else 1
+        idx_keep = set(range(0, rel.size, stride))
+        idx_keep.add(rel.size - 1)
+        if b == "F146" and rel.size > 30:
+            order_m = np.argsort(m_w)
+            idx_keep.update(int(i) for i in order_m[:20])
+            idx_keep.update(int(i) for i in order_m[-20:])
+        out_bands[b] = [
+            {
+                "day": round(float(rel[i]), 4),
+                "mag": round(float(m_w[i]), 4),
+                "mag_err": None if not np.isfinite(e_w[i]) else round(float(e_w[i]), 4),
+            }
+            for i in sorted(idx_keep)
+        ]
+
+    return {
+        "event_type": event_type,
+        "label_hint": label_hint,
+        "m_base_ref": round(float(m_base_ref), 4),
+        "t_start": round(float(t_start), 4),
+        "params": params,
+        "threshold": cfg.anomaly_threshold,
+        "ood_energy_threshold": cfg.ood_energy_threshold,
+        "final_label": final_pred.label,
+        "final_probabilities": {k: round(v, 5) for k, v in final_pred.probabilities.items()},
+        "energy_score": None if final_pred.energy is None else round(final_pred.energy, 4),
+        "entropy_score": None if final_pred.entropy is None else round(final_pred.entropy, 4),
+        "epistemic_std": None if final_pred.epistemic_std is None else round(final_pred.epistemic_std, 4),
+        "ood_flag": bool(ood_flag),
+        "evolution": evolution,
+        "bands": out_bands,
+    }
 
 
 def create_app(engine: BrokerEngine) -> FastAPI:
     """Create the configured FastAPI application wrapping ``engine``."""
     cfg = engine.config
+    compute_sem_holder: Dict[str, Any] = {"loop": None, "sem": None}
+
+    def _compute_sem() -> asyncio.Semaphore:
+        loop = asyncio.get_running_loop()
+        if compute_sem_holder["sem"] is None or compute_sem_holder["loop"] is not loop:
+            compute_sem_holder["sem"] = asyncio.Semaphore(2)
+            compute_sem_holder["loop"] = loop
+        return compute_sem_holder["sem"]
+
+    def _require_admin(authorization: Optional[str]) -> None:
+        if not cfg.admin_token:
+            return
+        if not authorization or not authorization.startswith("Bearer "):
+            raise HTTPException(status_code=401, detail="Admin bearer token required")
+        provided = authorization[7:].strip()
+        if not hmac.compare_digest(provided, cfg.admin_token):
+            raise HTTPException(status_code=403, detail="Invalid admin bearer token")
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -182,6 +410,22 @@ def create_app(engine: BrokerEngine) -> FastAPI:
     def health():
         return {"status": "ok", "utc": utc_now_iso(), "mode": cfg.mode}
 
+    @app.get("/api/v1/ready")
+    def readiness():
+        db_info = engine.db.check_health()
+        check_path = os.path.dirname(os.path.abspath(cfg.db_path)) if cfg.db_path != ":memory:" else "."
+        disk = shutil.disk_usage(check_path)
+        free_gb = round(disk.free / (1024 ** 3), 2)
+        return {
+            "status": "ok" if db_info["db_ok"] and free_gb > 0.5 else "degraded",
+            "utc": utc_now_iso(),
+            "mode": cfg.mode,
+            "season_id": cfg.season_id,
+            "db": db_info,
+            "disk_free_gb": free_gb,
+            "last_ingest_utc": engine.db.get_meta("last_ingest_utc"),
+        }
+
     @app.get("/api/v1/status")
     def status():
         meta = engine.db.get_all_meta()
@@ -190,7 +434,9 @@ def create_app(engine: BrokerEngine) -> FastAPI:
             "status": "ok",
             "utc": utc_now_iso(),
             "mode": cfg.mode,
+            "season_id": cfg.season_id,
             "replay_enabled": cfg.mode == "replay" and engine.ingestor is not None,
+            "admin_protected": bool(cfg.admin_token),
             "current_day": float(meta.get("current_day", 0.0)),
             "window_days": 72.0,
             "step_days": cfg.step_days,
@@ -198,10 +444,15 @@ def create_app(engine: BrokerEngine) -> FastAPI:
                 "binml_version": meta.get("binml_version"),
                 "weights_name": cfg.weights,
                 "weights_sha256": cfg.weights_sha256,
+                "n_ensemble": getattr(engine.clf, "n_ensemble", 1),
                 "backend": engine.clf.backend,
                 "anomaly_threshold": cfg.anomaly_threshold,
                 "microlensing_threshold": cfg.microlensing_threshold,
+                "ood_energy_threshold": cfg.ood_energy_threshold,
+                "faint_mag_guard": cfg.faint_mag_guard,
                 "persistence_required": cfg.persistence_required,
+                "min_persistence_gap_days": cfg.min_persistence_gap_days,
+                "calibration_temperature": cfg.calibration_temperature,
                 "replay_source": cfg.replay_source if cfg.mode == "replay" else None,
                 "replay_seed": cfg.replay_seed if cfg.mode == "replay" else None,
                 "last_ingest_utc": meta.get("last_ingest_utc"),
@@ -210,8 +461,8 @@ def create_app(engine: BrokerEngine) -> FastAPI:
                 "public_url": cfg.public_url,
                 "brahmaand_url": cfg.brahmaand_url,
                 "scientific_notice": (
-                    "BinML provides research triage and anomaly ranking for partial Roman-like "
-                    "seasons (calibrated 90% purity threshold = 0.9563 with 2-update persistence). "
+                    "BinML provides research triage and 6-class stellar monitoring for partial Roman-like "
+                    "seasons (90% purity threshold = 0.9563 + time-gated 2-update persistence + Logit Energy OOD guard). "
                     "Use to prioritise modelling and human vetting, not autonomous follow-up triggering."
                 ),
             },
@@ -220,46 +471,43 @@ def create_app(engine: BrokerEngine) -> FastAPI:
             "recent_runs": summary["recent_runs"],
         }
 
-    @app.get("/api/v1/alerts")
-    def list_alerts(
-        tier: Optional[str] = Query(None, description="ALL | ALERTS | ANOMALIES | ANOMALY_CONFIRMED | ANOMALY_CANDIDATE | MICROLENSING | WATCH | VARIABLES"),
-        label: Optional[str] = Query(None, description="Flat | PSPL | NonPSPL | PeriodicVar | LongPeriodVar | Eruptive"),
-        min_p_nonpspl: float = Query(0.0, ge=0.0, le=1.0),
-        min_p_micro: float = Query(0.0, ge=0.0, le=1.0),
-        min_persistence: int = Query(0, ge=0),
-        search: Optional[str] = Query(None),
-        ra: Optional[float] = Query(None, ge=0.0, le=360.0, description="ICRS RA in degrees [0, 360] for cone search"),
-        dec: Optional[float] = Query(None, ge=-90.0, le=90.0, description="ICRS Dec in degrees [-90, 90] for cone search"),
-        radius: Optional[float] = Query(None, gt=0.0, le=180.0, description="Cone radius in degrees"),
-        sort: str = Query("priority", description="priority | p_nonpspl | p_micro | delta_p | persistence | latest"),
-        limit: int = Query(200, ge=1, le=2000),
-        offset: int = Query(0, ge=0),
-        include_truth: bool = Query(False, description="Include RMDC26/sim ground truth label in replay mode"),
-    ):
+    def _validate_cone(ra: Optional[float], dec: Optional[float], radius: Optional[float]) -> None:
         cone_vals = (ra, dec, radius)
         if any(v is not None for v in cone_vals) and not all(v is not None for v in cone_vals):
             raise HTTPException(status_code=422, detail="Cone search requires all three of ra, dec, and radius")
         if all(v is not None for v in cone_vals) and not all(math.isfinite(float(v)) for v in cone_vals):
             raise HTTPException(status_code=422, detail="ra, dec, and radius must be finite")
+
+    @app.get("/api/v1/alerts")
+    def list_alerts(
+        tier: Optional[str] = Query(None),
+        label: Optional[str] = Query(None),
+        vetting: Optional[str] = Query(None, description="ALL | UNVETTED | VETTED | FOLLOW_UP | ..."),
+        min_p_nonpspl: float = Query(0.0, ge=0.0, le=1.0),
+        min_p_micro: float = Query(0.0, ge=0.0, le=1.0),
+        min_persistence: int = Query(0, ge=0),
+        search: Optional[str] = Query(None),
+        ra: Optional[float] = Query(None, ge=0.0, le=360.0),
+        dec: Optional[float] = Query(None, ge=-90.0, le=90.0),
+        radius: Optional[float] = Query(None, gt=0.0, le=180.0),
+        sort: str = Query("priority"),
+        limit: int = Query(200, ge=1, le=2000),
+        offset: int = Query(0, ge=0),
+        include_truth: bool = Query(False),
+    ):
+        _validate_cone(ra, dec, radius)
         rows, total = engine.db.query_alerts(
-            tier=tier,
-            label=label,
-            min_p_nonpspl=min_p_nonpspl,
-            min_p_micro=min_p_micro,
-            min_persistence=min_persistence,
-            search=search,
-            ra_deg=ra,
-            dec_deg=dec,
-            radius_deg=radius,
-            sort=sort,
-            limit=limit,
-            offset=offset,
+            tier=tier, label=label, vetting=vetting,
+            min_p_nonpspl=min_p_nonpspl, min_p_micro=min_p_micro,
+            min_persistence=min_persistence, search=search,
+            ra_deg=ra, dec_deg=dec, radius_deg=radius,
+            sort=sort, limit=limit, offset=offset,
         )
         allow_truth = include_truth and cfg.mode == "replay"
         items = [_decorate_alert(r, cfg, include_truth=allow_truth) for r in rows]
         return {
             "generated": utc_now_iso(),
-            "source": "BinML Roman Broker · GBTDS Microlensing Triage",
+            "source": "BinML Roman Broker · Galactic Bulge 6-Class Monitor",
             "survey": "Roman-GBTDS",
             "current_day": float(engine.db.get_meta("current_day", 0.0)),
             "threshold": cfg.anomaly_threshold,
@@ -267,43 +515,100 @@ def create_app(engine: BrokerEngine) -> FastAPI:
             "total": total,
             "count": len(items),
             "alerts": items,
-            "transients": items,  # Brahmaand fetchNear() / loadSnapshot() compatibility
+            "transients": items,
         }
 
     @app.get("/api/v1/alerts.csv")
     def export_alerts_csv(
         tier: Optional[str] = Query("ALERTS"),
+        label: Optional[str] = Query(None),
+        vetting: Optional[str] = Query(None),
         min_p_nonpspl: float = Query(0.0, ge=0.0, le=1.0),
         min_p_micro: float = Query(0.0, ge=0.0, le=1.0),
-        limit: int = Query(2000, ge=1, le=10000),
+        search: Optional[str] = Query(None),
+        ra: Optional[float] = Query(None, ge=0.0, le=360.0),
+        dec: Optional[float] = Query(None, ge=-90.0, le=90.0),
+        radius: Optional[float] = Query(None, gt=0.0, le=180.0),
+        sort: str = Query("priority"),
+        limit: int = Query(5000, ge=1, le=20000),
     ):
+        _validate_cone(ra, dec, radius)
         rows, _ = engine.db.query_alerts(
-            tier=tier, min_p_nonpspl=min_p_nonpspl, min_p_micro=min_p_micro, limit=limit
+            tier=tier, label=label, vetting=vetting,
+            min_p_nonpspl=min_p_nonpspl, min_p_micro=min_p_micro,
+            search=search, ra_deg=ra, dec_deg=dec, radius_deg=radius,
+            sort=sort, limit=limit,
         )
-        buf = io.StringIO()
-        buf.write(f"# Roman-BinML Microlensing Broker Alert Export ({utc_now_iso()})\n")
-        buf.write(f"# weights={cfg.weights} sha256={cfg.weights_sha256} threshold={cfg.anomaly_threshold:.6f} persistence={cfg.persistence_required}\n")
-        buf.write(f"# season_day={float(engine.db.get_meta('current_day', 0.0)):.2f}\n")
         cols = [
             "oid", "ra_deg", "dec_deg", "galactic_l", "galactic_b", "field",
             "m_base_ref", "baseline_source", "ndet", "latest_label", "alert_tier",
             "p_nonpspl", "p_pspl", "p_micro", "delta_p_nonpspl", "persistence_nonpspl",
-            "p_flat", "p_periodic", "p_lpv", "p_eruptive", "xmatch_summary",
+            "p_flat", "p_periodic", "p_lpv", "p_eruptive",
+            "energy_score", "ood_flag", "xmatch_summary", "human_disposition",
         ]
-        writer = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
-        writer.writeheader()
-        for r in rows:
-            writer.writerow(r)
-        buf.seek(0)
+
+        def _stream_csv() -> Iterator[str]:
+            yield f"# Roman-BinML Alert Export ({utc_now_iso()})\n"
+            yield f"# weights={_clean_comment(cfg.weights)} sha256={cfg.weights_sha256} threshold={cfg.anomaly_threshold:.6f} persistence={cfg.persistence_required}\n"
+            yield f"# season_day={float(engine.db.get_meta('current_day', 0.0)):.2f}\n"
+            buf = io.StringIO()
+            w = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
+            w.writeheader()
+            yield buf.getvalue()
+            for r in rows:
+                buf.seek(0); buf.truncate(0)
+                w.writerow(r)
+                yield buf.getvalue()
+
         return StreamingResponse(
-            iter([buf.getvalue()]),
+            _stream_csv(),
             media_type="text/csv",
             headers={"Content-Disposition": "attachment; filename=roman_binml_alerts.csv"},
         )
 
+    @app.get("/api/v1/feeds/alerts.atom")
+    def alerts_atom_feed(
+        tier: Optional[str] = Query("ALERTS"),
+        min_p_nonpspl: float = Query(0.0, ge=0.0, le=1.0),
+        ra: Optional[float] = Query(None, ge=0.0, le=360.0),
+        dec: Optional[float] = Query(None, ge=-90.0, le=90.0),
+        radius: Optional[float] = Query(None, gt=0.0, le=180.0),
+        limit: int = Query(50, ge=1, le=200),
+    ):
+        """Native Atom/RSS subscription feed honoring active broker filters."""
+        _validate_cone(ra, dec, radius)
+        rows, _ = engine.db.query_alerts(
+            tier=tier, min_p_nonpspl=min_p_nonpspl,
+            ra_deg=ra, dec_deg=dec, radius_deg=radius,
+            sort="priority", limit=limit,
+        )
+        base_url = cfg.public_url.rstrip("/")
+        feed = ET.Element("feed", xmlns="http://www.w3.org/2005/Atom")
+        ET.SubElement(feed, "title").text = f"Roman·BinML Galactic Bulge Alerts ({tier or 'ALL'})"
+        ET.SubElement(feed, "id").text = f"{base_url}/api/v1/feeds/alerts.atom"
+        ET.SubElement(feed, "updated").text = utc_now_iso()
+        ET.SubElement(feed, "link", href=f"{base_url}/", rel="alternate")
+        for r in rows:
+            entry = ET.SubElement(feed, "entry")
+            ET.SubElement(entry, "id").text = f"{base_url}/?oid={r['oid']}"
+            ET.SubElement(entry, "title").text = (
+                f"[{r['alert_tier']}] {r['oid']} — {r['latest_label']} "
+                f"(P_anom={r['p_nonpspl']:.3f}, P_micro={r['p_micro']:.3f})"
+            )
+            ET.SubElement(entry, "link", href=f"{base_url}/?oid={r['oid']}")
+            ET.SubElement(entry, "updated").text = r["updated_utc"]
+            ET.SubElement(entry, "summary").text = (
+                f"Field {r['field']} | RA={r['ra_deg']:.5f}, Dec={r['dec_deg']:.5f} "
+                f"(l={r['galactic_l']:.2f}, b={r['galactic_b']:.2f}) | "
+                f"m_base={r['m_base_ref']:.2f} ({r['baseline_source']}) | "
+                f"ΔP={r['delta_p_nonpspl']:+.3f} | Persist={r['persistence_nonpspl']} | "
+                f"XMatch={r['xmatch_summary']}"
+            )
+        xml_bytes = ET.tostring(feed, encoding="utf-8", xml_declaration=True)
+        return Response(content=xml_bytes, media_type="application/atom+xml; charset=utf-8")
+
     @app.get("/api/v1/snapshot/tonight-roman.json")
     def brahmaand_snapshot(limit: int = Query(500, ge=1, le=2000)):
-        """Exact ``kunalb541/Brahmaand`` ``public/transients/tonight-lsst.json`` contract."""
         rows, total = engine.db.query_alerts(tier="ALERTS", sort="priority", limit=limit)
         if not rows:
             rows, total = engine.db.query_alerts(tier="ALL", sort="priority", limit=min(limit, 100))
@@ -311,31 +616,24 @@ def create_app(engine: BrokerEngine) -> FastAPI:
         for r in rows:
             d = _decorate_alert(r, cfg, include_truth=False)
             transients.append({
-                "oid": d["oid"],
-                "ra": d["ra"],
-                "dec": d["dec"],
-                "firstmjd": d["firstmjd"],
-                "lastmjd": d["lastmjd"],
-                "ndet": d["ndet"],
-                "cls": d["cls"],
-                "probability": d["probability"],
-                "classifier": d["classifier"],
-                "classifierVersion": d["classifierVersion"],
-                "survey": "roman",
-                "tags": d["tags"],
+                "oid": d["oid"], "ra": d["ra"], "dec": d["dec"],
+                "firstmjd": d["firstmjd"], "lastmjd": d["lastmjd"], "ndet": d["ndet"],
+                "cls": d["cls"], "probability": d["probability"],
+                "classifier": d["classifier"], "classifierVersion": d["classifierVersion"],
+                "survey": "roman", "tags": d["tags"],
                 "p_nonpspl": round(float(d["p_nonpspl"]), 6),
                 "p_micro": round(float(d["p_micro"]), 6),
                 "alert_tier": d["alert_tier"],
             })
         return {
             "generated": utc_now_iso(),
-            "source": "BinML Roman Broker · Roman GBTDS Microlensing",
+            "source": "BinML Roman Broker · Roman GBTDS 6-Class Stellar Monitor",
             "survey": "Roman-GBTDS",
             "romanCount": len(transients),
             "note": (
-                f"BinML gap-aware checkpoint (threshold={cfg.anomaly_threshold:.4f}, "
-                f"persistence={cfg.persistence_required}x2d). Season day "
-                f"{float(engine.db.get_meta('current_day', 0.0)):.1f}/72.0."
+                f"BinML {cfg.weights} (threshold={cfg.anomaly_threshold:.4f}, "
+                f"persistence={cfg.persistence_required}x{cfg.min_persistence_gap_days}d). "
+                f"Season day {float(engine.db.get_meta('current_day', 0.0)):.1f}/72.0."
             ),
             "count": len(transients),
             "total": total,
@@ -343,11 +641,14 @@ def create_app(engine: BrokerEngine) -> FastAPI:
         }
 
     @app.get("/api/v1/skymap")
-    def skymap():
+    def skymap(max_stars: int = Query(3000, ge=100, le=5000)):
+        data = engine.db.get_skymap(max_stars=max_stars)
         return {
             "current_day": float(engine.db.get_meta("current_day", 0.0)),
             "threshold": cfg.anomaly_threshold,
-            "stars": engine.db.get_skymap(),
+            "total": data["total"],
+            "stars": data["stars"],
+            "background_grid": data["background_grid"],
         }
 
     @app.get("/api/v1/alerts/{oid}")
@@ -361,6 +662,7 @@ def create_app(engine: BrokerEngine) -> FastAPI:
             "probabilities": _class_probs_list(ev, cfg),
             "evolution": engine.db.get_prob_history(oid),
             "catalogs": engine.db.get_catalog_matches(oid),
+            "vetting": engine.db.get_vetting_records(oid, limit=25),
             "brahmaand_deep_link": (
                 f"{cfg.brahmaand_url.rstrip('/')}/?ra={ev['ra_deg']:.6f}&dec={ev['dec_deg']:.6f}&fov=0.12&mode=pro"
             ),
@@ -377,7 +679,7 @@ def create_app(engine: BrokerEngine) -> FastAPI:
         for band, pts in bands.items():
             fid = BAND_TO_FID.get(band, 7)
             for p in pts:
-                pt = {
+                pt: Dict[str, Any] = {
                     "mjd": p["mjd"],
                     "day": round(p["mjd"] - t_start_mjd, 4),
                     "mag": p["mag"],
@@ -400,11 +702,42 @@ def create_app(engine: BrokerEngine) -> FastAPI:
             "bands": bands,
         }
 
-    @app.get("/api/v1/alerts/{oid}/probabilities")
-    def get_probabilities(
+    @app.get("/api/v1/alerts/{oid}/periodogram")
+    async def get_event_periodogram(
         oid: str,
-        format: str = Query("full", description="full | brahmaand"),
+        band: str = Query("F146"),
+        p_min: float = Query(0.08, gt=0.02, le=30.0),
+        p_max: float = Query(36.0, gt=0.1, le=72.0),
     ):
+        ev = await asyncio.to_thread(engine.db.get_event, oid)
+        if ev is None:
+            raise HTTPException(status_code=404, detail=f"Event {oid!r} not found")
+        bands = await asyncio.to_thread(engine.db.get_lightcurve, oid, 2500)
+        pts = bands.get(band) or bands.get("F146") or []
+        if len(pts) < 12:
+            return {"oid": oid, "band": band, "n_points": len(pts), "periods": [], "powers": [], "peaks": [], "best_period": None}
+        t_start_mjd = float(ev["t_start_bjd"]) - 2400000.5
+        t_arr = np.array([p["mjd"] - t_start_mjd for p in pts], dtype=np.float64)
+        m_arr = np.array([p["mag"] for p in pts], dtype=np.float64)
+        e_arr = np.array([np.nan if p["mag_err"] is None else p["mag_err"] for p in pts], dtype=np.float64)
+        async with _compute_sem():
+            res = await asyncio.to_thread(generalized_lomb_scargle, t_arr, m_arr, e_arr, p_min, p_max)
+        res["oid"] = oid
+        res["band"] = band
+        return res
+
+    @app.post("/api/v1/simulate/periodogram")
+    async def run_custom_periodogram(req: PeriodogramRequest):
+        if len(req.time_days) != len(req.mag) or len(req.time_days) > 10_000:
+            raise HTTPException(status_code=422, detail="time_days and mag must have equal length (<= 10000)")
+        t_arr = np.asarray(req.time_days, dtype=np.float64)
+        m_arr = np.asarray(req.mag, dtype=np.float64)
+        e_arr = None if req.mag_err is None else np.array([np.nan if x is None else float(x) for x in req.mag_err])
+        async with _compute_sem():
+            return await asyncio.to_thread(generalized_lomb_scargle, t_arr, m_arr, e_arr, req.p_min, req.p_max)
+
+    @app.get("/api/v1/alerts/{oid}/probabilities")
+    def get_probabilities(oid: str, format: str = Query("full")):
         ev = engine.db.get_event(oid)
         if ev is None:
             raise HTTPException(status_code=404, detail=f"Event {oid!r} not found")
@@ -414,6 +747,9 @@ def create_app(engine: BrokerEngine) -> FastAPI:
         return {
             "oid": oid,
             "threshold": cfg.anomaly_threshold,
+            "energy_score": ev.get("energy_score"),
+            "entropy_score": ev.get("entropy_score"),
+            "ood_flag": ev.get("ood_flag", False),
             "classes": classes,
             "evolution": engine.db.get_prob_history(oid),
         }
@@ -432,31 +768,81 @@ def create_app(engine: BrokerEngine) -> FastAPI:
         }
 
     @app.post("/api/v1/alerts/{oid}/xmatch")
-    async def run_catalog_xmatch(oid: str, force: bool = Query(False)):
+    async def run_catalog_xmatch(
+        oid: str,
+        force: bool = Query(False),
+        authorization: Optional[str] = Header(default=None),
+    ):
+        if cfg.mode == "live":
+            _require_admin(authorization)
         ev = await asyncio.to_thread(engine.db.get_event, oid)
         if ev is None:
             raise HTTPException(status_code=404, detail=f"Event {oid!r} not found")
         cached = await asyncio.to_thread(engine.db.get_catalog_matches, oid)
         has_error = any(m.get("status") == "error" for m in cached)
-        # In live mode, protect external TAP/VSX APIs from unauthenticated cache-busting;
-        # only retry when cache is empty or a previous catalog query errored.
         allow_refetch = (not cached) or has_error or (force and cfg.mode == "replay")
         if cached and not allow_refetch:
-            return {
-                "oid": oid,
-                "cached": True,
-                "summary": ev["xmatch_summary"],
-                "matches": cached,
-            }
+            return {"oid": oid, "cached": True, "summary": ev["xmatch_summary"], "matches": cached}
         matches, summary = await engine.matcher.crossmatch_all(ev["ra_deg"], ev["dec_deg"])
         await asyncio.to_thread(engine.db.save_catalog_matches, oid, matches, summary)
         stored = await asyncio.to_thread(engine.db.get_catalog_matches, oid)
-        return {
-            "oid": oid,
-            "cached": False,
-            "summary": summary,
-            "matches": stored,
-        }
+        return {"oid": oid, "cached": False, "summary": summary, "matches": stored}
+
+    # -- Collaborator Vetting Log ---------------------------------------------------------
+    @app.get("/api/v1/alerts/{oid}/vetting")
+    def get_event_vetting(oid: str):
+        ev = engine.db.get_event(oid)
+        if ev is None:
+            raise HTTPException(status_code=404, detail=f"Event {oid!r} not found")
+        return {"oid": oid, "human_disposition": ev.get("human_disposition", ""), "records": engine.db.get_vetting_records(oid)}
+
+    @app.post("/api/v1/alerts/{oid}/vetting")
+    def submit_vetting(
+        oid: str,
+        req: VettingRequest,
+        authorization: Optional[str] = Header(default=None),
+    ):
+        _require_admin(authorization)
+        disp = req.disposition.strip().upper()
+        if disp not in VALID_DISPOSITIONS:
+            raise HTTPException(status_code=422, detail=f"Invalid disposition {disp!r}; choose from {sorted(VALID_DISPOSITIONS)}")
+        try:
+            rec = engine.db.add_vetting_record(
+                oid=oid,
+                reviewer=req.reviewer.strip() or "observer",
+                disposition=disp,
+                note=req.note.strip(),
+                weights_sha256=cfg.weights_sha256,
+            )
+        except KeyError:
+            raise HTTPException(status_code=404, detail=f"Event {oid!r} not found")
+        return {"saved": True, "record": rec, "records": engine.db.get_vetting_records(oid, limit=25)}
+
+    @app.get("/api/v1/vetting/export.csv")
+    def export_vetting_csv():
+        records = engine.db.get_vetting_records(oid=None, limit=10_000)
+        cols = [
+            "vet_id", "created_utc", "oid", "reviewer", "disposition", "note",
+            "ra_deg", "dec_deg", "field", "m_base_ref", "alert_tier",
+            "label_at_vet", "p_nonpspl_at_vet", "p_micro_at_vet", "weights_sha256",
+        ]
+
+        def _gen() -> Iterator[str]:
+            yield f"# Roman-BinML Collaborator Vetting Log ({utc_now_iso()})\n"
+            buf = io.StringIO()
+            w = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
+            w.writeheader()
+            yield buf.getvalue()
+            for r in records:
+                buf.seek(0); buf.truncate(0)
+                w.writerow(r)
+                yield buf.getvalue()
+
+        return StreamingResponse(
+            _gen(),
+            media_type="text/csv",
+            headers={"Content-Disposition": "attachment; filename=roman_binml_vetting_log.csv"},
+        )
 
     @app.get("/api/v1/alerts/{oid}/export.csv")
     def export_event_csv(oid: str):
@@ -465,112 +851,101 @@ def create_app(engine: BrokerEngine) -> FastAPI:
             raise HTTPException(status_code=404, detail=f"Event {oid!r} not found")
         bands = engine.db.get_lightcurve(oid)
         t_start_mjd = float(ev["t_start_bjd"]) - 2400000.5
-        buf = io.StringIO()
-        buf.write(f"# Roman-BinML Event Photometry Export ({utc_now_iso()})\n")
-        buf.write(
-            f"# oid={_clean_comment(oid)} ra_deg={ev['ra_deg']:.6f} dec_deg={ev['dec_deg']:.6f} "
-            f"field={_clean_comment(ev['field'])}\n"
-        )
-        buf.write(
-            f"# m_base_ref={ev['m_base_ref']:.4f} baseline_source={_clean_comment(ev['baseline_source'])} "
-            f"t_start_mjd={t_start_mjd:.6f}\n"
-        )
-        buf.write(
-            f"# label={_clean_comment(ev['latest_label'])} alert_tier={_clean_comment(ev['alert_tier'])} "
-            f"p_nonpspl={ev['p_nonpspl']:.5f} p_micro={ev['p_micro']:.5f}\n"
-        )
-        buf.write(f"# weights={_clean_comment(cfg.weights)} sha256={cfg.weights_sha256}\n")
-        writer = csv.writer(buf)
-        writer.writerow(["band", "mjd", "day_since_season_start", "mag", "mag_err"])
-        for band, pts in bands.items():
-            for p in pts:
-                writer.writerow([band, p["mjd"], round(p["mjd"] - t_start_mjd, 5), p["mag"], p["mag_err"]])
-        buf.seek(0)
         safe_oid = "".join(c for c in oid if c.isalnum() or c in ("-", "_")) or "event"
+
+        def _gen() -> Iterator[str]:
+            yield f"# Roman-BinML Event Photometry Export ({utc_now_iso()})\n"
+            yield f"# oid={_clean_comment(oid)} ra_deg={ev['ra_deg']:.6f} dec_deg={ev['dec_deg']:.6f} field={_clean_comment(ev['field'])}\n"
+            yield f"# m_base_ref={ev['m_base_ref']:.4f} baseline_source={_clean_comment(ev['baseline_source'])} t_start_mjd={t_start_mjd:.6f}\n"
+            yield f"# label={_clean_comment(ev['latest_label'])} alert_tier={_clean_comment(ev['alert_tier'])} p_nonpspl={ev['p_nonpspl']:.5f} p_micro={ev['p_micro']:.5f}\n"
+            yield f"# weights={_clean_comment(cfg.weights)} sha256={cfg.weights_sha256}\n"
+            buf = io.StringIO()
+            w = csv.writer(buf)
+            w.writerow(["band", "mjd", "day_since_season_start", "mag", "mag_err"])
+            yield buf.getvalue()
+            for band, pts in bands.items():
+                for p in pts:
+                    buf.seek(0); buf.truncate(0)
+                    w.writerow([band, p["mjd"], round(p["mjd"] - t_start_mjd, 5), p["mag"], p["mag_err"]])
+                    yield buf.getvalue()
+
         return StreamingResponse(
-            iter([buf.getvalue()]),
+            _gen(),
             media_type="text/csv",
             headers={"Content-Disposition": f"attachment; filename={safe_oid}_lightcurve.csv"},
         )
 
+    # -- Replay Controls (Admin-token guarded if BINML_ADMIN_TOKEN set) -------------------
     @app.post("/api/v1/replay/step")
-    def replay_step(step_days: Optional[float] = Query(None, gt=0.0, le=36.0)):
+    def replay_step(
+        step_days: Optional[float] = Query(None, gt=0.0, le=36.0),
+        authorization: Optional[str] = Header(default=None),
+    ):
+        _require_admin(authorization)
         if cfg.mode != "replay" or engine.ingestor is None:
             raise HTTPException(status_code=403, detail="Replay controls are disabled in live mode")
         return engine.step_replay(step_days=step_days)
 
     @app.post("/api/v1/replay/reset")
-    def replay_reset(bootstrap_days: float = Query(16.0, ge=0.0, le=72.0)):
+    def replay_reset(
+        bootstrap_days: float = Query(16.0, ge=0.0, le=72.0),
+        authorization: Optional[str] = Header(default=None),
+    ):
+        _require_admin(authorization)
         if cfg.mode != "replay" or engine.ingestor is None:
             raise HTTPException(status_code=403, detail="Replay controls are disabled in live mode")
         return engine.reset_replay(bootstrap_days=bootstrap_days)
 
-    # -- Event Simulator Lab (any astrophysical time-series event) ------------------------
+    # -- Event Simulator Lab & Custom CSV Classifier --------------------------------------
     @app.get("/api/v1/simulate/presets")
     def list_simulation_presets():
         return {"presets": EVENT_PRESETS}
 
     @app.post("/api/v1/simulate/preview")
-    def simulate_preview(req: SimulateRequest):
-        """Stateless simulation + full 72-day BinML streaming evolution (safe in live & replay modes)."""
+    async def simulate_preview(req: SimulateRequest):
         if req.event_type not in EVENT_PRESETS:
             raise HTTPException(status_code=422, detail=f"Unknown event_type {req.event_type!r}")
-        sim_ev = simulate_event(req.event_type, params=req.params, seed=req.seed)
-        bands_2tuple = {b: (t, m) for b, (t, m, _e) in sim_ev.bands.items()}
-        days, probs_mat = engine.clf.predict_evolution(
-            bands_2tuple, m_base_ref=sim_ev.m_base_ref, t_start=0.0, n_steps=req.n_steps
-        )
-        cls_names = engine.clf.class_names
-        evolution = []
-        for d_val, row in zip(days.tolist(), probs_mat.tolist()):
-            if not all(math.isfinite(x) for x in row):
-                continue
-            p_map = {c: round(float(v), 5) for c, v in zip(cls_names, row)}
-            evolution.append({
-                "day": round(float(d_val), 2),
-                "label": max(p_map.items(), key=lambda kv: kv[1])[0],
-                "p_flat": p_map["Flat"],
-                "p_pspl": p_map["PSPL"],
-                "p_nonpspl": p_map["NonPSPL"],
-                "p_periodic": p_map["PeriodicVar"],
-                "p_lpv": p_map["LongPeriodVar"],
-                "p_eruptive": p_map["Eruptive"],
-                "p_micro": round(min(1.0, p_map["PSPL"] + p_map["NonPSPL"]), 5),
-            })
+        async with _compute_sem():
+            sim_ev = await asyncio.to_thread(simulate_event, req.event_type, req.params, req.seed)
+            return await asyncio.to_thread(
+                _score_and_pack_preview,
+                engine, sim_ev.bands, sim_ev.m_base_ref, 0.0,
+                req.n_steps, sim_ev.event_type, sim_ev.label_hint, sim_ev.params,
+            )
 
-        final_pred = engine.clf.predict(bands_2tuple, m_base_ref=sim_ev.m_base_ref, t_start=0.0)
-        # Peak-preserving decimation for fast JSON rendering
-        out_bands: Dict[str, List[Dict[str, float]]] = {}
-        for b, (t, m, e) in sim_ev.bands.items():
-            cap = 900 if b == "F146" else 300
-            stride = max(1, math.ceil(t.size / cap)) if t.size > cap else 1
-            idx_keep = set(range(0, t.size, stride))
-            idx_keep.add(t.size - 1)
-            if b == "F146" and t.size > 30:
-                # Preserve both brightest spikes (microlensing/flares) and faintest dips (transits/eclipses)!
-                order_m = np.argsort(m)
-                idx_keep.update(int(i) for i in order_m[:15])
-                idx_keep.update(int(i) for i in order_m[-15:])
-            out_bands[b] = [
-                {"day": round(float(t[i]), 4), "mag": round(float(m[i]), 4), "mag_err": round(float(e[i]), 4)}
-                for i in sorted(idx_keep)
-            ]
+    @app.post("/api/v1/classify/upload")
+    async def classify_uploaded_lightcurve(req: UploadLightcurveRequest):
+        """Stateless drag-and-drop CSV/TSV/ASCII light-curve classification + 72d evolution."""
+        try:
+            bands_full = _parse_uploaded_lightcurve(req.text)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
 
-        return {
-            "event_type": sim_ev.event_type,
-            "label_hint": sim_ev.label_hint,
-            "m_base_ref": sim_ev.m_base_ref,
-            "params": sim_ev.params,
-            "threshold": cfg.anomaly_threshold,
-            "final_label": final_pred.label,
-            "final_probabilities": {k: round(v, 5) for k, v in final_pred.probabilities.items()},
-            "evolution": evolution,
-            "bands": out_bands,
-        }
+        t146, m146, _ = bands_full["F146"]
+        t_start = float(req.t_start) if (req.t_start is not None and math.isfinite(req.t_start)) else float(t146.min())
+        if req.m_base_ref is not None and math.isfinite(req.m_base_ref):
+            m_base = float(req.m_base_ref)
+        else:
+            # Robust faint-side estimate (65th percentile balances flat noise vs brightening bias)
+            m_base = float(np.percentile(m146, 65))
+
+        async with _compute_sem():
+            try:
+                return await asyncio.to_thread(
+                    _score_and_pack_preview,
+                    engine, bands_full, m_base, t_start,
+                    req.n_steps, "uploaded_csv", f"Uploaded ({_clean_comment(req.filename)})",
+                    {"filename": req.filename, "m_base_ref": round(m_base, 4), "t_start": round(t_start, 4)},
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc))
 
     @app.post("/api/v1/simulate/inject")
-    def simulate_inject(req: SimulateRequest):
-        """Inject a custom simulated star into the active replay stream up to current_day."""
+    def simulate_inject(
+        req: SimulateRequest,
+        authorization: Optional[str] = Header(default=None),
+    ):
+        _require_admin(authorization)
         if cfg.mode != "replay" or engine.ingestor is None or not hasattr(engine.ingestor, "add_simulated_event"):
             raise HTTPException(status_code=403, detail="Live injection is only available in replay mode")
         if req.event_type not in EVENT_PRESETS:
@@ -581,16 +956,11 @@ def create_app(engine: BrokerEngine) -> FastAPI:
         oid = "".join(c for c in oid if c.isalnum() or c in ("-", "_"))[:32] or "SIM-CUSTOM"
 
         engine.ingestor.add_simulated_event(
-            oid=oid,
-            event_type=req.event_type,
-            ra_deg=req.ra_deg,
-            dec_deg=req.dec_deg,
-            field=req.field[:24],
-            params=req.params,
-            seed=req.seed,
+            oid=oid, event_type=req.event_type,
+            ra_deg=req.ra_deg, dec_deg=req.dec_deg,
+            field=req.field[:24], params=req.params, seed=req.seed,
         )
         cur_day = max(float(engine.db.get_meta("current_day", 0.0)), cfg.step_days)
-        # Feed this star strictly causally in 2-day increments up to cur_day so its prob_history matches live stars!
         dt = cfg.step_days
         d = 0.0
         while d < cur_day - 1e-6:

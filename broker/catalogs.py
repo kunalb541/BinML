@@ -61,11 +61,24 @@ def summarize_xmatch(matches: List[Dict[str, Any]]) -> str:
 
 
 class CatalogMatcher:
-    """Async rate-limited cross-matcher against SIMBAD, AAVSO VSX, and Gaia DR3."""
+    """Async rate-limited cross-matcher against SIMBAD, AAVSO VSX, and Gaia DR3.
+
+    Maintains a process-wide semaphore lazily bound to the active asyncio event loop so
+    concurrent HTTP callers cannot bypass ``max_concurrent`` and trigger upstream IP bans.
+    """
 
     def __init__(self, timeout_s: float = 8.0, max_concurrent: int = 3):
         self.timeout_s = float(timeout_s)
         self.max_concurrent = max(1, int(max_concurrent))
+        self._sem_loop: Optional[asyncio.AbstractEventLoop] = None
+        self._sem: Optional[asyncio.Semaphore] = None
+
+    def _shared_sem(self) -> asyncio.Semaphore:
+        loop = asyncio.get_running_loop()
+        if self._sem is None or self._sem_loop is not loop:
+            self._sem = asyncio.Semaphore(self.max_concurrent)
+            self._sem_loop = loop
+        return self._sem
 
     @staticmethod
     def _validate_coords(ra_deg: float, dec_deg: float, radius_arcsec: float) -> None:
@@ -245,8 +258,8 @@ class CatalogMatcher:
             return {"catalog": "GAIA_DR3", "matched": False, "status": "error", "raw": {"error": str(exc)}}
 
     async def crossmatch_all(self, ra_deg: float, dec_deg: float) -> Tuple[List[Dict[str, Any]], str]:
-        """Query SIMBAD, AAVSO VSX, and Gaia DR3 concurrently and return ``(matches, summary)``."""
-        sem = asyncio.Semaphore(self.max_concurrent)
+        """Query SIMBAD, AAVSO VSX, and Gaia DR3 concurrently using the shared rate-limit semaphore."""
+        sem = self._shared_sem()
         headers = {"User-Agent": "BinML-Roman-Broker/1.0 (https://roman.bramhaand.com)"}
         async with httpx.AsyncClient(headers=headers, follow_redirects=True) as client:
             matches = list(await asyncio.gather(
