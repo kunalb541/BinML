@@ -98,6 +98,9 @@ All endpoints return JSON (or CSV) with CORS enabled and interactive Swagger doc
 | `GET /api/v1/alerts/{oid}/export.csv` | Per-star photometry CSV with model provenance header |
 | `GET /api/v1/snapshot/tonight-roman.json` | Exact `kunalb541/Brahmaand` static snapshot schema |
 | `GET /api/v1/skymap` | Compact coordinates + scores for all monitored Galactic Bulge stars |
+| `GET /api/v1/simulate/presets` | 10 Roman GBTDS time-series event templates (transits, planetary caustics, FFPs, M-dwarf flares, dwarf novae, eclipsing binaries, RR Lyrae, Miras, PSPL, Flat) |
+| `POST /api/v1/simulate/preview` | Stateless 72-day multi-band simulation + full BinML streaming evolution (safe in live & replay modes) |
+| `POST /api/v1/simulate/inject` | Inject a custom simulated star into the live replay stream (replay mode only; 403 in live mode) |
 
 See [`deploy/brahmaand-integration.md`](../deploy/brahmaand-integration.md) for the exact 4-file patch connecting `roman.bramhaand.com` to `kunalb541/Brahmaand`.
 

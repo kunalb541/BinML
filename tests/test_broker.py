@@ -340,3 +340,60 @@ def test_audit_regressions_edge_cases(tmp_path):
     assert total == 1 and hits[0]["oid"] == "STAR_DUP"
 
     engine.db.close()
+
+
+# --------------------------------------------------------------------------- 8. Event Simulator Lab
+def test_event_simulator_all_ten_families_and_api(tmp_path):
+    from broker.simulator import EVENT_PRESETS, simulate_event
+
+    # Every one of the 10 templates (including transit, stellar_flare, ffp_microlens) generates clean 3-band curves
+    for kind in EVENT_PRESETS:
+        ev = simulate_event(kind, seed=42)
+        assert "F146" in ev.bands and "F087" in ev.bands and "F213" in ev.bands
+        t146, m146, e146 = ev.bands["F146"]
+        assert t146.size > 5000 and np.all(np.isfinite(m146)) and np.all(e146 > 0)
+
+    # Transit produces real periodic dimmings (> m_base)
+    tr = simulate_event("transit", params={"depth_mag": 0.05, "noise_mult": 0.1}, seed=7)
+    assert np.max(tr.bands["F146"][1]) > tr.m_base_ref + 0.035
+
+    ing = BulgeReplayIngestor(source="synthetic", n_events=12, seed=99)
+    cfg = BrokerConfig(db_path=str(tmp_path / "sim.db"), mode="replay", replay_n_events=12)
+    engine = BrokerEngine(config=cfg, ingestor=ing)
+    engine.reset_replay(bootstrap_days=12.0)
+    client = TestClient(create_app(engine))
+
+    # Presets + stateless preview (transit + stellar_flare)
+    r_pre = client.get("/api/v1/simulate/presets").json()
+    assert "transit" in r_pre["presets"] and "stellar_flare" in r_pre["presets"]
+
+    r_prev = client.post("/api/v1/simulate/preview", json={
+        "event_type": "transit",
+        "params": {"period": 2.5, "depth_mag": 0.04},
+        "n_steps": 8,
+    })
+    assert r_prev.status_code == 200
+    body = r_prev.json()
+    assert body["final_label"] in binml.CLASS_NAMES
+    assert len(body["evolution"]) == 8
+    assert len(body["bands"]["F146"]) > 100
+
+    # Inject custom simulated transit into live replay stream
+    r_inj = client.post("/api/v1/simulate/inject", json={
+        "event_type": "transit",
+        "oid": "SIM-TRANSIT-01",
+        "params": {"period": 3.1, "depth_mag": 0.035},
+    })
+    assert r_inj.status_code == 200
+    assert r_inj.json()["oid"] == "SIM-TRANSIT-01"
+    assert client.get("/api/v1/alerts/SIM-TRANSIT-01").status_code == 200
+
+    # Live-mode guard: preview works statelessly, inject returns 403
+    cfg_live = BrokerConfig(db_path=str(tmp_path / "sim_live.db"), mode="live")
+    eng_live = BrokerEngine(config=cfg_live, classifier=engine.clf)
+    client_live = TestClient(create_app(eng_live))
+    assert client_live.post("/api/v1/simulate/preview", json={"event_type": "stellar_flare", "n_steps": 6}).status_code == 200
+    assert client_live.post("/api/v1/simulate/inject", json={"event_type": "stellar_flare"}).status_code == 403
+
+    engine.db.close()
+    eng_live.db.close()

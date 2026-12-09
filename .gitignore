@@ -131,3 +131,8 @@ aws/
 # name a third party in a conflict-of-interest context. Keep them local.
 paper/SUBMISSION_AC.md
 paper/SUBMISSION_FIELDS.txt
+
+# Local broker runtime databases
+*.db
+*.db-wal
+*.db-shm

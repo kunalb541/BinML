@@ -20,6 +20,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 
 from .base import BaseIngestor, TelemetryChunk
+from ..simulator import EVENT_PRESETS, simulate_event
 
 # GBTDS Season 1 official start window: Feb 12, 2027 (MJD 61448.0, BJD ~ 2461448.5)
 GBTDS_SEASON1_START_MJD = 61448.0
@@ -88,14 +89,17 @@ def _generate_synthetic_bulge_events(
     t087_base = np.arange(0.10, 72.0, 0.25)
     t213_base = np.arange(0.22, 72.0, 0.25)
 
-    # Balanced operational showcase mix so every class & alert tier appears during replay
+    # Rich Galactic Bulge population mix: all 6 BinML classes + transits, flares, FFPs
     class_weights = [
-        ("NonPSPL", 0.20),
-        ("PSPL", 0.25),
-        ("PeriodicVar", 0.14),
-        ("LongPeriodVar", 0.12),
+        ("NonPSPL", 0.17),
+        ("PSPL", 0.21),
+        ("PeriodicVar", 0.12),
+        ("LongPeriodVar", 0.11),
         ("Eruptive", 0.09),
-        ("Flat", 0.20),
+        ("Transit", 0.06),
+        ("StellarFlare", 0.05),
+        ("FFP", 0.04),
+        ("Flat", 0.15),
     ]
     labels = [c for c, _ in class_weights]
     probs = [p for _, p in class_weights]
@@ -210,6 +214,39 @@ def _generate_synthetic_bulge_events(
             dm146 = _erupt(t146_base, 1.0)
             dm087 = _erupt(t087_base, 1.35)
             dm213 = _erupt(t213_base, 0.75)
+
+        elif cls in ("Transit", "StellarFlare", "FFP"):
+            sim_kind = {"Transit": "transit", "StellarFlare": "stellar_flare", "FFP": "ffp_microlens"}[cls]
+            p_override: Dict[str, float] = {"m_base": m_base}
+            if sim_kind == "transit":
+                p_override["period"] = float(rng.uniform(1.4, 6.5))
+                p_override["depth_mag"] = float(rng.uniform(0.018, 0.055))
+                p_override["duration_hr"] = float(rng.uniform(2.0, 5.0))
+                p_override["t0"] = float(rng.uniform(0.3, 3.0))
+            elif sim_kind == "stellar_flare":
+                p_override["t0"] = float(rng.uniform(8.0, 48.0))
+                p_override["amplitude"] = float(rng.uniform(0.55, 1.5))
+            else:
+                p_override["t0"] = float(rng.uniform(8.0, 62.0))
+                p_override["tE"] = float(rng.uniform(0.35, 1.15))
+                p_override["u0"] = float(rng.uniform(0.08, 0.30))
+            sim_ev = simulate_event(sim_kind, params=p_override, seed=int(rng.integers(0, 2**31 - 1)))
+            oid = f"ROMAN-S1-{idx + 1:05d}"
+            events.append(
+                _StoredEvent(
+                    oid=oid,
+                    name=oid,
+                    ra_deg=ra_deg,
+                    dec_deg=dec_deg,
+                    field=field_name,
+                    m_base_ref=sim_ev.m_base_ref,
+                    baseline_source="msos_l4_fiducial_sim",
+                    t_start_mjd=season_start_mjd,
+                    sim_truth=sim_ev.label_hint,
+                    bands=sim_ev.bands,
+                )
+            )
+            continue
 
         # Flat stays dm == 0
 
@@ -405,6 +442,34 @@ class BulgeReplayIngestor(BaseIngestor):
     @property
     def n_monitored(self) -> int:
         return len(self._events)
+
+    def add_simulated_event(
+        self,
+        oid: str,
+        event_type: str,
+        ra_deg: float,
+        dec_deg: float,
+        field: str = "SIM-LAB",
+        params: Optional[Dict] = None,
+        seed: int = 20261210,
+    ) -> _StoredEvent:
+        """Register a custom simulated event into the live replay population."""
+        sim_ev = simulate_event(event_type, params=params, seed=seed)
+        ev = _StoredEvent(
+            oid=oid,
+            name=oid,
+            ra_deg=float(ra_deg) % 360.0,
+            dec_deg=float(dec_deg),
+            field=field,
+            m_base_ref=sim_ev.m_base_ref,
+            baseline_source=f"sim_lab_{event_type}",
+            t_start_mjd=self.season_start_mjd,
+            sim_truth=sim_ev.label_hint,
+            bands=sim_ev.bands,
+        )
+        # Replace if same oid exists, otherwise append
+        self._events = [e for e in self._events if e.oid != oid] + [ev]
+        return ev
 
     def fetch_window(self, day_lo: float, day_hi: float) -> List[TelemetryChunk]:
         """Return strictly causal photometry arriving in ``[day_lo, day_hi)``."""

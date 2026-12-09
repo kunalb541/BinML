@@ -19,15 +19,18 @@ import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, HTTPException, Query
+import numpy as np
+from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 
 import binml
 from .config import BrokerConfig
 from .db import utc_now_iso
 from .engine import BrokerEngine
+from .simulator import EVENT_PRESETS, simulate_event
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
 
@@ -119,6 +122,17 @@ def _class_probs_list(ev: Dict[str, Any], cfg: BrokerConfig) -> List[Dict[str, A
         }
         for idx, (cls_name, prob) in enumerate(pairs)
     ]
+
+
+class SimulateRequest(BaseModel):
+    event_type: str = Field(..., description="One of EVENT_PRESETS keys (e.g. 'transit', 'binary_microlens', 'stellar_flare')")
+    params: Dict[str, Any] = Field(default_factory=dict)
+    seed: int = Field(default=20261210)
+    n_steps: int = Field(default=18, ge=4, le=36)
+    oid: Optional[str] = Field(default=None)
+    ra_deg: float = Field(default=267.82, ge=0.0, le=360.0)
+    dec_deg: float = Field(default=-29.22, ge=-90.0, le=90.0)
+    field: str = Field(default="GBTDS-SIM")
 
 
 def create_app(engine: BrokerEngine) -> FastAPI:
@@ -490,5 +504,103 @@ def create_app(engine: BrokerEngine) -> FastAPI:
         if cfg.mode != "replay" or engine.ingestor is None:
             raise HTTPException(status_code=403, detail="Replay controls are disabled in live mode")
         return engine.reset_replay(bootstrap_days=bootstrap_days)
+
+    # -- Event Simulator Lab (any astrophysical time-series event) ------------------------
+    @app.get("/api/v1/simulate/presets")
+    def list_simulation_presets():
+        return {"presets": EVENT_PRESETS}
+
+    @app.post("/api/v1/simulate/preview")
+    def simulate_preview(req: SimulateRequest):
+        """Stateless simulation + full 72-day BinML streaming evolution (safe in live & replay modes)."""
+        if req.event_type not in EVENT_PRESETS:
+            raise HTTPException(status_code=422, detail=f"Unknown event_type {req.event_type!r}")
+        sim_ev = simulate_event(req.event_type, params=req.params, seed=req.seed)
+        bands_2tuple = {b: (t, m) for b, (t, m, _e) in sim_ev.bands.items()}
+        days, probs_mat = engine.clf.predict_evolution(
+            bands_2tuple, m_base_ref=sim_ev.m_base_ref, t_start=0.0, n_steps=req.n_steps
+        )
+        cls_names = engine.clf.class_names
+        evolution = []
+        for d_val, row in zip(days.tolist(), probs_mat.tolist()):
+            if not all(math.isfinite(x) for x in row):
+                continue
+            p_map = {c: round(float(v), 5) for c, v in zip(cls_names, row)}
+            evolution.append({
+                "day": round(float(d_val), 2),
+                "label": max(p_map.items(), key=lambda kv: kv[1])[0],
+                "p_flat": p_map["Flat"],
+                "p_pspl": p_map["PSPL"],
+                "p_nonpspl": p_map["NonPSPL"],
+                "p_periodic": p_map["PeriodicVar"],
+                "p_lpv": p_map["LongPeriodVar"],
+                "p_eruptive": p_map["Eruptive"],
+                "p_micro": round(min(1.0, p_map["PSPL"] + p_map["NonPSPL"]), 5),
+            })
+
+        final_pred = engine.clf.predict(bands_2tuple, m_base_ref=sim_ev.m_base_ref, t_start=0.0)
+        # Peak-preserving decimation for fast JSON rendering
+        out_bands: Dict[str, List[Dict[str, float]]] = {}
+        for b, (t, m, e) in sim_ev.bands.items():
+            cap = 900 if b == "F146" else 300
+            stride = max(1, math.ceil(t.size / cap)) if t.size > cap else 1
+            idx_keep = set(range(0, t.size, stride))
+            idx_keep.add(t.size - 1)
+            if b == "F146" and t.size > 30:
+                # Preserve both brightest spikes (microlensing/flares) and faintest dips (transits/eclipses)!
+                order_m = np.argsort(m)
+                idx_keep.update(int(i) for i in order_m[:15])
+                idx_keep.update(int(i) for i in order_m[-15:])
+            out_bands[b] = [
+                {"day": round(float(t[i]), 4), "mag": round(float(m[i]), 4), "mag_err": round(float(e[i]), 4)}
+                for i in sorted(idx_keep)
+            ]
+
+        return {
+            "event_type": sim_ev.event_type,
+            "label_hint": sim_ev.label_hint,
+            "m_base_ref": sim_ev.m_base_ref,
+            "params": sim_ev.params,
+            "threshold": cfg.anomaly_threshold,
+            "final_label": final_pred.label,
+            "final_probabilities": {k: round(v, 5) for k, v in final_pred.probabilities.items()},
+            "evolution": evolution,
+            "bands": out_bands,
+        }
+
+    @app.post("/api/v1/simulate/inject")
+    def simulate_inject(req: SimulateRequest):
+        """Inject a custom simulated star into the active replay stream up to current_day."""
+        if cfg.mode != "replay" or engine.ingestor is None or not hasattr(engine.ingestor, "add_simulated_event"):
+            raise HTTPException(status_code=403, detail="Live injection is only available in replay mode")
+        if req.event_type not in EVENT_PRESETS:
+            raise HTTPException(status_code=422, detail=f"Unknown event_type {req.event_type!r}")
+
+        tag = req.event_type.upper()[:6]
+        oid = (req.oid or f"SIM-{tag}-{abs(int(req.seed)) % 10000:04d}").strip()
+        oid = "".join(c for c in oid if c.isalnum() or c in ("-", "_"))[:32] or "SIM-CUSTOM"
+
+        engine.ingestor.add_simulated_event(
+            oid=oid,
+            event_type=req.event_type,
+            ra_deg=req.ra_deg,
+            dec_deg=req.dec_deg,
+            field=req.field[:24],
+            params=req.params,
+            seed=req.seed,
+        )
+        cur_day = max(float(engine.db.get_meta("current_day", 0.0)), cfg.step_days)
+        # Feed this star strictly causally in 2-day increments up to cur_day so its prob_history matches live stars!
+        dt = cfg.step_days
+        d = 0.0
+        while d < cur_day - 1e-6:
+            nxt = min(cur_day, d + dt)
+            all_chunks = engine.ingestor.fetch_window(d, nxt)
+            mine = [c for c in all_chunks if c.oid == oid]
+            if mine:
+                engine.ingest_chunks(mine, day_lo=d, day_hi=nxt, source_name=f"sim_lab_{req.event_type}")
+            d = nxt
+        ev = engine.db.get_event(oid)
+        return {"injected": True, "oid": oid, "current_day": cur_day, "event": ev}
 
     return app
