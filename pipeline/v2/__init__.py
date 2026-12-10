@@ -10,7 +10,9 @@ Extends BinML v1 (6 classes, 15-min legacy cadence, error-agnostic 5-ch bins) to
 """
 from .classes_v2 import BAND_BINS_V6, CLASS_NAMES_V2, CLASS_TO_IDX_V2, IN_CH_V6, N_CLASSES_V2, label_of_v2
 
+__version__ = "2.1.0-dev"
 __all__ = [
+    "__version__",
     "CLASS_NAMES_V2",
     "CLASS_TO_IDX_V2",
     "N_CLASSES_V2",

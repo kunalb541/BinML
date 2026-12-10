@@ -179,3 +179,46 @@ def test_v2_literature_physics_invariants():
         if t.size:
             assert float(t.max()) <= 14.0 + 1e-9
 
+
+def test_local_ssd_trainer_3way_split_resume_and_versions(tmp_path):
+    """Verify 3-way zero-leakage split, mid/epoch resume, and independent v1/broker/v2 versions."""
+    import json
+    import subprocess
+    import sys
+    import binml
+    import broker
+    import pipeline.v2 as pv2
+
+    assert binml.__version__ == "1.0.0"
+    assert broker.__version__ == "1.5.0"
+    assert pv2.__version__.startswith("2.1.")
+
+    shard_dir = tmp_path / "shards"
+    shard_dir.mkdir()
+    for sid in range(3):
+        generate_shard_v2(shard_id=sid, n_events=20, out_path=str(shard_dir / f"binml_v2_shard_{sid:04d}.npz"), workers=1, base_seed=500)
+
+    out_dir = tmp_path / "run_s1"
+    from pathlib import Path
+    trainer = Path(__file__).resolve().parents[1] / "scripts" / "train_v2_local_ssd.py"
+
+    base_cmd = [
+        sys.executable, str(trainer),
+        "--shard-dir", str(shard_dir),
+        "--out-dir", str(out_dir),
+        "--val-shards", "1", "--test-shards", "1", "--shards-per-chunk", "1",
+        "--batch-size", "10", "--device", "cpu", "--precision", "fp32",
+        "--d-model", "32", "--n-layers", "1", "--stem-channels", "16", "--seed", "3",
+    ]
+    subprocess.run(base_cmd + ["--epochs", "1"], check=True)
+    assert (out_dir / "latest_resume.pt").is_file()
+    # Resume cleanly for epoch 2
+    subprocess.run(base_cmd + ["--epochs", "2", "--resume"], check=True)
+
+    summary = json.loads((out_dir / "binml_v21_s3_summary.json").read_text())
+    assert summary["split"]["n_train_shards"] == 1
+    assert summary["split"]["n_val_shards"] == 1
+    assert summary["split"]["n_test_shards"] == 1
+    assert len(torch.load(out_dir / "binml_v21_s3.pt", map_location="cpu", weights_only=False)["history"]) == 2
+    assert 0.0 <= summary["test_metrics"]["mondrian_95_coverage"] <= 1.0
+

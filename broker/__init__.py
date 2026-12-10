@@ -6,4 +6,5 @@ turnaround and plug-compatible with ``kunalb541/Brahmaand``.
 """
 from .config import BrokerConfig
 
-__all__ = ["BrokerConfig"]
+__version__ = "1.5.0"
+__all__ = ["BrokerConfig", "__version__"]

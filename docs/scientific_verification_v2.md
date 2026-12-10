@@ -1,7 +1,7 @@
 # Scientific Design, Literature Benchmarks & Verification Log (`Roman·BinML v1.5` & `BinML v2.1`)
 
 > **Provenance & Paper-Reproducibility Separation Policy:**
-> - **Frozen Paper Artifacts (`main` / `ASCOM-D-26-00349`):** `binml/weights/binml.pt`, `binml/weights/binml-gapaware.pt`, `GAPAWARE_THRESHOLD = 0.9563422799110413`, `paper/results/`, `paper/canonical_numbers.json`, and default `pipeline/assemble.py` (`multistart=False`, `ROMAN_BANDS` trained calibration) remain **completely unmodified and bit-exact reproducible** (pinned by `tests/test_gapaware_weights.py` and `tests/test_validation_and_invariants.py`).
+> - **Frozen Paper Artifacts (`main` / [arXiv:2612.04300](https://arxiv.org/abs/2612.04300) / `ASCOM-D-26-00349`):** `binml/weights/binml.pt`, `binml/weights/binml-gapaware.pt`, `GAPAWARE_THRESHOLD = 0.9563422799110413`, `paper/results/`, `paper/canonical_numbers.json`, and default `pipeline/assemble.py` (`multistart=False`, `ROMAN_BANDS` trained calibration) remain **completely unmodified and bit-exact reproducible** (pinned by `tests/test_gapaware_weights.py` and `tests/test_validation_and_invariants.py`).
 > - **Operational Broker Wrapper (`broker/`, branch `feat/roman-broker`):** Consumes the frozen v1 checkpoints unchanged, stamping every API response, CSV export, and collaborator vetting record with exact model `weights_sha256` and policy thresholds.
 > - **Next-Generation 10-Class Pipeline (`pipeline/v2/`, opt-in `multistart=True`):** Strictly isolated from v1 paper scripts; every design choice is anchored to the peer-reviewed literature and verified by unit tests below.
 
@@ -87,3 +87,24 @@ python3 -m pipeline.v2.run_shard_v2 --shard-id 0 --n-events 2000 --workers 8 --o
 1. **Synthetic Training Prior vs. Real Roman Season 1 Sky:** All `BinML v2.1` shards are simulated with audited ROTAC 2025 parameters, Nishiyama extinction, Planck SEDs, and `VBBinaryLensing`. Thresholds, calibration `(T, b)`, and Mahalanobis OOD boundaries **must** be re-verified on real Roman commissioning & early Season 1 photometry (~Feb 2027) and cross-checked on held-out RGES-PIT RMDC26 (GULLS) + real OGLE-IV/KMTNet light curves.
 2. **Transit Sensitivity Limit:** A time-domain Transformer operating on 1.69-h bins targets transits with coherent in-bin SNR ($\Delta\chi^2_{\text{transit}} \ge 180$, depth $\ge 3\text{ mmag}$ — hot Jupiters, warm Neptunes, and bright mini-Neptunes). Sub-mmag Earth-sized transits require dedicated Box Least Squares (BLS) phase-folding searches (e.g., Wilson et al. 2023).
 3. **Dip-Preserving Visualization vs. Raw Archive:** The broker UI compresses light-curve display blobs to `<= 1,200` points/band while explicitly retaining the 25 brightest spikes *and* 25 faintest dips; for formal scientific modelling of vetted Season 1 alerts, retain the un-decimated upstream MAST/RAPID Parquet archive.
+
+---
+
+## 6. Local Apple Silicon SSD Training Protocol & Measured MPS Benchmarks
+
+To train **BinML v2.1 (`BinMLv6`)** reproducibly on the full `1,440,000`-event (`144` shards, `18.74 GB` compressed) audited dataset without leaking validation calibration into reported test metrics — and strictly inside 16 GB unified memory — [`scripts/train_v2_local_ssd.py`](../scripts/train_v2_local_ssd.py) enforces:
+
+1. **Zero-Leakage 3-Way Shard Split:**
+   - **Train:** shards `0000`–`0127` (`128` shards = `1,280,000` events, 88.9%) — train-only inverse-sqrt class weights + 20% random `F087`/`F213` band dropout.
+   - **Validation:** shards `0128`–`0135` (`8` shards = `80,000` events, 5.6%) — best-checkpoint selection on **10-class Macro-F1**, plus post-hoc fitting of Temperature/Bias `(T, b)`, 128-D Mahalanobis OOD thresholds, and 95% Mondrian Split Conformal quantiles.
+   - **Untouched Test:** shards `0136`–`0143` (`8` shards = `80,000` events, 5.6%) — evaluated once after training for unbiased per-class Precision/Recall/F1, calibrated ECE, empirical 95% Mondrian coverage per class, Mahalanobis ID FPR, and the 10×10 normalized confusion matrix.
+2. **Bounded-RAM Streaming + Crash-Proof Resume:** Streams 4 shards (`40,000` events, ~880 MB float16) per chunk with a 1-thread async SSD prefetcher (`< 2.5 GB` peak RSS) and writes atomic `latest_resume.pt` checkpoints mid-epoch and per-epoch.
+3. **Measured Apple M5 MPS Benchmarks (`ml-base`, Python 3.11.8, PyTorch 2.10.0, `bfloat16` autocast + `fp32` LogitNorm CE):**
+
+| `BinMLv6` Configuration | Params | Tokens (`F146` resolution) | Measured M5 MPS Throughput | 1.28M Train Epoch | 10-Epoch Run |
+|---|---:|---:|---:|---:|---:|
+| **Full `v6` (`d=128, L=5, stride=4`, `bf16`, `bs=128`)** | `1,065,271` | `310` (`6.75 h/tok`) | **`264.9 ev/s`** | `80.5 min` | `~13.4 h` |
+| `v6` (`d=128, L=5, stride=4`, `fp32`, `bs=128`) | `1,065,271` | `310` (`6.75 h/tok`) | `246.5 ev/s` | `86.5 min` | `~14.4 h` |
+| `v6` compact backbone (`d=96, L=4, stride=4`, `bf16`, `bs=256`) | `577,751` | `310` (`6.75 h/tok`) | `360.1 ev/s` | `59.2 min` | `~9.9 h` |
+| `v6` fast-stride (`d=128, L=5, stride=8`, `bf16`, `bs=256`) | `1,079,515` | `182` (`13.5 h/tok`) | **`574.4 ev/s`** | `37.1 min` | `~6.2 h` |
+| `v6` fast compact (`d=96, L=4, stride=8`, `bf16`, `bs=256`) | `592,000` | `182` (`13.5 h/tok`) | `737.0 ev/s` | `28.9 min` | `~4.8 h` |

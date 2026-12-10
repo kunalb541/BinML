@@ -1,6 +1,6 @@
-# Roman·BinML Galactic Bulge Time-Domain Broker
+# Roman·BinML Galactic Bulge Time-Domain Broker (`v1.5.0`)
 
-A lightweight, low-cost (**\$10–\$20/month AWS Lightsail `us-east-1`**) live stellar monitoring broker and observatory dashboard powered by **BinML** (`binml-gapaware.pt`, 505,479 parameters, 2.0 MB).
+A lightweight, low-cost (**\$10–\$20/month AWS Lightsail `us-east-1`**) live stellar monitoring broker and observatory dashboard powered by the frozen **BinML 1.0.0** gap-aware checkpoint (`binml-gapaware.pt`, 505,479 parameters, 2.0 MB; methods paper: [arXiv:2612.04300](https://arxiv.org/abs/2612.04300)).
 
 Unlike extragalactic optical alert brokers tuned for supernovae or sparse nightly surveys, **Roman·BinML** is built specifically for **high-cadence Galactic Bulge stellar time-domain monitoring** in Roman's Galactic Bulge Time-Domain Survey (**GBTDS**) — tracking **all six stellar classes** simultaneously as each 72-day season unfolds in ~2-day telemetry updates:
 

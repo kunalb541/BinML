@@ -1,5 +1,22 @@
 # Changelog
 
+## `broker-v1.5.0-v2.1-data` — Roman Live Broker v1.5 & Audited 10-Class BinML v2.1 Pipeline (branch `feat/roman-broker`, 2026-12-10)
+
+> **Paper Provenance Firewall:** The `main` branch (`BinML 1.0.0`, [arXiv:2612.04300](https://arxiv.org/abs/2612.04300)) and archival journal tags (`submitted-ac-2026-08-15`, `resubmitted-ac-2026-09-15`) remain **completely frozen and unmodified** while `ASCOM-D-26-00349` is under review at *Astronomy and Computing*. Zero changes were made to `paper/` or `binml/weights/`.
+
+- **Roman·BinML v1.5 Live Galactic Bulge Broker (`broker/`, `__version__ = "1.5.0"`):**
+  - FastAPI + SQLite WAL + ONNX Runtime CPU server (~180 MB RSS, zero PyTorch at runtime via 2-stage `deploy/Dockerfile`), deployed live on AWS Lightsail `us-east-1` (`deploy/aws_launch_lightsail_broker.sh`).
+  - Full Observatory Dashboard (`broker/web/`): `Δmag Aligned | Raw AB Mag` toggle, clickable `F146/F087/F213` bands, `±1σ` error bars, auto-shaded ~6.2 h station-keeping pauses, bidirectional LC ↔ Probability Evolution zoom sync, Generalized Lomb–Scargle periodogram + 2-cycle phase fold (`×½`/`×2`), Aladin Lite + `DECaPS2` + 6 Roman WFI footprints, drag-and-drop CSV/ASCII triage (`POST /api/v1/classify/upload`), Collaborator Vetting Bar + CSV export, and Atom 1.0 alert feeds (`GET /api/v1/feeds/alerts.atom`).
+  - Scale & guardrails: dip+spike-preserving zlib columnar `lc_blobs`, `BMLB03` open-bin dedup, 256-star micro-batching, `BINML_ADMIN_TOKEN` Bearer auth, `GET /api/v1/ready`, Logit Energy `OOD_NOVELTY` tier (`E > -5.5`), Temperature + Prior-Bias calibration, 3-seed ensemble `epistemic_std`, time-gated persistence (`>= 1.5 d`), and faintness guard (`m_base > 24.5`).
+- **BinML v2.1 10-Class Audited Pipeline (`pipeline/v2/`, `__version__ = "2.1.0-dev"`):**
+  - Expands from 6 to **10 Galactic Bulge classes** (`Flat`, `PSPL`, `NonPSPL`, `FFP`, `Transit`, `EclipsingBinary`, `PeriodicVar`, `LongPeriodVar`, `Eruptive`, `StellarFlare`) under audited ROTAC 2025 photometry (`12.1 min / 66 s`, filter-wheel displacement, Nishiyama extinction, non-grey bulge SEDs, RMDC26 pauses).
+  - `BinMLv6` (`1.065M` params, `IN_CH=9`): adds per-bin measured-flux SNR (`z_mean/min/max`) + dimensionless `intra_chi2`, `1024 -> 256` F146 tokens (`6.75 h/token`), 4 non-learned extrema carry lanes, optional 6 prior-season summary tokens, LogitNorm loss, Temperature/Bias calibration, 128-D Mahalanobis OOD, and 95% Mondrian Split Conformal quantiles.
+  - Visual & literature audit (`scripts/audit_v2_shards.py`, `docs/scientific_verification_v2.md`, `docs/figures/audit_0{1,2,3}_*.png`): fixed 5 `v2.0 -> v2.1` defects (exact Lee+2009 ESPL parity `rtol < 1e-6`, host-$T_{\text{eff}}$ 9,000 K flare Planck contrast, strict causal prefix relabelling, bright `Flat` proposal balance + 20% colour-band dropout, exact RMDC26 pause/season schedule); verified **zero audit flags** across 20,000 real AWS S3 shards (`1,440,000` events across `144` shards in `shards_v21/`).
+  - Resumable local SSD & cloud trainers: `scripts/train_v2_local_ssd.py` (strict zero-leakage 128/8/8 Train/Val/Test shard split, Apple Silicon MPS `bf16`, `< 2.5 GB` RAM) and `deploy/modal_train_v2.py` (A100 GPU).
+- **CI, Citation & Provenance:**
+  - Fixed `.github/workflows/tests.yml` matrix (`["3.10", "3.11"]` on `ubuntu-latest` after Ubuntu 26.04 dropped EOL Python 3.9; `modern-preflight` continues on `3.12` & `3.14`).
+  - Added [arXiv:2612.04300](https://arxiv.org/abs/2612.04300) citation to `README.md`, `CITATION.cff`, `docs/broker.md`, and `docs/scientific_verification_v2.md` on `feat/roman-broker`.
+
 ## Unreleased — reference check and code self-check (2026-09-20)
 
 Manual, no agents; record: `docs/VERIFICATION_2026-09-20.md`. All 48 references were read at their published

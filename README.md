@@ -7,11 +7,17 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/python-3.9%2B-blue.svg" alt="Python 3.9+">
+  <a href="https://arxiv.org/abs/2612.04300"><img src="https://img.shields.io/badge/arXiv-2612.04300-b31b1b.svg" alt="arXiv:2612.04300"></a>
+  <img src="https://img.shields.io/badge/python-3.10%2B-blue.svg" alt="Python 3.10+">
   <img src="https://img.shields.io/badge/pytorch-2.0%2B-orange.svg" alt="PyTorch">
   <a href="https://github.com/kunalb541/BinML/actions"><img src="https://github.com/kunalb541/BinML/actions/workflows/tests.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="MIT"></a>
 </p>
+
+> [!IMPORTANT]
+> **Paper Provenance & Branch Separation (`ASCOM-D-26-00349` / [arXiv:2612.04300](https://arxiv.org/abs/2612.04300)):**
+> - **Frozen Manuscript Release (`BinML 1.0.0`, under review at *Astronomy and Computing*):** The [`main`](https://github.com/kunalb541/BinML/tree/main) branch and archival tags [`submitted-ac-2026-08-15`](https://github.com/kunalb541/BinML/releases/tag/submitted-ac-2026-08-15) (`08337ed`) and [`resubmitted-ac-2026-09-15`](https://github.com/kunalb541/BinML/releases/tag/resubmitted-ac-2026-09-15) (`fd29a01`) remain **100% frozen and untouched**.
+> - **Active Post-v1.0 Development (`feat/roman-broker`):** This branch builds the **Roman·BinML v1.5 Live Galactic Bulge Broker** (`broker/`) and the next-generation **10-Class BinML v2.1** simulator & `BinMLv6` architecture (`pipeline/v2/`) *alongside* `binml` `1.0.0` with **zero changes** to `paper/`, `binml/weights/`, or default v1 paper reproduction scripts.
 
 ---
 
@@ -196,16 +202,52 @@ The `aws/` launch scripts are account-specific infra (hard-coded bucket/region/I
 out of the public tree; the `pipeline` modules underneath them are what run. See
 [`docs/pipeline.md`](docs/pipeline.md).
 
+## Post-v1.0 Development (`feat/roman-broker`)
+
+Everything below lives strictly on `feat/roman-broker` and does **not** alter the frozen `BinML 1.0.0` checkpoints, thresholds, or manuscript on `main`.
+
+### 1. Roman·BinML v1.5 Live Galactic Bulge Broker & Observatory Dashboard (`broker/`, `v1.5.0`)
+A lightweight, low-cost (~$12/mo AWS Lightsail `us-east-1`) live time-domain triage broker for the Roman GBTDS (~2-day photometry turnaround), plug-compatible with `kunalb541/Brahmaand`:
+- **Zero-PyTorch CPU Runtime:** Auto-exports the frozen `binml-gapaware.pt` checkpoint to ONNX Runtime (~180 MB RSS via `deploy/Dockerfile`), with `O(1)` incremental per-star bin updates (`BMLB03` dedup), dip+spike-preserving zlib light-curve blobs, and SQLite WAL concurrent readers.
+- **Science-Grade Observatory UI:** `Δmag Aligned | Raw AB Mag` toggle, clickable `F146/F087/F213` bands, `±1σ` error bars, auto-shaded ~6.2 h station-keeping pauses, bidirectional Light Curve ↔ Probability Evolution zoom sync, Generalized Lomb–Scargle periodogram + 2-cycle phase fold (`×½`/`×2`), Aladin Lite + `DECaPS2` + 6 Roman WFI footprints, drag-and-drop CSV/ASCII triage (`POST /api/v1/classify/upload`), Collaborator Vetting Bar + CSV export, and Atom 1.0 alert feeds (`GET /api/v1/feeds/alerts.atom`).
+- **OOD & Guardrails:** Logit Energy `OOD_NOVELTY` tier (`E > -5.5`, isolating impulsive M-dwarf flares), time-gated alert persistence (`≥ 1.5 d`), faintness guard (`m_base > 24.5`), and Temperature + Prior-Bias probability calibration.
+
+Quick local launch:
+```bash
+pip install -e ".[broker,onnx]"
+binml-broker serve --source synthetic --n-events 120 --bootstrap-days 32 --port 8080
+```
+Full architecture, API, and AWS Lightsail deployment guide: [`docs/broker.md`](docs/broker.md).
+
+### 2. BinML v2.1 — 10-Class Uncertainty-Aware Galactic Bulge Pipeline (`pipeline/v2/`, `v2.1.0-dev`)
+Extends the 6-class legacy benchmark to **10 Galactic Bulge time-domain classes** (`Flat`, `PSPL`, `NonPSPL`, **`FFP`**, **`Transit`**, **`EclipsingBinary`**, `PeriodicVar`, `LongPeriodVar`, `Eruptive`, **`StellarFlare`**) under native **ROTAC 2025** (`12.1 min / 66 s`, filter-wheel displacement, Nishiyama extinction, non-grey bulge SEDs, RMDC26 pauses):
+- **`BinMLv6` (`1.065M` params, `IN_CH=9`):** Adds per-bin measured-flux SNR (`z_mean, z_min, z_max`) + dimensionless `intra_chi2` (eliminating the white-noise shortcut and enabling 3–15 mmag transit sensitivity), `1024 → 256` F146 tokens (`6.75 h/token`), 4 non-learned extrema carry lanes, optional 6 prior-season summary tokens, and `LogitNorm` loss + post-hoc Temperature/Bias + 128-D Mahalanobis OOD + 95% Mondrian Split Conformal prediction sets.
+- **Audited Gold-Standard Dataset (`v2.1`):** `1,440,000` events (`144` shards) verified visually and against peer-reviewed literature (`Wilson+2023`, `Johnson+2020`, `Lee+2009`, `Davenport+2014`, `Mendoza+2022`, `ROTAC 2025`, `RMDC26`) with **zero audit flags** — full report & figures in [`docs/scientific_verification_v2.md`](docs/scientific_verification_v2.md).
+- **Resumable Local SSD & Cloud Training:** [`scripts/train_v2_local_ssd.py`](scripts/train_v2_local_ssd.py) (strict zero-leakage 128/8/8 Train/Val/Test shard split, Apple Silicon MPS `bf16` streaming in `< 2.5 GB` RAM) and [`deploy/modal_train_v2.py`](deploy/modal_train_v2.py) (A100 GPU).
+
+### 3. Branch & Tag Provenance Map
+
+| Git Ref | Scope | Paper (`arXiv:2612.04300` / `ASCOM-D-26-00349`) Status |
+|---|---|---|
+| Tag `submitted-ac-2026-08-15` (`08337ed`) | Initial *Astronomy and Computing* submission | Frozen archival tag |
+| Tag `resubmitted-ac-2026-09-15` (`fd29a01`) | Revised submission with RMDC26 & `binml-gapaware.pt` | Frozen archival tag |
+| Branch `main` (`5af0d2a`) | `BinML 1.0.0` (6-class paper release) | **Untouched / under review** |
+| Branch `feat/roman-broker` | `broker v1.5.0` + `pipeline.v2 v2.1.0-dev` | Active post-v1.0 development (zero edits to `paper/` or `binml/weights/`) |
+| Tag `broker-v1.5.0-v2.1-data` | Verified v1.5 Lightsail broker + audited 1.44M v2.1 dataset & local SSD trainer | Pre-training milestone on `feat/roman-broker` |
+
 ## Repository layout
 
 ```
-binml/             pip package — the 6-class inference API (Classifier, predict, CLI) + weights
+binml/             pip package — frozen BinML 1.0.0 6-class inference API + paper weights
 binml/legacy/      the earlier 3-class (Flat/PSPL/Binary) model, preserved for provenance
-pipeline/          simulation, training & evaluation modules (run via `python -m pipeline.<mod>`)
-docs/              architecture, pipeline, evaluation, data format, usage, model card, leakage audit
-paper/             software paper + references
-examples/, tests/  usage examples and smoke tests
-aws/               (local, gitignored) account-specific fleet-launch scripts
+broker/            Roman·BinML v1.5 live alert broker, SQLite WAL store, ONNX engine & Observatory UI
+pipeline/          BinML v1 simulation, training & evaluation modules (`python -m pipeline.<mod>`)
+pipeline/v2/       BinML v2.1 10-class audited simulator, BinMLv6 model, calibration/OOD/conformal
+scripts/           verification & training utilities (`audit_v2_shards.py`, `train_v2_local_ssd.py`)
+deploy/            2-stage ONNX Dockerfile, AWS Lightsail & Spot launchers, Modal A100 trainer
+docs/              architecture, pipeline, evaluation, broker, scientific verification v2, proposal
+paper/             frozen software paper + references (unmodified vs `main`)
+examples/, tests/  usage examples, notebooks, and 172+ automated unit & invariant tests
 ```
 
 ## Limitations & intended use
@@ -275,8 +317,9 @@ aws/               (local, gitignored) account-specific fleet-launch scripts
 
 ## Documentation
 
-- [Usage](docs/usage.md) · [Pipeline](docs/pipeline.md) · [Architecture](docs/architecture.md) · **[Live Roman Broker & Dashboard](docs/broker.md)**
-- [Evaluation](docs/evaluation.md) · [Data format](docs/data_format.md) · [Model card](docs/model_card.md)
+- [Usage](docs/usage.md) · [Pipeline](docs/pipeline.md) · [Architecture](docs/architecture.md) · [Changelog](CHANGELOG.md)
+- **[Live Roman Broker & Observatory Guide (`v1.5`)](docs/broker.md)** · **[BinML v2.1 Scientific Verification & Literature Audit](docs/scientific_verification_v2.md)** · [System Proposal](docs/proposal.md)
+- [Evaluation](docs/evaluation.md) · [Data format](docs/data_format.md) · [Model card](docs/model_card.md) · [AWS & Training Plan](docs/aws_v2_credits_plan.md)
 - [Glossary](docs/glossary.md) · [Leakage audit](docs/leakage_audit.md) · [Legacy 3-class model](docs/legacy_3class.md)
 - Runnable example: [`examples/quickstart.py`](examples/quickstart.py)
 - Notebooks (executed, with plots; run by the test suite):
@@ -290,22 +333,27 @@ aws/               (local, gitignored) account-specific fleet-launch scripts
 
 ## Citing
 
-The methods paper is under review at *Astronomy and Computing*. A preprint is available:
+The methods paper is under review at *Astronomy and Computing* and available on arXiv:
 
-> Bhatia, K. *BinML: Detectability-Conditioned Anomaly Triage for Synthetic Roman-like Partial
-> Light Curves.* SSRN preprint, 2026. https://doi.org/10.2139/ssrn.7295158
+> Bhatia, K. (2026). *BinML: Detectability-Conditioned Anomaly Triage for Synthetic Roman-like Partial
+> Light Curves.* arXiv:2612.04300. https://arxiv.org/abs/2612.04300 (earlier SSRN preprint: https://doi.org/10.2139/ssrn.7295158)
 
 ```bibtex
 @article{Bhatia2026BinML,
-  author  = {Bhatia, Kunal},
-  title   = {{BinML: Detectability-Conditioned Anomaly Triage for Synthetic
-             Roman-like Partial Light Curves}},
-  journal = {SSRN preprint},
-  year    = {2026},
-  doi     = {10.2139/ssrn.7295158},
-  url     = {https://ssrn.com/abstract=7295158}
+  author        = {Bhatia, Kunal},
+  title         = {{BinML: Detectability-Conditioned Anomaly Triage for Synthetic
+                   Roman-like Partial Light Curves}},
+  journal       = {arXiv e-prints},
+  year          = {2026},
+  eprint        = {2612.04300},
+  archivePrefix = {arXiv},
+  primaryClass  = {astro-ph.IM},
+  doi           = {10.48550/arXiv.2612.04300},
+  url           = {https://arxiv.org/abs/2612.04300}
 }
 ```
 
-For the software itself, see [`CITATION.cff`](CITATION.cff). The state submitted to the journal
-is tagged [`submitted-ac-2026-08-15`](https://github.com/kunalb541/BinML/releases/tag/submitted-ac-2026-08-15).
+For the software itself, see [`CITATION.cff`](CITATION.cff). The initial and revised journal submission
+states are archived at tags [`submitted-ac-2026-08-15`](https://github.com/kunalb541/BinML/releases/tag/submitted-ac-2026-08-15)
+and [`resubmitted-ac-2026-09-15`](https://github.com/kunalb541/BinML/releases/tag/resubmitted-ac-2026-09-15)
+on the frozen [`main`](https://github.com/kunalb541/BinML/tree/main) branch.
