@@ -1,5 +1,19 @@
 # Changelog
 
+## `BinML-LSST v2.1` Real-Rubin Fine-Tuning, Stage-0 `Flat` Gate, Per-Epoch Cutouts & Class Legend (2026-12-11)
+
+> **Paper Provenance Firewall:** Archival manuscript tags (`submitted-ac-2026-08-15` = `08337ed`, `resubmitted-ac-2026-09-15` = `fd29a01`) and frozen `BinML 1.0.0` science artifacts (`paper/`, `binml/weights/`, `pipeline/photometry.py`, `binml.__version__ == "1.0.0"`) remain strictly untouched.
+
+- **`BinML-LSST v2.1` Real Vera C. Rubin Domain Adaptation (`deploy/modal_finetune_lsst_v21.py`, `scripts/fetch_real_rubin_v21_corpus.py`, `scripts/generate_sim_v21_corpus.py`, `results/lsst_v21/lsst_v21_eval.json`):**
+  - Built a zero-leakage `2,515`-object labeled real Vera C. Rubin corpus (`1,440` train / `377` val_select / `377` val_cal / `321` test with `41` strictly future TNS spectroscopic transients) + `15,000` randomized multi-season/single-season physics-simulated Rubin curves + Year-1 detection-only & sparse obs-cap GPU augmentations (`pipeline/lsst/model_lsst_v2.py`).
+  - Fine-tuned all 3 seeds in parallel on Modal A100 GPUs replaying original `shards_v2/train`, recalibrated with an astrophysical `Rubin-Sky` prior and real-Rubin Mahalanobis/Mondrian thresholds (`<= 8.1e-6` opset-17 ONNX parity, `0` `+inf` quantiles), and rescored all `12,537+` live Rubin alerts in production (`scripts/rescore_lsst_db_onnx.py`).
+  - Verified jumps: **Untouched Real Rubin Test (`n=321`)** `41.7% → 69.8%` (`+28.0 pts`), 5-broad `73.5% → 90.7%`, false `OOD>95%` `99.4% → 4.4%`; **Strictly Future TNS (`n=41`)** `12.2% → 46.3%` (`3.8×`) / 5-broad `41.5% → 75.6%`; **All `12,537` Live Rubin Alerts** `OOD>95%` `98.2% → 8.1%`, `PISN` hallucinations `3,354 → 1`; **Untouched ELAsTiCC v2 (`154,936`)** `87.19%` 20-class / `98.41%` 5-broad; unseen `Mira` OOD ROC-AUC `0.8606`; **`16/16`** simulator presets.
+- **Stage-0 Hierarchical `Flat` Detectability Gate (`pipeline/lsst/features_lsst_v2.py`, `broker/lsst_scorer.py`, `broker/lsst_simulator.py`):**
+  - Added `assess_lsst_detectability` gating constant/quiescent curves with zero `>= 5σ` variability into `Flat` (`Needs more data points`) showing strictly `P(Flat)` vs `P(Active)` and suppressing 20-class transient probabilities & OOD flags, plus a new `flat` LSST simulator preset and an AB-magnitude CSV upload tuple-unpacking fix in `broker/lsst_api.py`.
+- **`v4.4` Obsidian Precision UI (`broker/web/`, `broker/ingest/antares_lsst.py`, `broker/lsst_api.py`):**
+  - **Clickable Per-Epoch Rubin Cutouts:** Clicking any detection point on the ANTARES light curve displays an in-flow (zero floating) **`Science | Template | Difference`** 3-stamp strip (`GET /api/v1/lsst/alerts/{oid}/cutout?dia_source_id=...`) with vertical epoch crosshair and `‹ Prev` / `Next ›` navigation.
+  - **All-20 + `Flat` Transient Class Legend:** Collapsible in-flow 5-family legend (`Legend` toolbar button & *Top Predictions* link) with 1-click stream filtering, unique class swatches, Stage-0 `Flat` & OOD documentation, and a matching 20-class color strip beneath the Sky Map.
+
 ## `feat/lsst-extension` — Bramhaand Multi-Survey Live Broker (`Rubin/LSST + Roman`), `BinML-LSST v2` & Breakers #6–#12 (2026-12-10)
 
 > **Paper Provenance Firewall:** The archival journal tags (`submitted-ac-2026-08-15` = `08337ed`, `resubmitted-ac-2026-09-15` = `fd29a01`) and `main` (`d1561bb`, `BinML 1.0.0` / [arXiv:2612.04300](https://arxiv.org/abs/2612.04300) / `ASCOM-D-26-00349`) remain untouched (`paper/`, `binml/weights/`, `pipeline/photometry.py`, and `binml/__version__ == "1.0.0"` unmodified).

@@ -253,10 +253,22 @@ LSST_SIM_PRESETS: Dict[str, Dict[str, Any]] = {
             {"key": "cadence_d", "label": "In-season cadence (d)", "min": 0.5, "max": 6.0, "step": 0.3},
         ],
     },
+    "flat": {
+        "title": "Flat / Quiescent Star (Stage-0 Gate)",
+        "category": "Galactic · Non-Variable (Stage-0)",
+        "multi_season": False,
+        "expected_class": "Flat",
+        "description": "Constant non-varying star with zero astrophysical variability above Rubin sky noise — triggers the Stage-0 hierarchical detectability gate (Flat vs Active).",
+        "defaults": {"n_seasons": 1, "cadence_d": 3.0},
+        "fields": [
+            {"key": "n_seasons", "label": "Observing seasons (1–3 yr)", "min": 1, "max": 3, "step": 1},
+            {"key": "cadence_d", "label": "In-season cadence (d)", "min": 1.0, "max": 8.0, "step": 0.5},
+        ],
+    },
 }
 
 _GALACTIC_PRESETS = frozenset(
-    {"ulens_single", "ulens_binary", "ulens_long", "mdwarf_flare", "rrl", "cepheid", "dwarf_nova", "eb"}
+    {"ulens_single", "ulens_binary", "ulens_long", "mdwarf_flare", "rrl", "cepheid", "dwarf_nova", "eb", "flat"}
 )
 
 

@@ -140,9 +140,12 @@ def apply_lsst_v2_train_augmentations(
     full_host_drop_prob: float = 0.20,
     all_meta_drop_prob: float = 0.10,
     time_jitter_days: float = 0.015,
+    detect_only_prob: float = 0.0,
+    max_obs_cap_prob: float = 0.0,
+    max_obs_range: Tuple[int, int] = (3, 32),
     generator: Optional[torch.Generator] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """On-GPU Year-1 Rubin cadence, pre-trigger cropping, 1..5-band dropout & live-Fink-parity meta dropout."""
+    """On-GPU Year-1 Rubin cadence, detection-only, pre-trigger cropping, 1..5-band dropout & live-parity meta dropout."""
     device = obs_feats.device
     bsz, seq_len = valid.shape
     obs_out = obs_feats.clone()
@@ -154,6 +157,21 @@ def apply_lsst_v2_train_augmentations(
 
     def _rand(shape):
         return torch.rand(shape, device=device, generator=generator)
+
+    # 0. Real-Rubin ANTARES detection-only mode (drop all `detected == 0` forced-photometry baseline points!)
+    if detect_only_prob > 0.0:
+        do_det = _rand((bsz,)) < detect_only_prob
+        if torch.any(do_det):
+            keep_det = valid_out & (obs_out[:, :, 4] > 0.5)
+            has_enough = keep_det.sum(dim=1) >= 2
+            eff = do_det & has_enough
+            if torch.any(eff):
+                valid_out = torch.where(eff.unsqueeze(1), keep_det, valid_out)
+                recompute_mask |= eff
+                t_first = times_out.masked_fill(~valid_out, 1e9).min(dim=1).values
+                t_shift = torch.where(eff & (t_first.abs() < 1e8), t_first, torch.zeros_like(t_first)).unsqueeze(1)
+                times_out = torch.where(valid_out, (times_out - t_shift).clamp(-1500.0, 1500.0), torch.zeros_like(times_out))
+                obs_out[:, :, 8] = torch.where(valid_out, (times_out / 365.25).clamp(-3.0, 3.0), torch.zeros_like(times_out)).to(obs_out.dtype)
 
     # 1. Causal post-trigger horizon truncation (`H ~ LogUniform(min_h, max_h)`)
     if causal_prefix_prob > 0.0:
@@ -233,6 +251,26 @@ def apply_lsst_v2_train_augmentations(
         if torch.any(eff):
             valid_out = torch.where(eff.unsqueeze(1), cand, valid_out)
             recompute_mask |= eff
+
+    # 4b. Year-1 sparse observation-count cap (matches live Rubin ANTARES median 5 obs, IQR 4-9, p90 22)
+    if max_obs_cap_prob > 0.0:
+        do_cap = _rand((bsz,)) < max_obs_cap_prob
+        if torch.any(do_cap):
+            lo_k = max(2, int(max_obs_range[0]))
+            hi_k = max(lo_k + 1, int(max_obs_range[1]))
+            log_lo_k = math.log(float(lo_k))
+            log_hi_k = math.log(float(hi_k))
+            k_cap = torch.round(torch.exp(log_lo_k + (log_hi_k - log_lo_k) * _rand((bsz, 1)))).long()
+            # Keep earliest k_cap valid observations (strictly causal prefix!)
+            t_sort = times_out.masked_fill(~valid_out, 1e9)
+            ord_idx = torch.argsort(t_sort, dim=1)
+            ranks = torch.argsort(ord_idx, dim=1)
+            keep_cap = valid_out & (ranks < k_cap)
+            has_cap = keep_cap.sum(dim=1) >= 2
+            eff = do_cap & has_cap
+            if torch.any(eff):
+                valid_out = torch.where(eff.unsqueeze(1), keep_cap, valid_out)
+                recompute_mask |= eff
 
     # 5. Recompute causal ch1, ch5, ch6, ch7, and all 30 band_stats BEFORE time jitter!
     if torch.any(recompute_mask):
