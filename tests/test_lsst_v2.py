@@ -1030,6 +1030,16 @@ def test_stage0_hierarchical_flat_detectability_gate(tmp_path):
     )
     assert det_sc["is_flat"] is True and det_sc["gate_reason"] == "sparse_constant_flux"
 
+    #    (d2) 5-obs across only 2 nights with flat flux (real Rubin 170631065559892361 regression) -> Flat!
+    det_2n = assess_lsst_detectability(
+        np.array([61227.173, 61227.199, 61234.197, 61234.199, 61234.224]),
+        ["i", "z", "i", "i", "z"],
+        np.array([48.78, 91.74, 68.12, 65.43, 95.74]),
+        np.array([8.71, 15.89, 11.02, 11.57, 17.24]),
+        np.array([True, True, True, True, True]),
+    )
+    assert det_2n["is_flat"] is True and det_2n["n_nights"] == 2 and det_2n["gate_reason"] == "two_nights_flat_needs_more_data"
+
     #    (e) 2-epoch multi-night rising transient (brightening > 8 sigma across 3 nights!) -> Active!
     det_rise = assess_lsst_detectability(
         np.array([61000.0, 61003.0]),

@@ -94,6 +94,7 @@ def _detectability_from_tok(tok: Dict[str, Any], obs_row: np.ndarray, tms_row: n
             "p_active": 0.01,
             "n_valid": 0,
             "n_detected": 0,
+            "n_nights": 0,
             "n_bands": 0,
             "span_days": 0.0,
             "n_snr5": 0,
@@ -287,10 +288,36 @@ class OnnxLSSTEnsembleScorer:
                 jsd_v = float(jsd_arr[i])
                 det_info = _detectability_from_tok(tok, obs[i], tms[i], bds[i], vld[i])
                 is_flat = bool(det_info.get("is_flat", False))
+                cset_sky_raw, empty_sky_raw = (["Flat"], False) if is_flat else _build_conformal_set(p_sky, self.q95_sky, self.class_names)
+                cset_alt_raw, _ = (["Flat"], False) if is_flat else _build_conformal_set(p_alt, self.q95_plasticc, self.class_names)
+                # Stage-0.5 Smart Sparse-Ambiguity Gate: when an alert has too few observations/nights AND the
+                # calibrated ensemble itself cannot narrow down the class (>=5 plausible classes, top_prob < 0.45,
+                # modest SNR < 30), defer cleanly as Flat ("Needs more data points") instead of guessing randomly!
+                n_v_det = int(det_info.get("n_valid", int(vld[i].sum())))
+                n_ni_det = int(det_info.get("n_nights", 0))
+                pk_snr_det = float(det_info.get("peak_abs_snr", 0.0))
+                if (
+                    (not is_flat)
+                    and (n_v_det <= 6)
+                    and (n_ni_det <= 3)
+                    and (pk_snr_det < 30.0)
+                    and (len(cset_sky_raw) >= 5)
+                    and (float(p_sky[top_sky]) < 0.45)
+                ):
+                    is_flat = True
+                    p_flat_amb = round(float(np.clip(0.86 - 0.55 * float(p_sky[top_sky]), 0.58, 0.85)), 5)
+                    det_info = dict(det_info)
+                    det_info.update({
+                        "stage0_label": "Flat",
+                        "is_flat": True,
+                        "gate_reason": "sparse_ambiguous_needs_more_data",
+                        "p_flat": p_flat_amb,
+                        "p_active": round(1.0 - p_flat_amb, 5),
+                    })
                 is_m95 = False if is_flat else bool(md_v > self.ens_maha_thrs[0])
                 is_m99 = False if is_flat else bool(md_v > self.ens_maha_thrs[1])
-                cset_sky, empty_sky = (["Flat"], False) if is_flat else _build_conformal_set(p_sky, self.q95_sky, self.class_names)
-                cset_alt, _ = (["Flat"], False) if is_flat else _build_conformal_set(p_alt, self.q95_plasticc, self.class_names)
+                cset_sky, empty_sky = (["Flat"], False) if is_flat else (cset_sky_raw, empty_sky_raw)
+                cset_alt = ["Flat"] if is_flat else cset_alt_raw
                 is_c99 = False if is_flat else bool(is_m99 or (is_m95 and jsd_v >= self.jsd_ood_threshold) or empty_sky)
                 sc_sky = broad5_prob_dict(p_sky) if self.is_v2 else _superclass_probs_v1(p_sky)
                 sc_alt = broad5_prob_dict(p_alt) if self.is_v2 else _superclass_probs_v1(p_alt)

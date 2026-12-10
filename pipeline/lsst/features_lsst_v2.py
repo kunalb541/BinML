@@ -201,6 +201,7 @@ def assess_lsst_detectability(
         "p_active": 0.01,
         "n_valid": 0,
         "n_detected": 0,
+        "n_nights": 0,
         "n_bands": 0,
         "span_days": 0.0,
         "n_snr5": 0,
@@ -233,7 +234,10 @@ def assess_lsst_detectability(
     det_v = det[ok]
     b_v = [b_seq[i] for i in np.flatnonzero(ok)]
     n_bands = len(set(b_v))
-    span_days = float(np.max(t_v) - np.min(t_v)) if n_valid >= 2 else 0.0
+    t_sorted = np.sort(t_v)
+    span_days = float(t_sorted[-1] - t_sorted[0]) if n_valid >= 2 else 0.0
+    # Distinct observing nights (gap >= 0.35 d = 8.4 h merges same-night multi-band exposures without UTC midnight splits)
+    n_nights = 1 + int(np.sum(np.diff(t_sorted) >= 0.35)) if n_valid >= 2 else 1
 
     snr = f_v / fe_v
     abs_snr = np.abs(snr)
@@ -264,13 +268,19 @@ def assess_lsst_detectability(
         and ((excess_z < 3.5) or (chi2_red < 1.8))
     )
     is_single_epoch = bool(n_valid == 1 and peak_snr < 30.0)
-    is_same_night_pair = bool(
-        (2 <= n_valid <= 3)
-        and (span_days < 0.5)
+    is_single_night = bool(
+        (n_valid >= 2)
+        and (n_nights <= 1)
         and not (peak_snr >= 30.0 and n_bands >= 2)
     )
+    is_two_nights_flat = bool(
+        (n_nights == 2)
+        and (dof_c >= 1)
+        and (chi2_const_red < 2.5)
+        and (peak_snr < 18.0)
+    )
     is_sparse_const = bool(
-        (n_valid <= 3)
+        (n_valid <= 6)
         and (dof_c >= 1)
         and (chi2_const_red < 1.5)
         and (peak_snr < 12.0)
@@ -280,8 +290,10 @@ def assess_lsst_detectability(
         is_flat, gate_reason = True, "no_5sigma_variability"
     elif is_single_epoch:
         is_flat, gate_reason = True, "single_epoch_needs_more_data"
-    elif is_same_night_pair:
+    elif is_single_night:
         is_flat, gate_reason = True, "single_night_pair_needs_more_data"
+    elif is_two_nights_flat:
+        is_flat, gate_reason = True, "two_nights_flat_needs_more_data"
     elif is_sparse_const:
         is_flat, gate_reason = True, "sparse_constant_flux"
     else:
@@ -298,7 +310,7 @@ def assess_lsst_detectability(
     elif is_flat:
         # Calibrated evidence split for sparse/same-night/flat-residual alerts: higher SNR leans closer to Active
         # while staying > 0.55 Flat until multi-night light-curve shape arrives!
-        snr_ev = 0.035 * min(peak_snr, 35.0) + (0.18 if n_valid >= 2 else 0.0) + (0.15 if span_days >= 0.5 else 0.0)
+        snr_ev = 0.035 * min(peak_snr, 35.0) + (0.18 if n_valid >= 2 else 0.0) + (0.15 if n_nights >= 2 else 0.0)
         p_flat = float(np.clip(1.0 / (1.0 + math.exp(-(1.65 - snr_ev))), 0.56, 0.92))
         p_active = 1.0 - p_flat
     else:
@@ -320,6 +332,7 @@ def assess_lsst_detectability(
         "p_active": round(p_active, 5),
         "n_valid": n_valid,
         "n_detected": n_det,
+        "n_nights": n_nights,
         "n_bands": n_bands,
         "span_days": round(span_days, 3),
         "n_snr5": n_snr5,
