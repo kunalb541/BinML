@@ -836,7 +836,7 @@ def test_breaker12_all_regressions(tmp_path):
         assert "brand-wordmark" in html and "brand-crest" not in html
         assert 'id="btnTimeline"' not in html and 'id="runsTableBody"' not in html
         assert 'value="ood">Color by: Anomaly / OOD' not in html
-        assert "Coming Soon" in html and "roman-preview-dim" in html
+        assert "COMING SOON" in html and "coming-soon-stage" in html
         assert 'id="lsstDomainGroup"' in html and 'id="lsstGraphSourceTabs"' in html
         assert 'id="lsstCutoutImg"' in html and 'id="simSurveyTabs"' in html
         assert '<option value="n_obs" selected>Most observations</option>' in html

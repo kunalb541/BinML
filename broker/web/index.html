@@ -9,7 +9,7 @@
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" defer></script>
   <script src="https://aladin.cds.unistra.fr/AladinLite/api/v3/latest/aladin.js" defer></script>
-  <link rel="stylesheet" href="/static/styles.css?v=3.6" />
+  <link rel="stylesheet" href="/static/styles.css?v=3.7" />
 </head>
 <body>
   <div class="sky-backdrop" aria-hidden="true"></div>
@@ -35,7 +35,7 @@
             </button>
             <button class="tab tab-coming-soon" data-view="stream" title="Roman GBTDS Season 1 launches Feb 12, 2027 — live stream coming soon">
               <span>Roman</span>
-              <span class="nav-tag nav-tag-soon" id="romanNavTag">Coming Soon</span>
+              <span class="nav-tag nav-tag-soon" id="romanNavTag">Soon</span>
             </button>
           </div>
           <span class="nav-sep" aria-hidden="true"></span>
@@ -102,7 +102,7 @@
         <span class="topbar-sep hide-sm" aria-hidden="true"></span>
 
         <div class="header-actions hide-sm">
-          <button class="btn btn-nav btn-sm" id="btnSubscribe" title="Subscribe via Atom/RSS or Python">Alerts Feed</button>
+          <button class="btn btn-nav btn-sm" id="btnSubscribe" title="Subscribe to Alerts Feed via Atom/RSS or Python">Feed</button>
         </div>
       </div>
     </div>
@@ -355,19 +355,27 @@
   </section>
 
   <!-- ======================================================================
-       VIEW 2: Classified Roman Stream (Coming Soon — Pre-Launch Preview)
+       VIEW 2: Classified Roman Stream (Coming Soon)
        ====================================================================== -->
   <section class="page-shell roman-coming-soon hidden" id="view-stream">
-    <div class="coming-soon-banner" role="status">
-      <div class="coming-soon-left">
-        <span class="coming-soon-pill mono">COMING SOON</span>
-        <strong>Nancy Grace Roman Space Telescope Live Stream</strong>
-        <span class="muted">GBTDS Season 1 begins Feb 12, 2027 · Showing pre-launch simulated replay preview below.</span>
+    <div class="panel coming-soon-stage" role="status">
+      <span class="coming-soon-pill mono">COMING SOON</span>
+      <h1>Nancy Grace Roman Space Telescope</h1>
+      <p class="coming-soon-sub">
+        Live multi-survey Roman alert classification (GBTDS, HLTDS, HLWAS &amp; GAS) activates automatically once live Roman science streams open.
+      </p>
+      <div class="coming-soon-milestones mono">
+        <div class="cs-cell"><span>Routine Science Ops</span><strong>Jan 1, 2027</strong></div>
+        <div class="cs-cell"><span>GBTDS Season 1</span><strong>Feb 12 – Apr 24, 2027</strong></div>
+        <div class="cs-cell"><span>Live Streaming</span><strong>RAPID Kafka + MAST S3</strong></div>
       </div>
-      <button type="button" class="btn btn-ghost btn-sm" id="btnBackToLiveLsst">Switch to Live Rubin / LSST →</button>
+      <div class="coming-soon-actions">
+        <button type="button" class="btn btn-primary" id="btnBackToLiveLsst">View Live Rubin / LSST Stream →</button>
+        <button type="button" class="btn btn-ghost" id="btnGoRomanSim">Try Roman Simulator</button>
+      </div>
     </div>
 
-    <div class="roman-preview-dim">
+    <div class="roman-preview-dim hidden" aria-hidden="true">
     <!-- Minimalist Single-Row Triage Bar (Matches Rubin / LSST Architecture) -->
     <div class="triage-bar" id="streamFilters">
       <div class="queue-tabs" id="tierPills" role="tablist" aria-label="Roman classified queues">
@@ -656,15 +664,14 @@
               <span>Rubin / LSST</span>
               <span class="q-count mono" id="skymapLsstCount">—</span>
             </button>
-            <button class="survey-toggle active" id="btnSkymapRoman" aria-pressed="true" title="Toggle classified Roman stream">
-              <span class="survey-dot" style="background:var(--c-nonpspl)"></span>
+            <button class="survey-toggle survey-toggle-disabled" id="btnSkymapRoman" aria-pressed="false" disabled title="Roman Space Telescope live stream coming soon (Feb 2027)">
+              <span class="survey-dot" style="background:var(--text-muted)"></span>
               <span>Roman</span>
-              <span class="q-count mono" id="skymapRomanCount">—</span>
+              <span class="q-count mono" id="skymapRomanCount">Soon</span>
             </button>
           </div>
           <select id="skymapColorBy" aria-label="Color sky map by">
             <option value="label">Color by: Classified Type</option>
-            <option value="survey">Color by: Survey (Rubin vs Roman)</option>
             <option value="confidence">Color by: Confidence</option>
           </select>
         </div>
@@ -894,6 +901,6 @@
   </div>
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=3.6" defer></script>
+  <script src="/static/app.js?v=3.7" defer></script>
 </body>
 </html>

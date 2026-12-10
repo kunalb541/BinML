@@ -176,7 +176,7 @@ const state = {
   simOriginMjd: LSST_START_MJD,
   uploadFilename: 'uploaded.csv',
   skymapShowLsst: true,
-  skymapShowRoman: true,
+  skymapShowRoman: false,
   skymapLsstCache: null,
   skymapRomanCache: null,
   lsst: {
@@ -433,13 +433,13 @@ async function refreshStatus() {
     badge.className = `status-pill ${s.mode === 'live' ? 'is-live' : ''}`;
   }
   const navTag = document.getElementById('romanNavTag');
-  if (navTag) navTag.textContent = s.mode === 'live' ? 'Live' : 'Coming Soon';
+  if (navTag) navTag.textContent = s.mode === 'live' ? 'Live' : 'Soon';
 
   const lsstDot = document.getElementById('lsstOnlineDot');
   if (lsstDot) lsstDot.classList.toggle('hidden', !s.lsst_online);
 
   const replayCluster = document.getElementById('replayControls');
-  if (replayCluster) replayCluster.classList.toggle('hidden', !(s.replay_enabled && state.activeView === 'stream'));
+  if (replayCluster) replayCluster.classList.toggle('hidden', true);
   document.getElementById('truthToggleWrap')?.classList.toggle('hidden', !s.replay_enabled);
   document.getElementById('btnSimInject')?.classList.toggle('hidden', !s.replay_enabled);
 
@@ -1207,7 +1207,7 @@ function renderAladinCutout(raDeg, decDeg) {
 
 /* ---------------------------------------------------------------------- Classified Rubin & Roman Sky Map */
 async function fetchLsstAlertsPaginated(qpBase, maxWanted = 5000) {
-  const pageSize = 5000;
+  const pageSize = 500;
   const qp0 = new URLSearchParams(qpBase);
   qp0.set('limit', String(Math.min(pageSize, maxWanted)));
   qp0.set('offset', '0');
@@ -1219,16 +1219,20 @@ async function fetchLsstAlertsPaginated(qpBase, maxWanted = 5000) {
 
   const offsets = [];
   for (let off = all.length; off < target; off += pageSize) offsets.push(off);
-  const pages = await Promise.all(offsets.map((off) => {
-    const qp = new URLSearchParams(qpBase);
-    qp.set('limit', String(Math.min(pageSize, target - off)));
-    qp.set('offset', String(off));
-    return apiJson(`/api/v1/lsst/alerts?${qp.toString()}`).catch(() => ({ alerts: [] }));
-  }));
+  // Fetch pages in polite batches of 4 so Lightsail never gets burst-throttled
   const seen = new Set(all.map((a) => a.dia_object_id));
-  for (const p of pages) {
-    for (const a of (p.alerts || [])) {
-      if (!seen.has(a.dia_object_id)) { seen.add(a.dia_object_id); all.push(a); }
+  for (let i = 0; i < offsets.length; i += 4) {
+    const chunk = offsets.slice(i, i + 4);
+    const pages = await Promise.all(chunk.map((off) => {
+      const qp = new URLSearchParams(qpBase);
+      qp.set('limit', String(Math.min(pageSize, target - off)));
+      qp.set('offset', String(off));
+      return apiJson(`/api/v1/lsst/alerts?${qp.toString()}`).catch(() => ({ alerts: [] }));
+    }));
+    for (const p of pages) {
+      for (const a of (p.alerts || [])) {
+        if (!seen.has(a.dia_object_id)) { seen.add(a.dia_object_id); all.push(a); }
+      }
     }
   }
   return { alerts: all, total };
@@ -1249,11 +1253,11 @@ async function renderSkymap({ forceReload = false } = {}) {
   state.skymapRomanCache = romanData;
   state.skymapLsstCache = lsstData;
 
-  const allRoman = (romanData?.stars || []).filter((s) => Number.isFinite(Number(s.ra_deg)) && Number.isFinite(Number(s.dec_deg)));
+  const allRoman = [];
   const allLsst = (lsstData?.alerts || []).filter((a) => Number.isFinite(Number(a.ra_deg)) && Number.isFinite(Number(a.dec_deg)));
 
   setText('skymapLsstCount', allLsst.length.toLocaleString());
-  setText('skymapRomanCount', allRoman.length.toLocaleString());
+  setText('skymapRomanCount', 'Soon');
 
   const showLsst = Boolean(state.skymapShowLsst);
   const showRoman = Boolean(state.skymapShowRoman);
@@ -2431,8 +2435,7 @@ async function refreshLsstStatus() {
   if (a.galactic_count != null) setText('lsstKpiGal', Number(a.galactic_count).toLocaleString());
   if (a.extragalactic_count != null) setText('lsstKpiExgal', Number(a.extragalactic_count).toLocaleString());
   const pollTime = a.last_poll_utc ? `${String(a.last_poll_utc).slice(11, 16)} UTC` : 'ready';
-  const bfTag = (a.backfill_phase === 'rich' || a.backfill_phase === 'chron') ? ' · backfilling' : '';
-  setText('lsstHeaderSync', `${total.toLocaleString()} live alerts · ${pollTime}${bfTag}`);
+  setText('lsstHeaderSync', `${total.toLocaleString()} live · ${pollTime}`);
   const dot = document.getElementById('lsstOnlineDot');
   if (dot) dot.classList.toggle('hidden', !st.online);
   const isV2 = Boolean(st.model?.is_v2 || (st.classes || []).length >= 19);
@@ -2448,9 +2451,11 @@ async function refreshLsstStatus() {
   }
 }
 
-async function refreshLsstAlerts({ skipAutoSelect = false, forceSelectFirst = false } = {}) {
+async function refreshLsstAlerts({ skipAutoSelect = false, forceSelectFirst = false, preserveScroll = false } = {}) {
+  const listEl = document.getElementById('lsstTableBody');
+  const prevScroll = (preserveScroll && listEl) ? listEl.scrollTop : 0;
   const qp = buildLsstQueryParams();
-  const csvQp = buildLsstQueryParams(5000);
+  const csvQp = buildLsstQueryParams(500);
   const csvBtn = document.getElementById('btnLsstExportCsv');
   if (csvBtn) csvBtn.href = `/api/v1/lsst/alerts.csv?${csvQp.toString()}`;
   const wanted = Number(state.lsst.limit || 200);
@@ -2461,6 +2466,9 @@ async function refreshLsstAlerts({ skipAutoSelect = false, forceSelectFirst = fa
   state.lsst.total = Number(res.total ?? state.lsst.alerts.length);
   setText('lsstTableCount', `${state.lsst.alerts.length.toLocaleString()} / ${state.lsst.total.toLocaleString()}`);
   renderLsstTable();
+  if (preserveScroll && listEl) {
+    listEl.scrollTop = prevScroll;
+  }
   if (forceSelectFirst && state.lsst.alerts.length) {
     selectLsstObject(state.lsst.alerts[0].dia_object_id);
   } else if (!skipAutoSelect && !state.lsst.currentItem && state.lsst.alerts.length) {
@@ -2559,13 +2567,31 @@ function renderLsstTable() {
   listEl.querySelectorAll('.queue-row[data-loid]').forEach((row) => {
     row.addEventListener('click', () => selectLsstObject(row.dataset.loid));
   });
-  document.getElementById('btnLsstLoadMore')?.addEventListener('click', () => {
-    state.lsst.limit = Math.min(5000, (state.lsst.limit || 200) + 200);
-    refreshLsstAlerts({ skipAutoSelect: true });
+  document.getElementById('btnLsstLoadMore')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Loading…';
+    try {
+      state.lsst.limit = Math.min(5000, (state.lsst.limit || 200) + 200);
+      await refreshLsstAlerts({ skipAutoSelect: true, preserveScroll: true });
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = 'Load next 200';
+      showToast(`Load more failed: ${err.message}`);
+    }
   });
-  document.getElementById('btnLsstLoadAll')?.addEventListener('click', () => {
-    state.lsst.limit = Math.min(5000, Math.max(state.lsst.total || 5000, 200));
-    refreshLsstAlerts({ skipAutoSelect: true });
+  document.getElementById('btnLsstLoadAll')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Loading all…';
+    try {
+      state.lsst.limit = Math.min(5000, Math.max(state.lsst.total || 5000, 200));
+      await refreshLsstAlerts({ skipAutoSelect: true, preserveScroll: true });
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = `Show all ${state.lsst.total.toLocaleString()}`;
+      showToast(`Load all failed: ${err.message}`);
+    }
   });
 }
 
@@ -3315,9 +3341,9 @@ function switchView(name, { skipLsstAutoSelect = false } = {}) {
   document.getElementById('view-simulator')?.classList.toggle('hidden', name !== 'simulator');
   document.getElementById('view-api')?.classList.toggle('hidden', name !== 'api');
 
-  // Contextual header chrome: NEVER show Roman replay controls during live LSST triage
+  // Contextual header chrome: Roman live stream is Coming Soon (keep replay scrubber hidden)
   document.getElementById('lsstHeaderStatus')?.classList.toggle('hidden', name !== 'lsst');
-  document.getElementById('replayControls')?.classList.toggle('hidden', !(name === 'stream' && state.status?.replay_enabled));
+  document.getElementById('replayControls')?.classList.add('hidden');
 
   if (name === 'lsst') {
     if (!state.lsst.loaded) return initLsstView({ skipAutoSelect: skipLsstAutoSelect });
@@ -3433,6 +3459,20 @@ function wireEvents() {
     refreshAlerts({ forceSelectFirst: true });
   });
   document.getElementById('btnBackToLiveLsst')?.addEventListener('click', () => switchView('lsst'));
+  document.getElementById('btnGoRomanSim')?.addEventListener('click', () => {
+    state.simMode = 'presets';
+    state.simSurvey = 'roman';
+    document.querySelectorAll('#simModeTabs .seg-btn').forEach((x) => x.classList.toggle('active', x.dataset.simMode === 'presets'));
+    document.getElementById('simPresetsPane')?.classList.remove('hidden');
+    document.getElementById('simUploadPane')?.classList.add('hidden');
+    switchView('simulator');
+    syncSimSurveyTabs();
+    if (state.simPresets) {
+      renderSimPresetCards();
+      selectSimPreset(state.simType);
+      runSimPreview();
+    }
+  });
 
   let searchDebounce = null;
   document.getElementById('searchInput').addEventListener('input', (e) => {
@@ -3648,7 +3688,8 @@ function wireEvents() {
     e.currentTarget.setAttribute('aria-pressed', state.skymapShowLsst ? 'true' : 'false');
     renderSkymap();
   });
-  document.getElementById('btnSkymapRoman').addEventListener('click', (e) => {
+  document.getElementById('btnSkymapRoman')?.addEventListener('click', (e) => {
+    if (e.currentTarget.disabled) return;
     state.skymapShowRoman = !state.skymapShowRoman;
     e.currentTarget.classList.toggle('active', state.skymapShowRoman);
     e.currentTarget.setAttribute('aria-pressed', state.skymapShowRoman ? 'true' : 'false');
