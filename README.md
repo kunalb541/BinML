@@ -7,7 +7,8 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/python-3.9%2B-blue.svg" alt="Python 3.9+">
+  <a href="https://arxiv.org/abs/2612.04300"><img src="https://img.shields.io/badge/arXiv-2612.04300-b31b1b.svg" alt="arXiv:2612.04300"></a>
+  <img src="https://img.shields.io/badge/python-3.10%2B-blue.svg" alt="Python 3.10+">
   <img src="https://img.shields.io/badge/pytorch-2.0%2B-orange.svg" alt="PyTorch">
   <a href="https://github.com/kunalb541/BinML/actions"><img src="https://github.com/kunalb541/BinML/actions/workflows/tests.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="MIT"></a>
@@ -290,22 +291,26 @@ aws/               (local, gitignored) account-specific fleet-launch scripts
 
 ## Citing
 
-The methods paper is under review at *Astronomy and Computing*. A preprint is available:
+The methods paper is under review at *Astronomy and Computing* and available on arXiv:
 
-> Bhatia, K. *BinML: Detectability-Conditioned Anomaly Triage for Synthetic Roman-like Partial
-> Light Curves.* SSRN preprint, 2026. https://doi.org/10.2139/ssrn.7295158
+> Bhatia, K. (2026). *BinML: Detectability-Conditioned Anomaly Triage for Synthetic Roman-like Partial
+> Light Curves.* arXiv:2612.04300. https://arxiv.org/abs/2612.04300 (earlier SSRN preprint: https://doi.org/10.2139/ssrn.7295158)
 
 ```bibtex
 @article{Bhatia2026BinML,
-  author  = {Bhatia, Kunal},
-  title   = {{BinML: Detectability-Conditioned Anomaly Triage for Synthetic
-             Roman-like Partial Light Curves}},
-  journal = {SSRN preprint},
-  year    = {2026},
-  doi     = {10.2139/ssrn.7295158},
-  url     = {https://ssrn.com/abstract=7295158}
+  author        = {Bhatia, Kunal},
+  title         = {{BinML: Detectability-Conditioned Anomaly Triage for Synthetic
+                   Roman-like Partial Light Curves}},
+  journal       = {arXiv e-prints},
+  year          = {2026},
+  eprint        = {2612.04300},
+  archivePrefix = {arXiv},
+  primaryClass  = {astro-ph.IM},
+  doi           = {10.48550/arXiv.2612.04300},
+  url           = {https://arxiv.org/abs/2612.04300}
 }
 ```
 
-For the software itself, see [`CITATION.cff`](CITATION.cff). The state submitted to the journal
-is tagged [`submitted-ac-2026-08-15`](https://github.com/kunalb541/BinML/releases/tag/submitted-ac-2026-08-15).
+For the software itself, see [`CITATION.cff`](CITATION.cff). The initial and revised journal submission
+states are archived at tags [`submitted-ac-2026-08-15`](https://github.com/kunalb541/BinML/releases/tag/submitted-ac-2026-08-15)
+and [`resubmitted-ac-2026-09-15`](https://github.com/kunalb541/BinML/releases/tag/resubmitted-ac-2026-09-15).
