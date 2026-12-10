@@ -35,19 +35,23 @@ from .model_v2 import BinMLv6, ModelConfigV6
 
 
 class ShardDatasetV2(Dataset):
-    """In-memory multi-shard loader for BinML v2 `.npz` shards (float16 -> float32 on fetch)."""
+    """In-memory multi-shard loader for small-dataset BinML v2 smoke runs.
+
+    For full 1.44M-event training with 4-way zero-leakage splits and bounded RAM (<2.5 GB),
+    use ``scripts/train_v2_local_ssd.py``.
+    """
 
     def __init__(self, shard_paths: Sequence[str]):
         if not shard_paths:
             raise ValueError("No shard files provided")
         f146s, f087s, f213s, press, labels = [], [], [], [], []
         for p in sorted(shard_paths):
-            d = np.load(p)
-            f146s.append(d["F146"])
-            f087s.append(d["F087"])
-            f213s.append(d["F213"])
-            press.append(d["present"])
-            labels.append(d["label"])
+            with np.load(p) as d:
+                f146s.append(d["F146"])
+                f087s.append(d["F087"])
+                f213s.append(d["F213"])
+                press.append(d["present"])
+                labels.append(d["label"])
         self.f146 = np.concatenate(f146s, axis=0)
         self.f087 = np.concatenate(f087s, axis=0)
         self.f213 = np.concatenate(f213s, axis=0)
@@ -201,7 +205,7 @@ def train_binml_v2(
             "threshold_95": maha.threshold_95,
             "threshold_99": maha.threshold_99,
         },
-        "conformal_q95": conf_q.astype(np.float32),
+        "conformal_q95": conf_q.astype(np.float64),
         "history": history,
     }
     torch.save(payload, out_path)

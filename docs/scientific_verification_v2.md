@@ -1,11 +1,11 @@
-# Scientific Design, Literature Benchmarks & Verification Log (`Roman·BinML v1.5` & `BinML v2.1`)
+# Scientific Design, Literature Benchmarks & Verification Log (`Roman·BinML v1.5` & `BinML v2.2`)
 
 > **Provenance & Paper-Reproducibility Separation Policy:**
 > - **Frozen Paper Artifacts (`submitted-ac-2026-08-15`, `resubmitted-ac-2026-09-15`, `main` / [arXiv:2612.04300](https://arxiv.org/abs/2612.04300) / `ASCOM-D-26-00349`):** `binml/weights/binml.pt`, `binml/weights/binml-gapaware.pt`, `GAPAWARE_THRESHOLD = 0.9563422799110413`, `paper/results/`, and `paper/canonical_numbers.json` remain **completely unmodified**, and `pipeline/assemble.py` preserves bit-exact v1 default behavior (`multistart=False`, `ROMAN_BANDS` trained calibration; verified by `tests/test_gapaware_weights.py` and `tests/test_validation_and_invariants.py`).
 > - **Operational Broker Wrapper (`broker/`, branch `feat/roman-broker`):** Consumes the frozen v1 checkpoints unchanged, stamping every API response, CSV export, and collaborator vetting record with exact model `weights_sha256` and policy thresholds.
 > - **Next-Generation 10-Class Pipeline (`pipeline/v2/`, opt-in `multistart=True`):** Strictly isolated from v1 paper scripts; every design choice is anchored to the peer-reviewed literature and verified by unit tests below.
 
-This document records the exact astrophysical literature, mathematical definitions, empirical audit findings, quantitative fixes, and reproducible local verification commands behind **Roman·BinML v1.5** (the production 6-class + OOD Galactic Bulge broker) and **BinML v2.1** (the 10-class uncertainty-aware Roman GBTDS simulator & `BinMLv6` architecture).
+This document records the exact astrophysical literature, mathematical definitions, empirical audit findings, quantitative fixes, and reproducible local verification commands behind **Roman·BinML v1.5** (the production 6-class + OOD Galactic Bulge broker) and **BinML v2.2** (the audited 10-class uncertainty-aware Roman GBTDS simulator & `BinMLv6` architecture).
 
 Every physics invariant and pipeline component below is verifiable locally with `pytest` and deterministic seeds (exploratory one-off probes on external validation splits are flagged explicitly).
 
@@ -92,32 +92,36 @@ python3 -m pipeline.v2.run_shard_v2 --shard-id 0 --n-events 2000 --workers 8 --o
 
 ## 6. Local Apple Silicon SSD Training Protocol & Measured MPS Benchmarks
 
-To train **BinML v2.1 (`BinMLv6`)** reproducibly on the full `1,440,000`-event (`144` shards, `18.74 GB` compressed) dataset without leaking validation calibration into reported test metrics — and strictly inside 16 GB unified memory — [`scripts/train_v2_local_ssd.py`](../scripts/train_v2_local_ssd.py) enforces:
+To train **BinML v2.2 (`BinMLv6`)** reproducibly on the full `1,440,000`-event (`144` shards, `~18 GB` compressed) dataset without leaking validation calibration into reported test metrics — and strictly inside 16 GB unified memory — [`scripts/train_v2_local_ssd.py`](../scripts/train_v2_local_ssd.py) enforces:
 
 1. **Zero-Leakage 4-Way Disjoint Shard Split (Exact Split-Conformal Exchangeability):**
-   - **Train:** shards `0000`–`0123` (`124` shards = `1,240,000` events, 86.1%) — train-only inverse-sqrt class weights + 20% random `F087`/`F213` band dropout.
-   - **Val-Select:** shards `0124`–`0129` (`6` shards = `60,000` events, 4.2%) — best-checkpoint selection on **10-class Macro-F1**, plus unit-norm Temperature/Bias `(T, b)` and Mahalanobis $(\mu_c, \Sigma^{-1})$ fitting.
-   - **Val-Cal:** shards `0130`–`0135` (`6` shards = `60,000` events, 4.2%, strictly disjoint from Val-Select) — Mahalanobis in-distribution `threshold_95`/`threshold_99` and exact finite-sample 95% Mondrian Split Conformal quantiles `q_c`.
+   - **Train:** shards `0000`–`0123` (`124` shards = `1,240,000` events, 86.1%) — train-only inverse-sqrt class weights + 20% random `F087`/`F213` band dropout. Static `colours` are intentionally excluded from `BinMLv6` inputs to prevent synthetic Planck-SED / field-extinction shortcuts against GULLS and real Roman fields.
+   - **Val-Select:** shards `0124`–`0129` (`6` shards = `60,000` events, 4.2%) — best-checkpoint selection on **10-class Macro-F1**, plus unit-norm Temperature/Bias `(T, b)` and BLAS-accelerated Mahalanobis $(\mu_c, \Sigma^{-1})$ fitting (`0.175 s` for 60k × 128).
+   - **Val-Cal:** shards `0130`–`0135` (`6` shards = `60,000` events, 4.2%, strictly disjoint from Val-Select) — Mahalanobis in-distribution `threshold_95`/`threshold_99` and exact `float64` finite-sample 95% Mondrian Split Conformal quantiles `q_c`.
    - **Untouched Test:** shards `0136`–`0143` (`8` shards = `80,000` events, 5.6%) — evaluated once after training for unbiased per-class Precision/Recall/F1, calibrated ECE, empirical 95% Mondrian coverage per class, Mahalanobis ID FPR, and the 10×10 normalized confusion matrix.
-2. **Bounded-RAM Streaming + Crash-Proof Deterministic Resume:** Streams 4 shards (`40,000` events, ~880 MB float16) pre-shuffled inside a 1-thread async SSD prefetcher (`< 2.5 GB` peak RSS) and writes atomic `latest_resume.pt` checkpoints (with optimizer, scheduler, partial-epoch loss sums, and RNG states) mid-epoch and per-epoch.
+2. **Bounded-RAM Streaming + Bit-Exact Deterministic MPS Resume:** Streams 4 shards (`40,000` events, ~880 MB float16) pre-shuffled inside a 1-thread async SSD prefetcher (`< 2.5 GB` peak RSS), uses `float32` on-device loss accumulation on Apple MPS (avoiding MPS `float64` crashes), and persists CPU + MPS/CUDA RNG states (`torch.mps.get_rng_state()`), optimizer, scheduler, and partial-epoch sums in atomic `latest_resume.pt` — verified live with **`max_weight_diff = 0.00e+00`** across an interrupted mid-epoch kill & resume on Apple M5 MPS `bf16`!
 3. **Measured Apple M5 MPS Benchmarks (`ml-base`, Python 3.11.8, PyTorch 2.10.0, true end-to-end `bfloat16` + `fp32` LogitNorm CE):**
 
-| `BinMLv6` Configuration | Exact Params | Obs Tokens (`F146` resolution) | Measured M5 MPS Throughput | 1.24M Train Epoch | 10-Epoch Run |
+| `BinMLv6` Configuration | Exact Params | Obs Tokens (`F146` resolution) | Measured M5 MPS Throughput | 1.24M Train Epoch | 12-Epoch Run |
 |---|---:|---:|---:|---:|---:|
-| **Full `v6` fixed (`d=128, L=5, stride=4`, `GroupNorm`, masked carry, true `bf16`, `bs=128`)** | `1,065,271` | `304` (`6.75 h/tok`) | **`267.6 ev/s`** | `77.2 min` | `~12.9 h` |
-| `v6` (`d=128, L=5, stride=4`, `fp32`, `bs=128`) | `1,065,271` | `304` (`6.75 h/tok`) | `246.5 ev/s` | `83.8 min` | `~14.0 h` |
-| `v6` compact backbone (`d=96, L=4, stride=4`, `bf16`, `bs=256`) | `577,751` | `304` (`6.75 h/tok`) | `360.1 ev/s` | `57.4 min` | `~9.6 h` |
-| `v6` fast-stride (`d=128, L=5, stride=8`, `bf16`, `bs=256`) | `1,079,515` | `176` (`13.5 h/tok`) | **`574.4 ev/s`** | `36.0 min` | `~6.0 h` |
-| `v6` fast compact (`d=96, L=4, stride=8`, `bf16`, `bs=256`) | `596,091` | `176` (`13.5 h/tok`) | `737.0 ev/s` | `28.0 min` | `~4.7 h` |
+| **Full `v2.2` (`d=128, L=5, stride=4`, per-timestep `LayerNorm`, masked empty patches & carry, true `bf16`, `bs=128`)** | `1,065,271` | `304` (`6.75 h/tok`) | **`279.2 ev/s`** | `74.0 min` | `~14.8 h` |
+| `v6` (`d=128, L=5, stride=4`, `fp32`, `bs=128`) | `1,065,271` | `304` (`6.75 h/tok`) | `246.5 ev/s` | `83.8 min` | `~16.8 h` |
+| `v6` compact backbone (`d=96, L=4, stride=4`, `bf16`, `bs=256`) | `577,751` | `304` (`6.75 h/tok`) | `360.1 ev/s` | `57.4 min` | `~11.5 h` |
+| `v6` fast-stride (`d=128, L=5, stride=8`, `bf16`, `bs=256`) | `1,079,515` | `176` (`13.5 h/tok`) | **`574.4 ev/s`** | `36.0 min` | `~7.2 h` |
 
 ---
 
-## 7. Known `v2.1` Simulator Limitations & Planned `v2.2` Physics Upgrade (4-Agent Audit Findings)
+## 7. Completed `v2.2` Physics, Architecture & Trainer Upgrades (4-Agent + Dual-Breaker Audit)
 
-An independent 4-agent peer-review audit of `pipeline/v2/generators_v2.py` (which generated the `144`-shard `v2.1` baseline dataset) identified **six concrete physics upgrades** to implement before any `BinML v2` publication or Season-1 production deployment:
-1. **`EclipsingBinary` Keplerian Eclipse Widths & Chromaticity:** `v2.1` cancels `period` in `w1 / period`, making long-period detached EBs too wide; `v2.2` will restore Keplerian $P^{-2/3}$ eclipse scaling and unequal $T_1 \ne T_2$ chromaticity.
-2. **Shared Bulge Blending & Blended Eclipsing Binaries (BEBs):** `v2.1` draws `f_s ~ U(0.15, 1.0)` for microlensing vs `U(0.5, 1.0)` for other classes; `v2.2` will use a shared `LogU(0.05, 1.0)` blending prior across all classes so diluted BEBs (the #1 Roman transit false positive per Wilson+2023) are explicitly represented.
-3. **Season-1 Baseline-Estimation Jitter:** `v2.1` subtracts oracle `m_base_bands[b]`; `v2.2` will inject realistic per-band baseline uncertainty ($\sigma_{\text{sys,base}} \in [2, 20]\text{ mmag}$) plus an empirical in-season baseline arm for Season-1 robustness.
-4. **Richer Variable-Star & Microlensing Priors:** Restore multi-periodic OSARGs, Be-star bumpers, $\delta$ Scuti, and per-object chromatic scatter; share `tE`/`u0`/`rho` priors between `PSPL` and `NonPSPL` (including finite-source single lenses $\rho \in [0.1, 1.0]$ and FFP grazing $u_0 \le 1.4\rho$).
-5. **Exact Quadratic Mandel–Agol Transits & Single-Transit Cold Planets:** Upgrade from linear limb-darkened smoothstep to quadratic Mandel–Agol with $\sqrt{1-b^2}$ duration scaling and $P > 28\text{ d}$ single transits.
-6. **Audited 66-s Photometry & Schedule Polish:** Scale `F146` `background_e2` from 46.8 s (`3218`) to 66 s (`~4540`), expand filter-wheel coincidence from `0.45*dt` (88% hit) to `0.50*dt` (100% hit), include rare 12-h RMDC26 pauses, and replace `±50σ` linear `z` clipping with `asinh(z/5)`.
+Following our independent 4-agent review and two ruthless physics/trainer "Breaker" audits, **every identified defect** was resolved and regression-tested before generating the production `v2.2` dataset:
+
+| Audit Finding | Defect Caught Before `v2.2` | Verified `v2.2` Resolution |
+|---|---|---|
+| **66-s ROTAC 2025 aperture photometry & depth ordering** | Infinite-aperture ZPs gave `SNR(21.2)=139.6` and `F087` deeper than `F146` at `bkg_mult >= 5` | 3×3 aperture-corrected `ROMAN_BANDS_V22` (`SNR(21.2)=109.9`, `5σ=25.06 AB`); `F146` strictly deeper than `F087` (`+0.65 mag`) and `F213` (`+1.80 mag`) at all `bkg_mult`; `_observe_v2` injects `sys_floor_mag` scatter (`Flat` Bright vs Faint `intra_chi2` rel diff `2.3%`) |
+| **100% exact filter-wheel slot replacement & 12-h RMDC26 pauses** | `0.45*dt` hit 88%; `0.5001*dt` missed 1.2% of first slots; missing merged 12-h pauses | Colour visits replace exact 12.1-min `F146` slots (0% misses across 50 seeds, 50/50 F087/F213 lead) + 15% merged `11.0–13.4 h` pauses |
+| **Physically bounded Keplerian EBs + diluted BEBs** | `w_phase` cancelled `P`; 55.7% of independent `(k, d1)` draws exceeded 100% of Star 2 flux; contact EBs depressed quadrature | Keplerian $P^{-2/3}$ width, exact `occ_frac * k^2 / (1 + k^2 J_b)` bounds (0% >100% violations), quadrature-normalized flux, shared bulge blending $f_s \in [0.05, 1.0]$ across all 10 classes (`18%` of EBs `< 0.06 mag`, overlapping Transits!) |
+| **Quadratic Mandel–Agol transits & cold single transits** | Smoothstep linear LD; grazing/ingress LD error `-38.9%` at `z=1`; 0% grazing small planets | Exact circle-circle overlap + eclipsed-lune midpoint quadratic LD (`<3%` error at `z=1`), grazing up to `min(0.98, 1 + 0.5k)`, 20% single-transit cold planets ($P \in [36, 300]\text{ d}$) |
+| **Microlensing & Bulge contaminant fidelity** | `PSPL` 91.2% flooded by demoted `NonPSPL` (starving FSPL/parallax); circular ecliptic-pole parallax (`1.39×` overestimate); `LongPeriodVar` starved to `4.4%` | Stationary proposal + Bernoulli thinning (`PSPL` `69.8%` true single-lens with GULLS $\rho \in [0.001, 1.0]$ & Bulge $\beta=-5.5^\circ$ parallax; `Flat` `66.2%` true, `49.3%` truncated; all 10 classes `7.9%–11.6%`; exact stationary `keep_prob ∈ (0, 1]`) |
+| **Continuous cooling & strictly causal `StellarFlare`** | `dt=0` jump (`-7.5%` F087 / `+4.0%` F213); `5.32%` of truncated `StellarFlare` had zero flare in `[0, t_cut]` (spotted host) | Continuous Kowalski+2013 `T(dt)` cooling (`|Δ(0^+)-Δ(0^-)| < 1e-4`), chromatic spots, and flare-only causal relabelling (`-> Pulsator` or `-> Flat` if no flare falls in `[0, t_cut]`, `0.0%` causal leak!) |
+| **Observable baselines & SNR-physical jitter** | Fixed `LogU(5, 25)` mmag jitter caused `12.3%` of bright `Flat` stars to sit at `>3σ` DC shift; outburst-only `F087` created `-3 mag` colour outliers | Cap undetectable colour baselines at `3σ` survey limit, guard Season-1 quantiles against sparse outburst-only bands, SNR-physical catalog jitter (`Flat` bright `|med_z| > 3σ = 0.0%`!) |
+| **`BinMLv6` temporal causality & MPS trainer fixes** | `GroupNorm` leaked post-`t_cut` zeros across time (`151.8%` L2 distortion on early tokens); empty patches unmasked; `float64` crashed Step 0 on MPS; MPS RNG not resumed | Per-timestep `_ChannelLayerNorm1d` (`0.0%` `t_cut` distortion), empty-patch `attn_mask`, `acc_dtype=float32` on MPS, `torch.mps.get_rng_state()` (`0.00e+00` mid-epoch resume diff), 61–81× faster BLAS Mahalanobis, hardened AWS Spot launcher (`set -euxo pipefail`, versioned auto-bundle, 3× S3 retry, safe shard cursor) |

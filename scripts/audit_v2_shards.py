@@ -1,25 +1,26 @@
 #!/usr/bin/env python3
-"""Reproducible Scientific, Visual & Shortcut Audit for BinML v2.1 Shards (.npz).
+"""Reproducible Scientific, Visual & Shortcut Audit for BinML v2.2 Shards (.npz).
 
-Verifies:
+Verifies (with zero blindspots):
   1. Tensor integrity (0 NaN/Inf, exact shapes, float16 range).
-  2. 10-class observable balance, band presence rates, and m_base shortcut spread.
-  3. Noise-ratio shortcut elimination (`intra_chi2` invariance on Bright vs Faint Flat stars).
-  4. Causal truncation integrity (`peak |z|` inside `[0, t_cut]` for truncated non-Flat events).
-  5. Filter-wheel F146 occupancy (`frac` vs RMDC26) and Galactic Bulge colour-colour locus.
-  6. Generates 3 publication-grade verification figures:
+  2. 10-class observable balance (`min_class >= 6.0%`), band presence rates, `t_cut` balance.
+  3. True-class composition (`PSPL` >= 60% genuine single-lens; `Flat` >= 55% genuine Flat).
+  4. Stationary `keep_prob` validity (`(0, 1]`, zero values > 1.0) & inverse-weight closure.
+  5. Noise-ratio shortcut elimination (`intra_chi2` invariance on Bright `m<19.5` vs Faint `m>23.5` Flat).
+  6. Bright-star baseline DC sanity (`frac(|med_z| > 3σ) < 5%` on Bright Flat `m<20`).
+  7. Causal truncation integrity (`peak |z|` inside `[0, t_cut]` for truncated non-Flat events).
+  8. Generates 3 publication-grade verification figures:
        * audit_01_raw_all10.png
        * audit_02_s3_tensors_all10.png
        * audit_03_distributions_and_shortcuts.png
 
 Usage:
-    python3 scripts/audit_v2_shards.py --shards "/Volumes/placeholder/roman-binml-v2/shards_v21/*.npz" --out-dir docs/figures
+    python3 scripts/audit_v2_shards.py --shards "/Volumes/placeholder/roman-binml-v2/shards_v22/*.npz" --out-dir docs/figures
 """
 from __future__ import annotations
 
 import argparse
 import glob
-import os
 import sys
 from pathlib import Path
 
@@ -53,6 +54,7 @@ CLASS_COLORS = [
     "#64748b", "#38bdf8", "#22d3ee", "#ff6b4a", "#fbbf24",
     "#a78bfa", "#818cf8", "#c084fc", "#34d399", "#f472b6",
 ]
+_SUM_KEYS = {"prop_counts", "seen_joint", "kept_joint"}
 
 
 def load_shards(paths: list[str]) -> dict[str, np.ndarray]:
@@ -60,10 +62,16 @@ def load_shards(paths: list[str]) -> dict[str, np.ndarray]:
         raise FileNotFoundError("No shard .npz files matched --shards")
     arrs: dict[str, list[np.ndarray]] = {}
     for p in paths:
-        d = np.load(p)
-        for k in d.files:
-            arrs.setdefault(k, []).append(d[k])
-    return {k: np.concatenate(v, axis=0) for k, v in arrs.items()}
+        with np.load(p) as d:
+            for k in d.files:
+                arrs.setdefault(k, []).append(d[k])
+    out: dict[str, np.ndarray] = {}
+    for k, v in arrs.items():
+        if k in _SUM_KEYS:
+            out[k] = np.sum(v, axis=0)
+        else:
+            out[k] = np.concatenate(v, axis=0)
+    return out
 
 
 def run_statistical_audit(data: dict[str, np.ndarray]) -> list[str]:
@@ -73,50 +81,101 @@ def run_statistical_audit(data: dict[str, np.ndarray]) -> list[str]:
     pres = data["present"]
     cols = data["colours"].astype(np.float32)
     lab = data["label"]
+    tc = data["true_class"]
     mb = data["m_base"]
     tcut = data["t_cut"]
+    kp = data["keep_prob"].astype(np.float64)
 
     n = lab.size
-    print(f"\n================ BINML v2.1 SHARD STATISTICAL AUDIT (N = {n:,}) ================")
+    flags: list[str] = []
+    print(f"\n================ BINML v2.2 SHARD STATISTICAL AUDIT (N = {n:,}) ================")
     for name, arr in [("F146", f146), ("F087", f087), ("F213", f213), ("colours", cols)]:
-        print(f"  {name:8s}: shape={arr.shape}, NaN={int(np.isnan(arr).sum())}, Inf={int(np.isinf(arr).sum())}, min={arr.min():.3f}, max={arr.max():.3f}")
+        n_nan = int(np.isnan(arr).sum())
+        n_inf = int(np.isinf(arr).sum())
+        print(f"  {name:8s}: shape={arr.shape}, NaN={n_nan}, Inf={n_inf}, min={arr.min():.3f}, max={arr.max():.3f}")
+        if n_nan > 0 or n_inf > 0:
+            flags.append(f"NON-FINITE VALUES in {name}: NaN={n_nan}, Inf={n_inf}")
 
     obs = f146[:, :, 4] > 0.5
     pk_dm = np.max(np.maximum(np.abs(f146[:, :, 1]), np.abs(f146[:, :, 2])) * obs, axis=1)
-    pk_z = np.max(np.maximum(np.abs(f146[:, :, 6]), np.abs(f146[:, :, 7])) * obs, axis=1) * 10.0
+    z_ch = np.maximum(np.abs(f146[:, :, 6]), np.abs(f146[:, :, 7])) * obs
+    pk_z = np.clip(5.0 * np.sinh(np.clip(np.max(z_ch, axis=1), 0.0, 8.0)), 0.0, 5000.0)
     chi2_mean = (f146[:, :, 8] * obs).sum(axis=1) / np.maximum(obs.sum(axis=1), 1)
 
-    print(f"\n{'Class':16s} {'N':>5s} {'%':>5s} {'m_base med':>10s} {'F087%':>6s} {'F213%':>6s} {'tcut<72%':>8s} {'pk|dm|med':>10s} {'pk|z|med':>9s} {'chi2_med':>9s} {'lowSNR%':>8s}")
-    flags: list[str] = []
+    print(f"\n{'Class':16s} {'N':>5s} {'%':>5s} {'true%':>6s} {'m_base':>7s} {'F087%':>6s} {'F213%':>6s} {'tcut<72':>8s} {'pk|dm|':>8s} {'pk|z|':>7s} {'chi2':>6s} {'lowSNR%':>8s}")
     for c, cname in enumerate(CLASS_NAMES_V2):
         m = (lab == c)
         if not np.any(m):
+            flags.append(f"MISSING CLASS: {cname}")
             continue
+        pct = float(m.mean() * 100.0)
+        true_share = float((tc[m] == c).mean() * 100.0)
         m_tr = m & (tcut < 71.9)
-        low_snr = float((pk_z[m_tr] < 3.5).mean() * 100) if (c != 0 and np.any(m_tr)) else 0.0
+        low_snr = float((pk_z[m_tr] < 3.5).mean() * 100.0) if (c != 0 and np.any(m_tr)) else 0.0
         print(
-            f"{cname:16s} {int(m.sum()):5d} {m.mean()*100:5.1f} {np.median(mb[m]):10.2f} "
-            f"{pres[m,1].mean()*100:6.1f} {pres[m,2].mean()*100:6.1f} {(tcut[m]<71.9).mean()*100:8.1f} "
-            f"{np.median(pk_dm[m]):10.4f} {np.median(pk_z[m]):9.1f} {np.median(chi2_mean[m]):9.3f} {low_snr:7.1f}%"
+            f"{cname:16s} {int(m.sum()):5d} {pct:5.1f} {true_share:5.1f}% {np.median(mb[m]):7.2f} "
+            f"{pres[m,1].mean()*100:6.1f} {pres[m,2].mean()*100:6.1f} {(tcut[m]<71.9).mean()*100:7.1f}% "
+            f"{np.median(pk_dm[m]):8.4f} {np.median(pk_z[m]):7.1f} {np.median(chi2_mean[m]):6.3f} {low_snr:7.1f}%"
         )
+        if n >= 1000 and pct < 6.0:
+            flags.append(f"CLASS STARVATION: {cname} = {pct:.1f}% (< 6.0%)")
+        if c == 1 and n >= 1000 and true_share < 60.0:
+            flags.append(f"PSPL DEMOTION FLOODING: only {true_share:.1f}% true PSPL (< 60%)")
+        if c == 0 and n >= 1000 and true_share < 55.0:
+            flags.append(f"FLAT DEMOTION FLOODING: only {true_share:.1f}% true Flat (< 55%)")
         if c != 0 and low_snr > 5.0:
             flags.append(f"CAUSAL TRUNCATION LEAK: {cname} ({low_snr:.1f}% < 3.5 sigma)")
 
-    m_fb = (lab == 0) & (mb < 21.0)
-    m_ff = (lab == 0) & (mb > 24.0)
-    if np.any(m_fb) and np.any(m_ff):
+    # Stationary keep_prob check
+    kp_min, kp_max = float(kp.min()), float(kp.max())
+    print(f"\nKeep-Prob Check      | min={kp_min:.5f}, median={float(np.median(kp)):.5f}, max={kp_max:.5f}")
+    if kp_min <= 0.0 or kp_max > 1.0001:
+        flags.append(f"INVALID KEEP_PROB RANGE: [{kp_min:.5f}, {kp_max:.5f}] (must lie in (0, 1])")
+
+    # Bright vs Faint Flat intra_chi2 shortcut check (tighter m<19.5 vs m>23.5!)
+    m_fb = (lab == 0) & (mb < 19.5)
+    m_ff = (lab == 0) & (mb > 23.5)
+    if np.sum(m_fb) >= 10 and np.sum(m_ff) >= 10:
+        c2_b = float(np.median(chi2_mean[m_fb]))
+        c2_f = float(np.median(chi2_mean[m_ff]))
+        rel_diff = abs(c2_b - c2_f) / max(c2_f, 1e-6)
         print(
-            f"\nNoise-Shortcut Check | Flat Bright (m<21): intra_chi2={np.median(chi2_mean[m_fb]):.4f}, pk|dm|={np.median(pk_dm[m_fb]):.4f} "
-            f"| Flat Faint (m>24): intra_chi2={np.median(chi2_mean[m_ff]):.4f}, pk|dm|={np.median(pk_dm[m_ff]):.4f}"
+            f"Noise-Shortcut Check | Flat Bright (m<19.5, N={int(m_fb.sum())}): intra_chi2={c2_b:.4f}, pk|dm|={np.median(pk_dm[m_fb]):.4f} "
+            f"| Flat Faint (m>23.5, N={int(m_ff.sum())}): intra_chi2={c2_f:.4f}, pk|dm|={np.median(pk_dm[m_ff]):.4f} (rel_diff={rel_diff*100:.1f}%)"
         )
+        if rel_diff > 0.12:
+            flags.append(f"INTRA_CHI2 BRIGHTNESS LEAK: Bright={c2_b:.4f} vs Faint={c2_f:.4f} ({rel_diff*100:.1f}%)")
+
+    # Bright Flat baseline DC offset check
+    m_f20 = (lab == 0) & (mb < 20.0)
+    if np.sum(m_f20) >= 10:
+        med_zs = []
+        for i in np.flatnonzero(m_f20):
+            zm = 5.0 * np.sinh(f146[i, obs[i], 5])
+            med_zs.append(abs(float(np.median(zm))))
+        med_zs_arr = np.asarray(med_zs)
+        frac_dc3 = float((med_zs_arr > 3.0).mean() * 100.0)
+        print(f"Baseline-DC Check    | Flat Bright (m<20): med(|med_z|)={np.median(med_zs_arr):.2f}σ, p90={np.percentile(med_zs_arr, 90):.2f}σ, >3σ={frac_dc3:.1f}%")
+        if frac_dc3 > 5.0:
+            flags.append(f"BRIGHT FLAT BASELINE DC OFFSET: {frac_dc3:.1f}% > 3 sigma")
+
+    # Colour outlier check
+    c_both = pres[:, 1] & pres[:, 2]
+    if np.any(c_both):
+        n_bad_col = int(((cols[c_both, 0] < -0.5) | (cols[c_both, 1] > 2.2) | (cols[c_both, 1] < -0.8)).sum())
+        frac_bad_col = n_bad_col / int(c_both.sum()) * 100.0
+        print(f"Bulge-Colour Check   | Extreme colour outliers: {n_bad_col}/{int(c_both.sum())} ({frac_bad_col:.2f}%)")
+        if frac_bad_col > 0.5:
+            flags.append(f"EXTREME COLOUR OUTLIERS: {frac_bad_col:.2f}%")
+
     return flags
 
 
 def plot_raw_all10(out_dir: Path) -> None:
     rng = np.random.default_rng(20270212)
-    cfg = SurveyConfigV2(m_base_min=19.2, m_base_max=21.2, bkg_mult_min=0.8, bkg_mult_max=2.0)
+    cfg = SurveyConfigV2(m_base_min=19.0, m_base_max=21.0, bkg_mult_min=0.8, bkg_mult_max=2.0)
     fig, axes = plt.subplots(5, 2, figsize=(15, 16), constrained_layout=True)
-    fig.suptitle("BinML v2.1 — Audited 12.1-min / 66-s Roman Multi-Band Light Curves (All 10 Classes, Δmag Aligned)",
+    fig.suptitle("BinML v2.2 — Audited 12.1-min / 66-s Roman Multi-Band Light Curves (All 10 Classes, Δmag Aligned)",
                  fontsize=14, fontweight="bold", color="#f8fafc")
     band_col = {"F146": "#38bdf8", "F087": "#f59e0b", "F213": "#f43f5e"}
 
@@ -156,15 +215,15 @@ def plot_raw_all10(out_dir: Path) -> None:
             t146, m146, e146 = ev.bands["F146"]
             dm146 = m146 - ev.m_base_bands["F146"]
             i_ext = int(np.argmax(dm146)) if cls in ("Transit", "EclipsingBinary") else int(np.argmin(dm146))
-            tc = float(t146[i_ext])
+            tc_t = float(t146[i_ext])
             hw = 0.45 if cls in ("Transit", "StellarFlare") else (max(ev.params.get("tE", 1.0) * 1.8, 0.8) if cls == "FFP" else 2.0)
             ins = ax.inset_axes([0.62, 0.08, 0.35, 0.38])
             ins.set_facecolor("#04070f")
-            sel = (t146 >= tc - hw) & (t146 <= tc + hw)
+            sel = (t146 >= tc_t - hw) & (t146 <= tc_t + hw)
             ins.errorbar(t146[sel], dm146[sel], yerr=e146[sel], fmt="o", ms=2.2, lw=0.6, color="#38bdf8", alpha=0.85)
             for cb in ("F087", "F213"):
                 tb, mb_v, eb = ev.bands[cb]
-                s2 = (tb >= tc - hw) & (tb <= tc + hw)
+                s2 = (tb >= tc_t - hw) & (tb <= tc_t + hw)
                 if np.any(s2):
                     ins.errorbar(tb[s2], mb_v[s2] - ev.m_base_bands[cb], yerr=eb[s2], fmt="s", ms=3.5, lw=0.7, color=band_col[cb])
             ins.axhline(0.0, color="#64748b", ls=":", lw=0.6)
@@ -182,7 +241,7 @@ def plot_s3_tensors(data: dict[str, np.ndarray], out_dir: Path) -> None:
     days = np.linspace(0, 72, f146.shape[1], endpoint=False) + 72 / (2 * f146.shape[1])
 
     fig, axes = plt.subplots(5, 2, figsize=(15, 16), constrained_layout=True)
-    fig.suptitle("Actual AWS S3 BinML v2.1 9-Channel Tensors Seen by BinMLv6 (dm + SNR z + intra_chi2)",
+    fig.suptitle("BinML v2.2 9-Channel Tensors Seen by BinMLv6 (dm + non-saturating asinh(z/5) + intra_chi2)",
                  fontsize=13.5, fontweight="bold", color="#f8fafc")
     rng = np.random.default_rng(7)
     for idx, cls in enumerate(CLASS_NAMES_V2):
@@ -198,10 +257,10 @@ def plot_s3_tensors(data: dict[str, np.ndarray], out_dir: Path) -> None:
         ax.invert_yaxis(); ax.set_xlim(0, 72); ax.grid(True)
 
         ax2 = ax.twinx()
-        z_ext = np.where(np.abs(x[obs, 7]) > np.abs(x[obs, 6]), x[obs, 7], x[obs, 6]) * 10.0
-        ax2.plot(t, z_ext, color="#f59e0b", lw=0.8, alpha=0.75, label="peak z (σ)")
+        z_signed_ch = np.where(np.abs(x[obs, 7]) > np.abs(x[obs, 6]), x[obs, 7], x[obs, 6])
+        ax2.plot(t, z_signed_ch, color="#f59e0b", lw=0.8, alpha=0.75, label="asinh(z/5)")
         ax2.plot(t, x[obs, 8], color="#34d399", lw=0.7, alpha=0.65, label="intra_chi2")
-        ax2.set_ylabel("SNR z (σ) / intra_χ²", fontsize=8, color="#f59e0b")
+        ax2.set_ylabel("asinh(z/5) / intra_χ²", fontsize=8, color="#f59e0b")
         ax2.tick_params(axis="y", colors="#f59e0b", labelsize=7.5)
         if tcut[pick] < 71.5:
             ax.axvline(tcut[pick], color="#ff6b4a", ls=":", lw=1.2)
@@ -223,10 +282,11 @@ def plot_distributions(data: dict[str, np.ndarray], out_dir: Path) -> None:
     mb = data["m_base"]; tcut = data["t_cut"]
     obs = f146[:, :, 4] > 0.5
     chi2_mean = (f146[:, :, 8] * obs).sum(axis=1) / np.maximum(obs.sum(axis=1), 1)
-    pk_z = np.max(np.maximum(np.abs(f146[:, :, 6]), np.abs(f146[:, :, 7])) * obs, axis=1) * 10.0
+    z_ch = np.maximum(np.abs(f146[:, :, 6]), np.abs(f146[:, :, 7])) * obs
+    pk_z = np.clip(5.0 * np.sinh(np.clip(np.max(z_ch, axis=1), 0.0, 8.0)), 0.0, 5000.0)
 
     fig, axes = plt.subplots(2, 3, figsize=(16, 9.5), constrained_layout=True)
-    fig.suptitle(f"BinML v2.1 Shards (N = {lab.size:,}) — Distribution, Cadence, Noise-Shortcut & Causal Audit",
+    fig.suptitle(f"BinML v2.2 Shards (N = {lab.size:,}) — Distribution, Cadence, Noise-Shortcut & Causal Audit",
                  fontsize=13.5, fontweight="bold", color="#f8fafc")
 
     ax = axes[0, 0]
@@ -245,8 +305,8 @@ def plot_distributions(data: dict[str, np.ndarray], out_dir: Path) -> None:
 
     ax = axes[1, 0]
     bc = np.linspace(0.3, 2.5, 45)
-    ax.hist(chi2_mean[(lab == 0) & (mb < 21.0)], bins=bc, density=True, histtype="step", lw=2.0, color="#38bdf8", label="Flat Bright (m<21)")
-    ax.hist(chi2_mean[(lab == 0) & (mb > 24.0)], bins=bc, density=True, histtype="step", lw=2.0, ls="--", color="#94a3b8", label="Flat Faint (m>24)")
+    ax.hist(chi2_mean[(lab == 0) & (mb < 19.5)], bins=bc, density=True, histtype="step", lw=2.0, color="#38bdf8", label="Flat Bright (m<19.5)")
+    ax.hist(chi2_mean[(lab == 0) & (mb > 23.5)], bins=bc, density=True, histtype="step", lw=2.0, ls="--", color="#94a3b8", label="Flat Faint (m>23.5)")
     ax.hist(chi2_mean[lab == 6], bins=bc, density=True, histtype="step", lw=1.8, color="#818cf8", label="Pulsator")
     ax.hist(chi2_mean[lab == 5], bins=bc, density=True, histtype="step", lw=1.8, color="#a78bfa", label="EclipsingBinary")
     ax.set_title("Noise-Ratio Shortcut Test (intra_chi2)", fontsize=10.5, fontweight="bold"); ax.legend(fontsize=8); ax.grid(True)
@@ -268,7 +328,7 @@ def plot_distributions(data: dict[str, np.ndarray], out_dir: Path) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Run statistical & visual scientific audit on BinML v2.1 shards.")
+    ap = argparse.ArgumentParser(description="Run strict statistical & visual scientific audit on BinML v2.2 shards.")
     ap.add_argument("--shards", required=True, help="Glob pattern of .npz shards")
     ap.add_argument("--out-dir", default="docs/figures", help="Output directory for verification PNG figures")
     args = ap.parse_args()
@@ -284,6 +344,7 @@ def main() -> None:
     print(f"\nSaved 3 audit figures to {out_dir}")
     if flags:
         print("AUDIT FLAGS:", flags)
+        raise SystemExit(2)
     else:
         print("ALL STATISTICAL & CAUSAL AUDIT CHECKS PASSED WITH ZERO FLAGS!")
 

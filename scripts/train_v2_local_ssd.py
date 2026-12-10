@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Resumable, Memory-Safe Local SSD Trainer & Evaluator for 10-Class BinML v2.1 (BinMLv6).
+"""Resumable, Memory-Safe Local SSD Trainer & Evaluator for 10-Class BinML v2.2 (BinMLv6).
 
 Designed specifically for Apple Silicon (MPS) + 16 GB Unified RAM + External SSD
 (and equally compatible with CUDA / CPU), training on the 1,440,000-event audited
-BinML v2.1 dataset (`144` shards x `10,000` events = `18.74 GB` compressed).
+BinML v2.2 dataset (`144` shards x `10,000` events = `~18 GB` compressed).
 
 Key scientific & engineering guarantees:
   1. **Zero-Leakage 4-Way Disjoint Shard Split** (exact split-conformal exchangeability):
@@ -74,10 +74,31 @@ def _git_head() -> str:
             ["git", "rev-parse", "--short", "HEAD"],
             cwd=str(REPO_ROOT),
             text=True,
+            stdin=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            timeout=5,
         ).strip()
     except Exception:
         return "unknown"
+
+
+def _save_rng_states(device: torch.device) -> Dict[str, Any]:
+    """Capture CPU + active accelerator (MPS / CUDA) RNG states for exact deterministic resume."""
+    states: Dict[str, Any] = {"torch_rng_state": torch.get_rng_state()}
+    if device.type == "mps" and hasattr(torch, "mps") and hasattr(torch.mps, "get_rng_state"):
+        states["mps_rng_state"] = torch.mps.get_rng_state()
+    elif device.type == "cuda" and torch.cuda.is_available():
+        states["cuda_rng_state"] = torch.cuda.get_rng_state(device)
+    return states
+
+
+def _restore_rng_states(ckpt: Dict[str, Any], device: torch.device) -> None:
+    if "torch_rng_state" in ckpt:
+        torch.set_rng_state(ckpt["torch_rng_state"])
+    if device.type == "mps" and "mps_rng_state" in ckpt and hasattr(torch.mps, "set_rng_state"):
+        torch.mps.set_rng_state(ckpt["mps_rng_state"])
+    elif device.type == "cuda" and "cuda_rng_state" in ckpt and torch.cuda.is_available():
+        torch.cuda.set_rng_state(ckpt["cuda_rng_state"], device)
 
 
 def _resolve_device(requested: str) -> torch.device:
@@ -187,7 +208,9 @@ def _evaluate_shards(
     lgs_all: List[np.ndarray] = []
     pls_all: List[np.ndarray] = []
     ys_all: List[np.ndarray] = []
-    ln_loss_t = torch.zeros((), dtype=torch.float64, device=device)
+    # Apple MPS does not support float64; accumulate in fp32 on MPS and fp64 on CUDA/CPU
+    acc_dtype = torch.float32 if device.type == "mps" else torch.float64
+    ln_loss_t = torch.zeros((), dtype=acc_dtype, device=device)
     n_total = 0
 
     amp_enabled = amp_dtype is not None and device.type in ("mps", "cuda")
@@ -223,7 +246,7 @@ def _evaluate_shards(
                     lg = out
                 lg_f32 = lg.float()
                 yt = torch.from_numpy(lab[i:j]).to(device)
-                ln_loss_t = ln_loss_t + model.logit_norm_loss(lg_f32, yt).detach().double() * (j - i)
+                ln_loss_t = ln_loss_t + model.logit_norm_loss(lg_f32, yt).detach().to(acc_dtype) * (j - i)
                 n_total += (j - i)
                 lgs_all.append(lg_f32.cpu().numpy())
             ys_all.append(lab)
@@ -249,6 +272,7 @@ def _save_diagnostic_plots(
     test_probs: np.ndarray,
     test_raw_probs: np.ndarray,
     test_y: np.ndarray,
+    version_label: str = "v2.2",
 ) -> List[str]:
     """Generate publication-ready confusion matrix, training curves, and reliability plots."""
     saved: List[str] = []
@@ -274,7 +298,7 @@ def _save_diagnostic_plots(
     ax.set_xlabel("Predicted Class", fontsize=11)
     ax.set_ylabel("True Class", fontsize=11)
     ax.set_title(
-        f"BinML v2.1 (BinMLv6) — Untouched Test Split Confusion Matrix (N={test_y.size:,})",
+        f"BinML {version_label} (BinMLv6) — Untouched Test Split Confusion Matrix (N={test_y.size:,})",
         fontsize=12,
         pad=12,
     )
@@ -365,34 +389,44 @@ def _split_shards_4way(
     val_cal_req: int,
     test_req: int,
 ) -> Tuple[List[Path], List[Path], List[Path], List[Path]]:
-    """Create disjoint Train / Val-Select / Val-Cal / Test shard splits (with clear warnings if capped)."""
+    """Create strictly disjoint Train / Val-Select / Val-Cal / Test shard splits."""
     n = len(all_shards)
     if n < 3:
         raise RuntimeError(f"Need at least 3 shards, found {n}")
+    if val_select_req < 1 or val_cal_req < 1 or test_req < 1:
+        raise ValueError(
+            f"All holdout split requests must be >= 1, got ({val_select_req}, {val_cal_req}, {test_req})"
+        )
     if n == 3:
-        print("[WARN] Only 3 shards available; Val-Cal shares the single Val-Select shard (use >= 4 shards for strict split-conformal disjointness).", flush=True)
+        print(
+            "[WARN] Only 3 shards available; Val-Cal shares the single Val-Select shard "
+            "(use >= 4 shards for strict split-conformal disjointness).",
+            flush=True,
+        )
         return [all_shards[0]], [all_shards[1]], [all_shards[1]], [all_shards[2]]
 
-    max_holdout = max(3, n // 3)
-    req_holdout = val_select_req + val_cal_req + test_req
-    if req_holdout > max_holdout:
-        scale = max_holdout / max(req_holdout, 1)
-        n_test = max(1, int(round(test_req * scale)))
-        n_vcal = max(1, int(round(val_cal_req * scale)))
-        n_vsel = max(1, min(max_holdout - n_test - n_vcal, int(round(val_select_req * scale))))
+    max_holdout = min(max(3, n // 3), n - 1)
+    n_vsel, n_vcal, n_test = int(val_select_req), int(val_cal_req), int(test_req)
+    if n_vsel + n_vcal + n_test > max_holdout:
+        counts = [n_vsel, n_vcal, n_test]
+        while sum(counts) > max_holdout:
+            # Decrement the largest holdout bucket > 1 while preserving >= 1 in all three
+            idx = max((i for i in range(3) if counts[i] > 1), key=lambda i: counts[i])
+            counts[idx] -= 1
+        n_vsel, n_vcal, n_test = counts
         print(
             f"[WARN] Capped requested holdout ({val_select_req}/{val_cal_req}/{test_req}) to "
             f"({n_vsel}/{n_vcal}/{n_test}) for {n} total shards.",
             flush=True,
         )
-    else:
-        n_vsel, n_vcal, n_test = val_select_req, val_cal_req, test_req
 
     n_tr = n - n_vsel - n_vcal - n_test
+    assert n_tr >= 1 and n_vsel >= 1 and n_vcal >= 1 and n_test >= 1
     tr = list(all_shards[:n_tr])
     vsel = list(all_shards[n_tr : n_tr + n_vsel])
     vcal = list(all_shards[n_tr + n_vsel : n_tr + n_vsel + n_vcal])
     te = list(all_shards[n_tr + n_vsel + n_vcal :])
+    assert len(set(tr) | set(vsel) | set(vcal) | set(te)) == n
     return tr, vsel, vcal, te
 
 
@@ -466,6 +500,11 @@ def run_training(args: argparse.Namespace) -> Dict[str, Any]:
     best_path = out_dir / "best_weights.pt"
     progress_log = out_dir / "progress.jsonl"
 
+    amp_enabled = amp_dtype is not None and device.type in ("mps", "cuda")
+    in_dtype = amp_dtype if amp_enabled else torch.float32
+    acc_dtype = torch.float32 if device.type == "mps" else torch.float64
+    scaler = torch.amp.GradScaler("cuda") if (device.type == "cuda" and amp_dtype == torch.float16) else None
+
     start_epoch = 1
     start_chunk = 0
     global_step = 0
@@ -481,6 +520,8 @@ def run_training(args: argparse.Namespace) -> Dict[str, Any]:
         model.load_state_dict(ckpt["model"])
         opt.load_state_dict(ckpt["optimizer"])
         sched.load_state_dict(ckpt["scheduler"])
+        if scaler is not None and "scaler" in ckpt and ckpt["scaler"] is not None:
+            scaler.load_state_dict(ckpt["scaler"])
         start_epoch = int(ckpt["epoch"])
         start_chunk = int(ckpt["next_chunk"])
         global_step = int(ckpt["global_step"])
@@ -490,8 +531,7 @@ def run_training(args: argparse.Namespace) -> Dict[str, Any]:
         epoch_shard_order = ckpt.get("epoch_shard_order")
         resumed_tr_loss_sum = float(ckpt.get("tr_loss_sum", 0.0))
         resumed_tr_n = int(ckpt.get("tr_n", 0))
-        if "torch_rng_state" in ckpt:
-            torch.set_rng_state(ckpt["torch_rng_state"])
+        _restore_rng_states(ckpt, device)
         print(
             f"[RESUME] Loaded {resume_path}: epoch={start_epoch}, next_chunk={start_chunk}, "
             f"global_step={global_step}, best_macro_f1={best_macro_f1:.4f}",
@@ -502,8 +542,9 @@ def run_training(args: argparse.Namespace) -> Dict[str, Any]:
 
     git_sha = _git_head()
     obs_tokens = sum(model.n_tokens.values())
+    ver_tag = args.version_tag
     print(
-        f"=== BinML v2.1 Local SSD Trainer (4-Way Disjoint Split) ===\n"
+        f"=== BinML {ver_tag} Local SSD Trainer (4-Way Disjoint Split) ===\n"
         f"  git={git_sha} | device={device} | precision={args.precision} | seed={args.seed}\n"
         f"  model: BinMLv6(d={cfg.d_model}, L={cfg.n_layers}, stride={cfg.f146_stride}, "
         f"obs_tok={obs_tokens}, params={model.n_params():,})\n"
@@ -516,9 +557,6 @@ def run_training(args: argparse.Namespace) -> Dict[str, Any]:
     )
 
     t_run0 = time.perf_counter()
-    amp_enabled = amp_dtype is not None and device.type in ("mps", "cuda")
-    in_dtype = amp_dtype if amp_enabled else torch.float32
-    scaler = torch.amp.GradScaler("cuda") if (device.type == "cuda" and amp_dtype == torch.float16) else None
 
     for ep in range(start_epoch, args.epochs + 1):
         ep_t0 = time.perf_counter()
@@ -532,6 +570,7 @@ def run_training(args: argparse.Namespace) -> Dict[str, Any]:
             start_chunk = 0
             tr_loss_sum = 0.0
             tr_n = 0
+        ep_processed_n = 0
         perm_shards = [tr_shards[i] for i in order_idx]
         chunks = [
             perm_shards[s0 : s0 + args.shards_per_chunk]
@@ -560,7 +599,7 @@ def run_training(args: argparse.Namespace) -> Dict[str, Any]:
                     fut = None
 
                 chunk_t0 = time.perf_counter()
-                c_loss_t = torch.zeros((), dtype=torch.float64, device=device)
+                c_loss_t = torch.zeros((), dtype=acc_dtype, device=device)
                 c_n = 0
                 for i in range(0, lab.size, args.batch_size):
                     j = min(lab.size, i + args.batch_size)
@@ -591,25 +630,29 @@ def run_training(args: argparse.Namespace) -> Dict[str, Any]:
                     # Always compute LogitNorm CE in fp32 for exact numerical stability
                     loss = model.logit_norm_loss(lg.float(), yt, class_weights=class_weights)
                     if scaler is not None:
+                        prev_scale = scaler.get_scale()
                         scaler.scale(loss).backward()
                         scaler.unscale_(opt)
                         torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0)
                         scaler.step(opt)
                         scaler.update()
+                        if scaler.get_scale() >= prev_scale:
+                            sched.step()
                     else:
                         loss.backward()
                         torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0)
                         opt.step()
-                    sched.step()
+                        sched.step()
                     global_step += 1
 
                     bs_now = j - i
-                    c_loss_t = c_loss_t + loss.detach().double() * bs_now
+                    c_loss_t = c_loss_t + loss.detach().to(acc_dtype) * bs_now
                     c_n += bs_now
 
                 c_loss_sum = float(c_loss_t.item())
                 tr_loss_sum += c_loss_sum
                 tr_n += c_n
+                ep_processed_n += c_n
                 chunk_dt = time.perf_counter() - chunk_t0
                 del f146, f087, f213, pres, lab
                 _clear_device_cache(device)
@@ -624,25 +667,24 @@ def run_training(args: argparse.Namespace) -> Dict[str, Any]:
                     )
 
                 if (c_idx + 1) % args.save_every_chunks == 0 and (c_idx + 1) < len(chunks):
-                    _atomic_torch_save(
-                        {
-                            "model": {k: v.cpu() for k, v in model.state_dict().items()},
-                            "optimizer": opt.state_dict(),
-                            "scheduler": sched.state_dict(),
-                            "epoch": ep,
-                            "next_chunk": c_idx + 1,
-                            "global_step": global_step,
-                            "best_macro_f1": best_macro_f1,
-                            "best_val_loss": best_val_loss,
-                            "history": history,
-                            "epoch_shard_order": order_idx,
-                            "tr_loss_sum": tr_loss_sum,
-                            "tr_n": tr_n,
-                            "torch_rng_state": torch.get_rng_state(),
-                            "config": cfg.__dict__,
-                        },
-                        resume_path,
-                    )
+                    payload = {
+                        "model": {k: v.cpu() for k, v in model.state_dict().items()},
+                        "optimizer": opt.state_dict(),
+                        "scheduler": sched.state_dict(),
+                        "scaler": scaler.state_dict() if scaler is not None else None,
+                        "epoch": ep,
+                        "next_chunk": c_idx + 1,
+                        "global_step": global_step,
+                        "best_macro_f1": best_macro_f1,
+                        "best_val_loss": best_val_loss,
+                        "history": history,
+                        "epoch_shard_order": order_idx,
+                        "tr_loss_sum": tr_loss_sum,
+                        "tr_n": tr_n,
+                        "config": cfg.__dict__,
+                    }
+                    payload.update(_save_rng_states(device))
+                    _atomic_torch_save(payload, resume_path)
 
         val_lg, _, val_y, val_ln_loss = _evaluate_shards(
             model, vsel_shards, device, args.batch_size, amp_dtype, return_pooled=False
@@ -659,12 +701,10 @@ def run_training(args: argparse.Namespace) -> Dict[str, Any]:
             "val_macro_f1": round(val_macro_f1, 4),
             "lr": round(float(opt.param_groups[0]["lr"]), 7),
             "sec": round(ep_sec, 1),
-            "ev_per_sec": round(tr_n / max(ep_sec, 1e-6), 1),
+            "ev_per_sec": round(ep_processed_n / max(ep_sec, 1e-6), 1),
             "per_class_f1": {k: v["f1"] for k, v in val_pc.items()},
         }
         history.append(row)
-        with open(progress_log, "a") as fp:
-            fp.write(json.dumps(row) + "\n")
 
         improved = (val_macro_f1 > best_macro_f1 + 1e-5) or (
             abs(val_macro_f1 - best_macro_f1) <= 1e-5 and val_ln_loss < best_val_loss
@@ -691,25 +731,28 @@ def run_training(args: argparse.Namespace) -> Dict[str, Any]:
         start_chunk = 0
         resumed_tr_loss_sum = 0.0
         resumed_tr_n = 0
-        _atomic_torch_save(
-            {
-                "model": {k: v.cpu() for k, v in model.state_dict().items()},
-                "optimizer": opt.state_dict(),
-                "scheduler": sched.state_dict(),
-                "epoch": ep + 1,
-                "next_chunk": 0,
-                "global_step": global_step,
-                "best_macro_f1": best_macro_f1,
-                "best_val_loss": best_val_loss,
-                "history": history,
-                "epoch_shard_order": None,
-                "tr_loss_sum": 0.0,
-                "tr_n": 0,
-                "torch_rng_state": torch.get_rng_state(),
-                "config": cfg.__dict__,
-            },
-            resume_path,
-        )
+        ep_payload = {
+            "model": {k: v.cpu() for k, v in model.state_dict().items()},
+            "optimizer": opt.state_dict(),
+            "scheduler": sched.state_dict(),
+            "scaler": scaler.state_dict() if scaler is not None else None,
+            "epoch": ep + 1,
+            "next_chunk": 0,
+            "global_step": global_step,
+            "best_macro_f1": best_macro_f1,
+            "best_val_loss": best_val_loss,
+            "history": history,
+            "epoch_shard_order": None,
+            "tr_loss_sum": 0.0,
+            "tr_n": 0,
+            "config": cfg.__dict__,
+        }
+        ep_payload.update(_save_rng_states(device))
+        _atomic_torch_save(ep_payload, resume_path)
+        # Rewrite progress.jsonl atomically from canonical history (zero duplicate lines on crash/resume!)
+        tmp_log = progress_log.with_suffix(".jsonl.tmp")
+        tmp_log.write_text("".join(json.dumps(h) + "\n" for h in history))
+        tmp_log.replace(progress_log)
 
     if best_path.is_file():
         best_blob = torch.load(best_path, map_location="cpu", weights_only=False)
@@ -779,9 +822,9 @@ def run_training(args: argparse.Namespace) -> Dict[str, Any]:
     test_maha_fpr95 = float((test_maha_d > maha.threshold_95).mean())
     test_maha_fpr99 = float((test_maha_d > maha.threshold_99).mean())
 
-    plots = _save_diagnostic_plots(out_dir, history, test_probs, test_raw_probs, test_y)
+    plots = _save_diagnostic_plots(out_dir, history, test_probs, test_raw_probs, test_y, version_label=ver_tag)
 
-    final_ckpt_path = out_dir / f"binml_v21_s{args.seed}.pt"
+    final_ckpt_path = out_dir / f"binml_{ver_tag}_s{args.seed}.pt"
     _atomic_torch_save(
         {
             "model": {k: v.cpu() for k, v in model.state_dict().items()},
@@ -794,8 +837,9 @@ def run_training(args: argparse.Namespace) -> Dict[str, Any]:
                 "threshold_95": maha.threshold_95,
                 "threshold_99": maha.threshold_99,
             },
-            "conformal_q95": conf_q95.astype(np.float32),
+            "conformal_q95": conf_q95.astype(np.float64),
             "metadata": {
+                "version_tag": ver_tag,
                 "git_commit": git_sha,
                 "seed": args.seed,
                 "best_epoch": best_epoch,
@@ -818,6 +862,7 @@ def run_training(args: argparse.Namespace) -> Dict[str, Any]:
 
     summary = {
         "checkpoint": str(final_ckpt_path),
+        "version_tag": ver_tag,
         "git_commit": git_sha,
         "seed": args.seed,
         "best_epoch": best_epoch,
@@ -851,7 +896,7 @@ def run_training(args: argparse.Namespace) -> Dict[str, Any]:
         "plots": plots,
         "elapsed_s": round(time.perf_counter() - t_run0, 1),
     }
-    summary_path = out_dir / f"binml_v21_s{args.seed}_summary.json"
+    summary_path = out_dir / f"binml_{ver_tag}_s{args.seed}_summary.json"
     summary_path.write_text(json.dumps(summary, indent=2))
     print(f"\n=== TRAINING & TEST EVALUATION COMPLETE ({summary['elapsed_s']}s) ===", flush=True)
     print(json.dumps(summary["test_metrics"], indent=2), flush=True)
@@ -861,9 +906,10 @@ def run_training(args: argparse.Namespace) -> Dict[str, Any]:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(description="Resumable 4-way local SSD trainer for 10-class BinML v2.1 (BinMLv6).")
+    ap = argparse.ArgumentParser(description="Resumable 4-way local SSD trainer for 10-class BinML v2.2 (BinMLv6).")
     ap.add_argument("--shard-dir", required=True, help="Directory containing binml_v2_shard_*.npz files")
     ap.add_argument("--out-dir", required=True, help="Output directory for checkpoints, logs, and plots")
+    ap.add_argument("--version-tag", default="v22", help="Version tag embedded in checkpoint/summary filenames")
     ap.add_argument("--max-shards", type=int, default=0, help="Optional cap on number of shards (0 = all)")
     ap.add_argument("--val-shards", type=int, default=6, help="Disjoint shards for model selection & Temp/Bias/Mahalanobis fit")
     ap.add_argument("--cal-shards", type=int, default=6, help="Strictly disjoint shards for Mondrian Conformal & OOD thresholds")

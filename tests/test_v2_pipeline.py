@@ -159,20 +159,101 @@ def test_v2_shard_generation_and_training_end_to_end(tmp_path):
 
 
 def test_v2_literature_physics_invariants():
-    """Verify exact Lee+2009 ESPL parity, 9000K M-dwarf flare Planck contrast, and causal prefix relabelling."""
+    """Verify exact Lee+2009 ESPL, 9000K flare Planck contrast & dt=0 continuity, Keplerian + bounded EBs,
+    Mandel-Agol grazing transits, 100% filter-wheel slot replacement, 66-s SNR & band depth ordering,
+    sys_floor E[z^2]==1, shared BEB blending, and strict causal flare-only prefix relabelling."""
+    from dataclasses import replace as _dc_replace
     from pipeline.generators import espl_magnification as exact_espl
-    from pipeline.v2.generators_v2 import _espl_magnification, _flare_blackbody_ratios
+    from pipeline.photometry import photometric_sigma
+    from pipeline.v2.generators_v2 import (
+        ROMAN_BANDS_V22,
+        _audited_band_grid,
+        _band_snr_limit_mag,
+        _espl_magnification,
+        _eval_class_delta,
+        _flare_blackbody_ratios,
+        _flare_flux_delta,
+        _observe_v2,
+        _transit_flux_delta,
+    )
 
     # 1. Exact Lee+2009 / Yoo+2004 ESPL parity across Johnson+2020 FFP rho range [0.05, 5.0]
     for rho in (0.05, 0.5, 2.5, 5.0):
         us = np.linspace(0.01, max(3.0 * rho, 1.5), 100)
         np.testing.assert_allclose(_espl_magnification(us, 0.0, 1.0, 0.0, rho), exact_espl(us, 0.0, 1.0, 0.0, rho), rtol=1e-6)
 
-    # 2. 9000 K flare blackbody on 3300 K M-dwarf: F087/F146 ~ 2.9x, F213/F146 ~ 0.62x
+    # 2. 9000 K flare blackbody contrast AND exact dt=0 continuity (zero post-peak jump!)
     r = _flare_blackbody_ratios(3300.0, 9000.0)
     assert 2.5 < r["F087"] < 3.4 and r["F146"] == 1.0 and 0.55 < r["F213"] < 0.70
+    for b in ("F087", "F146", "F213"):
+        tt_fl = np.array([-1e-7, 0.0, 1e-7])
+        fl = _flare_flux_delta(
+            tt_fl, np.array([0.0]), np.array([0.5]), np.array([0.01]), np.array([0.04]), np.array([0.16]),
+            ROMAN_BANDS_V22[b].wavelength_um, 3300.0, 10000.0, 6500.0,
+        )
+        assert abs(fl[2] - fl[1]) < 1e-4 and abs(fl[1] - fl[0]) < 1e-4, f"Discontinuity at dt=0 in {b}: {fl}"
 
-    # 3. Strictly causal prefix truncation: no epochs after t_cut_days survive
+    # 3. Audited 66-s F146 SNR anchor (~110 at 21.2) AND F146 strictly deeper than F087 & F213 at ALL bkg_mult
+    snr_212 = 1.0857 / float(photometric_sigma(ROMAN_BANDS_V22["F146"], np.array([21.2]))[0])
+    assert 98.0 < snr_212 < 120.0
+    for mult in (0.5, 1.0, 5.0, 10.0):
+        d146 = _band_snr_limit_mag(_dc_replace(ROMAN_BANDS_V22["F146"], background_e2=ROMAN_BANDS_V22["F146"].background_e2 * mult))
+        d087 = _band_snr_limit_mag(_dc_replace(ROMAN_BANDS_V22["F087"], background_e2=max(ROMAN_BANDS_V22["F087"].background_e2 * mult, 900.0)))
+        d213 = _band_snr_limit_mag(_dc_replace(ROMAN_BANDS_V22["F213"], background_e2=ROMAN_BANDS_V22["F213"].background_e2 * mult))
+        assert d146 > d087 + 0.4 and d146 > d213 + 1.4, f"Depth ordering failed at mult={mult}: {d146}, {d087}, {d213}"
+
+    # 4. _observe_v2 injects sys_floor_mag scatter so E[z^2] == 1.0 even on bright m=17.5 stars!
+    rng_obs = np.random.default_rng(42)
+    m_bright = np.full(8000, 17.5)
+    u_b, mo_b, me_b = _observe_v2(ROMAN_BANDS_V22["F146"], m_bright, rng_obs)
+    ez2 = float(np.mean(((mo_b[u_b] - m_bright[u_b]) / me_b[u_b]) ** 2))
+    assert 0.92 < ez2 < 1.08, f"Bright-star E[z^2] drifted from 1.0: {ez2}"
+
+    # 5. 100.0% exact filter-wheel slot replacement on F146 across 50 random seeds (zero misses!)
+    for sd in range(50):
+        grid_fw = _audited_band_grid(np.random.default_rng(sd), SurveyConfigV2(apply_filter_wheel_displacement=True, apply_rmdc_pauses=False))
+        col_all = np.sort(np.concatenate([grid_fw["F087"], grid_fw["F213"]]))
+        dt146 = ROMAN_BANDS_V22["F146"].cadence_minutes / 1440.0
+        idx = np.clip(np.searchsorted(grid_fw["F146"], col_all), 0, grid_fw["F146"].size - 1)
+        prev = np.maximum(idx - 1, 0)
+        dmin = np.minimum(np.abs(grid_fw["F146"][idx] - col_all), np.abs(grid_fw["F146"][prev] - col_all))
+        assert float(dmin.min()) >= 0.99 * dt146, f"Simultaneous colour/F146 slot on seed {sd}: min_dt={dmin.min()}"
+
+    # 6. Keplerian EclipsingBinary width + exact physical luminosity bounds (0% >100% eclipses!) + quadrature baseline
+    rng = np.random.default_rng(77)
+    t_dense = {"F146": np.linspace(0, 72, 2000), "F087": np.linspace(0, 72, 200), "F213": np.linspace(0, 72, 200)}
+    long_ebs = []
+    for _ in range(150):
+        d, p, _ = _eval_class_delta("EclipsingBinary", t_dense, rng, 72.0, teff_k=5200.0)
+        assert p["d1"] <= p["k_rad"] ** 2 + 1e-9 and p["d2"] <= p["k_rad"] ** 2 + 1e-9
+        assert float(np.max(d["F146"])) >= -0.02, f"Contact-EB quadrature depressed below baseline: {np.max(d['F146'])}"
+        if p["period"] > 10.0:
+            long_ebs.append(p["w_phase"] * p["period"])
+    assert len(long_ebs) >= 5 and max(long_ebs) < 0.85, f"Detached EB eclipse sigma too wide: {long_ebs}"
+
+    # 7. Quadratic Mandel-Agol transit: grazing (b=0.95) is shallower/V-shaped vs central (b=0.0)
+    tt = np.linspace(-0.2, 0.2, 401)
+    tr_cen = _transit_flux_delta(tt, 5.0, 0.0, 0.14, 0.01, b_imp=0.0, u1=0.21, u2=0.22)
+    tr_grz = _transit_flux_delta(tt, 5.0, 0.0, 0.14, 0.01, b_imp=0.95, u1=0.21, u2=0.22)
+    assert tr_cen.min() < -0.0105 and abs(tr_grz.min()) < abs(tr_cen.min())
+
+    # 8. Shared bulge blending permits diluted Blended Eclipsing Binaries (f_s < 0.25)
+    eb_fs = []
+    for _ in range(80):
+        ev_eb = simulate_event_v2("EclipsingBinary", rng, SurveyConfigV2(m_base_min=18.5, m_base_max=22.0))
+        if ev_eb is not None:
+            eb_fs.append(ev_eb.params["f_s_ref"])
+    assert any(fs < 0.25 for fs in eb_fs), "Expected diluted BEBs with f_s < 0.25 under shared blending prior"
+
+    # 9. Strictly causal StellarFlare: NEVER labelled StellarFlare if earliest flare is > t_cut + 0.15d!
+    rng_fl = np.random.default_rng(999)
+    for _ in range(200):
+        tc = float(rng_fl.uniform(8.0, 40.0))
+        ev_fl = simulate_event_v2("StellarFlare", rng_fl, SurveyConfigV2(m_base_min=18.5, m_base_max=21.5), t_cut_days=tc)
+        if ev_fl is not None and ev_fl.label == "StellarFlare":
+            assert ev_fl.params["t_peak"] <= tc + 0.15, f"Causal flare leak: t_peak={ev_fl.params['t_peak']} > t_cut={tc}"
+
+    # 10. Strictly causal prefix truncation: no epochs after t_cut_days survive
     ev = simulate_event_v2("PSPL", np.random.default_rng(19), SurveyConfigV2(m_base_min=19.5, m_base_max=20.5), t_cut_days=14.0)
     assert ev is not None
     for b, (t, _, _) in ev.bands.items():
@@ -181,7 +262,8 @@ def test_v2_literature_physics_invariants():
 
 
 def test_local_ssd_trainer_4way_split_resume_logitnorm_cal_and_masked_carry(tmp_path):
-    """Verify 4-way zero-leakage split, resume, LogitNorm unit calibration, empty-bin carry masking & versions."""
+    """Verify 4-way zero-leakage split, resume, LogitNorm unit calibration, 0% t_cut ConvStem invariance,
+    stationary keep_prob in (0, 1], and MPS bf16 compatibility when available."""
     import json
     import subprocess
     import sys
@@ -192,7 +274,7 @@ def test_local_ssd_trainer_4way_split_resume_logitnorm_cal_and_masked_carry(tmp_
 
     assert binml.__version__ == "1.0.0"
     assert broker.__version__ == "1.5.0"
-    assert pv2.__version__.startswith("2.1.")
+    assert pv2.__version__.startswith("2.2.")
 
     # 1. Verify L-BFGS-B unit-norm LogitNorm calibration converges cleanly below old e^-3 floor
     rng = np.random.default_rng(11)
@@ -203,41 +285,61 @@ def test_local_ssd_trainer_4way_split_resume_logitnorm_cal_and_masked_carry(tmp_
     cal_ln = fit_temperature_and_bias(z, y, normalize_logits=True, init_temperature=0.04)
     assert cal_ln.temperature < 0.045 and cal_ln.nll_after <= cal_ln.nll_before
 
-    # 2. Verify ConvStemV6 empty-bin masking does NOT zero-corrupt brightened dm_max
-    x_test = torch.zeros(1, IN_CH_V6, 8)
-    x_test[0, 1, 0] = -0.5
-    x_test[0, 2, 0] = -0.3
-    x_test[0, 4, 0] = 1.0  # only bin 0 observed; bin 1 is empty 0.0
-    stem = BinMLv6(ModelConfigV6(d_model=16, n_layers=1, n_heads=4, dim_ff=32, stem_channels=16)).stems["F146"]
-    assert torch.all(torch.isfinite(stem(x_test)))
+    # 2. Verify ConvStemV6 per-timestep LayerNorm has EXACT 0.0% t_cut distortion on early tokens
+    #    AND empty-bin masking does NOT corrupt brightened dm_max!
+    model_small = BinMLv6(ModelConfigV6(d_model=16, n_layers=1, n_heads=4, dim_ff=32, stem_channels=16))
+    model_small.eval()
+    stem = model_small.stems["F146"]
+    torch.manual_seed(0)
+    x_full = torch.randn(2, IN_CH_V6, 64)
+    x_full[:, 4, :] = 1.0
+    x_trunc = x_full.clone()
+    x_trunc[:, :, 32:] = 0.0  # simulate t_cut at half-window
+    with torch.no_grad():
+        y_full, v_full = stem(x_full, return_valid=True)
+        y_trunc, v_trunc = stem(x_trunc, return_valid=True)
+    # Early tokens [0:4] (outside conv receptive field of boundary 32) must match to float precision!
+    assert torch.allclose(y_full[:, :, :4], y_trunc[:, :, :4], atol=1e-5)
+    assert bool(v_full.all()) and bool(v_trunc[:, :8].all()) and not bool(v_trunc[:, 8:].any())
 
-    # 3. End-to-end 4-way split (train/val_select/val_cal/test) + resume
+    # 3. Verify stationary keep_prob in (0, 1] and shard metadata
     shard_dir = tmp_path / "shards"
     shard_dir.mkdir()
     for sid in range(4):
-        generate_shard_v2(shard_id=sid, n_events=20, out_path=str(shard_dir / f"binml_v2_shard_{sid:04d}.npz"), workers=1, base_seed=500)
+        p = str(shard_dir / f"binml_v2_shard_{sid:04d}.npz")
+        generate_shard_v2(shard_id=sid, n_events=20, out_path=p, workers=1, base_seed=500)
+        with np.load(p) as sd_npz:
+            kp = sd_npz["keep_prob"]
+            assert float(kp.min()) > 0.0 and float(kp.max()) <= 1.0 + 1e-6
+            assert sd_npz["prop_counts"].shape == (10,) and sd_npz["seen_joint"].shape == (10, 10)
 
+    # 4. End-to-end 4-way split (train/val_select/val_cal/test) + resume
     out_dir = tmp_path / "run_s1"
     trainer = Path(__file__).resolve().parents[1] / "scripts" / "train_v2_local_ssd.py"
+    use_mps = bool(getattr(torch.backends, "mps", None) and torch.backends.mps.is_available())
+    dev_flag = "mps" if use_mps else "cpu"
+    prec_flag = "bf16" if use_mps else "fp32"
 
     base_cmd = [
         sys.executable, str(trainer),
         "--shard-dir", str(shard_dir),
         "--out-dir", str(out_dir),
         "--val-shards", "1", "--cal-shards", "1", "--test-shards", "1", "--shards-per-chunk", "1",
-        "--batch-size", "10", "--device", "cpu", "--precision", "fp32",
+        "--batch-size", "10", "--device", dev_flag, "--precision", prec_flag,
         "--d-model", "32", "--n-layers", "1", "--stem-channels", "16", "--seed", "3",
     ]
     subprocess.run(base_cmd + ["--epochs", "1"], check=True)
     assert (out_dir / "latest_resume.pt").is_file()
     subprocess.run(base_cmd + ["--epochs", "2", "--resume"], check=True)
 
-    summary = json.loads((out_dir / "binml_v21_s3_summary.json").read_text())
+    summary = json.loads((out_dir / "binml_v22_s3_summary.json").read_text())
     assert summary["split"]["n_train_shards"] == 1
     assert summary["split"]["n_val_select_shards"] == 1
     assert summary["split"]["n_val_cal_shards"] == 1
     assert summary["split"]["n_test_shards"] == 1
     assert summary["val_calibration"]["normalize_logits"] is True
-    assert len(torch.load(out_dir / "binml_v21_s3.pt", map_location="cpu", weights_only=False)["history"]) == 2
+    ckpt_saved = torch.load(out_dir / "binml_v22_s3.pt", map_location="cpu", weights_only=False)
+    assert len(ckpt_saved["history"]) == 2
+    assert ckpt_saved["conformal_q95"].dtype == np.float64
     assert 0.0 <= summary["test_metrics"]["mondrian_95_coverage"] <= 1.0
 

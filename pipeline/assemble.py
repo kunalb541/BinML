@@ -205,27 +205,34 @@ def _pspl_refit_dchi2(t: np.ndarray, mag_true: np.ndarray, sigma: np.ndarray,
 
     # Default `multistart=False` preserves exact bit-for-bit reproducibility of the v1 paper
     # (ASCOM-D-26-00349 / commit 5af0d2a). Pass `multistart=True` (used by pipeline/v2/) to add
-    # an in-window peak-seeded LM start that fixes ~71% of wide-binary (s>2.9, q>=0.1) false basins.
+    # peak-seeded & wide-binary single-lens LM starts that eliminate wide-binary false basins.
     seeds = [p0]
     if multistart:
         i_peak = int(np.argmin(mag_fit))
         t_peak = float(t_fit[i_peak])
-        if abs(t_peak - params["t0"]) > 0.05 * tE0:
-            dm_peak = max(float(m_base - mag_fit[i_peak]), 0.02)
-            # Account for blending f_s when converting observed delta-mag peak to source magnification
-            obs_amp = 10.0 ** (0.4 * dm_peak)
-            src_amp = 1.0 + (obs_amp - 1.0) / max(fs0, 0.05)
-            u0_peak = max(min(1.0 / max(src_amp, 1.05), 1.5), 1e-4)
-            # Contiguous FWHM around i_peak (avoids spanning inter-peak gaps on double-peaked binaries)
-            half_m = m_base - 0.5 * dm_peak
-            lo = i_peak
-            while lo > 0 and mag_fit[lo - 1] <= half_m:
-                lo -= 1
-            hi = i_peak
-            while hi + 1 < t_fit.size and mag_fit[hi + 1] <= half_m:
-                hi += 1
-            tE_peak = max(float(t_fit[hi] - t_fit[lo]) if hi > lo else 0.5 * tE0, 0.05)
-            seeds.append(np.array([t_peak, math.log(tE_peak), u0_peak, logit_fs0, m_base]))
+        dm_peak = max(float(m_base - mag_fit[i_peak]), 0.02)
+        # Exact analytic PSPL u0 from blend-corrected peak source magnification A
+        obs_amp = 10.0 ** (0.4 * dm_peak)
+        src_amp = max(1.0 + (obs_amp - 1.0) / max(fs0, 0.05), 1.005)
+        u0_peak = max(min(math.sqrt(max(2.0 * (src_amp / math.sqrt(src_amp * src_amp - 1.0) - 1.0), 1e-8)), 2.0), 1e-4)
+        # Contiguous FWHM around i_peak (avoids spanning inter-peak gaps on double-peaked binaries)
+        half_m = m_base - 0.5 * dm_peak
+        lo = i_peak
+        while lo > 0 and mag_fit[lo - 1] <= half_m:
+            lo -= 1
+        hi = i_peak
+        while hi + 1 < t_fit.size and mag_fit[hi + 1] <= half_m:
+            hi += 1
+        tE_peak = max(float(t_fit[hi] - t_fit[lo]) if hi > lo else 0.5 * tE0, 0.05)
+        seeds.append(np.array([t_peak, math.log(tE_peak), u0_peak, logit_fs0, m_base]))
+        # Wide-binary single-component seeds: primary tE / sqrt(1+q) and companion tE * sqrt(q/(1+q))
+        q_val = float(params.get("q", 0.0))
+        if q_val > 1e-4:
+            tE_prim = max(tE0 / math.sqrt(1.0 + q_val), 0.05)
+            tE_sec = max(tE0 * math.sqrt(q_val / (1.0 + q_val)), 0.05)
+            seeds.append(np.array([t_peak, math.log(tE_prim), u0_peak, logit_fs0, m_base]))
+            if abs(math.log(tE_sec) - math.log(tE_prim)) > 0.3:
+                seeds.append(np.array([t_peak, math.log(tE_sec), u0_peak, logit_fs0, m_base]))
 
     best = p0
     best_cost = float(np.sum(((mag_fit - model_mag(p0, t_fit)) / sig_fit) ** 2))
