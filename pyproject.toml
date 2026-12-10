@@ -60,7 +60,7 @@ Issues = "https://github.com/kunalb541/BinML/issues"
 # binml.weights holds the checkpoints and no Python. It is listed EXPLICITLY because setuptools
 # otherwise treats an importable data directory ambiguously: the files ship today via
 # package-data, but the discovery configuration did not say so, and the warning is a real one.
-packages = ["binml", "binml.legacy", "binml.weights", "pipeline", "pipeline.v2", "broker", "broker.ingest", "broker.web"]
+packages = ["binml", "binml.legacy", "binml.weights", "pipeline", "pipeline.v2", "pipeline.lsst", "broker", "broker.ingest", "broker.web"]
 include-package-data = false
 
 [tool.setuptools.package-data]

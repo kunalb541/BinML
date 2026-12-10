@@ -1,0 +1,46 @@
+# BinML-LSST: 6-Band (`ugrizy`) Continuous-Time Rubin Observatory / LSST Extension
+
+> **Branch:** `feat/lsst-extension` (branched cleanly from `feat/roman-broker` @ `2be53a4`; zero impact on frozen `main` / arXiv:2612.04300 paper reproducibility firewall).
+
+## 1. Why LSST Needs a Continuous-Time Extension (Instead of Roman's 72-Day Dense Grid)
+
+Direct inspection of `lincc-frameworks/plasticc` (`rev 3b5229ee`, `3.49M` unblinded objects across `5` object files & `193` source files) confirms four physical differences between **Roman GBTDS** (`BinML v2.2`) and **Rubin/LSST** (`BinML-LSST`):
+
+| Survey Dimension | Roman GBTDS (`BinML v2.2`) | Rubin / LSST (`BinML-LSST`) | Design Decision in `pipeline/lsst/` |
+|---|---|---|---|
+| **Photometry Units** | Positive AB magnitudes (`F146/F087/F213`) | **Difference-imaging flux (`42.8%` DDF / `43.9%` WFD negative!)** | **Signed `asinh` (luptitude-like) flux + signed SNR** — NEVER drops or takes `log10` of negative forced-photometry baseline points |
+| **Passbands** | `3` NIR (`F146`, `F087`, `F213`) | **`6` Optical (`u, g, r, i, z, y`)** | Native 6-band embedding (`u=0..y=5`) + single-band Galactic Microlensing FLUXCAL (ZP=27.5) adapter |
+| **Cadence & Horizon** | `~10,000` dense 12.1m pts / `72 d` | **DDF `255–352` pts (med `350`), WFD `7–174` pts (med `130`) / `1,092 d`** | **Continuous-Time Multi-Scale Fourier Transformer** (`P ∈ [0.05 d, 1500 d]`, zero quantization loss from 1-hr flares to 400-d Miras!) |
+| **Class Balance & OOD** | `10` Galactic classes | **`14` Galactic+Extragalactic (`12,480:1` `SNIa:KN`) + `4` unseen Class-99 OOD (`991..994`)** | Single-source tempered sampling + `(T_base, b_base)` LogitNorm calibration + exact dual-mode Bayes prior shift (`PLAsTiCC` & pure-`lincc` `Rubin-Sky`) + **strict Class-99 OOD firewall** |
+
+---
+
+## 2. Architecture, Zero-Leakage Guarantees & Dual Adversarial Audit Hardening (Breakers #6 & #7)
+
+1. **Taxonomy ([`classes_lsst.py`](../pipeline/lsst/classes_lsst.py)):**
+   - **14 In-Taxonomy Classes (Kessler+2019, Malz+2019):** `5` Galactic (`muLens-Single`, `EB`, `Mira`, `M-dwarf`, `RRL`) + `9` Extragalactic (`TDE`, `SNII`, `SNIax`, `SNIbc`, `KN` [`w=2`], `SNIa-91bg`, `AGN`, `SNIa`, `SLSN-I` [`w=2`]).
+   - **4 Strictly Held-Out Unseen Class-99 OOD Classes:** `991 muLens-Binary`, `992 ILOT`, `993 CaRT`, `994 PISN` (+ `995 muLens-String`). Routed unconditionally to `ood_class99/` and blocked by `assert_no_ood_in_training_shard()` from ever entering `train`, `val_select`, or `val_cal`.
+2. **Causal Uncertainty-Aware Tokenizer ([`features_lsst.py`](../pipeline/lsst/features_lsst.py)):**
+   - `9`-channel per-observation vector (`asinh(f/10)`, shape-normalized `asinh(f/s_obj)`, signed compressed SNR, `log1p(fe)`, `detected_bool`, `log1p(dt_any)`, `log1p(dt_same_band)`, uncertainty-weighted intra-band slope, `t_rel / 365.25`) + `30` strictly causal per-band summary stats + `8` observation-time contextual metadata features (`is_galactic`, `hostgal_photoz`, `hostgal_photoz_err`, `has_photoz`, `mwebv`, `ddf_bool`, `sin(b_gal)`, `|sin(b_gal)|`).
+   - **Zero Spectroscopic-Redshift Leakage:** `hostgal_specz`, `true_z`, `true_distmod`, and all truth columns are strictly excluded; `15%` photo-z dropout + `10%` sky-context metadata dropout during training guarantee strong performance on hostless/Galactic targets and partial live alerts.
+   - **Exact Global Causal Prefix Isolation (Flux, Single-Band Mag, Multi-Band Mag, & Mixed Flux+Mag):** `tokenize_lsst_lightcurve`, `causal_mag_to_lsst_relative_flux`, and `from_antares_locus` compute a single global causal trigger (falling back causally to earliest timestamp on zero-detection curves — never peeking at future `argmax(snr)`) and truncate EVERY band to `mjd <= t_trigger + horizon_days` *before* computing scales, magnitude baselines (calibrated to exact FLUXCAL ZP=27.5), gaps, slopes, and per-band stats; `_select_indices_capped` strictly pins `t_trigger` and global peak-SNR.
+3. **Model ([`model_lsst.py`](../pipeline/lsst/model_lsst.py)):**
+   - `BinMLv6LSST` (`1,175,119` parameters at default `d_model=128, n_layers=5`): `float32`-phase-exact `ContinuousFourierTimeEncoding` + Pre-LN Cross-Band Transformer Encoder (`[CLS]` + `[META]` + `<= 384` irregular obs tokens, guaranteed `>= 2` valid tokens -> NaN-safe even on empty inputs) + Attention Pooling + **128-D Mahalanobis Bottleneck** + **fp32 LogitNorm (`tau = 0.04`)** head.
+   - **Zero-Sync Vectorized On-GPU Causal Augmentations (`apply_lsst_train_augmentations`):** Randomly truncates prefixes (`horizon ~ LogUniform(2, 180) d`), drops bands (`12%`), drops observations (`5%`), and drops photo-z (`15%`) / sky-context (`10%`) metadata — recomputing `ch1` (`obj_scale`), `ch5` (`dt_any`), `ch6` (`dt_same`), `ch7` (`slope_same`), and all `30` `band_stats` strictly on visible tokens via vectorized `torch.sort` + `torch.cummax` (zero Python row loops, zero CUDA syncs, widened `[-20, 20]` clamp supporting Galactic flares up to `2.4e9` FLUXCAL!).
+4. **Public LSST Dataset & Galactic Microlensing Adapters ([`datasets_lsst.py`](../pipeline/lsst/datasets_lsst.py)):**
+   - `lincc-frameworks/plasticc` (`3.49M` unblinded 6-band `ugrizy` objects + `~13.3k` unseen Class-99 OOD) with **orphan-safe boundary-object stitching** across adjacent `source/part.{i,i+1}` Parquet files (dropping single-side orphans whenever `n_source_files < 193`, handling multi-row-group metadata pruning, and verifying zero intra-split duplicates & zero inter-split overlap).
+   - **Official LSST DESC PLAsTiCC Training Release (Zenodo DOI `10.5281/zenodo.2539456`):** Replaces `MultimodalUniverse/plasticc` (which stripped `ra, decl, mwebv, ddf_bool, hostgal_photoz_err, detected_bool`, creating a `~540×` KN metadata-provenance shortcut!). Provides all `7,848` official training objects (`+102` KN: `100` WFD / `2` DDF; verified `0` `object_id` overlap with `lincc`, `0` nulls, identical metadata + SNANA `detected_bool` schema -> `235` KN total -> `~35 >= 19` in `15%` `val_cal` for exact finite 95% Mondrian sets!). Tagged `is_lincc=False` so Rubin natural sky priors (`sky_prior`) and headline `Test` summaries are computed strictly on unskewed `lincc` objects (`is_lincc=True`)!
+   - `Zenodo-ML/LSST-Light-Curves-Microlensing` (`597,013` `rubin-sim` Galactic microlensing `MicroLIA_ML`, `Binary_ML`, `Boson_Stars`, `NFW`, `RRL` via causal FLUXCAL ZP=27.5 conversion).
+   - `ErneVizcaino/elasticc2-periodic-variables` (ELAsTiCC v2 6-band periodic variables).
+5. **Dual-Mode Calibration & Live Rubin Broker Ingest ([`metrics_lsst.py`](../pipeline/lsst/metrics_lsst.py), [`broker_adapter.py`](../pipeline/lsst/broker_adapter.py)):**
+   - Shared single-source-of-truth uniform-likelihood ensemble mixing (`mix_ensemble_uniform_log_likelihoods` + `apply_ensemble_prior_mode_probs`): each member fits `(T_base, b_base)` on `Val-Select` reweighted strictly to its own `P_eff_m` (eliminating LogitNorm unit-sphere marginal drift), shifts to uniform prior `1/14`, averages uniform-prior member probabilities, computes **prior-invariant epistemic JSD**, fits ensemble `(T_ens, b_ens)` in uniform space, and applies exact analytical Bayes shift AFTER `(T_ens, b_ens)` to BOTH **Malz+2019 `PLAsTiCC`** AND pure-`lincc` **`Rubin-Sky`** (never distorting extreme `12,480:1` priors by `1 / T_ens`!).
+   - Direct nullable-field-safe adapters for **Fink AVRO packets** (`from_fink_alert`), **NOIRLab ANTARES loci** (`from_antares_locus`), and **Rubin Science Pipelines DP1 / Alert Packet v7+ `psfFlux` [nJy]** (`from_lsst_dia_packet`, exact `AB ZP 31.4 → 27.5` conversion) + calibrated ensemble scoring (`score_lsst_tokenized_ensemble`, matching `deploy/modal_train_lsst.py` to machine precision and including `+inf` quantiles for guaranteed conformal coverage).
+
+---
+
+## 3. Ready-to-Run Modal Training Pipeline (Held Until Review & "Go")
+
+[`deploy/modal_train_lsst.py`](../deploy/modal_train_lsst.py) is audited by Breakers #6 & #7, syntax-verified, CPU-tested end-to-end, and memory-bounded for up to all 193 source parts (`3.49M` objects; zero cloud GPUs launched yet):
+1. `modal run deploy/modal_train_lsst.py --build-shards --n-source-files 40` — streams official Zenodo `2539456` training release + `40` DDF/WFD-stratified `lincc-frameworks/plasticc` parts + orphan-safe boundary stitching onto `/vol/lsst_plasticc/shards_v1/` (~5 min CPU, ~\$0.20; or `--n-source-files 193` for all `3.49M` objects, ~15–20 min CPU, ~\$0.80).
+2. `modal run deploy/modal_train_lsst.py --train --seed 1 --epochs 24` — single-weighted tempered sampling, zero-sync vectorized GPU causal prefix/band/obs/meta augmentations, `(T_base, b_base)` dual-mode Bayes prior shift (`PLAsTiCC` & pure-`lincc` `Rubin-Sky`), disjoint Mahalanobis (`Val-Select` geometry → `Val-Cal` thresholds), exact-order-statistic finite 95% Mondrian (both modes), untouched `Test` (pure-`lincc` & pooled) + zero-shot unseen Class-99 OOD (`991..994`) (~10–15 min A100, ~\$0.70–\$1.00 per seed).
+3. `modal run deploy/modal_train_lsst.py --eval-ensemble ckpt1,ckpt2,ckpt3` — 3-stage dual-mode post-calibrated deep ensemble (`(T_ens, b_ens)` in uniform likelihood space → `PLAsTiCC` & `Rubin-Sky`, `q95_plasticc`, `q95_sky`, continuous standardized Mahalanobis, prior-invariant epistemic JSD) + Class-99 OOD benchmark (~2–3 min A100, ~\$0.15).
