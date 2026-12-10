@@ -571,10 +571,10 @@ def _classification_summary_v2(
 
 @app.function(
     image=v2_image,
-    gpu="A100-40GB",
+    gpu="H100:2",
     cpu=8,
-    memory=49152,
-    timeout=14400,
+    memory=65536,
+    timeout=7200,
     volumes={"/vol": vol},
 )
 def train_lsst_v2_seed(
@@ -588,31 +588,21 @@ def train_lsst_v2_seed(
     out_root: str = "/vol/checkpoints",
     overwrite: bool = False,
 ) -> Dict[str, Any]:
-    """Train one `BinML-LSST v2` seed on all ~1.08M ELAsTiCC v2 curves with atomic 2-epoch resume."""
-    import copy
+    """Train one `BinML-LSST v2` seed on 2x H100-80GB DDP (100% HBM3 GPU-resident) with exact resume."""
     import gc
+    import socket
     import sys
     import torch
+    import torch.multiprocessing as mp
 
     sys.path.insert(0, "/root/repo")
     from pipeline.lsst.classes_lsst_v2 import CLASS_NAMES_LSST_V2, N_CLASSES_LSST_V2
     from pipeline.lsst.metrics_lsst import apply_bayes_prior_shift, fit_lsst_base_calibration
-    from pipeline.lsst.model_lsst_v2 import (
-        apply_lsst_v2_train_augmentations,
-        build_binml_lsst_v2,
-        default_lsst_v2_model_kwargs,
-        hierarchical_elasticc2_loss,
-    )
+    from pipeline.lsst.model_lsst_v2 import build_binml_lsst_v2, default_lsst_v2_model_kwargs
+    from pipeline.lsst.train_ddp_v2 import ddp_train_v2_worker
     from pipeline.v2.calibrate import MahalanobisOODParams, _softmax_np, fit_mahalanobis_ood
 
-    torch.manual_seed(seed * 10007)
-    np.random.seed(seed * 10007)
-    random.seed(seed * 10007)
-    torch.backends.cuda.matmul.allow_tf32 = True
-    torch.backends.cudnn.allow_tf32 = True
-
     vol.reload()
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     sroot = Path(shard_root)
     ckpt_dir = Path(out_root) / f"lsst_v2_s{seed}"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
@@ -623,174 +613,66 @@ def train_lsst_v2_seed(
         print(f"[LSST-v2 s{seed}] Already complete at {final_path}; skipping (pass overwrite=True to retrain).")
         return json.loads(summary_path.read_text())
 
-    print(f"[LSST-v2 s{seed}] Loading train & val_select shards from {sroot}...")
-    t_load = time.time()
-    tr = _load_split_arrays(sroot, "train")
-    vs = _load_split_arrays(sroot, "val_select")
-    n_tr = int(tr["label"].shape[0])
-    n_vs = int(vs["label"].shape[0])
-    print(f"[LSST-v2 s{seed}] Loaded train={n_tr:,}, val_select={n_vs:,} in {time.time() - t_load:.1f}s")
+    t_train0 = time.time()
+    n_gpus = torch.cuda.device_count() if torch.cuda.is_available() else 0
+    world_size = max(1, n_gpus)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        master_port = int(sock.getsockname()[1])
 
-    # Tempered class-balanced sampler (`count^alpha`) -> exact `train_effective_prior` recorded for Bayes shift!
-    tr_counts = np.bincount(tr["label"], minlength=N_CLASSES_LSST_V2).astype(np.float64)
+    worker_args = (
+        world_size,
+        master_port,
+        seed,
+        epochs,
+        batch_size,
+        lr,
+        weight_decay,
+        sample_alpha,
+        shard_root,
+        str(ckpt_dir),
+        overwrite,
+        None,
+    )
+    if world_size > 1:
+        mp.spawn(ddp_train_v2_worker, args=worker_args, nprocs=world_size, join=True)
+    else:
+        ddp_train_v2_worker(0, *worker_args)
+    vol.commit()
+
+    # Final leak-free calibration + Mahalanobis (fit on val_select, thresholds strictly on disjoint val_cal) on cuda:0
+    ck = torch.load(str(resume_path), map_location="cpu", weights_only=False)
+    best_state = ck["best_state"]
+    history = list(ck.get("history", []))
+    assert best_state is not None
+
+    device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+    model_kwargs = default_lsst_v2_model_kwargs()
+    ema_model = build_binml_lsst_v2(**model_kwargs).to(device)
+    ema_model.load_state_dict(best_state)
+    ema_model.eval()
+
+    tr_counts = np.zeros(N_CLASSES_LSST_V2, dtype=np.float64)
+    for f in sorted((sroot / "train").glob("*.npz")):
+        with np.load(str(f)) as d:
+            tr_counts += np.bincount(d["label"], minlength=N_CLASSES_LSST_V2).astype(np.float64)
+    vs = _load_split_arrays(sroot, "val_select")
     vs_counts = np.bincount(vs["label"], minlength=N_CLASSES_LSST_V2).astype(np.float64)
     sky_prior = (tr_counts + vs_counts) / np.maximum((tr_counts + vs_counts).sum(), 1.0)
     bal_prior = np.full(N_CLASSES_LSST_V2, 1.0 / N_CLASSES_LSST_V2, dtype=np.float64)
-
     class_target_mass = np.power(np.maximum(tr_counts, 1.0), float(sample_alpha))
     train_eff_prior = class_target_mass / class_target_mass.sum()
-    per_class_w = train_eff_prior / np.maximum(tr_counts, 1.0)
-    sample_weights = per_class_w[tr["label"]]
-    sample_weights = sample_weights / sample_weights.sum()
 
-    model_kwargs = default_lsst_v2_model_kwargs()
-    model = build_binml_lsst_v2(**model_kwargs).to(device)
-    ema_model = copy.deepcopy(model).eval()
-    for p in ema_model.parameters():
-        p.requires_grad_(False)
-    print(f"[LSST-v2 s{seed}] Params={model.count_parameters():,}, device={device}")
-
-    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
-    steps_per_epoch = max(1, n_tr // batch_size)
-    total_steps = epochs * steps_per_epoch
-    warmup_steps = steps_per_epoch
-
-    def _lr_mult(step: int) -> float:
-        if step < warmup_steps:
-            return float(step + 1) / float(max(warmup_steps, 1))
-        prog = (step - warmup_steps) / float(max(total_steps - warmup_steps, 1))
-        return 0.015 + 0.985 * 0.5 * (1.0 + math.cos(math.pi * min(1.0, max(0.0, prog))))
-
-    sched = torch.optim.lr_scheduler.LambdaLR(opt, lr_lambda=_lr_mult)
-    start_epoch = 1
-    best_score = -1e9
-    best_state = None
-    history: List[Dict[str, Any]] = []
-    config_fp = {"seed": seed, "epochs": epochs, "batch_size": batch_size, "lr": lr, "alpha": sample_alpha, "model": model_kwargs}
-    rng = np.random.default_rng(seed * 99991)
-
-    if resume_path.is_file() and not overwrite:
-        ck = torch.load(str(resume_path), map_location="cpu", weights_only=False)
-        if ck.get("config_fp") == config_fp:
-            model.load_state_dict(ck["model_state"])
-            ema_model.load_state_dict(ck["ema_state"])
-            opt.load_state_dict(ck["opt_state"])
-            sched.load_state_dict(ck["sched_state"])
-            start_epoch = int(ck["epoch"]) + 1
-            best_score = float(ck["best_score"])
-            best_state = ck["best_state"]
-            history = list(ck.get("history", []))
-            if "rng_cpu" in ck:
-                torch.set_rng_state(ck["rng_cpu"])
-            if "rng_bitgen" in ck:
-                rng.bit_generator.state = ck["rng_bitgen"]
-            if ck.get("rng_cuda") is not None and torch.cuda.is_available():
-                torch.cuda.set_rng_state(ck["rng_cuda"])
-            print(f"[LSST-v2 s{seed}] Resumed cleanly at epoch {start_epoch}/{epochs} (best_score={best_score:.4f})")
-
-    ema_decay = 0.999
-    t_train0 = time.time()
-
-    for ep in range(start_epoch, epochs + 1):
-        ep_t0 = time.time()
-        model.train()
-        idx_ep = rng.choice(n_tr, size=steps_per_epoch * batch_size, replace=True, p=sample_weights)
-        loss_accum = torch.zeros((), device=device, dtype=torch.float32)
-
-        for step_i in range(steps_per_epoch):
-            bidx = idx_ep[step_i * batch_size : (step_i + 1) * batch_size]
-            obs = torch.from_numpy(tr["obs_feats"][bidx]).to(device, dtype=torch.float32)
-            tms = torch.from_numpy(tr["times"][bidx]).to(device, dtype=torch.float32)
-            bds = torch.from_numpy(tr["bands"][bidx]).to(device, dtype=torch.long)
-            vld = torch.from_numpy(tr["valid"][bidx]).to(device, dtype=torch.bool)
-            mt = torch.from_numpy(tr["meta"][bidx]).to(device, dtype=torch.float32)
-            bs = torch.from_numpy(tr["band_stats"][bidx]).to(device, dtype=torch.float32)
-            y = torch.from_numpy(tr["label"][bidx]).to(device, dtype=torch.long)
-
-            obs, tms, bds, vld, mt, bs = apply_lsst_v2_train_augmentations(obs, tms, bds, vld, mt, bs)
-
-            opt.zero_grad(set_to_none=True)
-            with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=(device.type == "cuda")):
-                lg = model(obs, tms, bds, vld, mt, bs)
-                # Strictly proper scoring rule (`label_smoothing=0.0`) -> zero LogitNorm / Bayes-shift distortion!
-                loss = hierarchical_elasticc2_loss(lg, y, label_smoothing=0.0, w_broad=0.20, w_top=0.10)
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            opt.step()
-            sched.step()
-            loss_accum += loss.detach()
-
-            with torch.no_grad():
-                for p_ema, p_cur in zip(ema_model.parameters(), model.parameters()):
-                    p_ema.mul_(ema_decay).add_(p_cur, alpha=1.0 - ema_decay)
-
-        # Calibrated & prior-shifted checkpoint selection on val_select!
-        vs_lg, _, _ = _eval_split_logits_and_embeds(ema_model, vs, device, batch_size=512)
-        cal_ep = fit_lsst_base_calibration(vs_lg, vs["label"], train_eff_prior, normalize_logits=True)
-        p_vs_sky = _softmax_np(apply_bayes_prior_shift(cal_ep.apply_logits(vs_lg), train_eff_prior, sky_prior))
-        p_vs_bal = _softmax_np(apply_bayes_prior_shift(cal_ep.apply_logits(vs_lg), train_eff_prior, bal_prior))
-        rep_sky = _classification_summary_v2(p_vs_sky, vs["label"], CLASS_NAMES_LSST_V2)
-        rep_bal = _classification_summary_v2(p_vs_bal, vs["label"], CLASS_NAMES_LSST_V2)
-        sel_score = rep_sky["macro_f1"] - 0.15 * rep_bal["balanced_logloss"]
-        if sel_score > best_score:
-            best_score = sel_score
-            best_state = {k: v.detach().cpu().clone() for k, v in ema_model.state_dict().items()}
-
-        ep_rec = {
-            "epoch": ep,
-            "train_loss": round(float(loss_accum.item()) / steps_per_epoch, 4),
-            "val_sky_acc": rep_sky["accuracy"],
-            "val_sky_f1": rep_sky["macro_f1"],
-            "val_bal_f1": rep_bal["macro_f1"],
-            "val_bal_ll": rep_bal["balanced_logloss"],
-            "lr": round(float(sched.get_last_lr()[0]), 6),
-            "sec": round(time.time() - ep_t0, 1),
-        }
-        history.append(ep_rec)
-        print(
-            f"[LSST-v2 s{seed}] ep {ep:02d}/{epochs} | loss={ep_rec['train_loss']:.4f} | "
-            f"val_skyAcc={ep_rec['val_sky_acc']:.4f} F1={ep_rec['val_sky_f1']:.4f} | "
-            f"balF1={ep_rec['val_bal_f1']:.4f} balLL={ep_rec['val_bal_ll']:.4f} | {ep_rec['sec']}s"
-        )
-
-        if ep % 2 == 0 or ep == epochs:
-            tmp_res = resume_path.with_suffix(".pt.tmp")
-            torch.save(
-                {
-                    "config_fp": config_fp,
-                    "epoch": ep,
-                    "best_score": best_score,
-                    "best_state": best_state,
-                    "model_state": model.state_dict(),
-                    "ema_state": ema_model.state_dict(),
-                    "opt_state": opt.state_dict(),
-                    "sched_state": sched.state_dict(),
-                    "history": history,
-                    "rng_cpu": torch.get_rng_state(),
-                    "rng_bitgen": rng.bit_generator.state,
-                    "rng_cuda": torch.cuda.get_rng_state() if torch.cuda.is_available() else None,
-                },
-                str(tmp_res),
-            )
-            tmp_res.replace(resume_path)
-            vol.commit()
-
-    # Load best EMA weights: fit calibration & Mahalanobis (means, precision) on `val_select`,
-    # then compute Mahalanobis thresholds STRICTLY on disjoint `val_cal` (zero in-sample shrinkage)!
-    assert best_state is not None
-    ema_model.load_state_dict(best_state)
-    ema_model.eval()
-    vs_lg, vs_em, _ = _eval_split_logits_and_embeds(ema_model, vs, device, batch_size=512)
+    vs_lg, vs_em, _ = _eval_split_logits_and_embeds(ema_model, vs, device, batch_size=1024)
     cal = fit_lsst_base_calibration(vs_lg, vs["label"], train_eff_prior, normalize_logits=True)
     maha_vs = fit_mahalanobis_ood(vs_em, vs["label"], n_classes=N_CLASSES_LSST_V2, shrinkage=0.05)
 
-    # Free train & val_select RAM cleanly before loading val_cal & test
-    del tr, vs, vs_lg, vs_em
+    del vs, vs_lg, vs_em
     gc.collect()
     vc = _load_split_arrays(sroot, "val_cal")
     te = _load_split_arrays(sroot, "test")
-    vc_lg, vc_em, _ = _eval_split_logits_and_embeds(ema_model, vc, device, batch_size=512)
-    te_lg, te_em, _ = _eval_split_logits_and_embeds(ema_model, te, device, batch_size=512)
+    vc_lg, vc_em, _ = _eval_split_logits_and_embeds(ema_model, vc, device, batch_size=1024)
+    te_lg, te_em, _ = _eval_split_logits_and_embeds(ema_model, te, device, batch_size=1024)
 
     vc_md = maha_vs.score(vc_em)
     maha = MahalanobisOODParams(
@@ -803,7 +685,9 @@ def train_lsst_v2_seed(
     p_te_sky = _softmax_np(apply_bayes_prior_shift(cal.apply_logits(te_lg), train_eff_prior, sky_prior))
     p_te_bal = _softmax_np(apply_bayes_prior_shift(cal.apply_logits(te_lg), train_eff_prior, bal_prior))
     te_maha = maha.score(te_em)
-    te_rep_sky = _classification_summary_v2(p_te_sky, te["label"], CLASS_NAMES_LSST_V2, maha_scores=te_maha, maha_thrs=(maha.threshold_95, maha.threshold_99))
+    te_rep_sky = _classification_summary_v2(
+        p_te_sky, te["label"], CLASS_NAMES_LSST_V2, maha_scores=te_maha, maha_thrs=(maha.threshold_95, maha.threshold_99)
+    )
     te_rep_bal = _classification_summary_v2(p_te_bal, te["label"], CLASS_NAMES_LSST_V2)
 
     tmp_fin = final_path.with_suffix(".pt.tmp")
@@ -843,14 +727,15 @@ def train_lsst_v2_seed(
     print(
         f"[LSST-v2 s{seed}] DONE in {summary['elapsed_min']}m | "
         f"Test SkyAcc={te_rep_sky['accuracy']:.4f} F1={te_rep_sky['macro_f1']:.4f} ECE={te_rep_sky['ece']:.5f} "
-        f"Maha95={te_rep_sky['maha_id_fpr95']:.4f} | BalF1={te_rep_bal['macro_f1']:.4f} BalLL={te_rep_bal['balanced_logloss']:.4f}"
+        f"Maha95={te_rep_sky['maha_id_fpr95']:.4f} | BalF1={te_rep_bal['macro_f1']:.4f} BalLL={te_rep_bal['balanced_logloss']:.4f}",
+        flush=True,
     )
     return summary
 
 
 @app.function(
     image=v2_image,
-    gpu="L40S",
+    gpu="H100",
     cpu=8,
     memory=49152,
     timeout=7200,
