@@ -47,7 +47,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import torch
@@ -181,6 +181,101 @@ def _per_class_metrics(preds: np.ndarray, y: np.ndarray) -> Tuple[Dict[str, Dict
     macro_f1 = float(np.mean(f1s)) if f1s else 0.0
     acc = float((preds == y).mean()) if y.size else 0.0
     return per_class, macro_f1, acc
+
+
+def _binary_roc_pr_auc(scores: np.ndarray, y_bin: np.ndarray) -> Tuple[float, float]:
+    """Exact pure-NumPy binary ROC-AUC and Average Precision (PR-AUC) for Level-0 Flat-vs-Event."""
+    s = np.asarray(scores, dtype=np.float64)
+    y = np.asarray(y_bin, dtype=np.int64)
+    n_pos = int((y == 1).sum())
+    n_neg = int((y == 0).sum())
+    if n_pos == 0 or n_neg == 0:
+        return 0.0, 0.0
+    order = np.argsort(-s, kind="mergesort")
+    y_sorted = y[order]
+    tp = np.cumsum(y_sorted)
+    fp = np.cumsum(1 - y_sorted)
+    tpr = np.concatenate([[0.0], tp / n_pos])
+    fpr = np.concatenate([[0.0], fp / n_neg])
+    roc_auc = float(np.trapezoid(tpr, fpr) if hasattr(np, "trapezoid") else np.trapz(tpr, fpr))
+    prec = tp / np.maximum(tp + fp, 1)
+    ap = float(np.sum(prec[y_sorted == 1]) / n_pos)
+    return roc_auc, ap
+
+
+def _hierarchical_test_metrics(
+    test_probs: np.ndarray,
+    test_y: np.ndarray,
+    te_shards: Sequence[Path],
+) -> Dict[str, Any]:
+    """Compute Level-0 (Flat vs Active), Level-1 (5 Super-Classes), and inverse-keep_prob metrics."""
+    p_active = 1.0 - test_probs[:, 0]
+    y_active = (test_y != 0).astype(np.int64)
+    roc_all, pr_all = _binary_roc_pr_auc(p_active, y_active)
+
+    # Load lightweight per-event t_cut and keep_prob from untouched test shards
+    tcuts, kps = [], []
+    for p in te_shards:
+        with np.load(p) as d:
+            tcuts.append(d["t_cut"].astype(np.float64) if "t_cut" in d.files else np.full(d["label"].size, 72.0))
+            kps.append(d["keep_prob"].astype(np.float64) if "keep_prob" in d.files else np.ones(d["label"].size))
+    tcut = np.concatenate(tcuts, axis=0)
+    kp = np.maximum(np.concatenate(kps, axis=0), 1e-6)
+
+    # Early prefix (t_cut < 15 d) Flat-vs-Active ROC-AUC & Transit active recall at P(Active) >= 0.5
+    m_early = tcut < 15.0
+    roc_early, pr_early = _binary_roc_pr_auc(p_active[m_early], y_active[m_early]) if np.any(m_early) else (0.0, 0.0)
+    m_tr = test_y == 4  # Transit
+    tr_act_rec50 = float((p_active[m_tr] >= 0.5).mean()) if np.any(m_tr) else 0.0
+
+    # Level-1 5 Super-Classes: 0=Flat, 1=Microlensing(1,2,3), 2=Dippers(4,5), 3=Periodic(6,7), 4=Outbursts(8,9)
+    sc_names = ["Flat", "Microlensing", "Dippers", "Periodic", "Outbursts"]
+    sc_map = np.array([0, 1, 1, 1, 2, 2, 3, 3, 4, 4], dtype=np.int64)
+    sc_probs = np.column_stack([
+        test_probs[:, 0],
+        test_probs[:, 1] + test_probs[:, 2] + test_probs[:, 3],
+        test_probs[:, 4] + test_probs[:, 5],
+        test_probs[:, 6] + test_probs[:, 7],
+        test_probs[:, 8] + test_probs[:, 9],
+    ])
+    sc_preds = sc_probs.argmax(axis=1)
+    sc_y = sc_map[test_y]
+    sc_f1s = []
+    for k in range(5):
+        tp = int(((sc_preds == k) & (sc_y == k)).sum())
+        fp = int(((sc_preds == k) & (sc_y != k)).sum())
+        fn = int(((sc_preds != k) & (sc_y == k)).sum())
+        if tp + fn > 0:
+            pr_k = tp / max(tp + fp, 1)
+            rc_k = tp / (tp + fn)
+            sc_f1s.append(2.0 * pr_k * rc_k / max(pr_k + rc_k, 1e-12))
+
+    # Inverse-keep_prob (Horvitz-Thompson) weighted 10-class accuracy & Macro-F1
+    w = 1.0 / kp
+    preds = test_probs.argmax(axis=1)
+    w_acc = float(np.sum(w * (preds == test_y)) / max(np.sum(w), 1e-12))
+    w_f1s = []
+    for c in range(N_CLASSES_V2):
+        tp_w = float(np.sum(w[(preds == c) & (test_y == c)]))
+        fp_w = float(np.sum(w[(preds == c) & (test_y != c)]))
+        fn_w = float(np.sum(w[(preds != c) & (test_y == c)]))
+        if tp_w + fn_w > 0.0:
+            pr_c = tp_w / max(tp_w + fp_w, 1e-12)
+            rc_c = tp_w / (tp_w + fn_w)
+            w_f1s.append(2.0 * pr_c * rc_c / max(pr_c + rc_c, 1e-12))
+
+    return {
+        "level0_flat_vs_active_roc_auc": round(roc_all, 5),
+        "level0_flat_vs_active_pr_auc": round(pr_all, 5),
+        "level0_early_tcut_lt15d_roc_auc": round(roc_early, 5),
+        "level0_early_tcut_lt15d_pr_auc": round(pr_early, 5),
+        "level0_transit_active_recall_50": round(tr_act_rec50, 4),
+        "level1_superclass_names": sc_names,
+        "level1_superclass_accuracy": round(float((sc_preds == sc_y).mean()), 4),
+        "level1_superclass_macro_f1": round(float(np.mean(sc_f1s)) if sc_f1s else 0.0, 4),
+        "inv_keep_prob_weighted_accuracy": round(w_acc, 4),
+        "inv_keep_prob_weighted_macro_f1": round(float(np.mean(w_f1s)) if w_f1s else 0.0, 4),
+    }
 
 
 def _raw_model_probs(logits: np.ndarray, cfg: ModelConfigV6) -> np.ndarray:
@@ -430,7 +525,10 @@ def _split_shards_4way(
     return tr, vsel, vcal, te
 
 
-def run_training(args: argparse.Namespace) -> Dict[str, Any]:
+def run_training(
+    args: argparse.Namespace,
+    on_epoch_end: Optional[Callable[[int], None]] = None,
+) -> Dict[str, Any]:
     shard_dir = Path(args.shard_dir)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -457,6 +555,7 @@ def run_training(args: argparse.Namespace) -> Dict[str, Any]:
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
     if device.type == "cuda":
+        torch.cuda.manual_seed_all(args.seed)
         torch.backends.cuda.matmul.allow_tf32 = True
 
     cfg = ModelConfigV6(
@@ -753,6 +852,8 @@ def run_training(args: argparse.Namespace) -> Dict[str, Any]:
         tmp_log = progress_log.with_suffix(".jsonl.tmp")
         tmp_log.write_text("".join(json.dumps(h) + "\n" for h in history))
         tmp_log.replace(progress_log)
+        if on_epoch_end is not None:
+            on_epoch_end(ep)
 
     if best_path.is_file():
         best_blob = torch.load(best_path, map_location="cpu", weights_only=False)
@@ -821,6 +922,7 @@ def run_training(args: argparse.Namespace) -> Dict[str, Any]:
     test_maha_d = maha.score(test_pl)
     test_maha_fpr95 = float((test_maha_d > maha.threshold_95).mean())
     test_maha_fpr99 = float((test_maha_d > maha.threshold_99).mean())
+    test_hier = _hierarchical_test_metrics(test_probs, test_y, te_shards)
 
     plots = _save_diagnostic_plots(out_dir, history, test_probs, test_raw_probs, test_y, version_label=ver_tag)
 
@@ -891,6 +993,7 @@ def run_training(args: argparse.Namespace) -> Dict[str, Any]:
             "mondrian_95_per_class": test_cov_per_class,
             "mahalanobis_test_fpr95": round(test_maha_fpr95, 4),
             "mahalanobis_test_fpr99": round(test_maha_fpr99, 4),
+            "hierarchical": test_hier,
             "per_class": test_pc,
         },
         "plots": plots,
