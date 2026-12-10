@@ -45,6 +45,7 @@ from . import __version__ as BROKER_VERSION
 from .config import BrokerConfig
 from .db import utc_now_iso
 from .engine import BrokerEngine
+from .ingest.antares_lsst import poll_live_antares_lsst
 from .ingest.fink_lsst import poll_live_fink_lsst
 from .ingest.roman_live import normalize_roman_band, parse_rapid_alert_packet
 from .lsst_api import _adapt_tok_meta_for_scorer, build_lsst_router
@@ -462,15 +463,27 @@ def create_app(engine: BrokerEngine) -> FastAPI:
                     try:
                         # Runs under dedicated poll lock (NEVER holds `_compute_sem()` across network I/O!)
                         async with _lsst_poll_lock():
-                            res = await asyncio.to_thread(
+                            res_a = await asyncio.to_thread(
+                                poll_live_antares_lsst,
+                                lsst_store,
+                                lsst_scorer,
+                                per_tag=40,
+                                max_total=50,
+                                stop_event=lsst_stop_event,
+                            )
+                            res_f = await asyncio.to_thread(
                                 poll_live_fink_lsst,
                                 lsst_store,
                                 lsst_scorer,
-                                per_tag=6,
-                                max_total=36,
+                                tags=("in_tns",),
+                                per_tag=10,
+                                max_total=12,
                                 stop_event=lsst_stop_event,
                             )
-                        log.info("LSST live poll finished: scored=%s errors=%s", res.get("scored"), res.get("errors"))
+                        log.info(
+                            "LSST live poll finished: antares=%s (err=%s) fink_tns=%s (err=%s)",
+                            res_a.get("scored"), res_a.get("errors"), res_f.get("scored"), res_f.get("errors"),
+                        )
                     except asyncio.CancelledError:
                         raise
                     except Exception as exc:

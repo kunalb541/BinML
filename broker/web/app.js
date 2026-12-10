@@ -1733,7 +1733,15 @@ function renderLsstInspector(item, phot) {
   document.getElementById('lsstInspMetaChips').innerHTML = chips.join('');
 
   const isV2 = Boolean(state.lsst.status?.model?.is_v2 || Object.keys(probs).length >= 19);
-  document.getElementById('lsstBtnFinkPortal').href = `https://lsst.fink-portal.org/${encodeURIComponent(item.dia_object_id)}`;
+  const portalBtn = document.getElementById('lsstBtnFinkPortal');
+  const antMatch = String(item.fink_main_label || '').startsWith('ANTARES:') ? String(item.fink_main_label).slice(8) : (item.antares_locus_id || '');
+  if (antMatch) {
+    portalBtn.href = `https://antares.noirlab.edu/loci/${encodeURIComponent(antMatch)}`;
+    portalBtn.textContent = 'ANTARES ↗';
+  } else {
+    portalBtn.href = `https://lsst.fink-portal.org/${encodeURIComponent(item.dia_object_id)}`;
+    portalBtn.textContent = 'Fink Portal ↗';
+  }
   document.getElementById('lsstInspPriorLabel').textContent = usePl ? (isV2 ? 'ELAsTiCC Balanced' : 'PLAsTiCC Balanced') : 'Rubin-Sky Prior';
   document.getElementById('lsstInspLatency').textContent = item.latency_ms != null ? `${Number(item.latency_ms).toFixed(1)} ms (3×ONNX)` : '3×ONNX CPU';
 
@@ -1857,22 +1865,28 @@ function renderLsstLightcurve(phot) {
 async function runLsstLiveLookup(explicitOid = null) {
   const inp = document.getElementById('lsstLiveOidInput');
   const oid = (explicitOid || inp.value || '').trim();
-  if (!oid) { showToast('Enter a Rubin diaObjectId (e.g. 171194008855904310)'); return; }
+  if (!oid) { showToast('Enter an ANTARES locus (ANT2026…) or Rubin diaObjectId'); return; }
   const btn = document.getElementById('btnLsstLiveLookup');
   btn.disabled = true;
   btn.textContent = 'Fetching…';
   try {
-    const res = await apiJson(`/api/v1/lsst/classify/fink-live/${encodeURIComponent(oid)}`, { method: 'POST' });
+    const isAntares = /^ANT/i.test(oid);
+    const ep = isAntares
+      ? `/api/v1/lsst/classify/antares-live/${encodeURIComponent(oid)}`
+      : `/api/v1/lsst/classify/fink-live/${encodeURIComponent(oid)}`;
+    const res = await apiJson(ep, { method: 'POST' });
     const lm = res.live_meta || {};
     const sc = res.score || {};
     const merged = {
       dia_object_id: res.dia_object_id,
+      antares_locus_id: res.antares_locus_id || lm.antares_locus_id || '',
+      fink_main_label: lm.fink_main_label || '',
       ra_deg: lm.ra, dec_deg: lm.dec, latest_mjd: lm.latest_mjd, first_mjd: lm.first_mjd,
       n_dia_sources: lm.n_dia_sources, n_forced_sources: lm.n_forced_sources,
       hostgal_photoz: lm.hostgal_photoz, hostgal_photoz_err: lm.hostgal_photoz_err,
       tns_name: lm.tns_name, tns_type: lm.tns_type,
       simbad_otype: lm.simbad_otype, vsx_type: lm.vsx_type, gaia_name: lm.gaia_name,
-      fink_tag: 'live_lookup',
+      fink_tag: isAntares ? 'antares:live_lookup' : 'live_lookup',
       ...sc,
     };
     state.lsst.selectedOid = res.dia_object_id;
@@ -1896,16 +1910,16 @@ async function pollLsstFink() {
     const res = await apiJson('/api/v1/lsst/ingest/poll', {
       method: 'POST',
       headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ per_tag: 5, max_total: 24, include_fp: true }),
+      body: JSON.stringify({ source: 'both', per_tag: 30, max_total: 40, include_fp: true }),
     });
-    showToast(`Polled Fink LSST: scored ${res.scored} live Rubin objects (${res.errors} skipped)`);
+    showToast(`Polled ANTARES v2 + Fink: scored ${res.scored} live Rubin objects (${res.errors} skipped)`);
     await refreshLsstStatus();
     await refreshLsstAlerts();
   } catch (err) {
-    showToast(`Fink poll failed: ${err.message}`);
+    showToast(`Live poll failed: ${err.message}`);
   } finally {
     btn.disabled = false;
-    btn.textContent = '⟳ Poll Fink';
+    btn.textContent = '⟳ Poll ANTARES';
   }
 }
 

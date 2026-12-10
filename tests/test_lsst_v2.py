@@ -455,4 +455,32 @@ def test_lsst_v2_onnx_scorer_and_cohosted_fastapi_endpoints(tmp_path):
         assert r_uni_lsst.status_code == 200 and r_uni_lsst.json()["survey"] == "lsst"
         assert len(r_uni_lsst.json()["score"]["probabilities"]) == 20
 
+    # 4. NOIRLab ANTARES v2 Rubin tokenizer extracts exact signed DIA flux + full 15-D host/offset/E(B-V) metadata!
+    from broker.ingest.antares_lsst import tokenize_antares_v2_lsst_locus
+
+    tok_ant = tokenize_antares_v2_lsst_locus(
+        {"locus_id": "ANT2026test01", "ra": 150.332, "dec": 1.312, "tags": ["young_rubin_transients", "in_LSSTDDF"]},
+        [
+            {"properties": {"ant_survey": 4, "lsst_diaSource_diaObjectId": 171317162587717784,
+                            "lsst_diaSource_midpointMjdTai": 61380.3, "lsst_diaSource_band": "r",
+                            "lsst_diaSource_psfFlux": 1200.0, "lsst_diaSource_psfFluxErr": 90.0,
+                            "lsst_diaSource_glint_trail": False}},
+            {"properties": {"ant_survey": 4, "lsst_diaSource_midpointMjdTai": 61381.0, "lsst_diaSource_band": "g",
+                            "lsst_diaSource_psfFlux": 9999.0, "lsst_diaSource_psfFluxErr": 50.0,
+                            "lsst_diaSource_glint_trail": True}},  # filtered artifact!
+            {"properties": {"ant_survey": 2, "ant_mjd": 59000.0, "ant_passband": "g"}},  # non-LSST ZTF row ignored!
+        ],
+        [
+            {"catalog_name": "sdss_gals", "ra": 150.3317, "dec": 1.3119,
+             "properties": {"z": 0.192, "zErr": 0.04, "petroMag_g": 22.8, "petroMag_r": 22.1, "extinction_r": 0.08}},
+        ],
+        use_v2_meta=True,
+    )
+    assert tok_ant["n_valid"] == 1 and tok_ant["live_meta"]["n_filtered_artifacts"] == 1
+    assert tok_ant["live_meta"]["dia_object_id"] == "171317162587717784"
+    mv_a = tok_ant["meta"]
+    assert mv_a[0] == 1.0 and mv_a[3] == 1.0 and mv_a[8] == 1.0 and mv_a[9] == 1.0 and mv_a[12] == 1.0
+    assert sc.score_one(tok_ant)["taxonomy"] == "elasticc2-20class"
+
+
 

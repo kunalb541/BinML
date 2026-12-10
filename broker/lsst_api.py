@@ -48,6 +48,13 @@ from pipeline.lsst.features_lsst_v2 import (
     map_plasticc_v1_meta8_to_v2_meta15,
     tokenize_lsst_v2_lightcurve,
 )
+from .ingest.antares_lsst import (
+    ANTARES_V2_API_BASE,
+    DEFAULT_ANTARES_LSST_TAGS,
+    fetch_antares_locus_bundle,
+    poll_live_antares_lsst,
+    tokenize_antares_v2_lsst_locus,
+)
 from .ingest.fink_lsst import (
     DEFAULT_FINK_LSST_TAGS,
     FINK_LSST_API_BASE,
@@ -91,9 +98,10 @@ class LSSTUploadCsvRequest(BaseModel):
 
 
 class LSSTPollRequest(BaseModel):
+    source: str = Field(default="antares", pattern="^(antares|fink|both)$")
     tags: Optional[List[str]] = Field(default=None, max_length=16)
-    per_tag: int = Field(default=6, ge=1, le=30)
-    max_total: int = Field(default=30, ge=1, le=120)
+    per_tag: int = Field(default=25, ge=1, le=50)
+    max_total: int = Field(default=40, ge=1, le=120)
     include_fp: bool = Field(default=True)
 
 
@@ -292,7 +300,8 @@ def build_lsst_router(
             "load_error": load_error,
             "model": scorer.info() if scorer is not None else None,
             "classes": list(scorer.class_names) if scorer is not None else list(CLASS_NAMES_LSST),
-            "live_feed_source": FINK_LSST_API_BASE,
+            "live_feed_source": f"{ANTARES_V2_API_BASE} (+ {FINK_LSST_API_BASE})",
+            "available_antares_tags": list(DEFAULT_ANTARES_LSST_TAGS),
             "available_fink_tags": list(DEFAULT_FINK_LSST_TAGS),
             "public_url": public_url,
             "alerts": stats,
@@ -623,6 +632,53 @@ def build_lsst_router(
                 }
             return await asyncio.to_thread(_score_and_store)
 
+    @router.post("/classify/antares-live/{locus_id}")
+    async def lsst_classify_antares_live(
+        locus_id: str,
+        save: bool = Query(False),
+        horizon_days: Optional[float] = Query(None, ge=0.0, le=2000.0),
+        authorization: Optional[str] = Header(default=None),
+    ):
+        if not _SAFE_OID_RE.match(locus_id):
+            raise HTTPException(status_code=400, detail="Invalid ANTARES locus_id format")
+        if save:
+            require_admin(authorization)
+        sc = _need_scorer()
+        try:
+            loc_data, alerts, cats = await asyncio.to_thread(fetch_antares_locus_bundle, locus_id)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"ANTARES v2 API fetch failed ({type(exc).__name__})")
+
+        async with compute_sem_getter():
+            def _score_and_store():
+                tok = tokenize_antares_v2_lsst_locus(
+                    loc_data, alerts, cats, use_v2_meta=bool(sc.is_v2), horizon_days=horizon_days
+                )
+                if int(tok.get("n_valid", 0)) == 0:
+                    raise HTTPException(status_code=404, detail=f"No Rubin/LSST photometry found for ANTARES locus {locus_id}")
+                score = sc.score_one(tok)
+                oid = tok["live_meta"]["dia_object_id"] or locus_id
+                if save:
+                    store.upsert_alert(
+                        dia_object_id=oid,
+                        score=score,
+                        live_meta=tok["live_meta"],
+                        raw_photometry=tok["raw_photometry"],
+                        fink_tag="antares:live_lookup",
+                    )
+                rp = tok["raw_photometry"]
+                n_pts = min(len(rp.get("mjd", [])), 2000)
+                phot = {k: v[:n_pts] for k, v in rp.items() if isinstance(v, list)}
+                return {
+                    "dia_object_id": oid,
+                    "antares_locus_id": locus_id,
+                    "score": score,
+                    "live_meta": tok["live_meta"],
+                    "n_photometry_points": len(rp.get("mjd", [])),
+                    "photometry": phot,
+                }
+            return await asyncio.to_thread(_score_and_store)
+
     @router.post("/ingest/poll")
     async def lsst_ingest_poll(
         req: Optional[LSSTPollRequest] = None,
@@ -634,21 +690,58 @@ def build_lsst_router(
         if cfg_req.tags:
             for t in cfg_req.tags:
                 if not _SAFE_TAG_RE.match(t):
-                    raise HTTPException(status_code=400, detail=f"Invalid Fink tag {t!r}")
+                    raise HTTPException(status_code=400, detail=f"Invalid broker tag {t!r}")
         poll_lock = _get_poll_lock()
         if poll_lock.locked():
-            raise HTTPException(status_code=409, detail="An LSST Fink poll is already in progress")
+            raise HTTPException(status_code=409, detail="An LSST live broker poll is already in progress")
         async with poll_lock:
             def _run():
-                return poll_live_fink_lsst(
+                if cfg_req.source == "fink":
+                    return poll_live_fink_lsst(
+                        store,
+                        sc,
+                        tags=tuple(cfg_req.tags) if cfg_req.tags else DEFAULT_FINK_LSST_TAGS,
+                        per_tag=cfg_req.per_tag,
+                        max_total=cfg_req.max_total,
+                        include_fp=cfg_req.include_fp,
+                        stop_event=stop_event,
+                    )
+                if cfg_req.source == "antares":
+                    res_a = poll_live_antares_lsst(
+                        store,
+                        sc,
+                        tags=tuple(cfg_req.tags) if cfg_req.tags else DEFAULT_ANTARES_LSST_TAGS,
+                        per_tag=cfg_req.per_tag,
+                        max_total=cfg_req.max_total,
+                        stop_event=stop_event,
+                    )
+                    store.set_state("last_poll_utc", res_a["polled_at"])
+                    return res_a
+                res_a = poll_live_antares_lsst(
                     store,
                     sc,
-                    tags=tuple(cfg_req.tags) if cfg_req.tags else DEFAULT_FINK_LSST_TAGS,
+                    tags=DEFAULT_ANTARES_LSST_TAGS,
                     per_tag=cfg_req.per_tag,
                     max_total=cfg_req.max_total,
+                    stop_event=stop_event,
+                )
+                res_f = poll_live_fink_lsst(
+                    store,
+                    sc,
+                    tags=("in_tns",),
+                    per_tag=10,
+                    max_total=12,
                     include_fp=cfg_req.include_fp,
                     stop_event=stop_event,
                 )
+                return {
+                    "source": "antares+fink",
+                    "scored": int(res_a["scored"]) + int(res_f["scored"]),
+                    "errors": int(res_a["errors"]) + int(res_f["errors"]),
+                    "antares": res_a,
+                    "fink": res_f,
+                    "polled_at": res_a["polled_at"],
+                }
             return await asyncio.to_thread(_run)
 
     return router, scorer, store

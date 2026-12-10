@@ -179,14 +179,14 @@ def from_antares_locus(
 
     for r in rows:
         p = r.get("properties") if isinstance(r.get("properties"), dict) else r
-        t = _first_not_none(p, "ant_mjd", "mjd", "midpointMjdTai", "midPointMjdTai")
-        b = _first_not_none(p, "ant_passband", "band", "passband", "filterName")
+        t = _first_not_none(p, "lsst_diaSource_midpointMjdTai", "ant_mjd", "mjd", "midpointMjdTai", "midPointMjdTai")
+        b = _first_not_none(p, "lsst_diaSource_band", "ant_passband", "band", "passband", "filterName")
         if t is None or b is None:
             continue
 
-        # Per-row unit handling: `psfFlux` is always Rubin nJy (ZP=31.4); `flux`/`ant_flux` is FLUXCAL (ZP=27.5)
-        psf_fl = p.get("psfFlux")
-        psf_fe = p.get("psfFluxErr")
+        # Per-row unit handling: `lsst_diaSource_psfFlux` / `psfFlux` is always Rubin nJy (ZP=31.4); `flux`/`ant_flux` is FLUXCAL (ZP=27.5)
+        psf_fl = _first_not_none(p, "lsst_diaSource_psfFlux", "psfFlux")
+        psf_fe = _first_not_none(p, "lsst_diaSource_psfFluxErr", "psfFluxErr")
         if psf_fl is not None and psf_fe is not None:
             fl_c, fe_c = nJy_to_fluxcal(np.array([float(psf_fl)]), np.array([float(psf_fe)]))
             raw_det = p.get("detected_bool")

@@ -391,7 +391,7 @@
           <span class="kpi-tag mono" id="lsstOnlineTag">CHECKING</span>
         </div>
         <div class="kpi-value mono" id="lsstKpiTotal">—</div>
-        <div class="kpi-sub">Fink <span class="mono">lsst.v11_2</span> · MJD <span class="mono" id="lsstLatestMjd">—</span></div>
+        <div class="kpi-sub">NOIRLab <span class="mono">ANTARES v2</span> · MJD <span class="mono" id="lsstLatestMjd">—</span></div>
       </button>
 
       <button class="kpi-tile" id="lsstTileOod" data-lsst-kpi="ood">
@@ -458,10 +458,10 @@
           <option value="jsd">Sort: Epistemic JSD</option>
         </select>
         <div class="lsst-lookup-group">
-          <input type="text" id="lsstLiveOidInput" class="mono" placeholder="Live Rubin diaObjectId (e.g. 171194008855904310)" />
-          <button class="btn btn-primary btn-sm" id="btnLsstLiveLookup" title="Fetch real-time 6-band photometry from Fink LSST and score with 3-seed ONNX">⚡ Score Live</button>
+          <input type="text" id="lsstLiveOidInput" class="mono" placeholder="ANTARES locus (ANT2026…) or diaObjectId" />
+          <button class="btn btn-primary btn-sm" id="btnLsstLiveLookup" title="Fetch real-time 6-band photometry from ANTARES v2 or Fink LSST and score with 3-seed ONNX">⚡ Score Live</button>
         </div>
-        <button class="btn btn-ghost btn-sm" id="btnLsstPoll" title="Poll latest live Rubin Observatory alerts from api.lsst.fink-portal.org (admin-guarded if token set)">⟳ Poll Fink</button>
+        <button class="btn btn-ghost btn-sm" id="btnLsstPoll" title="Poll latest live Rubin Observatory alerts from NOIRLab ANTARES v2 (admin-guarded if token set)">⟳ Poll ANTARES</button>
         <a class="btn btn-ghost btn-sm" id="btnLsstExportCsv" href="/api/v1/lsst/alerts.csv">CSV ↓</a>
       </div>
     </div>
