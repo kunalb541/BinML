@@ -59,6 +59,11 @@ const LSST_CLASS_COLORS = {
   Mira: '#E879F9',
 };
 
+const LSST_GALACTIC_CLASSES = new Set([
+  'M-dwarf', 'Dwarf-Nova', 'uLens-Single', 'uLens-Binary',
+  'muLens-Single', 'Cepheid', 'RRL', 'Delta-Scuti', 'EB', 'Mira',
+]);
+
 /* Rubin Observatory / LSST Operations Start Epoch (October 25, 2025 UTC = MJD 60973.0) */
 const LSST_START_DATE = '2025-10-25';
 const LSST_START_MJD = 60973.0;
@@ -2638,6 +2643,13 @@ function renderLsstInspector(item, phot) {
   const cset = usePl ? (item.conformal_set_95_plasticc || []) : (item.conformal_set_95 || []);
   const col = LSST_CLASS_COLORS[topCls] || '#38BDF8';
   const pctStr = `${(topProb * 100).toFixed(1)}%`;
+
+  const domBadge = document.getElementById('lsstGraphDomainBadge');
+  if (domBadge) {
+    const isGal = LSST_GALACTIC_CLASSES.has(topCls);
+    domBadge.textContent = isGal ? 'Galactic' : 'Extragalactic';
+    domBadge.className = `domain-pill ${isGal ? 'domain-galactic' : 'domain-extragalactic'}`;
+  }
 
   setText('lsstInspOid', item.dia_object_id);
   const clsEl = document.getElementById('lsstInspClass');
