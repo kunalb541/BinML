@@ -9,9 +9,10 @@ set -euo pipefail
 export AWS_PAGER=""
 
 BUCKET="${BINML_V2_BUCKET:-roman-binml-v2-036281891592-us-east-1}"
+S3_PREFIX="${BINML_V2_PREFIX:-shards_v21}"
 PROFILE="${BINML_V2_PROFILE:-roman-binml-v2-worker}"
 NODES_PER_REGION="${NODES_PER_REGION:-4}"
-SHARDS_PER_NODE="${SHARDS_PER_NODE:-2}"
+SHARDS_PER_NODE="${SHARDS_PER_NODE:-4}"
 EVENTS_PER_SHARD="${EVENTS_PER_SHARD:-10000}"
 START_SHARD="${START_SHARD:-0}"
 
@@ -46,7 +47,7 @@ for R in "${REGIONS[@]}"; do
     S0=$shard_cursor
     S1=$((S0 + SHARDS_PER_NODE - 1))
     shard_cursor=$((S1 + 1))
-    TAG="binml-v2-${R}-n${n}-s${S0}-${S1}"
+    TAG="binml-v21-${R}-n${n}-s${S0}-${S1}"
 
     UD="$TMPD/ud_${R}_${n}.sh"
     cat > "$UD" <<EOF
@@ -76,12 +77,12 @@ python3 -c "from pipeline.generators import has_vbb; import sys; print('has_vbb=
 WORKERS=\$(nproc)
 for SID in \$(seq $S0 $S1); do
   OUT="/tmp/shards/binml_v2_shard_\$(printf '%04d' "\$SID").npz"
-  timeout 1200 python3 -m pipeline.v2.run_shard_v2 \
+  timeout 1800 python3 -m pipeline.v2.run_shard_v2 \
     --shard-id "\$SID" \
     --n-events "$EVENTS_PER_SHARD" \
     --workers "\$WORKERS" \
     --out "\$OUT"
-  aws s3 cp "\$OUT" "s3://\$BUCKET/shards/\$(basename "\$OUT")" --region us-east-1
+  aws s3 cp "\$OUT" "s3://\$BUCKET/$S3_PREFIX/\$(basename "\$OUT")" --region us-east-1
   rm -f "\$OUT"
 done
 echo "ALL SHARDS COMPLETE: $S0..$S1"

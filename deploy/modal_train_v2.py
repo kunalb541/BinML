@@ -30,7 +30,7 @@ if "--make-manifest" in sys.argv:
     ap = argparse.ArgumentParser()
     ap.add_argument("--make-manifest", required=True)
     ap.add_argument("--bucket", default="roman-binml-v2-036281891592-us-east-1")
-    ap.add_argument("--prefix", default="shards/")
+    ap.add_argument("--prefix", default="shards_v21/")
     ap.add_argument("--expires", type=int, default=7200)
     args = ap.parse_args()
 
