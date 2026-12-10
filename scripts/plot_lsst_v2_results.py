@@ -67,11 +67,11 @@ def plot_v2_overview(rep: dict, out_path: Path) -> None:
 
     ax.set_yticks(y_pos)
     ax.set_yticklabels(FLAT_ORDER, fontsize=8.2)
-    ax.invert_yaxis()
-    ax.set_xlim(0.0, 1.18)
+    ax.set_ylim(len(FLAT_ORDER) - 0.3, -2.1)
+    ax.set_xlim(0.0, 1.15)
     ax.set_xlabel("F1 Score (154,936 Untouched ELAsTiCC v2 Test Objects)")
     ax.set_title("A. 20-Class BinML-LSST v2 Per-Class F1 (Including uLens-Single & uLens-Binary)")
-    ax.legend(loc="lower right", fontsize=7.8, framealpha=0.93)
+    ax.legend(loc="upper center", fontsize=7.8, ncol=1, framealpha=0.95)
 
     # --- Panel B: Strict Causal Early-Alert Horizons ---
     ax = axes[0, 1]
@@ -88,45 +88,47 @@ def plot_v2_overview(rep: dict, out_path: Path) -> None:
     l1 = ax.plot(hx, acc5, "D-", color="#9467bd", lw=2.0, label="5-Broad Accuracy")
     l2 = ax.plot(hx, acc20, "o-", color="#1f77b4", lw=2.3, label="20-Class Rubin-Sky Acc")
     l3 = ax.plot(hx, f120, "s--", color="#2ca02c", lw=2.0, label="20-Class Macro-F1")
-    l4 = ax2.plot(hx, m95, "^:", color="#d62728", lw=1.9, label="Maha ID FPR@95 (right axis)")
+    l4 = ax2.plot(hx, m95, "^:", color="#d62728", lw=1.9, label="Maha ID FPR@95 (right)")
     for i, (a5, a20) in enumerate(zip(acc5, acc20)):
-        ax.annotate(f"{a20:.1%}", (i, a20), textcoords="offset points", xytext=(0, -14), ha="center", fontsize=7.3, color="#124d78")
-        ax.annotate(f"{a5:.1%}", (i, a5), textcoords="offset points", xytext=(0, 7), ha="center", fontsize=7.3, color="#5a2d82")
+        ax.annotate(f"{a20:.1%}", (i, a20), textcoords="offset points", xytext=(0, 8), ha="center", fontsize=7.3, color="#124d78", fontweight="bold")
+        a5_dy = -14 if i == 0 else 7
+        ax.annotate(f"{a5:.1%}", (i, a5), textcoords="offset points", xytext=(0, a5_dy), ha="center", fontsize=7.3, color="#5a2d82")
     ax.set_xticks(hx)
     ax.set_xticklabels(h_keys)
-    ax.set_ylim(0.30, 1.05)
-    ax2.set_ylim(0.0, max(0.35, max(m95) * 1.35))
+    ax.set_ylim(0.32, 1.08)
+    ax2.set_ylim(0.0, max(0.68, max(m95) * 1.25))
     ax.set_ylabel("Accuracy / Macro-F1")
     ax2.set_ylabel("Mahalanobis ID FPR@95% (nominal 0.05)", color="#d62728")
     ax.set_xlabel("Strict Causal Horizon After First Trigger (Zero Future Leak)")
     ax.set_title("B. Real-Time Causal Early-Alert Classification Curve")
     lines = l1 + l2 + l3 + l4
-    ax.legend(lines, [ln.get_label() for ln in lines], loc="lower right", fontsize=7.8, framealpha=0.93)
+    ax.legend(lines, [ln.get_label() for ln in lines], loc="lower left", fontsize=7.7, framealpha=0.94)
 
-    # --- Panel C: 95% Mondrian Conformal Per-Class Coverage (All 20 Classes, 0 +inf) ---
+    # --- Panel C: 20-Class Precision vs Recall + Mondrian 95% & Taxonomy Summary ---
     ax = axes[1, 0]
-    m_cov = sky["mondrian_95"]["per_class_coverage"]
-    c_names = [c for c in FLAT_ORDER if c in m_cov]
-    cov_vals = [m_cov[c] for c in c_names]
+    c_names = [c for c in FLAT_ORDER if c in sky["per_class"]]
+    prec_vals = [sky["per_class"][c]["precision"] for c in c_names]
+    rec_vals = [sky["per_class"][c]["recall"] for c in c_names]
     cx = np.arange(len(c_names))
-    ax.bar(cx, cov_vals, color="#4c78a8", alpha=0.88, width=0.68)
-    ax.axhline(0.95, color="#d62728", ls="--", lw=1.6, label="Nominal 95.0% Target")
+    w_pr = 0.38
+    ax.bar(cx - w_pr / 2, prec_vals, color="#4c78a8", alpha=0.90, width=w_pr, label="Precision (Rubin-Sky)")
+    ax.bar(cx + w_pr / 2, rec_vals, color="#f58518", alpha=0.88, width=w_pr, label="Recall (Rubin-Sky)")
     ax.set_xticks(cx)
     ax.set_xticklabels(c_names, rotation=48, ha="right", fontsize=7.8)
-    ax.set_ylim(0.88, 1.01)
-    ax.set_ylabel("Empirical 95% Mondrian Coverage")
-    ax.set_title("C. Finite 95% Mondrian Conformal Coverage Across All 20 Classes (0 +inf)")
-    ax.legend(loc="lower left", fontsize=8)
+    ax.set_ylim(0.0, 1.36)
+    ax.set_ylabel("Precision / Recall (Untouched Test)")
+    ax.set_title("C. 20-Class Precision vs Recall & Calibration Summary (n=154,936)")
+    ax.legend(loc="upper left", fontsize=7.6, ncol=1, framealpha=0.94)
+    m95_info = sky["mondrian_95"]
     cov_txt = (
-        f"Overall Cov: {sky['mondrian_95']['overall_coverage']:.4f} | Mean Set Size: {sky['mondrian_95']['mean_set_size']:.2f}\n"
-        f"19-Class Official: Acc {off19['accuracy']:.2%} / F1 {off19['macro_f1']:.3f}\n"
-        f"5-Broad: {b5['accuracy']:.2%} | 2-Top: {t2['accuracy']:.2%} | Sky ECE: {sky['ece']:.5f}\n"
-        f"Maha ID FPR95/99: {sky['maha_id_fpr95']:.4f} / {sky['maha_id_fpr99']:.4f} | JSD Err/Corr: {rep['epistemic_jsd']['error_to_correct_ratio']:.2f}x"
+        f"Mondrian 95%: Cov {m95_info['overall_coverage']:.4f} | Avg Set {m95_info['avg_set_size']:.2f} | {m95_info['n_inf_quantiles']} +inf\n"
+        f"19-Off: {off19['accuracy']:.2%} (F1 {off19['macro_f1']:.3f}) | 5-Broad: {b5['accuracy']:.2%} | 2-Top: {t2['accuracy']:.3%}\n"
+        f"Sky ECE: {sky['ece']:.5f} | Maha FPR95/99: {sky['maha_id_fpr95']:.4f}/{sky['maha_id_fpr99']:.4f} | JSD: {rep['epistemic_jsd']['error_to_correct_ratio']:.2f}x"
     )
     ax.text(
-        0.98, 0.04, cov_txt, transform=ax.transAxes, ha="right", va="bottom",
-        fontsize=7.5, family="monospace",
-        bbox=dict(boxstyle="round,pad=0.38", facecolor="#f8f9fa", edgecolor="#cccccc", alpha=0.95),
+        0.99, 0.97, cov_txt, transform=ax.transAxes, ha="right", va="top",
+        fontsize=6.9, family="monospace",
+        bbox=dict(boxstyle="round,pad=0.32", facecolor="#f8f9fa", edgecolor="#bbbbbb", alpha=0.95),
     )
 
     # --- Panel D: Metadata Ablations & Year-1 Rubin Commissioning Stress Tests ---
