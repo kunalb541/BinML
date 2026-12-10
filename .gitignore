@@ -141,3 +141,4 @@ paper/SUBMISSION_FIELDS.txt
 # Exported runtime ONNX weights (shipped separately / built in Docker, never committed to git)
 *.onnx
 models/lsst_v1_onnx/
+models/lsst_v2_onnx/

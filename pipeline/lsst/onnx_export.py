@@ -10,6 +10,7 @@ Why an explicit Pre-LN attention wrapper (`OnnxBinMLv6LSST`) is required:
 """
 from __future__ import annotations
 
+import copy
 import json
 import math
 from pathlib import Path
@@ -20,7 +21,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from pipeline.lsst.features_lsst import BAND_STAT_DIM_LSST, META_DIM_LSST, OBS_FEAT_DIM_LSST
+from pipeline.lsst.features_lsst import BAND_STAT_DIM_LSST, OBS_FEAT_DIM_LSST
 from pipeline.lsst.model_lsst import BinMLv6LSST
 
 
@@ -127,8 +128,10 @@ def export_lsst_model_to_onnx(
     """Export one trained `BinMLv6LSST` checkpoint to ONNX with dynamic `(batch, seq)` and parity checks."""
     out_p = Path(out_path)
     out_p.parent.mkdir(parents=True, exist_ok=True)
-    model_cpu = model.eval().cpu().float()
+    # Deep-copy onto CPU so caller's GPU model is NEVER mutated in-place!
+    model_cpu = copy.deepcopy(model).eval().cpu().float()
     wrapper = OnnxBinMLv6LSST(model_cpu).eval()
+    meta_dim = int(model_cpu.meta_proj[0].in_features - BAND_STAT_DIM_LSST)
 
     rng = np.random.default_rng(1234)
     dummy = (
@@ -136,7 +139,7 @@ def export_lsst_model_to_onnx(
         torch.from_numpy(np.linspace(-100.0, 100.0, 64, dtype=np.float32)[None].repeat(2, axis=0)),
         torch.from_numpy(rng.integers(0, model_cpu.n_bands, size=(2, 64), dtype=np.int64)),
         torch.ones((2, 64), dtype=torch.bool),
-        torch.from_numpy(rng.uniform(0.0, 1.0, size=(2, META_DIM_LSST)).astype(np.float32)),
+        torch.from_numpy(rng.uniform(0.0, 1.0, size=(2, meta_dim)).astype(np.float32)),
         torch.from_numpy(rng.uniform(0.0, 1.0, size=(2, BAND_STAT_DIM_LSST)).astype(np.float32)),
     )
 
@@ -179,16 +182,19 @@ def export_lsst_model_to_onnx(
         sess = ort.InferenceSession(str(out_p), sess_options=opts, providers=["CPUExecutionProvider"])
 
         max_dl, max_de = 0.0, 0.0
-        for bsz, slen, empty_row in [(1, 130, False), (2, 384, False), (1, 16, True)]:
+        for bsz, slen, mask_mode in [(1, 130, "tail"), (2, 384, "tail"), (1, 16, "empty"), (2, 48, "nonleft")]:
             obs = rng.normal(0.0, 1.0, size=(bsz, slen, OBS_FEAT_DIM_LSST)).astype(np.float32)
             tms = np.linspace(-200.0, 200.0, slen, dtype=np.float32)[None].repeat(bsz, axis=0)
             bds = rng.integers(0, model_cpu.n_bands, size=(bsz, slen), dtype=np.int64)
             vld = np.ones((bsz, slen), dtype=np.bool_)
-            if empty_row:
+            if mask_mode == "empty":
                 vld[:] = False
+            elif mask_mode == "nonleft":
+                vld[:, :10] = False
+                vld[:, -8:] = False
             elif slen > 20:
                 vld[:, -15:] = False
-            mt = rng.uniform(0.0, 1.0, size=(bsz, META_DIM_LSST)).astype(np.float32)
+            mt = rng.uniform(0.0, 1.0, size=(bsz, meta_dim)).astype(np.float32)
             bs_np = rng.uniform(0.0, 1.0, size=(bsz, BAND_STAT_DIM_LSST)).astype(np.float32)
 
             with torch.no_grad():

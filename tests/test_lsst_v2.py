@@ -1,0 +1,302 @@
+"""Unit, causality, physics, Breaker #10 regression & ONNX parity tests for `BinML-LSST v2` (ELAsTiCC v2 20-class stack)."""
+from __future__ import annotations
+
+import numpy as np
+import pytest
+import torch
+
+from pipeline.lsst.classes_lsst_v2 import (
+    BROAD_NAMES_V2,
+    CLASS_NAMES_LSST_V2,
+    ELASTICC2_DIR_TO_IDX,
+    ELASTICC2_GENTYPE_TO_IDX,
+    ELASTICC2_OFFICIAL19_NAMES,
+    N_CLASSES_LSST_V2,
+    merge_probs_20_to_broad5,
+    merge_probs_20_to_official19,
+    merge_probs_20_to_top2,
+)
+from pipeline.lsst.features_lsst import encode_lsst_metadata
+from pipeline.lsst.features_lsst_v2 import (
+    META_DIM_LSST_V2,
+    _ra_dec_to_galactic_deg,
+    encode_lsst_metadata_v2,
+    from_fink_lsst_api_v2,
+    map_plasticc_v1_meta8_to_v2_meta15,
+    tokenize_lsst_v2_lightcurve,
+    tokenize_zenodo_lsst_microlensing_row_v2,
+)
+from pipeline.lsst.model_lsst import _recompute_causal_scale_and_band_stats_gpu
+from pipeline.lsst.model_lsst_v2 import (
+    apply_lsst_v2_train_augmentations,
+    build_binml_lsst_v2,
+    hierarchical_elasticc2_loss,
+)
+
+
+def test_lsst_v2_taxonomy_completeness_and_exact_marginalization():
+    assert N_CLASSES_LSST_V2 == 20
+    assert len(ELASTICC2_OFFICIAL19_NAMES) == 19
+    assert len(ELASTICC2_DIR_TO_IDX) == 32
+    assert set(ELASTICC2_GENTYPE_TO_IDX.values()) == set(range(N_CLASSES_LSST_V2))
+    assert set(ELASTICC2_DIR_TO_IDX.values()) == set(range(N_CLASSES_LSST_V2))
+
+    rng = np.random.default_rng(7)
+    raw = rng.uniform(0.01, 1.0, size=(12, N_CLASSES_LSST_V2))
+    probs = raw / raw.sum(axis=1, keepdims=True)
+    p19 = merge_probs_20_to_official19(probs)
+    p5 = merge_probs_20_to_broad5(probs)
+    p2 = merge_probs_20_to_top2(probs)
+    np.testing.assert_allclose(p19.sum(axis=1), 1.0, atol=1e-12)
+    np.testing.assert_allclose(p5.sum(axis=1), 1.0, atol=1e-12)
+    np.testing.assert_allclose(p2.sum(axis=1), 1.0, atol=1e-12)
+    # uLens-Single (8) + uLens-Binary (9) == official19 uLens (8)
+    np.testing.assert_allclose(probs[:, 8] + probs[:, 9], p19[:, 8], atol=1e-12)
+
+
+def test_lsst_v2_metadata_15d_echo_guard_and_host_offset_separation():
+    assert META_DIM_LSST_V2 == 15
+
+    # Exact Galactic coordinates check: Galactic Center & North Galactic Pole
+    gl_gc, gb_gc = _ra_dec_to_galactic_deg(266.405, -28.936)
+    assert abs(gb_gc) < 0.15 and (gl_gc < 0.2 or gl_gc > 359.8)
+    _, gb_ngp = _ra_dec_to_galactic_deg(192.85948, 27.12825)
+    assert abs(gb_ngp - 90.0) < 0.05
+
+    # ELAsTiCC2 SNANA quirk: HOSTGAL_PHOTOZ_ERR ~= HOSTGAL_PHOTOZ (0.62), but Q080-Q020 gives true sigma ~0.132!
+    mv = encode_lsst_metadata_v2(
+        hostgal_photoz=0.625,
+        hostgal_photoz_err=0.621,
+        hostgal_zphot_q020=0.503,
+        hostgal_zphot_q080=0.725,
+        mwebv=0.05,
+        ra_deg=150.0,
+        dec_deg=2.0,
+        hostgal_nmatch=1,
+        hostgal_snsep=0.05,
+        hostgal_ddlr=0.08,
+        hostgal_mag_g=24.2,
+        hostgal_mag_r=22.8,
+    )
+    assert mv.shape == (META_DIM_LSST_V2,) and np.all(np.isfinite(mv))
+    assert mv[0] == 1.0
+    assert abs(float(mv[2]) - (0.725 - 0.503) / 1.683242467) < 1e-4  # true quantile sigma, NOT 0.621!
+    assert mv[3] == 1.0          # has_mwebv
+    assert mv[8] == 1.0          # has_host
+    assert mv[9] == 1.0          # has_host_offset
+    assert mv[10] > 0.0 and mv[11] > 0.0
+    assert mv[12] == 1.0         # has_host_mag
+    assert abs(float(mv[13]) - (22.8 - 22.0) / 4.0) < 1e-4
+    assert abs(float(mv[14]) - (24.2 - 22.8) / 2.0) < 1e-4
+
+    # Echo guard when Q020/Q080 quantiles are absent: HOSTGAL_PHOTOZ_ERR == HOSTGAL_PHOTOZ falls back to 0.08!
+    mv_echo = encode_lsst_metadata_v2(hostgal_photoz=0.625, hostgal_photoz_err=0.621)
+    assert abs(float(mv_echo[2]) - 0.08) < 1e-6
+    assert mv_echo[8] == 1.0 and mv_echo[9] == 0.0  # has_host=1, has_host_offset=0 (never nuclear AGN!)
+
+    # Hostless Galactic star (ELAsTiCC2 sentinels -9 & 999): zero fake z=0.0 shortcut!
+    mv_gal = encode_lsst_metadata_v2(
+        hostgal_photoz=-9.0, hostgal_photoz_err=-9.0, hostgal_snsep=-9.0,
+        hostgal_ddlr=-9.0, hostgal_mag_g=999.0, hostgal_mag_r=999.0,
+        hostgal_nmatch=0, mwebv=0.12, ra_deg=266.4, dec_deg=-28.9,
+    )
+    assert mv_gal[0] == 0.0 and mv_gal[8] == 0.0 and mv_gal[9] == 0.0 and mv_gal[12] == 0.0
+    assert mv_gal[3] == 1.0 and mv_gal[5] < 0.01  # Galactic plane |b|/90 ~ 0!
+
+
+def test_lsst_v2_live_fink_adapter_breaker10_regressions():
+    # 1. MilliQuas QSO with pstar=0.99 (must NOT be misclassified as Galactic star!) + 'Fail' on newest row + artifacts!
+    tok_qso = from_fink_lsst_api_v2(
+        [
+            # Newer row has literal 'Fail' strings and glint_trail artifact!
+            {"r:midpointMjdTai": 61384.0, "r:band": "i", "r:psfFlux": 99999.0, "r:psfFluxErr": 100.0,
+             "r:ra": 150.11, "r:dec": 3.0, "r:glint_trail": True, "f:xm_milliquas_redshift": "Fail"},
+            {"r:midpointMjdTai": 61383.0, "r:band": "r", "r:psfFlux": 88888.0, "r:psfFluxErr": 100.0,
+             "r:ra": 150.11, "r:dec": 3.0, "r:pixelFlags_offimage": True},
+            {"r:midpointMjdTai": 61382.0, "r:band": "r", "r:psfFlux": 9500.0, "r:psfFluxErr": 220.0,
+             "r:ra": 150.11, "r:dec": 3.0, "f:xm_milliquas_redshift": "Fail", "f:xm_legacydr8_pstar": 0.99},
+            {"r:midpointMjdTai": 61380.0, "r:band": "g", "r:psfFlux": 8000.0, "r:psfFluxErr": 200.0,
+             "r:ra": 150.11, "r:dec": 3.0, "f:xm_milliquas_redshift": 0.34, "f:xm_milliquas_type": "Q", "r:reliability": 0.99},
+        ],
+        include_metadata=True,
+    )
+    assert tok_qso["n_valid"] == 2  # 2 artifact epochs cleanly filtered out!
+    assert tok_qso["live_meta"]["n_filtered_artifacts"] == 2 and tok_qso["live_meta"]["glint_trail"] is True
+    assert tok_qso["live_meta"]["is_confirmed_star"] is False
+    assert tok_qso["meta"][0] == 1.0  # has_photoz recovered past 'Fail' on newer row!
+    assert tok_qso["meta"][3] == 0.0  # has_mwebv = 0 cleanly on live Fink
+    assert tok_qso["meta"][8] == 1.0 and tok_qso["meta"][9] == 1.0  # nuclear QSO offset set
+    assert tok_qso["live_meta"]["milliquas_type"] == "Q" and tok_qso["live_meta"]["reliability"] == 0.99
+
+    # 2. Live Fink SN with Legacy DR8 photo-z, Mangrove cosmological D_A (Mpc), AND NaN/"False"/"Fail" flags!
+    tok_sn = from_fink_lsst_api_v2(
+        [
+            {"r:midpointMjdTai": 61380.0, "r:band": "r", "r:psfFlux": 5000.0, "r:psfFluxErr": 150.0,
+             "r:ra": 180.0, "r:dec": 20.0, "r:glint_trail": float("nan"), "r:pixelFlags_offimage": "False",
+             "f:xm_legacydr8_zphot": 0.12, "f:xm_legacydr8_e_zphot": 0.03,
+             "f:xm_mangrove_ang_dist": 412.5, "f:xm_mangrove_lum_dist": 520.0},
+            {"r:midpointMjdTai": 61382.0, "r:band": "g", "r:psfFlux": 4200.0, "r:psfFluxErr": 140.0,
+             "r:ra": 180.0, "r:dec": 20.0, "r:glint_trail": "0", "r:pixelFlags_offimage": "Fail"},
+        ],
+        include_metadata=True,
+    )
+    assert tok_sn["n_valid"] == 2 and tok_sn["live_meta"]["n_filtered_artifacts"] == 0
+    assert tok_sn["live_meta"]["glint_trail"] is False
+    assert tok_sn["meta"][0] == 1.0   # has_photoz=1
+    assert tok_sn["meta"][8] == 1.0   # has_host=1
+    assert tok_sn["meta"][9] == 0.0   # has_host_offset=0 (never collides with nuclear AGN, never misuses D_A Mpc!)
+    assert tok_sn["meta"][10] == 0.0 and tok_sn["meta"][11] == 0.0
+    assert tok_sn["live_meta"]["mangrove_lum_dist_mpc"] == 520.0
+
+
+def test_lsst_v2_plasticc_meta8_to_meta15_and_zenodo_v2_tokenizer():
+    # Row 0: extragalactic in Southern Galactic Hemisphere (b < 0); Row 1: PLAsTiCC Galactic star (z=0.0!)
+    m8_exg = encode_lsst_metadata(hostgal_photoz=0.45, hostgal_photoz_err=0.05, mwebv=0.10, ddf_bool=0, ra_deg=30.0, dec_deg=-60.0)
+    m8_gal = encode_lsst_metadata(hostgal_photoz=0.0, hostgal_photoz_err=0.0, mwebv=0.30, ddf_bool=0, ra_deg=266.4, dec_deg=-28.9)
+    m15 = map_plasticc_v1_meta8_to_v2_meta15(np.stack([m8_exg, m8_gal], axis=0))
+    assert m15.shape == (2, META_DIM_LSST_V2) and np.all(np.isfinite(m15))
+    # Extragalactic row: exact log1p(0.45), sig_z=0.05, log1p(0.10)/2, positive |b|/90, has_host=1, has_host_offset=0
+    assert m15[0, 0] == 1.0 and abs(float(m15[0, 1]) - np.log1p(0.45)) < 1e-5
+    assert abs(float(m15[0, 2]) - 0.05) < 1e-5
+    assert m15[0, 3] == 1.0 and abs(float(m15[0, 4]) - np.log1p(0.10) / 2.0) < 1e-5
+    assert 0.5 < float(m15[0, 5]) < 1.0  # |b|/90 strictly positive even for b < 0!
+    assert m15[0, 8] == 1.0 and m15[0, 9] == 0.0 and m15[0, 12] == 0.0
+    # Galactic star row: ZERO fake z=0 shortcut (`has_photoz=0, has_host=0`)!
+    assert m15[1, 0] == 0.0 and m15[1, 1] == 0.0 and m15[1, 8] == 0.0
+    assert m15[1, 3] == 1.0 and abs(float(m15[1, 4]) - np.log1p(0.30) / 2.0) < 1e-5
+    assert float(m15[1, 5]) < 0.01
+
+    # Zenodo-ML single-band v2 tokenizer: strictly causal with 15-D meta
+    t_z = np.linspace(60000.0, 60300.0, 80)
+    m_z = np.full(80, 20.5)
+    m_z[25:35] = 19.2  # early peak
+    m_z_fut = m_z.copy()
+    m_z_fut[65:75] = 15.0  # huge future caustic spike beyond +15d
+    me_z = np.full(80, 0.02)
+    tok_a = tokenize_zenodo_lsst_microlensing_row_v2(t_z, m_z, me_z, band_name="r", ra_deg=267.8, dec_deg=-29.2, horizon_days=15.0)
+    tok_b = tokenize_zenodo_lsst_microlensing_row_v2(t_z, m_z_fut, me_z, band_name="r", ra_deg=267.8, dec_deg=-29.2, horizon_days=15.0)
+    assert tok_a["meta"].shape == (META_DIM_LSST_V2,) and tok_a["n_valid"] > 0
+    np.testing.assert_allclose(tok_a["obs_feats"], tok_b["obs_feats"], atol=1e-6)
+    np.testing.assert_allclose(tok_a["band_stats"], tok_b["band_stats"], atol=1e-6)
+
+
+def test_lsst_v2_hierarchical_loss_strictly_proper_and_augmentations_breaker10(tmp_path):
+    # 1. Verify hierarchical_elasticc2_loss(label_smoothing=0.0) is a strictly proper scoring rule!
+    rng = np.random.default_rng(42)
+    p_true = rng.dirichlet(np.ones(N_CLASSES_LSST_V2))
+    z_opt = torch.log(torch.tensor(p_true, dtype=torch.float64)).unsqueeze(0).expand(N_CLASSES_LSST_V2, -1)
+    y_all = torch.arange(N_CLASSES_LSST_V2, dtype=torch.long)
+
+    def _expected_loss(z_row: torch.Tensor) -> float:
+        total = 0.0
+        for c in range(N_CLASSES_LSST_V2):
+            lc = hierarchical_elasticc2_loss(z_row.unsqueeze(0), torch.tensor([c]), label_smoothing=0.0)
+            total += float(p_true[c]) * float(lc.item())
+        return total
+
+    l_opt = _expected_loss(z_opt[0])
+    for trial in range(5):
+        z_pert = z_opt[0] + torch.tensor(rng.normal(0.0, 0.4, size=N_CLASSES_LSST_V2))
+        assert _expected_loss(z_pert) > l_opt + 1e-6
+
+    # 2. Strict causal isolation under GPU post-trigger horizon truncation + Year-1 pre-crop + band drop
+    t = np.linspace(60000.0, 60400.0, 120)
+    b = (np.arange(120) % 6).astype(np.int8)
+    f = np.zeros(120, dtype=np.float64)
+    f[40:55] = 40.0     # first detection at idx 40 -> 40 pre-trigger points!
+    f[95:115] = 8000.0  # massive future flare well past +20d!
+    fe = np.full(120, 2.0)
+    det = np.abs(f) >= 5.0 * fe
+    mv = encode_lsst_metadata_v2(
+        hostgal_photoz=0.25, mwebv=0.04, ra_deg=120.0, dec_deg=-20.0,
+        hostgal_nmatch=1, hostgal_snsep=0.4, hostgal_mag_r=21.5, hostgal_mag_g=22.2,
+    )
+
+    tok_full = tokenize_lsst_v2_lightcurve(t, b, f, fe, det, meta_vec=mv)
+    f_clean = f.copy()
+    f_clean[95:115] = 0.0
+    tok_clean = tokenize_lsst_v2_lightcurve(t, b, f_clean, fe, det, meta_vec=mv)
+
+    g1 = torch.Generator().manual_seed(77)
+    g2 = torch.Generator().manual_seed(77)
+    aug_kw = dict(
+        causal_prefix_prob=1.0, min_horizon_days=20.0, max_horizon_days=20.01,
+        pre_crop_prob=1.0, band_subset_drop_prob=1.0, obs_drop_prob=0.0,
+        photoz_drop_prob=0.0, mwebv_drop_prob=0.0, gal_l_drop_prob=0.0,
+        host_offset_drop_prob=0.0, host_mag_drop_prob=0.0, full_host_drop_prob=0.0,
+        all_meta_drop_prob=0.0, time_jitter_days=0.0,
+    )
+    aug1 = apply_lsst_v2_train_augmentations(
+        torch.from_numpy(tok_full["obs_feats"][None]), torch.from_numpy(tok_full["times"][None]),
+        torch.from_numpy(tok_full["bands"][None]).long(), torch.from_numpy(tok_full["valid"][None]),
+        torch.from_numpy(tok_full["meta"][None]), torch.from_numpy(tok_full["band_stats"][None]),
+        generator=g1, **aug_kw,
+    )
+    aug2 = apply_lsst_v2_train_augmentations(
+        torch.from_numpy(tok_clean["obs_feats"][None]), torch.from_numpy(tok_clean["times"][None]),
+        torch.from_numpy(tok_clean["bands"][None]).long(), torch.from_numpy(tok_clean["valid"][None]),
+        torch.from_numpy(tok_clean["meta"][None]), torch.from_numpy(tok_clean["band_stats"][None]),
+        generator=g2, **aug_kw,
+    )
+    np.testing.assert_allclose(aug1[0].numpy(), aug2[0].numpy(), atol=1e-4)
+    np.testing.assert_allclose(aug1[5].numpy(), aug2[5].numpy(), atol=1e-4)
+    assert int(aug1[3].sum()) >= 1 and int(aug1[3].sum()) < int(tok_full["valid"].sum())
+
+    # 3. Bounded uniform jitter AFTER causal recomputation preserves dt/slope on 15-min Rubin paired visits!
+    t_pair = np.array([60000.0, 60000.01, 60002.0, 60002.01], dtype=np.float64)
+    tok_p = tokenize_lsst_v2_lightcurve(
+        t_pair, ["r", "r", "r", "r"], np.array([10.0, 50.0, 80.0, 82.0]), np.full(4, 2.0),
+        np.array([True, True, True, True]), meta_vec=mv,
+    )
+    g_j = torch.Generator().manual_seed(123)
+    obs_j, tms_j, _, vld_j, _, _ = apply_lsst_v2_train_augmentations(
+        torch.from_numpy(tok_p["obs_feats"][None]), torch.from_numpy(tok_p["times"][None]),
+        torch.from_numpy(tok_p["bands"][None]).long(), torch.from_numpy(tok_p["valid"][None]),
+        torch.from_numpy(tok_p["meta"][None]), torch.from_numpy(tok_p["band_stats"][None]),
+        causal_prefix_prob=0.0, pre_crop_prob=0.0, band_subset_drop_prob=0.0, obs_drop_prob=0.0,
+        photoz_drop_prob=0.0, mwebv_drop_prob=0.0, gal_l_drop_prob=0.0, host_offset_drop_prob=0.0,
+        host_mag_drop_prob=0.0, full_host_drop_prob=0.0, all_meta_drop_prob=0.0,
+        time_jitter_days=0.015, generator=g_j,
+    )
+    # Jitter bounded strictly in [-0.015, +0.015], AND ch5/ch6/ch7 untouched from exact causal values!
+    diff_t = (tms_j[0, :4] - torch.from_numpy(tok_p["times"][:4])).abs().max().item()
+    assert diff_t <= 0.015 + 1e-6
+    np.testing.assert_allclose(obs_j[0, :4, 5:8].numpy(), tok_p["obs_feats"][:4, 5:8], atol=1e-6)
+
+    # 4. Empty valid mask (`n_vis == 0`) inside causal recompute & model forward yields strictly finite outputs (zero NaN!)
+    empty_vld = torch.zeros_like(torch.from_numpy(tok_p["valid"][None]))
+    obs_e, bs_e = _recompute_causal_scale_and_band_stats_gpu(
+        torch.from_numpy(tok_p["obs_feats"][None]), torch.from_numpy(tok_p["times"][None]),
+        torch.from_numpy(tok_p["bands"][None]).long(), empty_vld, torch.tensor([True]),
+    )
+    assert torch.isfinite(obs_e).all() and bs_e is not None and torch.isfinite(bs_e).all() and (bs_e == 0.0).all()
+
+    # 5. Forward + Hierarchical ELAsTiCC v2 Loss + Backward pass on full default v2 architecture
+    model = build_binml_lsst_v2()
+    assert 1_000_000 < model.count_parameters() < 2_500_000
+    obs_b = torch.from_numpy(np.stack([tok_full["obs_feats"], tok_clean["obs_feats"]]))
+    tms_b = torch.from_numpy(np.stack([tok_full["times"], tok_clean["times"]]))
+    bds_b = torch.from_numpy(np.stack([tok_full["bands"], tok_clean["bands"]])).long()
+    vld_b = torch.from_numpy(np.stack([tok_full["valid"], tok_clean["valid"]]))
+    mt_b = torch.from_numpy(np.stack([tok_full["meta"], tok_clean["meta"]]))
+    bs_b = torch.from_numpy(np.stack([tok_full["band_stats"], tok_clean["band_stats"]]))
+    y_b = torch.tensor([0, 9], dtype=torch.long)  # SNIa & uLens-Binary
+
+    lg, em = model(obs_b, tms_b, bds_b, vld_b, mt_b, bs_b, return_embed=True)
+    assert lg.shape == (2, N_CLASSES_LSST_V2) and em.shape == (2, 128)
+    loss = hierarchical_elasticc2_loss(lg, y_b)
+    assert torch.isfinite(loss)
+    loss.backward()
+    assert any(p.grad is not None and torch.isfinite(p.grad).all() for p in model.parameters())
+
+    # 6. Opset-17 ONNX export & parity check on 20-class 15-D meta v2 model (verifying non-mutating copy!)
+    pytest.importorskip("onnx")
+    pytest.importorskip("onnxruntime")
+    from pipeline.lsst.onnx_export import export_lsst_model_to_onnx
+
+    model.train()  # Verify export_lsst_model_to_onnx does NOT mutate caller's mode!
+    ox_path = tmp_path / "lsst_v2_test.onnx"
+    info = export_lsst_model_to_onnx(model, ox_path, opset=17, verify=True)
+    assert model.training is True  # Non-mutating deep-copy verified!
+    assert info["max_logit_diff"] < 1e-3 and info["max_embed_diff"] < 1e-3
+    assert info["size_mb"] < 8.0
