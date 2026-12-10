@@ -949,8 +949,13 @@ def test_web_ui_all_transients_legend_and_cutout_invariants():
     assert 'id="btnLsstClassLegend"' in html
     assert 'id="skymapClassLegend"' in html
     assert 'id="lsstEpochCutoutStrip"' in html
+    assert 'id="btnLsstOpenEpochCutouts"' in html
+    assert 'id="lsstEpochLinkDiff"' in html
+    assert 'id="lsstXmatchSection"' in html
+    assert 'id="btnLsstRunXmatch"' in html
     assert "Stage-0 Detectability Gate" in html
     assert "LSST_CLASS_LEGEND_GROUPS" in js
+    assert "runLsstXmatch" in js
     assert "code: 'Flat'" in js
     for cname in CLASS_NAMES_LSST_V2:
         assert f"code: '{cname}'" in js, f"Missing {cname} in LSST_CLASS_LEGEND_GROUPS"

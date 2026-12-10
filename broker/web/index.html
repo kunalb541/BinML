@@ -9,7 +9,7 @@
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" defer></script>
   <script src="https://aladin.cds.unistra.fr/AladinLite/api/v3/latest/aladin.js" defer></script>
-  <link rel="stylesheet" href="/static/styles.css?v=4.4" />
+  <link rel="stylesheet" href="/static/styles.css?v=4.5" />
 </head>
 <body>
   <div class="sky-backdrop" aria-hidden="true"></div>
@@ -320,9 +320,17 @@
 
             <div id="lsstLcPlot" class="plot-box plot-box-lg"></div>
 
-            <!-- In-Flow Per-Epoch Rubin Cutout Strip (appears on graph point click; zero floating elements) -->
+            <!-- In-Flow Per-Epoch Rubin Cutout Strip (click button below graph OR any point on graph; zero floating elements) -->
             <div class="epoch-cutout-hint" id="lsstEpochCutoutHint">
-              Click any detection point on the light curve to inspect its Rubin <strong>Science</strong>, <strong>Template</strong>, and <strong>Difference</strong> cutouts for that epoch.
+              <button type="button" class="btn btn-ghost btn-sm" id="btnLsstOpenEpochCutouts" title="Inspect Rubin Science, Template, and Difference cutout stamps for this object">
+                <svg class="ico ico-xs" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="2" y="3" width="12" height="10" rx="1.5"/>
+                  <circle cx="6" cy="6.5" r="1.1"/>
+                  <path d="M14 10.5l-3.2-3.2L4.5 13"/>
+                </svg>
+                <span>Click to view images</span>
+              </button>
+              <span class="epoch-cutout-hint-note">Rubin <strong>Science · Template · Difference</strong> stamps — or click any point on the graph</span>
             </div>
             <div class="epoch-cutout-strip hidden" id="lsstEpochCutoutStrip" aria-live="polite">
               <div class="epoch-cutout-info">
@@ -341,7 +349,7 @@
               </div>
               <div class="epoch-stamps-row">
                 <div class="epoch-stamp-tile">
-                  <div class="epoch-stamp-frame">
+                  <a id="lsstEpochLinkSci" class="epoch-stamp-frame" href="#" target="_blank" rel="noopener" title="Click to open full-size Science image">
                     <img id="lsstEpochImgSci" class="pixelated-stamp" alt="Rubin Science stamp for clicked epoch" />
                     <div class="obs-cutout-fallback hidden" id="lsstEpochFbSci">Unavailable</div>
                     <svg class="obs-reticle" viewBox="0 0 100 100" aria-hidden="true">
@@ -349,11 +357,11 @@
                       <line x1="30" y1="50" x2="43" y2="50" /><line x1="57" y1="50" x2="70" y2="50" />
                       <circle cx="50" cy="50" r="10" fill="none" />
                     </svg>
-                  </div>
-                  <span class="epoch-stamp-label mono">Science</span>
+                  </a>
+                  <span class="epoch-stamp-label mono">Science ↗</span>
                 </div>
                 <div class="epoch-stamp-tile">
-                  <div class="epoch-stamp-frame">
+                  <a id="lsstEpochLinkTmp" class="epoch-stamp-frame" href="#" target="_blank" rel="noopener" title="Click to open full-size Template image">
                     <img id="lsstEpochImgTmp" class="pixelated-stamp" alt="Rubin Template stamp for clicked epoch" />
                     <div class="obs-cutout-fallback hidden" id="lsstEpochFbTmp">Unavailable</div>
                     <svg class="obs-reticle" viewBox="0 0 100 100" aria-hidden="true">
@@ -361,11 +369,11 @@
                       <line x1="30" y1="50" x2="43" y2="50" /><line x1="57" y1="50" x2="70" y2="50" />
                       <circle cx="50" cy="50" r="10" fill="none" />
                     </svg>
-                  </div>
-                  <span class="epoch-stamp-label mono">Template</span>
+                  </a>
+                  <span class="epoch-stamp-label mono">Template ↗</span>
                 </div>
                 <div class="epoch-stamp-tile epoch-stamp-tile-diff">
-                  <div class="epoch-stamp-frame">
+                  <a id="lsstEpochLinkDiff" class="epoch-stamp-frame" href="#" target="_blank" rel="noopener" title="Click to open full-size Difference image">
                     <img id="lsstEpochImgDiff" class="pixelated-stamp" alt="Rubin Difference stamp for clicked epoch" />
                     <div class="obs-cutout-fallback hidden" id="lsstEpochFbDiff">Unavailable</div>
                     <svg class="obs-reticle" viewBox="0 0 100 100" aria-hidden="true">
@@ -373,8 +381,8 @@
                       <line x1="30" y1="50" x2="43" y2="50" /><line x1="57" y1="50" x2="70" y2="50" />
                       <circle cx="50" cy="50" r="10" fill="none" />
                     </svg>
-                  </div>
-                  <span class="epoch-stamp-label mono">Difference</span>
+                  </a>
+                  <span class="epoch-stamp-label mono">Difference ↗</span>
                 </div>
               </div>
             </div>
@@ -393,6 +401,18 @@
               </div>
             </div>
             <div class="prob-bars prob-bars-two-col" id="lsstInspProbBars"></div>
+          </div>
+
+          <!-- Step 4b: In-Flow Known Catalogs & Live Cross-Match (SIMBAD · VSX · Gaia DR3 · ANTARES) -->
+          <div class="dossier-section" id="lsstXmatchSection">
+            <div class="section-head">
+              <div class="section-title-group">
+                <h2>Catalog Cross-Match</h2>
+                <span class="muted" id="lsstXmatchSummary">SIMBAD · AAVSO VSX · Gaia DR3 · TNS</span>
+              </div>
+              <button type="button" class="btn btn-ghost btn-sm" id="btnLsstRunXmatch" title="Cross-match coordinates live against SIMBAD, AAVSO VSX, Gaia DR3, and ANTARES catalogs">Cross-Match</button>
+            </div>
+            <div class="lsst-xmatch-grid" id="lsstXmatchGrid"></div>
           </div>
 
           <!-- Step 5: Progressive Disclosure Drawer for Deep Diagnostics & Priors -->
@@ -979,6 +999,6 @@
   </div>
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=4.4" defer></script>
+  <script src="/static/app.js?v=4.5" defer></script>
 </body>
 </html>

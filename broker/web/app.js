@@ -2920,6 +2920,8 @@ function renderLsstInspector(item, phot) {
   const metaEl = document.getElementById('lsstInspMetaChips');
   if (metaEl) metaEl.innerHTML = chips.join('');
 
+  renderLsstKnownCatalogs(item);
+
   const isV2 = Boolean(state.lsst.status?.model?.is_v2 || Object.keys(probs).length >= 19);
   const finkBtn = document.getElementById('lsstBtnFinkPortal');
   const portalTxt = document.getElementById('lsstBtnPortalText');
@@ -3058,6 +3060,123 @@ function renderLsstCutout(item) {
   applyStep(queue[0]);
 }
 
+function renderLsstKnownCatalogs(item) {
+  const grid = document.getElementById('lsstXmatchGrid');
+  if (!grid || !item) return;
+  const oid = String(item.dia_object_id || '');
+  state.lsst.xmatchCache = state.lsst.xmatchCache || {};
+  const cached = state.lsst.xmatchCache[oid];
+  if (cached) {
+    renderLsstXmatchCards(cached);
+    return;
+  }
+  const cards = [];
+  if (item.tns_name) {
+    cards.push(`
+      <div class="lsst-xm-card matched">
+        <div class="lsst-xm-top"><span class="lsst-xm-cat">TNS</span><span class="lsst-xm-sep mono">Known</span></div>
+        <div class="lsst-xm-name mono">${esc(item.tns_name)}</div>
+        <div class="lsst-xm-sub">${esc(item.tns_type || 'Unclassified AT report')}</div>
+      </div>`);
+  }
+  if (item.vsx_type) {
+    cards.push(`
+      <div class="lsst-xm-card matched">
+        <div class="lsst-xm-top"><span class="lsst-xm-cat">AAVSO VSX</span><span class="lsst-xm-sep mono">Known</span></div>
+        <div class="lsst-xm-name">${esc(item.vsx_type)}</div>
+        <div class="lsst-xm-sub">Cataloged variable star</div>
+      </div>`);
+  }
+  if (item.simbad_otype) {
+    cards.push(`
+      <div class="lsst-xm-card matched">
+        <div class="lsst-xm-top"><span class="lsst-xm-cat">SIMBAD</span><span class="lsst-xm-sep mono">Known</span></div>
+        <div class="lsst-xm-name">${esc(item.simbad_otype)}</div>
+        <div class="lsst-xm-sub">Astronomical database match</div>
+      </div>`);
+  }
+  if (item.gaia_name) {
+    cards.push(`
+      <div class="lsst-xm-card matched">
+        <div class="lsst-xm-top"><span class="lsst-xm-cat">Gaia DR3</span><span class="lsst-xm-sep mono">Known</span></div>
+        <div class="lsst-xm-name mono">${esc(item.gaia_name)}</div>
+        <div class="lsst-xm-sub">Astrometric counterpart</div>
+      </div>`);
+  }
+  setText('lsstXmatchSummary', cards.length ? `${cards.length} known catalog match${cards.length === 1 ? '' : 'es'} · click Cross-Match for live SIMBAD / VSX / Gaia` : 'Click Cross-Match to query SIMBAD · AAVSO VSX · Gaia DR3 · ANTARES');
+  grid.innerHTML = cards.length
+    ? cards.join('')
+    : '<div class="muted" style="font-size:12px">No stored catalog match yet — click <strong>Cross-Match</strong> to query SIMBAD, AAVSO VSX, Gaia DR3, and ANTARES catalogs live.</div>';
+}
+
+function renderLsstXmatchCards(data) {
+  const grid = document.getElementById('lsstXmatchGrid');
+  if (!grid || !data) return;
+  const cards = [];
+  const matches = data.matches || [];
+  for (const m of matches) {
+    const cat = String(m.catalog || '').replace('GAIA_DR3', 'Gaia DR3');
+    const sep = m.sep_arcsec != null ? `${Number(m.sep_arcsec).toFixed(2)}″` : '';
+    if (m.matched) {
+      const subParts = [];
+      if (m.otype) subParts.push(m.otype);
+      if (m.period_days != null) subParts.push(`P=${Number(m.period_days).toFixed(3)}d`);
+      if (m.mag_g != null) subParts.push(`G=${Number(m.mag_g).toFixed(2)}`);
+      if (m.parallax_mas != null) subParts.push(`π=${Number(m.parallax_mas).toFixed(2)} mas`);
+      cards.push(`
+        <div class="lsst-xm-card matched">
+          <div class="lsst-xm-top"><span class="lsst-xm-cat">${esc(cat)}</span><span class="lsst-xm-sep mono">${esc(sep)}</span></div>
+          <div class="lsst-xm-name">${esc(m.match_name || m.otype || 'Matched')}</div>
+          <div class="lsst-xm-sub">${esc(subParts.join(' · ') || 'Catalog counterpart')}</div>
+        </div>`);
+    } else {
+      cards.push(`
+        <div class="lsst-xm-card">
+          <div class="lsst-xm-top"><span class="lsst-xm-cat">${esc(cat)}</span><span class="lsst-xm-sep mono">${m.status === 'error' ? 'Timeout' : 'No match'}</span></div>
+          <div class="lsst-xm-sub">${m.status === 'error' ? 'Upstream catalog unavailable' : 'No source within cone radius'}</div>
+        </div>`);
+    }
+  }
+  const antCats = data.antares_catalogs || [];
+  for (const ac of antCats) {
+    const sep = ac.sep_arcsec != null ? `${Number(ac.sep_arcsec).toFixed(2)}″` : '';
+    const extraParts = [];
+    if (ac.otype) extraParts.push(ac.otype);
+    if (ac.extra?.discovery_date) extraParts.push(`disc ${ac.extra.discovery_date}`);
+    if (ac.extra?.redshift != null) extraParts.push(`z=${ac.extra.redshift}`);
+    if (ac.extra?.photo_z != null) extraParts.push(`z_phot=${Number(ac.extra.photo_z).toFixed(3)}`);
+    cards.push(`
+      <div class="lsst-xm-card matched">
+        <div class="lsst-xm-top"><span class="lsst-xm-cat">${esc(String(ac.catalog || '').replace(/_/g, ' '))}</span><span class="lsst-xm-sep mono">${esc(sep)}</span></div>
+        <div class="lsst-xm-name">${esc(ac.match_name || ac.catalog)}</div>
+        <div class="lsst-xm-sub">${esc(extraParts.join(' · ') || 'ANTARES catalog match')}</div>
+      </div>`);
+  }
+  const nHit = matches.filter((m) => m.matched).length + antCats.length;
+  setText('lsstXmatchSummary', nHit > 0 ? `${data.summary || 'Matched'} · ${nHit} catalog hit${nHit === 1 ? '' : 's'}` : 'No catalog match within search cone');
+  grid.innerHTML = cards.join('');
+}
+
+async function runLsstXmatch() {
+  const item = state.lsst.currentItem;
+  if (!item?.dia_object_id) return;
+  const oid = String(item.dia_object_id);
+  const btn = document.getElementById('btnLsstRunXmatch');
+  const grid = document.getElementById('lsstXmatchGrid');
+  if (btn) { btn.disabled = true; btn.textContent = 'Querying…'; }
+  if (grid) grid.innerHTML = '<div class="muted" style="font-size:12px">Querying SIMBAD, AAVSO VSX, Gaia DR3, and ANTARES catalogs…</div>';
+  try {
+    const res = await apiJson(`/api/v1/lsst/alerts/${encodeURIComponent(oid)}/xmatch`, { method: 'POST' });
+    state.lsst.xmatchCache = state.lsst.xmatchCache || {};
+    state.lsst.xmatchCache[oid] = res;
+    if (state.lsst.selectedOid === oid) renderLsstXmatchCards(res);
+  } catch (err) {
+    if (grid) grid.innerHTML = `<div class="muted" style="font-size:12px">Cross-match failed: ${esc(err.message)}</div>`;
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Cross-Match'; }
+  }
+}
+
 function resetLsstEpochCutout() {
   state.lsst.selectedEpochIdx = -1;
   document.getElementById('lsstEpochCutoutStrip')?.classList.add('hidden');
@@ -3103,14 +3222,17 @@ function renderLsstEpochCutout(epochIdx) {
 
   const qsDsid = pt.dsid ? `&dia_source_id=${encodeURIComponent(pt.dsid)}` : '';
   const specs = [
-    { kind: 'science', imgId: 'lsstEpochImgSci', fbId: 'lsstEpochFbSci' },
-    { kind: 'template', imgId: 'lsstEpochImgTmp', fbId: 'lsstEpochFbTmp' },
-    { kind: 'difference', imgId: 'lsstEpochImgDiff', fbId: 'lsstEpochFbDiff' },
+    { kind: 'science', imgId: 'lsstEpochImgSci', fbId: 'lsstEpochFbSci', linkId: 'lsstEpochLinkSci' },
+    { kind: 'template', imgId: 'lsstEpochImgTmp', fbId: 'lsstEpochFbTmp', linkId: 'lsstEpochLinkTmp' },
+    { kind: 'difference', imgId: 'lsstEpochImgDiff', fbId: 'lsstEpochFbDiff', linkId: 'lsstEpochLinkDiff' },
   ];
   for (const s of specs) {
     const im = document.getElementById(s.imgId);
     const fb = document.getElementById(s.fbId);
+    const lk = document.getElementById(s.linkId);
     if (!im) continue;
+    const url = `/api/v1/lsst/alerts/${encodeURIComponent(oid)}/cutout?kind=${s.kind}${qsDsid}`;
+    if (lk) lk.href = url;
     im.classList.remove('hidden');
     fb?.classList.add('hidden');
     im.onerror = () => {
@@ -3120,7 +3242,7 @@ function renderLsstEpochCutout(epochIdx) {
         fb.classList.remove('hidden');
       }
     };
-    im.src = `/api/v1/lsst/alerts/${encodeURIComponent(oid)}/cutout?kind=${s.kind}${qsDsid}`;
+    im.src = url;
   }
 
   // Draw crisp vertical epoch cursor line on the ANTARES Plotly chart (without re-fetching!)
@@ -4201,6 +4323,15 @@ function wireEvents() {
   document.getElementById('btnLsstGraphRefresh')?.addEventListener('click', () => {
     if (state.lsst.currentItem) renderLsstAntaresGraph(state.lsst.currentItem, { forceRefresh: true });
   });
+  document.getElementById('btnLsstOpenEpochCutouts')?.addEventListener('click', () => {
+    const pts = state.lsst.epochPoints || [];
+    if (pts.length > 0) {
+      renderLsstEpochCutout(pts.length - 1);
+    } else if (state.lsst.currentItem) {
+      showToast('No detection epochs available yet for cutouts');
+    }
+  });
+  document.getElementById('btnLsstRunXmatch')?.addEventListener('click', () => runLsstXmatch());
   document.getElementById('btnLsstEpochPrev')?.addEventListener('click', () => {
     if (state.lsst.selectedEpochIdx > 0) renderLsstEpochCutout(state.lsst.selectedEpochIdx - 1);
   });

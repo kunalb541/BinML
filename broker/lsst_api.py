@@ -72,6 +72,7 @@ from .ingest.fink_lsst import (
     poll_live_fink_lsst,
     score_fink_object_payload,
 )
+from .catalogs import CatalogMatcher
 from .lsst_db import LSSTAlertStore
 from .lsst_scorer import OnnxLSSTEnsembleScorer
 
@@ -714,6 +715,108 @@ def build_lsst_router(
             "scored": scored_now,
             "total_objects": store.count_alerts(),
         }
+
+    _xmatch_cache: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
+    _cat_matcher = CatalogMatcher(timeout_s=8.0, max_concurrent=3)
+
+    @router.post("/alerts/{dia_object_id}/xmatch")
+    async def lsst_alert_xmatch(dia_object_id: str, refresh: bool = Query(False)):
+        """Cross-match a Rubin/LSST alert live against SIMBAD, AAVSO VSX, ESA Gaia DR3, and ANTARES catalogs."""
+        if not _is_safe_oid(dia_object_id):
+            raise HTTPException(status_code=400, detail="Invalid diaObjectId format")
+        row = store.get_alert(dia_object_id, include_lightcurve=False)
+        if not row:
+            raise HTTPException(status_code=404, detail=f"Unknown diaObjectId: {dia_object_id}")
+
+        cache_key = str(dia_object_id)
+        if not refresh and cache_key in _xmatch_cache:
+            _xmatch_cache.move_to_end(cache_key)
+            return _xmatch_cache[cache_key]
+
+        ra = row.get("ra_deg")
+        dec = row.get("dec_deg")
+        if ra is None or dec is None:
+            raise HTTPException(status_code=400, detail="Alert coordinates unavailable for cross-match")
+        ra_f, dec_f = float(ra), float(dec)
+
+        # Resolve ANTARES locus ID if already recorded
+        fink_lbl = str(row.get("fink_main_label") or "")
+        locus_id = fink_lbl.split("ANTARES:", 1)[1].strip() if fink_lbl.startswith("ANTARES:") else None
+
+        async def _fetch_antares_cats() -> List[Dict[str, Any]]:
+            if not locus_id:
+                return []
+            try:
+                async with httpx.AsyncClient(timeout=6.0, follow_redirects=False) as cli:
+                    r = await cli.get(f"{ANTARES_V2_API_BASE}/loci/{quote(locus_id, safe='')}/catalog-matches")
+                    if r.status_code != 200:
+                        return []
+                    items = r.json().get("data") or []
+            except Exception:
+                return []
+            out_cats: List[Dict[str, Any]] = []
+            seen: set[str] = set()
+            for it in items:
+                cn = str(it.get("catalog_name") or (it.get("attributes") or {}).get("catalog_name") or "").strip()
+                if not cn or cn in seen:
+                    continue
+                props = it.get("properties") or (it.get("attributes") or {}).get("properties") or {}
+                rad = it.get("radius")
+                name_val = (
+                    props.get("name") or props.get("main_id") or props.get("Name")
+                    or props.get("Object Name") or props.get("objid") or it.get("object_id") or cn
+                )
+                otype_val = (
+                    props.get("type") or props.get("Type") or props.get("otype")
+                    or props.get("broad_type") or props.get("best_class_name") or ""
+                )
+                extra: Dict[str, Any] = {}
+                if cn == "tns_public_objects":
+                    if props.get("discoverydate"):
+                        extra["discovery_date"] = str(props["discoverydate"])[:10]
+                    if props.get("redshift") not in (None, "", -999, -9999):
+                        extra["redshift"] = props["redshift"]
+                elif props.get("z") not in (None, "", -999, -9999):
+                    extra["redshift"] = props["z"]
+                elif props.get("z_phot_median") not in (None, "", -999, -9999):
+                    extra["photo_z"] = props["z_phot_median"]
+                out_cats.append({
+                    "catalog": cn,
+                    "match_name": str(name_val),
+                    "otype": str(otype_val) if otype_val else None,
+                    "sep_arcsec": round(float(rad), 2) if rad is not None else None,
+                    "extra": extra,
+                })
+                seen.add(cn)
+                if len(out_cats) >= 10:
+                    break
+            return out_cats
+
+        (matches, summary), antares_cats = await asyncio.gather(
+            _cat_matcher.crossmatch_all(ra_f, dec_f),
+            _fetch_antares_cats(),
+        )
+        known_stored = {
+            "tns_name": row.get("tns_name"),
+            "tns_type": row.get("tns_type"),
+            "vsx_type": row.get("vsx_type"),
+            "simbad_otype": row.get("simbad_otype"),
+            "gaia_name": row.get("gaia_name"),
+            "hostgal_photoz": row.get("hostgal_photoz"),
+        }
+        payload = {
+            "dia_object_id": str(dia_object_id),
+            "ra_deg": ra_f,
+            "dec_deg": dec_f,
+            "summary": summary,
+            "matches": matches,
+            "antares_catalogs": antares_cats,
+            "known_stored": known_stored,
+        }
+        _xmatch_cache[cache_key] = payload
+        while len(_xmatch_cache) > 512:
+            _xmatch_cache.popitem(last=False)
+        return payload
 
     @router.get("/snapshot/tonight-lsst.json")
     def lsst_brahmaand_snapshot(limit: int = Query(200, ge=1, le=500)):
