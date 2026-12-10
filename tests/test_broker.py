@@ -207,10 +207,13 @@ def test_broker_api_and_brahmaand_contract(tmp_path):
     app = create_app(engine)
     client = TestClient(app)
 
-    # Dashboard HTML serves cleanly
+    # Dashboard HTML serves cleanly with Bramhaand branding, Powered by BinML, arXiv paper & GitHub docs
     r_root = client.get("/")
     assert r_root.status_code == 200
-    assert "ROMAN·BINML" in r_root.text
+    assert "BRAMHAAND" in r_root.text
+    assert "BinML" in r_root.text
+    assert "https://arxiv.org/abs/2612.04300" in r_root.text
+    assert "https://github.com/kunalb541/BinML" in r_root.text
 
     # Status & Provenance
     r_stat = client.get("/api/v1/status").json()

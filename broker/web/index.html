@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>BinML Observatory — Roman GBTDS &amp; Live Rubin/LSST Broker</title>
+  <title>Bramhaand — Multi-Survey Time-Domain Broker · Powered by BinML</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
@@ -35,13 +35,16 @@
       </div>
       <div class="brand-text">
         <div class="brand-title">
-          <span class="display-font">ROMAN·BINML</span>
-          <span class="status-pill" id="modeBadge"><span class="pulse-dot"></span> REPLAY</span>
+          <span class="display-font">BRAMHAAND</span>
           <span class="domain-chip mono" id="domainBadge">www.bramhaand.com</span>
+          <span class="status-pill" id="modeBadge"><span class="pulse-dot"></span> REPLAY</span>
           <span class="latency-chip mono" id="kpiLatencyInline">—</span>
         </div>
         <div class="brand-caption">
-          Multi-Survey Time-Domain Broker · Roman GBTDS (6-Class NIR) &amp; Live Rubin/LSST (6-Band ugrizy + OOD)
+          Powered by <strong class="brand-powered">BinML</strong>
+          · <a class="brand-link" href="https://arxiv.org/abs/2612.04300" target="_blank" rel="noopener">See Paper (arXiv:2612.04300) ↗</a>
+          · <a class="brand-link" href="https://github.com/kunalb541/BinML" target="_blank" rel="noopener">GitHub &amp; Docs ↗</a>
+          · Roman &amp; Live Rubin/LSST Broker
         </div>
       </div>
     </div>
@@ -70,7 +73,8 @@
     <div class="header-actions">
       <button class="btn btn-ghost btn-sm" id="btnSubscribe" title="Subscribe via Atom/RSS or Python webhook">🔔 Subscribe</button>
       <button class="btn btn-ghost btn-sm" id="btnTimeline">Timeline</button>
-      <a class="btn btn-ghost btn-sm" href="https://kunalb541.github.io/Brahmaand/" target="_blank" rel="noopener">✦ Brahmaand ↗</a>
+      <a class="btn btn-ghost btn-sm" href="https://arxiv.org/abs/2612.04300" target="_blank" rel="noopener" title="Read the BinML methods paper on arXiv">Paper ↗</a>
+      <a class="btn btn-ghost btn-sm" href="https://github.com/kunalb541/BinML" target="_blank" rel="noopener" title="BinML source code, benchmarks &amp; documentation on GitHub">GitHub Docs ↗</a>
       <a class="btn btn-ghost btn-sm" href="/docs" target="_blank" rel="noopener">API ↗</a>
     </div>
   </header>
@@ -760,7 +764,7 @@
   <div class="modal-backdrop hidden" id="subscribeModal">
     <div class="modal-card">
       <div class="modal-head">
-        <h2>🔔 Subscribe to Roman·BinML Alerts</h2>
+        <h2>🔔 Subscribe to Bramhaand Alerts (Powered by BinML)</h2>
         <button class="btn btn-ghost btn-sm" id="btnCloseSubModal">✕</button>
       </div>
       <p class="muted" style="margin-top:0">Pre-configured with your active stream filters (<span class="mono" id="subFilterSummary">ALERTS</span>). Paste into any RSS reader, Slack RSS app, or cron script.</p>

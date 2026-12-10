@@ -101,6 +101,15 @@ html, body {
   flex-wrap: wrap;
 }
 .brand-caption { font-size: 11px; color: var(--text-dim); margin-top: 1px; }
+.brand-powered { color: var(--text-bright); font-weight: 600; }
+.brand-link {
+  color: #7dd3fc;
+  text-decoration: none;
+  font-weight: 500;
+  border-bottom: 1px solid rgba(125, 211, 252, 0.35);
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+.brand-link:hover { color: #e0f2fe; border-color: #7dd3fc; }
 
 .domain-chip, .latency-chip {
   font-size: 10px;
