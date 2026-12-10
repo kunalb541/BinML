@@ -183,3 +183,54 @@ Before executing the **3,600,000-event (`360` strictly unseen S3 shards `0144..0
 | **HIGH-1: 2× Peak RAM Double-Buffering in DDP Loader** (`train_v2_ddp.py`) | `_load_shards_parallel_ram` held both `parts` list and output arrays simultaneously (`67.8 GiB` peak for 1.44M; OOM at 2.5M+ on 96 GiB) | Pre-allocate single contiguous arrays from `_scan_shards` sizes and write disjoint slices in worker threads (cuts peak RAM 2×); added collective `len(tr_shards) < world_size` guard |
 | **HIGH-2: Stage-2 `Diluted BEB vs Transit` Contamination** (`stress_test_v2.py`) | Included demoted `lab == 0` Flat BEBs (`-0.023` ROC-AUC, `-10.2 pp` recall@`1e-3` FPR) and clamped `p_4 + p_5` at `1e-12` | Use exact `z_cal[:, 4] - z_cal[:, 5]` on detectable diluted BEBs `(tc==5) & (lab==5) & (fs<0.25)` for Stage-2 Dipper ROC/PR, and report both `diluted_beb_active_to_transit` and `diluted_beb_all_to_transit` in `tail_rates` |
 | **HIGH-3 & MEDIUM-1..4: Modal Hygiene & Leakage Guards** (`modal_train_v2.py`, `stress_test_v2.py`) | `stress_test_s3_batch` didn't block `test_shards` or empty metadata; `--make-manifest` accepted stray `.tmp.npz`; missing `vol.reload()`; NLL clipped at `1e-12`; `--gpus` lacked validation / per-mode LR | Block full 4-way union (`train | val_select | val_cal | test`) + empty-metadata + duplicate manifest guards; strict numbered `.npz` filter (rejects `.tmp.npz`); `vol.reload()` on all volume readers; exact unclipped `z_cal` NLL; raw `tail_hits` exported for Clopper–Pearson CIs; validate `--gpus in (1, 4)` and embed exact local `git_commit` |
+
+---
+
+## 10. 3,600,000-Event Strictly Unseen Stress Test, Hierarchical Cascade & Probability Audit (`shards 0144..0503`)
+
+An independent 36-node multi-region AWS Spot fleet generated `+360` strictly unseen `BinML v2.2` shards (`binml_v2_shard_0144.npz`–`0503.npz`, `3,600,000` events, expanding the complete S3 corpus to `504 / 504` shards = `5,040,000` events, `63.82 GiB`, `0` missing/corrupt/stray files, `0` remaining EC2 nodes). All `3,600,000` unseen events were streamed directly from S3 across **8 parallel NVIDIA A10G GPUs on Modal** (`deploy/modal_train_v2.py --stress-workers 8`, enforced 4-way zero-leakage guard rejecting all `0000..0143` dev/test shards, zero approximation error under exact additive sufficient statistics; full JSON archived in [`results/v22/binml_v22_s1_3p6m_stress_test.json`](../results/v22/binml_v22_s1_3p6m_stress_test.json)).
+
+### A. Headline Generalization, Proper Scoring & Uncertainty Calibration (`N = 3,600,000`)
+
+| Metric Category | Metric (`N = 3,600,000` Strictly Unseen Events) | Value |
+|---|---|---:|
+| **10-Class Classification** | Unweighted Top-1 Accuracy / Macro-F1 | **`0.9714`** / **`0.9704`** |
+| **Population-Reweighted (HT)** | Inverse-`keep_prob` (`N_eff = 64.99M`) Accuracy / Macro-F1 | **`0.9263`** / **`0.8969`** |
+| **Roman Bulge 96%-Flat Sky Prior** | Exact Bayes Prior-Shifted Accuracy / Macro-F1 | **`0.9951`** / **`0.9164`** |
+| **Proper Scoring Rules** | Multi-Class Brier Score / Exact Unclipped Log-Loss (NLL) | **`0.04246`** / **`0.08116`** |
+| **Probability Calibration** | Global 15-Bin ECE / Mean One-vs-Rest Classwise ECE | **`0.00118`** / **`0.00057`** |
+| **Selective Abstention** | Analytical Logit-Margin AURC (`Acc@95%` / `Acc@80%` / `Acc@70%`) | **`0.001508`** (`98.99%` / `99.90%` / `99.97%`) |
+| **95% Mondrian Conformal** | Overall Coverage (per-class range) / Singleton Rate / Empty Rate | **`0.9519`** (`[0.9471, 0.9564]`) / `96.50%` / `2.70%` |
+| **128-D Mahalanobis OOD** | In-Distribution `FPR95` / `FPR99` (targets `0.0500` / `0.0100`) | **`0.0503`** / **`0.0101`** |
+
+### B. 3-Stage Hierarchical Cascade Performance (`Stage 0 → Stage 1 → Stage 2`)
+
+| Cascade Stage | Task (`N = 3,600,000` Unseen Events) | Score |
+|---|---|---|
+| **Stage 0 (`Flat vs Active`)** | Full-season ROC-AUC / PR-AUC (early `t_cut < 15 d` ROC / PR) | **`0.99865`** / **`0.99985`** (`0.99350` / `0.99846`) |
+| **Stage 0 (`Recall @ Fixed Flat FPR`)** | Active Recall at `Flat FPR <= 1%` / `0.1%` / `0.01%` | **`97.83%`** / **`90.96%`** / **`81.44%`** |
+| **Stage 1 (`4-Way SuperClass \| Active`)** | `Microlensing` / `Dippers` / `Periodic` / `Outbursts` (`N = 3,250,862`) | Accuracy **`0.9819`**, Macro-F1 **`0.9817`** |
+| **Stage 2 (`Intra-SuperClass`)** | `Outbursts` / `Dippers` / `Periodic` / `Microlensing` Macro-F1 | **`0.9997`** / **`0.9982`** / **`0.9982`** / **`0.9862`** |
+| **Stage 2 (`Diluted Active BEB vs Transit`)** | Detectable `f_s < 0.25` EBs (`N = 102,480`) vs `Transit` (`N = 436,591`) | **`ROC = 0.99989`**, **`PR = 0.99997`** (`Rec@0.1% FPR = 98.38%`) |
+| **Cascade vs. Flat Argmax** | 3-Stage Cascade (`tau_0 = 0.50`) vs. Flat 10-Way Argmax Macro-F1 | **`0.9702`** vs. **`0.9704`** (single model IS an optimal cascade) |
+
+### C. `10⁻⁴ – 10⁻⁶` Tail False-Alarm Rates (Exact Raw Counts) & 96%-Flat Bulge Sky-Prior Purity
+
+| Tail Channel (Denominator `N`) | `p >= 0.50` | `p >= 0.80` | `p >= 0.90` | `p >= 0.95` | `p >= 0.99` |
+|---|---:|---:|---:|---:|---:|
+| **`Flat → NonPSPL`** (`349,138`) | `1.72e-5` (`6`) | `8.6e-6` (`3`) | `2.9e-6` (`1`) | `2.9e-6` (`1`) | **`0.0` (`0`)** |
+| **`Flat → FFP`** (`349,138`) | `1.61e-3` (`561`) | `1.00e-3` (`349`) | `7.33e-4` (`256`) | `5.16e-4` (`180`) | `1.95e-4` (`68`) |
+| **`Flat → StellarFlare`** (`349,138`) | `2.67e-3` (`932`) | `1.75e-3` (`612`) | `1.19e-3` (`416`) | `6.62e-4` (`231`) | `1.09e-4` (`38`) |
+| **`Flat → Transit`** (`349,138`) | `1.27e-2` (`4,443`) | `5.66e-3` (`1,975`) | `3.39e-3` (`1,184`) | `2.01e-3` (`701`) | `5.73e-4` (`200`) |
+| **`True PSPL → NonPSPL`** (`240,533`) | `1.53e-2` (`3,673`) | `5.94e-3` (`1,428`) | `2.55e-3` (`614`) | `1.13e-3` (`272`) | **`2.58e-4` (`62`)** |
+| **`Diluted Active BEB (f_s<0.25) → Transit`** (`102,480`) | `4.07e-3` (`417`) | `2.66e-3` (`273`) | `2.19e-3` (`224`) | `1.59e-3` (`163`) | **`7.32e-4` (`75`)** |
+| **`Transit` Recall (`P(Transit)`)** (`436,591`) | `98.90%` | `97.74%` | `96.29%` | `94.04%` | `85.15%` |
+
+Under exact Bayes prior shift to a realistic **96%-Flat Roman Galactic Bulge sky prior** (`Flat 96%`, `PSPL 0.05%`, `FFP 0.005%`, `NonPSPL 0.01%`, `Transit 0.20%`, `EB 0.60%`, `Pulsator 1.50%`, `LPV 1.40%`, `Eruptive 0.085%`, `StellarFlare 0.15%`), alert precision remains **`92.2%–98.6%` across all 9 active classes**: `FFP 98.59%`, `EB 97.79%`, `Pulsator 97.66%`, `PSPL 97.38%`, `StellarFlare 96.14%`, `LPV 95.75%`, `Eruptive 94.67%`, **`NonPSPL 94.62%` (at `93.63%` recall)**, and `Transit 92.19%` (at `74.98%` recall).
+
+### D. Three Key Scientific Failure-Mode Findings from the 3.6M Regime Audit
+1. **Native `Flat` (`98.96%` Recall) vs. Causally `Truncated-to-Flat` (`88.25%` Recall):** Decomposing `label == Flat` (`349,138`) via `true_x_pred` shows that truly quiescent stars (`true_class == Flat`, `n = 245,513`) achieve **`98.96%` recall** (`0.03% PSPL`, `0.07% LPV`, `0.75% Transit`), whereas the `103,625` causally truncated pre-threshold events account for the majority of `Flat → Active` calls (`2.70% LPV`, `2.58% PSPL`, `2.57% Transit`) — showing the neural model detects emerging sub-threshold (`Δχ² < 250`) astrophysical signal slightly earlier than the simulator's binary threshold. On native `Flat` stars, the lone `0.75%` `Flat → Transit` rate arises from correlated negative Gaussian excursions mimicking single-transit cold planets ($P \in [36, 300]\text{ d}$).
+2. **Faint (`m > 23.5`) & `F146-Only` Transit Support Boundary:** Across `196,567` ultra-faint `F146-only` stars (where `F087`/`F213` drop below `3σ`), only **`3` true Transits** pass `Δχ² >= 180` (the model emits just `7` Transit calls total, `3.6 × 10⁻⁵` FPR); across `427,498` faint `m = 23.5–26.5` stars, only `100` true Transits occur (`0.011%` FPR), while `NonPSPL` remains at `F1 = 0.983` because microlensing amplifies faint sources above the detection floor.
+3. **Physical Early-Prefix Degeneracy (`t_cut = 6–12 d`):** Short-timescale classes (`Transit 0.991`, `EB 0.980`, `FFP 0.968`, `NonPSPL 0.958`) are already near ceiling within Days `6–12`, while long-timescale rising wings (`PSPL 0.762`, `Eruptive 0.781`, `LPV 0.816`) improve smoothly to `0.936–0.974` by Day `60–72`, with Mondrian 95% Conformal explicitly capturing the exact astrophysical degeneracies in size-2 sets (`PSPL + LongPeriodVar`: `17,350`, `PSPL + Eruptive`: `9,260`, `Flat + PSPL`: `1,571`).
+
+![BinML v2.2 3.6M Out-of-Sample Stress Test, Cascade & Probability Audit](figures/v22_s1_3p6m_stress_test.png)
