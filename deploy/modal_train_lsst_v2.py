@@ -735,7 +735,7 @@ def train_lsst_v2_seed(
 
 @app.function(
     image=v2_image,
-    gpu="H100",
+    gpu="L40S",
     cpu=8,
     memory=49152,
     timeout=7200,
@@ -747,7 +747,7 @@ def evaluate_and_export_lsst_v2_ensemble(
     ckpt_root: str = "/vol/checkpoints",
     export_dir: str = "/vol/exports/lsst_v2_ens3_onnx",
 ) -> Dict[str, Any]:
-    """Calibrate 3-seed v2 ensemble, run all 5 scientific benchmarks, and export zero-PyTorch ONNX bundle."""
+    """Finalize any completed Epoch-20 resume ckpts, calibrate 3-seed v2 ensemble, run all 5 benchmarks & export ONNX."""
     import sys
     import torch
 
@@ -772,6 +772,7 @@ def evaluate_and_export_lsst_v2_ensemble(
         tokenize_zenodo_lsst_microlensing_row_v2,
     )
     from pipeline.lsst.metrics_lsst import (
+        apply_bayes_prior_shift,
         apply_ensemble_prior_mode_probs,
         binary_roc_pr_auc,
         fit_lsst_base_calibration,
@@ -779,7 +780,13 @@ def evaluate_and_export_lsst_v2_ensemble(
     )
     from pipeline.lsst.model_lsst import BinMLv6LSST
     from pipeline.lsst.onnx_export import export_lsst_model_to_onnx
-    from pipeline.v2.calibrate import MahalanobisOODParams, TempBiasCalibration, fit_mondrian_conformal
+    from pipeline.v2.calibrate import (
+        MahalanobisOODParams,
+        TempBiasCalibration,
+        _softmax_np,
+        fit_mahalanobis_ood,
+        fit_mondrian_conformal,
+    )
 
     vol.reload()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -787,22 +794,115 @@ def evaluate_and_export_lsst_v2_ensemble(
     exp_d = Path(export_dir)
     exp_d.mkdir(parents=True, exist_ok=True)
 
-    # 1. Load all M trained seeds & export opset-17 ONNX with verified parity (non-mutating copy)!
+    vs = _load_split_arrays(sroot, "val_select")
+    vc = _load_split_arrays(sroot, "val_cal")
+    te = _load_split_arrays(sroot, "test")
+
+    # Compute exact train+val_select priors lazily if any seed is finalizing from Epoch-20 resume checkpoint
+    tr_counts_cache: Optional[np.ndarray] = None
+    vs_counts = np.bincount(vs["label"], minlength=N_CLASSES_LSST_V2).astype(np.float64)
+    bal_prior = np.full(N_CLASSES_LSST_V2, 1.0 / N_CLASSES_LSST_V2, dtype=np.float64)
+
+    # 1. Load (or finalize from Epoch-20 resume) all M trained seeds & export opset-17 ONNX!
     members = []
     member_cals: List[TempBiasCalibration] = []
     member_priors: List[np.ndarray] = []
     member_mahas: List[MahalanobisOODParams] = []
     onnx_members_meta: List[Dict[str, Any]] = []
     sky_prior_saved: Optional[np.ndarray] = None
+    per_seed_summaries: Dict[str, Any] = {}
 
     for s in seeds:
-        p = Path(ckpt_root) / f"lsst_v2_s{s}" / f"binml_lsst_v2_s{s}.pt"
-        ck = torch.load(str(p), map_location="cpu", weights_only=False)
+        sdir = Path(ckpt_root) / f"lsst_v2_s{s}"
+        p = sdir / f"binml_lsst_v2_s{s}.pt"
+        res_p = sdir / f"latest_resume_v2_s{s}.pt"
+        if p.is_file():
+            ck = torch.load(str(p), map_location="cpu", weights_only=False)
+            model = BinMLv6LSST(**ck["model_kwargs"]).to(device)
+            model.load_state_dict(ck["model_state"])
+            model.eval()
+        elif res_p.is_file():
+            rck = torch.load(str(res_p), map_location="cpu", weights_only=False)
+            cfg_fp = rck["config_fp"]
+            assert int(rck["epoch"]) >= int(cfg_fp["epochs"]), f"Seed {s} incomplete: epoch {rck['epoch']} < {cfg_fp['epochs']}"
+            if tr_counts_cache is None:
+                tr_counts_cache = np.zeros(N_CLASSES_LSST_V2, dtype=np.float64)
+                for f in sorted((sroot / "train").glob("*.npz")):
+                    with np.load(str(f)) as d:
+                        tr_counts_cache += np.bincount(d["label"], minlength=N_CLASSES_LSST_V2).astype(np.float64)
+            alpha = float(cfg_fp.get("alpha", 0.5))
+            sky_pr = (tr_counts_cache + vs_counts) / np.maximum((tr_counts_cache + vs_counts).sum(), 1.0)
+            ctm = np.power(np.maximum(tr_counts_cache, 1.0), alpha)
+            tr_eff = ctm / ctm.sum()
+            mkw = cfg_fp["model"]
+            model = BinMLv6LSST(**mkw).to(device)
+            model.load_state_dict(rck["best_state"])
+            model.eval()
+
+            vs_lg, vs_em, _ = _eval_split_logits_and_embeds(model, vs, device, batch_size=1024)
+            vc_lg, vc_em, _ = _eval_split_logits_and_embeds(model, vc, device, batch_size=1024)
+            te_lg, te_em, _ = _eval_split_logits_and_embeds(model, te, device, batch_size=1024)
+            cal_s = fit_lsst_base_calibration(vs_lg, vs["label"], tr_eff, normalize_logits=True)
+            maha_vs = fit_mahalanobis_ood(vs_em, vs["label"], n_classes=N_CLASSES_LSST_V2, shrinkage=0.05)
+            vc_md = maha_vs.score(vc_em)
+            maha_s = MahalanobisOODParams(
+                class_means=maha_vs.class_means,
+                precision=maha_vs.precision,
+                threshold_95=float(np.percentile(vc_md, 95.0)),
+                threshold_99=float(np.percentile(vc_md, 99.0)),
+            )
+            p_te_sky = _softmax_np(apply_bayes_prior_shift(cal_s.apply_logits(te_lg), tr_eff, sky_pr))
+            p_te_bal = _softmax_np(apply_bayes_prior_shift(cal_s.apply_logits(te_lg), tr_eff, bal_prior))
+            te_rep_sky = _classification_summary_v2(
+                p_te_sky, te["label"], CLASS_NAMES_LSST_V2,
+                maha_scores=maha_s.score(te_em), maha_thrs=(maha_s.threshold_95, maha_s.threshold_99),
+            )
+            te_rep_bal = _classification_summary_v2(p_te_bal, te["label"], CLASS_NAMES_LSST_V2)
+            ck = {
+                "version": "binml-lsst-v2-elasticc2",
+                "seed": int(s),
+                "model_kwargs": mkw,
+                "model_state": rck["best_state"],
+                "calibration": cal_s.to_dict(),
+                "train_effective_prior": tr_eff.tolist(),
+                "sky_prior": sky_pr.tolist(),
+                "mahalanobis": {
+                    "class_means": maha_s.class_means.tolist(),
+                    "precision": maha_s.precision.tolist(),
+                    "threshold_95": float(maha_s.threshold_95),
+                    "threshold_99": float(maha_s.threshold_99),
+                },
+                "history": rck.get("history", []),
+                "test_summary_sky": te_rep_sky,
+                "test_summary_balanced": te_rep_bal,
+            }
+            tmp_p = p.with_suffix(".pt.tmp")
+            torch.save(ck, str(tmp_p))
+            tmp_p.replace(p)
+            (sdir / f"lsst_v2_s{s}_summary.json").write_text(
+                json.dumps({"seed": int(s), "ckpt_path": str(p), "test_summary_sky": te_rep_sky, "test_summary_balanced": te_rep_bal}, indent=2)
+            )
+            res_p.unlink(missing_ok=True)
+            vol.commit()
+            print(
+                f"[LSST-v2 s{s}] Finalized from Epoch 20 | Test SkyAcc={te_rep_sky['accuracy']:.4f} "
+                f"F1={te_rep_sky['macro_f1']:.4f} ECE={te_rep_sky['ece']:.5f} "
+                f"Maha95={te_rep_sky['maha_id_fpr95']:.4f} | BalLL={te_rep_bal['balanced_logloss']:.4f}",
+                flush=True,
+            )
+        else:
+            raise FileNotFoundError(f"Neither {p} nor {res_p} found for seed {s}")
+
+        if "test_summary_sky" in ck:
+            per_seed_summaries[f"s{s}"] = {
+                "sky_acc": ck["test_summary_sky"]["accuracy"],
+                "sky_f1": ck["test_summary_sky"]["macro_f1"],
+                "sky_ece": ck["test_summary_sky"]["ece"],
+                "bal_ll": ck["test_summary_balanced"]["balanced_logloss"],
+            }
         if sky_prior_saved is None and "sky_prior" in ck:
             sky_prior_saved = np.asarray(ck["sky_prior"], dtype=np.float64)
-        model = BinMLv6LSST(**ck["model_kwargs"]).to(device)
-        model.load_state_dict(ck["model_state"])
-        model.eval()
+
         cd = ck["calibration"]
         cal = TempBiasCalibration(
             temperature=float(cd["temperature"]),
@@ -839,16 +939,13 @@ def evaluate_and_export_lsst_v2_ensemble(
         })
 
     # 2. Fit ensemble calibration on `val_select` -> conformal & Mahalanobis thresholds on strictly disjoint `val_cal`!
-    vs = _load_split_arrays(sroot, "val_select")
-    vc = _load_split_arrays(sroot, "val_cal")
-    te = _load_split_arrays(sroot, "test")
 
     def _run_ens(data_dict, **eval_kw):
         lgs_list = []
         md_norm_list = []
         n_vis_out = None
         for m, maha in zip(members, member_mahas):
-            lg, em, n_vis = _eval_split_logits_and_embeds(m, data_dict, device, **eval_kw)
+            lg, em, n_vis = _eval_split_logits_and_embeds(m, data_dict, device, batch_size=1024, **eval_kw)
             lgs_list.append(lg)
             md_norm_list.append(maha.score(em) / max(float(maha.threshold_95), 1e-12))
             if n_vis_out is None:
@@ -1095,6 +1192,7 @@ def evaluate_and_export_lsst_v2_ensemble(
     report = {
         "version": "binml-lsst-v2-elasticc2",
         "seeds": list(seeds),
+        "per_seed_summaries": per_seed_summaries,
         "total_onnx_mb": round(sum(m["size_mb"] for m in onnx_members_meta), 3),
         "onnx_parity": [
             {"seed": m["seed"], "size_mb": m["size_mb"], "max_logit_diff": m["max_logit_diff"], "max_embed_diff": m["max_embed_diff"]}

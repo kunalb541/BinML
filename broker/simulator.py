@@ -124,6 +124,42 @@ EVENT_PRESETS: Dict[str, Dict[str, Any]] = {
             "m_base": 20.5, "noise_mult": 1.0, "include_pauses": True,
         },
     },
+    "hltds_snia": {
+        "title": "HLTDS High-z SN Ia (Non-GBTDS 5d Cadence)",
+        "category": "Roman HLTDS Extragalactic",
+        "description": "5-day cadence Roman High-Latitude Time-Domain Survey Type Ia SN with NIR secondary shoulder.",
+        "defaults": {
+            "m_base": 23.4, "t0": 20.0, "amplitude": 2.4, "t_rise": 4.2, "t_decay": 16.0,
+            "cadence_days": 5.0, "noise_mult": 1.0, "include_pauses": False,
+        },
+    },
+    "hltds_tde": {
+        "title": "HLTDS Tidal Disruption Event (Non-GBTDS)",
+        "category": "Roman HLTDS Extragalactic",
+        "description": "5-day cadence nuclear TDE with rapid rise, blue-peaked color, and t^(-5/3) power-law tail.",
+        "defaults": {
+            "m_base": 22.8, "t0": 18.0, "amplitude": 2.2, "t_rise": 5.5, "t_fb": 18.0,
+            "cadence_days": 5.0, "noise_mult": 1.0, "include_pauses": False,
+        },
+    },
+    "hltds_kilonova": {
+        "title": "Roman ToO / HLTDS Kilonova (Lanthanide NIR)",
+        "category": "Roman ToO / Fast NIR",
+        "description": "Fast-reddening kilonova: rapid F087 fade (~2 d) with sustained F213 lanthanide-rich NIR glow (~8 d).",
+        "defaults": {
+            "m_base": 23.8, "t0": 16.0, "amplitude": 2.6, "t_rise": 0.6, "t_decay": 3.5,
+            "cadence_days": 0.75, "noise_mult": 1.0, "include_pauses": False,
+        },
+    },
+    "hlwas_agn_drw": {
+        "title": "HLWAS / GAS Stochastic AGN (DRW)",
+        "category": "Roman HLWAS / Non-GBTDS",
+        "description": "Multi-day cadence damped random walk (Ornstein-Uhlenbeck) bluer-when-brighter AGN variability.",
+        "defaults": {
+            "m_base": 21.8, "sigma_drw": 0.28, "tau_days": 18.0,
+            "cadence_days": 2.0, "noise_mult": 1.0, "include_pauses": False,
+        },
+    },
 }
 
 
@@ -192,11 +228,30 @@ def simulate_event(
     noise_mult = float(np.clip(float(cfg.get("noise_mult", 1.0)), 0.1, 5.0))
     include_pauses = bool(cfg.get("include_pauses", True))
 
-    t146 = np.arange(0.02, 72.0, cadence_f146_min / (60.0 * 24.0))
-    if include_pauses:
-        t146 = t146[_apply_pauses(t146)]
-    t087 = np.arange(0.10, 72.0, 0.25)
-    t213 = np.arange(0.22, 72.0, 0.25)
+    cad_days_opt = cfg.get("cadence_days")
+    if cad_days_opt is not None:
+        cad_d = float(np.clip(float(cad_days_opt), 0.05, 10.0))
+        t146 = np.arange(0.15, 72.0, cad_d)
+        t087 = np.arange(0.18, 72.0, cad_d)
+        t213 = np.arange(0.21, 72.0, cad_d)
+    else:
+        t146 = np.arange(0.02, 72.0, cadence_f146_min / (60.0 * 24.0))
+        if include_pauses:
+            t146 = t146[_apply_pauses(t146)]
+        t087 = np.arange(0.10, 72.0, 0.25)
+        t213 = np.arange(0.22, 72.0, 0.25)
+
+    # Pre-generate shared latent Damped Random Walk (OU process) on a fine 0.1-day grid for coherent multi-band AGN!
+    drw_grid_t = np.arange(0.0, 72.5, 0.1)
+    drw_grid_y = np.zeros_like(drw_grid_t)
+    if event_type == "hlwas_agn_drw":
+        sig_drw = float(np.clip(float(cfg.get("sigma_drw", 0.28)), 0.02, 1.5))
+        tau_d = max(float(cfg.get("tau_days", 18.0)), 1.0)
+        phi = float(np.exp(-0.1 / tau_d))
+        innov = sig_drw * float(np.sqrt(max(1.0 - phi * phi, 1e-6)))
+        drw_grid_y[0] = float(rng.normal(0.0, sig_drw))
+        for k in range(1, drw_grid_t.size):
+            drw_grid_y[k] = phi * drw_grid_y[k - 1] + float(rng.normal(0.0, innov))
 
     # Bulge extinction colors
     c_087 = float(rng.uniform(0.8, 1.7))
@@ -293,6 +348,41 @@ def simulate_event(
             th = 2.0 * np.pi * t_arr / p + ph0
             return chrom * amp * (np.sin(th) + 0.2 * np.cos(2.0 * th))
 
+        if event_type == "hltds_snia":
+            t0 = float(cfg.get("t0", 20.0))
+            amp = float(cfg.get("amplitude", 2.4))
+            tr = max(float(cfg.get("t_rise", 4.2)), 0.5)
+            td = max(float(cfg.get("t_decay", 16.0)), 2.0)
+            dt = t_arr - t0
+            main_p = np.where(dt < 0.0, np.exp(-0.5 * (dt / tr) ** 2), np.exp(-dt / td))
+            # Authentic NIR Type Ia secondary shoulder (~25 d post-peak, stronger in red F213 than blue F087)
+            nir_w = 0.08 if chrom > 1.1 else (0.36 if chrom < 0.9 else 0.22)
+            bump = nir_w * np.exp(-0.5 * ((dt - 25.0) / 6.5) ** 2)
+            return -amp * (main_p + bump)
+
+        if event_type == "hltds_tde":
+            t0 = float(cfg.get("t0", 18.0))
+            amp = float(cfg.get("amplitude", 2.2))
+            tr = max(float(cfg.get("t_rise", 5.5)), 0.5)
+            t_fb = max(float(cfg.get("t_fb", 18.0)), 3.0)
+            dt = t_arr - t0
+            prof = np.where(dt < 0.0, np.exp(-0.5 * (dt / tr) ** 2), np.power(1.0 + np.maximum(dt, 0.0) / t_fb, -5.0 / 3.0))
+            return -chrom * amp * prof
+
+        if event_type == "hltds_kilonova":
+            t0 = float(cfg.get("t0", 16.0))
+            amp = float(cfg.get("amplitude", 2.6))
+            tr = max(float(cfg.get("t_rise", 0.6)), 0.1)
+            td_base = max(float(cfg.get("t_decay", 3.5)), 0.5)
+            # Chromatic cooling: blue F087 decays 2x faster, red F213 lanthanide glow lasts 2x longer!
+            td = td_base * (0.55 if chrom > 1.1 else (1.95 if chrom < 0.9 else 1.0))
+            dt = t_arr - t0
+            prof = np.where(dt < 0.0, np.exp(np.clip(dt / tr, -60.0, 0.0)), np.exp(np.clip(-dt / td, -60.0, 0.0)))
+            return -amp * prof
+
+        if event_type == "hlwas_agn_drw":
+            return chrom * np.interp(t_arr, drw_grid_t, drw_grid_y)
+
         return np.zeros_like(t_arr)
 
     m146 = m_base + _eval_curve(t146, 1.0) + rng.normal(0.0, sig146, t146.size)
@@ -316,6 +406,10 @@ def simulate_event(
         "rr_lyrae": "PeriodicVar (RR Lyrae)",
         "mira_lpv": "LongPeriodVar (Mira)",
         "flat": "Flat (Quiescent)",
+        "hltds_snia": "HLTDS SN Ia (Non-GBTDS)",
+        "hltds_tde": "HLTDS TDE (Non-GBTDS)",
+        "hltds_kilonova": "ToO / HLTDS Kilonova",
+        "hlwas_agn_drw": "HLWAS AGN (DRW)",
     }
     return SimulatedEvent(
         event_type=event_type,

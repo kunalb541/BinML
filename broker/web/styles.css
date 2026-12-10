@@ -101,11 +101,20 @@ html, body {
   flex-wrap: wrap;
 }
 .brand-caption { font-size: 11px; color: var(--text-dim); margin-top: 1px; }
-.brand-powered { color: var(--text-bright); font-weight: 600; }
+.brand-powered-chip {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text);
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.22);
+}
+.brand-powered-chip strong { color: var(--text-bright); font-weight: 600; }
 .brand-link {
   color: #7dd3fc;
   text-decoration: none;
-  font-weight: 500;
+  font-weight: 600;
   border-bottom: 1px solid rgba(125, 211, 252, 0.35);
   transition: color 0.15s ease, border-color 0.15s ease;
 }

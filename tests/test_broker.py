@@ -349,12 +349,13 @@ def test_audit_regressions_edge_cases(tmp_path):
 def test_event_simulator_all_ten_families_and_api(tmp_path):
     from broker.simulator import EVENT_PRESETS, simulate_event
 
-    # Every one of the 10 templates (including transit, stellar_flare, ffp_microlens) generates clean 3-band curves
-    for kind in EVENT_PRESETS:
+    # Every template (10 GBTDS + 4 non-GBTDS HLTDS/HLWAS) generates clean finite 3-band curves
+    for kind, spec in EVENT_PRESETS.items():
         ev = simulate_event(kind, seed=42)
         assert "F146" in ev.bands and "F087" in ev.bands and "F213" in ev.bands
         t146, m146, e146 = ev.bands["F146"]
-        assert t146.size > 5000 and np.all(np.isfinite(m146)) and np.all(e146 > 0)
+        min_pts = 10 if "cadence_days" in spec["defaults"] else 5000
+        assert t146.size >= min_pts and np.all(np.isfinite(m146)) and np.all(e146 > 0)
 
     # Transit produces real periodic dimmings (> m_base)
     tr = simulate_event("transit", params={"depth_mag": 0.05, "noise_mult": 0.1}, seed=7)
