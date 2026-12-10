@@ -3,650 +3,698 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Bramhaand — Multi-Survey Time-Domain Broker · Powered by BinML</title>
+  <title>Bramhaand — Classified Rubin &amp; Roman Streams · Powered by BinML</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" defer></script>
   <script src="https://aladin.cds.unistra.fr/AladinLite/api/v3/latest/aladin.js" defer></script>
-  <link rel="stylesheet" href="/static/styles.css?v=2.3" />
+  <link rel="stylesheet" href="/static/styles.css?v=3.4" />
 </head>
 <body>
   <div class="sky-backdrop" aria-hidden="true"></div>
 
-  <!-- Compact Mission Control Header -->
+  <!-- Single-Row Architectural Header (56px) -->
   <header class="topbar">
-    <div class="brand">
-      <div class="brand-crest" aria-hidden="true">
-        <svg viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
-          <circle cx="18" cy="18" r="14.5" stroke="url(#gRing)" stroke-width="1.6" stroke-dasharray="3 2.5" opacity="0.85"/>
-          <circle cx="18" cy="18" r="8.2" stroke="url(#gCore)" stroke-width="2.1"/>
-          <circle cx="18" cy="18" r="2.6" fill="#f8fafc"/>
-          <circle cx="26.2" cy="11.2" r="2.1" fill="#ff6b4a"/>
-          <defs>
-            <linearGradient id="gRing" x1="3" y1="3" x2="33" y2="33" gradientUnits="userSpaceOnUse">
-              <stop stop-color="#38bdf8"/><stop offset="1" stop-color="#c084fc"/>
-            </linearGradient>
-            <linearGradient id="gCore" x1="9" y1="9" x2="27" y2="27" gradientUnits="userSpaceOnUse">
-              <stop stop-color="#38bdf8"/><stop offset="1" stop-color="#ff6b4a"/>
-            </linearGradient>
-          </defs>
-        </svg>
-      </div>
-      <div class="brand-text">
-        <div class="brand-title">
-          <span class="display-font">BRAMHAAND</span>
-          <span class="domain-chip mono" id="domainBadge">www.bramhaand.com</span>
-          <span class="brand-powered-chip">Powered by <strong>BinML</strong> · <a class="brand-link" href="https://arxiv.org/abs/2612.04300" target="_blank" rel="noopener">See Paper ↗</a> · <a class="brand-link" href="https://github.com/kunalb541/BinML" target="_blank" rel="noopener">See GitHub ↗</a></span>
-          <span class="status-pill" id="modeBadge"><span class="pulse-dot"></span> REPLAY</span>
-          <span class="latency-chip mono" id="kpiLatencyInline">—</span>
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <div class="brand-lockup">
+          <a class="brand" href="/" aria-label="Bramhaand Observatory Home">
+            <div class="brand-crest" aria-hidden="true">
+              <svg viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <defs>
+                  <linearGradient id="gRing" x1="4" y1="4" x2="32" y2="32" gradientUnits="userSpaceOnUse">
+                    <stop stop-color="#F4F5F7" stop-opacity="0.85"/>
+                    <stop offset="1" stop-color="#9CA3B2" stop-opacity="0.3"/>
+                  </linearGradient>
+                  <linearGradient id="gCore" x1="8" y1="8" x2="28" y2="28" gradientUnits="userSpaceOnUse">
+                    <stop stop-color="#38BDF8"/>
+                    <stop offset="1" stop-color="#FF6B4A"/>
+                  </linearGradient>
+                </defs>
+                <circle cx="18" cy="18" r="14.5" stroke="url(#gRing)" stroke-width="1.2" stroke-dasharray="2.2 2.8"/>
+                <circle cx="18" cy="18" r="8.2" stroke="url(#gCore)" stroke-width="1.5"/>
+                <circle cx="18" cy="18" r="2.2" fill="#F4F5F7"/>
+                <circle cx="25.6" cy="11.4" r="2.0" fill="#FF6B4A"/>
+              </svg>
+            </div>
+            <span class="display-font">BRAMHAAND</span>
+          </a>
+          <span class="brand-byline hide-sm">Powered by <strong>BinML</strong> · <a href="https://arxiv.org/abs/2612.04300" target="_blank" rel="noopener">See Paper ↗</a> · <a href="https://github.com/kunalb541/BinML" target="_blank" rel="noopener">See GitHub ↗</a></span>
         </div>
-        <div class="brand-caption">
-          Multi-Survey Time-Domain Broker · Nancy Grace Roman (GBTDS / HLTDS / HLWAS) &amp; Live Vera C. Rubin / LSST
-        </div>
-      </div>
-    </div>
 
-    <!-- 72-Day Season Scrubber & 2-Day Telemetry Controls -->
-    <div class="replay-cluster" id="replayControls">
-      <div class="season-scrubber">
-        <div class="scrubber-meta">
-          <span class="scrubber-label" id="seasonLabel">GBTDS S1</span>
-          <span class="scrubber-day mono" id="seasonDayLabel">Day 0.0 / 72.0</span>
+        <span class="topbar-sep" aria-hidden="true"></span>
+
+        <nav class="nav-tabs" aria-label="Primary navigation">
+          <div class="stream-switch" role="group" aria-label="Classified alert streams">
+            <button class="tab tab-lsst active" data-view="lsst">
+              <span class="live-dot-sm hidden" id="lsstOnlineDot" aria-hidden="true"></span>
+              <span>Rubin / LSST</span>
+            </button>
+            <button class="tab" data-view="stream">
+              <span>Roman</span>
+              <span class="nav-tag" id="romanNavTag">Replay</span>
+            </button>
+          </div>
+          <span class="nav-sep" aria-hidden="true"></span>
+          <button class="tab" data-view="skymap">Sky Map</button>
+          <button class="tab" data-view="simulator">Test &amp; Upload</button>
+          <button class="tab" data-view="api">API</button>
+        </nav>
+      </div>
+
+      <div class="topbar-right">
+        <!-- Contextual LSST Live Sync Readout (shown only in Rubin/LSST view) -->
+        <div class="ctx-cluster" id="lsstHeaderStatus" aria-live="polite">
+          <span class="ctx-status mono" id="lsstHeaderSync">Loading Rubin alerts…</span>
+          <button class="btn btn-nav btn-sm" id="btnLsstPoll" title="Fetch latest live Rubin alerts from NOIRLab ANTARES v2 + Fink">
+            <svg class="ico ico-xs" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M13 8a5 5 0 1 1-1.35-3.42"/>
+              <path d="M13 2.75v2.8h-2.8"/>
+            </svg>
+            <span>Sync</span>
+          </button>
         </div>
-        <div class="scrubber-track">
-          <div class="scrubber-fill" id="seasonProgress" style="width: 0%"></div>
-          <div class="scrubber-ticks" aria-hidden="true">
-            <span></span><span></span><span></span><span></span><span></span><span></span>
+
+        <!-- Contextual Roman 72-Day Replay Scrubber (shown only in Roman stream view) -->
+        <div class="replay-cluster hidden" id="replayControls">
+          <span class="status-pill" id="modeBadge"><span class="pulse-dot"></span> REPLAY</span>
+          <div class="season-scrubber">
+            <div class="scrubber-meta">
+              <span class="scrubber-label" id="seasonLabel">ROMAN S1</span>
+              <span class="scrubber-day mono" id="seasonDayLabel">Day 0.0 / 72.0</span>
+            </div>
+            <div class="scrubber-track">
+              <div class="scrubber-ticks" aria-hidden="true">
+                <span></span><span></span><span></span><span></span><span></span><span></span>
+              </div>
+              <div class="scrubber-fill" id="seasonProgress" style="width: 0%"></div>
+            </div>
+          </div>
+          <div class="scrubber-btns">
+            <button class="btn btn-primary btn-sm" id="btnStep" title="Advance telemetry by +2 days (Shortcut: →)">+2d</button>
+            <button class="btn btn-ghost btn-sm" id="btnAutoPlay" title="Auto-step every 1.8s">
+              <svg class="ico ico-xs" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="5 3.5 12.5 8 5 12.5 5 3.5"/>
+              </svg>
+              <span>Play</span>
+            </button>
+            <button class="btn btn-ghost btn-sm btn-icon" id="btnReset" title="Reset season to Day 16" aria-label="Reset season to Day 16">
+              <svg class="ico ico-xs" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3.2 6.2A5.5 5.5 0 1 1 3 10.2"/>
+                <path d="M3.2 2.8v3.4h3.4"/>
+              </svg>
+            </button>
           </div>
         </div>
-      </div>
-      <div class="scrubber-btns">
-        <button class="btn btn-primary btn-sm" id="btnStep" title="Advance telemetry by +2 days (Shortcut: →)">+2d</button>
-        <button class="btn btn-ghost btn-sm" id="btnAutoPlay" title="Auto-step every 1.8s">▶ Play</button>
-        <button class="btn btn-ghost btn-sm btn-icon" id="btnReset" title="Reset season to Day 16">↺</button>
-      </div>
-    </div>
 
-    <div class="header-actions">
-      <button class="btn btn-ghost btn-sm" id="btnSubscribe" title="Subscribe via Atom/RSS or Python webhook">🔔 Subscribe</button>
-      <button class="btn btn-ghost btn-sm" id="btnTimeline">Timeline</button>
-      <a class="btn btn-ghost btn-sm" href="https://arxiv.org/abs/2612.04300" target="_blank" rel="noopener" title="Read the BinML methods paper on arXiv">Paper ↗</a>
-      <a class="btn btn-ghost btn-sm" href="https://github.com/kunalb541/BinML" target="_blank" rel="noopener" title="BinML source code, benchmarks &amp; documentation on GitHub">GitHub Docs ↗</a>
-      <a class="btn btn-ghost btn-sm" href="/docs" target="_blank" rel="noopener">API ↗</a>
+        <span class="topbar-sep hide-sm" aria-hidden="true"></span>
+
+        <div class="header-actions hide-sm">
+          <button class="btn btn-nav btn-sm" id="btnSubscribe" title="Subscribe via Atom/RSS or Python">Alerts Feed</button>
+          <button class="btn btn-nav btn-sm" id="btnTimeline" title="Rubin &amp; Roman mission dates">Schedule</button>
+        </div>
+      </div>
     </div>
   </header>
 
-  <!-- Navigation & Filter Bar (Promoted directly under header for crisp laptop ergonomics) -->
-  <section class="toolbar">
-    <div class="nav-tabs">
-      <button class="tab active" data-view="stream">Roman GBTDS Stream</button>
-      <button class="tab tab-lsst" data-view="lsst">✦ Rubin / LSST Live <span class="live-dot-sm hidden" id="lsstOnlineDot"></span></button>
-      <button class="tab" data-view="skymap">Galactic Bulge Sky Map</button>
-      <button class="tab" data-view="simulator">✦ Simulator &amp; CSV Upload</button>
-      <button class="tab" data-view="api">API &amp; Provenance</button>
-    </div>
-
-    <div class="filter-controls" id="streamFilters">
-      <div class="pill-group" id="tierPills">
-        <button class="filter-pill active" data-tier="ALERTS">All Active</button>
-        <button class="filter-pill" data-tier="ANOMALIES">Anomalies</button>
-        <button class="filter-pill pill-ood" data-tier="OOD">OOD Novelty</button>
-        <button class="filter-pill" data-tier="MICROLENSING">PSPL</button>
-        <button class="filter-pill" data-tier="ERUPTIVE">Eruptive</button>
-        <button class="filter-pill" data-tier="PERIODIC">Periodic</button>
-        <button class="filter-pill" data-tier="LPV">Long-Period</button>
-        <button class="filter-pill" data-tier="ALL">All Stars</button>
-      </div>
-
-      <div class="input-group">
-        <div class="search-wrap">
-          <span class="search-icon">⌕</span>
-          <input type="text" id="searchInput" placeholder="OID, field, or ra,dec,deg (/)" />
-        </div>
-        <select id="sortSelect" title="Sort order">
-          <option value="priority">Sort: Priority</option>
-          <option value="p_nonpspl">Sort: P(NonPSPL)</option>
-          <option value="p_micro">Sort: P(Micro)</option>
-          <option value="delta_p">Sort: Rising ΔP</option>
-          <option value="persistence">Sort: Persist</option>
-          <option value="latest">Sort: Latest MJD</option>
+  <!-- ======================================================================
+       VIEW 1: Live Vera C. Rubin Observatory / LSST (Default Landing View)
+       ====================================================================== -->
+  <section class="page-shell" id="view-lsst">
+    <!-- Minimalist Single-Row Triage Bar -->
+    <div class="triage-bar">
+      <div class="queue-tabs" id="lsstClassPills" role="tablist" aria-label="Rubin alert queues">
+        <button class="queue-pill active" data-lcls="">All <span class="q-count mono" id="lsstKpiTotal">—</span></button>
+        <button class="queue-pill" data-lcls="__TNS__">In TNS <span class="q-count mono" id="lsstKpiTns">—</span></button>
+        <button class="queue-pill pill-ood" data-lcls="__OOD__">Unusual <span class="q-count mono" id="lsstKpiOod">—</span></button>
+        <select id="lsstClassSelect" class="queue-select" aria-label="Filter by transient class">
+          <option value="">All 20 classes</option>
+          <option value="SNIa">SNIa</option>
+          <option value="SNIa-91bg">SNIa-91bg</option>
+          <option value="SNIax">SNIax</option>
+          <option value="SNIbc">SNIbc</option>
+          <option value="SNII">SNII</option>
+          <option value="SLSN-I">SLSN-I</option>
+          <option value="TDE">TDE</option>
+          <option value="KN">Kilonova (KN)</option>
+          <option value="ILOT">ILOT</option>
+          <option value="CART">CART</option>
+          <option value="PISN">PISN</option>
+          <option value="AGN">AGN</option>
+          <option value="uLens-Single">uLens-Single</option>
+          <option value="uLens-Binary">uLens-Binary</option>
+          <option value="M-dwarf">M-dwarf</option>
+          <option value="Dwarf-Nova">Dwarf-Nova</option>
+          <option value="Cepheid">Cepheid</option>
+          <option value="RRL">RR Lyrae (RRL)</option>
+          <option value="Delta-Scuti">Delta-Scuti</option>
+          <option value="EB">Eclipsing Binary (EB)</option>
         </select>
-        <label class="range-chip" title="Minimum anomaly probability">
-          <span>P(Anom) ≥ <strong class="mono" id="minPVal">0.00</strong></span>
-          <input type="range" id="minPSlider" min="0" max="0.98" step="0.02" value="0" />
-        </label>
-        <button class="filter-pill" id="btnUnvettedOnly" title="Show only stars without a collaborator disposition">Unvetted</button>
-        <label class="toggle-chip" id="truthToggleWrap" title="Reveal simulation ground truth (replay mode only)">
-          <input type="checkbox" id="truthToggle" />
-          <span>Truth</span>
-        </label>
-        <a class="btn btn-ghost btn-sm" id="btnExportCsv" href="/api/v1/alerts.csv?tier=ALERTS">CSV ↓</a>
-      </div>
-    </div>
-  </section>
-
-  <!-- 6-Class Stellar Telemetry Ribbon (Stream View Only — saves vertical space in Sky Map / Simulator / API!) -->
-  <section class="telemetry-section" id="telemetrySection">
-    <div class="kpi-grid">
-      <button class="kpi-tile" data-kpi-tier="ALL" id="tileAll">
-        <div class="kpi-accent" style="background: #94a3b8"></div>
-        <div class="kpi-top">
-          <span class="kpi-label">Monitored Stars</span>
-          <span class="kpi-tag mono" id="kpiBackendShort">CPU</span>
-        </div>
-        <div class="kpi-value mono" id="kpiTotal">—</div>
-        <div class="kpi-sub"><span id="kpiVettedSub">0</span> vetted · 6 WFI Fields</div>
-      </button>
-
-      <button class="kpi-tile" data-kpi-tier="ANOMALIES" id="tileAnom">
-        <div class="kpi-accent" style="background: var(--c-nonpspl)"></div>
-        <div class="kpi-top">
-          <span class="kpi-label">Binary / Planet Anom</span>
-          <span class="kpi-tag mono">NonPSPL</span>
-        </div>
-        <div class="kpi-value mono" style="color: var(--c-nonpspl)" id="kpiConfirmed">—</div>
-        <div class="kpi-sub">≥ <span class="mono" id="kpiThresh">0.956</span> · <span id="kpiCandSub">0</span> cand · <span id="kpiOodSub">0</span> OOD</div>
-      </button>
-
-      <button class="kpi-tile" data-kpi-tier="MICROLENSING" id="tilePspl">
-        <div class="kpi-accent" style="background: var(--c-pspl)"></div>
-        <div class="kpi-top">
-          <span class="kpi-label">Single-Lens Micro</span>
-          <span class="kpi-tag mono">PSPL</span>
-        </div>
-        <div class="kpi-value mono" style="color: var(--c-pspl)" id="kpiPspl">—</div>
-        <div class="kpi-sub">Active Paczyński lensing</div>
-      </button>
-
-      <button class="kpi-tile" data-kpi-tier="ERUPTIVE" id="tileErupt">
-        <div class="kpi-accent" style="background: var(--c-eruptive)"></div>
-        <div class="kpi-top">
-          <span class="kpi-label">Eruptive Outbursts</span>
-          <span class="kpi-tag mono">Eruptive</span>
-        </div>
-        <div class="kpi-value mono" style="color: var(--c-eruptive)" id="kpiEruptive">—</div>
-        <div class="kpi-sub">Dwarf novae, CVs &amp; Be stars</div>
-      </button>
-
-      <button class="kpi-tile" data-kpi-tier="PERIODIC" id="tilePer">
-        <div class="kpi-accent" style="background: var(--c-periodic)"></div>
-        <div class="kpi-top">
-          <span class="kpi-label">Periodic Variables</span>
-          <span class="kpi-tag mono">PeriodicVar</span>
-        </div>
-        <div class="kpi-value mono" style="color: var(--c-periodic)" id="kpiPeriodic">—</div>
-        <div class="kpi-sub">RR Lyrae, EBs &amp; transits</div>
-      </button>
-
-      <button class="kpi-tile" data-kpi-tier="LPV" id="tileLpv">
-        <div class="kpi-accent" style="background: var(--c-lpv)"></div>
-        <div class="kpi-top">
-          <span class="kpi-label">Long-Period Vars</span>
-          <span class="kpi-tag mono">LongPeriod</span>
-        </div>
-        <div class="kpi-value mono" style="color: var(--c-lpv)" id="kpiLpv">—</div>
-        <div class="kpi-sub">Miras, semiregulars &amp; OSARGs</div>
-      </button>
-    </div>
-
-    <!-- Live 6-Class Population Spectrum Bar (exact label_flat math) -->
-    <div class="spectrum-wrap" title="Live 6-class Galactic Bulge population mix">
-      <div class="spectrum-bar" id="populationSpectrum"></div>
-    </div>
-  </section>
-
-  <!-- VIEW 1: Split Live Stream + Vetting Workbench -->
-  <main class="workspace" id="view-stream">
-    <section class="panel table-panel">
-      <div class="panel-header">
-        <div class="panel-title-group">
-          <h2>6-Class Galactic Bulge Feed</h2>
-          <span class="count-chip mono" id="tableCount">Loading…</span>
-        </div>
-        <div class="kbd-hints">
-          <kbd>↑</kbd><kbd>↓</kbd> browse · <kbd>→</kbd> +2d · <span class="mono" id="lastIngestLabel"></span>
-        </div>
       </div>
 
-      <div class="table-wrap">
-        <table class="alert-table">
-          <thead>
-            <tr>
-              <th>Status</th>
-              <th>Target · Field · Coords</th>
-              <th>Mix</th>
-              <th class="num">P(Anom)</th>
-              <th class="num">ΔP</th>
-              <th class="num">P(Micro)</th>
-              <th class="center">Persist</th>
-              <th>Catalog / Vet</th>
-              <th class="truth-col hidden">Truth</th>
-            </tr>
-          </thead>
-          <tbody id="alertTableBody">
-            <tr><td colspan="9" class="empty-cell">Loading Galactic Bulge telemetry…</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
-
-    <aside class="panel inspector-panel" id="inspectorPanel">
-      <div class="inspector-empty" id="inspectorEmpty">
-        <div class="empty-ring">◎</div>
-        <h3>Select a Galactic Bulge star</h3>
-        <p>Inspect multi-band Roman F146 / F087 / F213 photometry, Lomb–Scargle periodograms, phase-folded light curves, live 6-class evolution, sky cutouts, and SIMBAD / VSX / Gaia DR3 cross-matches.</p>
-      </div>
-
-      <div class="inspector-content hidden" id="inspectorContent">
-        <div class="inspector-head">
-          <div class="inspector-identity">
-            <div class="inspector-title-row">
-              <h2 class="mono" id="inspOid">—</h2>
-              <span class="tier-badge" id="inspTier">—</span>
-              <span class="class-badge" id="inspLabel">—</span>
-              <span class="ood-badge mono hidden" id="inspOodBadge">OOD</span>
-              <span class="truth-pill mono hidden" id="inspTruthBadge"></span>
-            </div>
-            <div class="inspector-coords mono" id="inspCoords">—</div>
-            <div class="inspector-metrics-row">
-              <span class="meta-chip" id="inspBaseline">—</span>
-              <span class="meta-chip meta-chip-accent mono" id="inspPeakDelta">Δm —</span>
-              <span class="meta-chip mono" id="inspNdet">—</span>
-              <span class="meta-chip mono" id="inspEnergy" title="Logit Energy E(x): higher values indicate out-of-distribution morphology">E —</span>
-            </div>
-          </div>
-          <div class="inspector-actions">
-            <button class="btn btn-ghost btn-sm" id="btnShareLink" title="Copy direct link to this star">🔗 Share</button>
-            <a class="btn btn-ghost btn-sm" id="btnOpenBrahmaand" href="#" target="_blank" rel="noopener">✦ Brahmaand ↗</a>
-            <a class="btn btn-ghost btn-sm" id="btnEventCsv" href="#">CSV ↓</a>
-          </div>
-        </div>
-
-        <!-- Multi-band Light Curve + Phase Fold + Lomb-Scargle Periodogram -->
-        <div class="workbench-card">
-          <div class="card-head card-head-wrap">
-            <div class="card-title-row">
-              <h3>Roman Photometry</h3>
-              <div class="seg-group" id="inspLcModeTabs">
-                <button class="seg-btn active" data-lc-mode="time">Time Series</button>
-                <button class="seg-btn" data-lc-mode="phase">Phase Fold</button>
-                <button class="seg-btn" data-lc-mode="periodogram">Periodogram</button>
-              </div>
-            </div>
-            <div class="plot-tools">
-              <div class="seg-group" id="inspMagScale">
-                <button class="seg-btn active" data-scale="delta" title="Subtract per-band quiescent median so F146/F087/F213 align at Δm=0 (reveals 0.03-mag transits)">Δmag</button>
-                <button class="seg-btn" data-scale="raw" title="Raw AB magnitudes showing true Galactic Bulge reddening">AB Mag</button>
-              </div>
-              <button class="chip-toggle" id="btnInspErrBars" title="Toggle photometric ±1σ error bars">±1σ</button>
-              <div class="band-toggles" id="inspBandToggles">
-                <button class="band-chip active" data-band="F146"><i style="background:#38bdf8"></i>F146</button>
-                <button class="band-chip active" data-band="F087"><i style="background:#f59e0b"></i>F087</button>
-                <button class="band-chip active" data-band="F213"><i style="background:#f43f5e"></i>F213</button>
-              </div>
-            </div>
-          </div>
-
-          <!-- Inline Phase Fold / Periodogram Controls -->
-          <div class="phase-toolbar hidden" id="inspPhaseBar">
-            <label class="phase-label">Period (d)
-              <input type="number" step="0.001" min="0.04" max="72" id="inspPeriodInput" class="mono phase-input" value="1.000" />
-            </label>
-            <button class="btn btn-ghost btn-xs" id="btnInspHalfP" title="Halve folding period">×½</button>
-            <button class="btn btn-ghost btn-xs" id="btnInspDoubleP" title="Double folding period (useful for eclipsing binaries)">×2</button>
-            <div class="peak-chips" id="inspPeakChips"></div>
-          </div>
-
-          <div id="lcPlot" class="plot-box"></div>
-        </div>
-
-        <!-- Streaming 6-Class Probability Evolution -->
-        <div class="workbench-card">
-          <div class="card-head">
-            <h3>Live 6-Class Probability Evolution</h3>
-            <span class="muted">Threshold: <span class="mono" id="evoThreshLabel">0.9563</span> (90% purity · pause-shaded)</span>
-          </div>
-          <div id="evoPlot" class="plot-box plot-box-sm"></div>
-        </div>
-
-        <!-- Collaborator Vetting & Disposition Bar -->
-        <div class="workbench-card vetting-bar-card">
-          <div class="card-head card-head-wrap">
-            <h3>Collaborator Vetting Log</h3>
-            <div class="vet-meta-tools">
-              <input type="text" id="vetReviewerInput" class="vet-reviewer mono" placeholder="Your handle (e.g. kunal)" title="Saved locally in browser" />
-              <a class="btn btn-ghost btn-xs" href="/api/v1/vetting/export.csv">Vetting CSV ↓</a>
-            </div>
-          </div>
-          <div class="vet-pills" id="vetDispPills">
-            <button class="vet-pill" data-disp="FOLLOW_UP">★ Follow-Up</button>
-            <button class="vet-pill" data-disp="CONFIRMED_PLANET">Planet</button>
-            <button class="vet-pill" data-disp="BINARY_LENS">Binary Lens</button>
-            <button class="vet-pill" data-disp="CONFIRMED_PSPL">PSPL</button>
-            <button class="vet-pill" data-disp="TRANSIT_CAND">Transit</button>
-            <button class="vet-pill" data-disp="KNOWN_VARIABLE">Variable</button>
-            <button class="vet-pill" data-disp="ARTIFACT">Artifact</button>
-          </div>
-          <div class="vet-note-row">
-            <input type="text" id="vetNoteInput" placeholder="Optional scientific vetting note (saved with model SHA-256)…" />
-            <button class="btn btn-primary btn-sm" id="btnSubmitVet">Save</button>
-          </div>
-          <div class="vet-history" id="vetHistoryList"></div>
-        </div>
-
-        <!-- Bottom 2-Column Vetting Grid: Class Breakdown + Sky Cutout -->
-        <div class="vetting-grid">
-          <div class="workbench-card">
-            <div class="card-head">
-              <h3>Class Probabilities</h3>
-              <span class="muted mono" id="inspTopConf">—</span>
-            </div>
-            <div class="prob-bars" id="inspProbBars"></div>
-          </div>
-
-          <div class="workbench-card">
-            <div class="card-head card-head-wrap">
-              <h3>Sky Cutout (Aladin)</h3>
-              <div class="aladin-controls">
-                <div class="seg-group" id="aladinFovGroup">
-                  <button class="seg-btn" data-fov="0.00833" title="0.5 arcmin">0.5′</button>
-                  <button class="seg-btn active" data-fov="0.025" title="1.5 arcmin">1.5′</button>
-                  <button class="seg-btn" data-fov="0.0833" title="5 arcmin">5′</button>
-                </div>
-                <select id="aladinSurvey" class="select-sm">
-                  <option value="P/2MASS/color">2MASS IR</option>
-                  <option value="P/DECaPS/DR2/color">DECaPS2</option>
-                  <option value="P/DSS2/color">DSS2 Color</option>
-                  <option value="P/allWISE/color">AllWISE</option>
-                  <option value="P/PanSTARRS/DR1/color-z-zg-g">Pan-STARRS</option>
-                </select>
-              </div>
-            </div>
-            <div id="aladinContainer" class="aladin-box"></div>
-          </div>
-        </div>
-
-        <!-- Catalog Cross-Matching (SIMBAD / AAVSO VSX / Gaia DR3) -->
-        <div class="workbench-card">
-          <div class="card-head">
-            <h3>Catalog Cross-Matching · SIMBAD · AAVSO VSX · Gaia DR3</h3>
-            <button class="btn btn-primary btn-sm" id="btnRunXmatch">Run Cross-Match</button>
-          </div>
-          <div class="xmatch-grid" id="inspXmatchGrid">
-            <div class="muted" style="grid-column:1/-1">Click <b>Run Cross-Match</b> to query SIMBAD TAP, AAVSO VSX, and ESA Gaia DR3 (cached in SQLite).</div>
-          </div>
-        </div>
-      </div>
-    </aside>
-  </main>
-
-  <!-- VIEW 1.5: Live Vera C. Rubin Observatory / LSST (6-Band ugrizy 3-Seed ONNX) -->
-  <section class="lsst-view hidden" id="view-lsst">
-    <div class="lsst-kpi-grid">
-      <button class="kpi-tile" id="lsstTileTotal" data-lsst-kpi="all">
-        <div class="kpi-accent" style="background: #10b981"></div>
-        <div class="kpi-top">
-          <span class="kpi-label">Live Rubin Alerts</span>
-          <span class="kpi-tag mono" id="lsstOnlineTag">CHECKING</span>
-        </div>
-        <div class="kpi-value mono" id="lsstKpiTotal">—</div>
-        <div class="kpi-sub">NOIRLab <span class="mono">ANTARES v2</span> · MJD <span class="mono" id="lsstLatestMjd">—</span></div>
-      </button>
-
-      <button class="kpi-tile" id="lsstTileOod" data-lsst-kpi="ood">
-        <div class="kpi-accent" style="background: var(--c-ood)"></div>
-        <div class="kpi-top">
-          <span class="kpi-label">Class-99 OOD</span>
-          <span class="kpi-tag mono">Maha + JSD</span>
-        </div>
-        <div class="kpi-value mono" style="color: var(--c-ood)" id="lsstKpiOod">—</div>
-        <div class="kpi-sub">128-D Mahalanobis + 3-seed JSD</div>
-      </button>
-
-      <button class="kpi-tile" id="lsstTileTns" data-lsst-kpi="tns">
-        <div class="kpi-accent" style="background: var(--c-warn)"></div>
-        <div class="kpi-top">
-          <span class="kpi-label">TNS Cross-Matched</span>
-          <span class="kpi-tag mono">Spectroscopic</span>
-        </div>
-        <div class="kpi-value mono" style="color: var(--c-warn)" id="lsstKpiTns">—</div>
-        <div class="kpi-sub" id="lsstKpiTnsSub">Confirmed SNe &amp; ATs from Cerro Pachón</div>
-      </button>
-
-      <div class="kpi-tile kpi-tile-static">
-        <div class="kpi-accent" style="background: var(--c-pspl)"></div>
-        <div class="kpi-top">
-          <span class="kpi-label" id="lsstEngineLabel">BinML-LSST Engine</span>
-          <span class="kpi-tag mono">3× ONNX CPU</span>
-        </div>
-        <div class="kpi-value mono" style="font-size: 16px; color: var(--c-pspl)" id="lsstKpiEngine">—</div>
-        <div class="kpi-sub" id="lsstKpiEngineSub">0-PyTorch · <span class="mono" id="lsstLastPoll">idle</span></div>
-      </div>
-    </div>
-
-    <div class="lsst-toolbar">
-      <div class="lsst-filter-row">
-        <div class="seg-group" id="lsstPriorMode">
-          <button class="seg-btn active" data-prior="sky" title="Realistic Rubin natural-sky prior">Rubin-Sky Prior</button>
-          <button class="seg-btn" id="lsstAltPriorBtn" data-prior="plasticc" title="Balanced-class evaluation prior">Balanced Prior</button>
-        </div>
-
-        <div class="pill-group" id="lsstClassPills">
-          <button class="filter-pill active" data-lcls="">All 14</button>
-          <button class="filter-pill pill-ood" data-lcls="__OOD__">Class-99 OOD</button>
-          <button class="filter-pill" data-lcls="__TNS__">TNS Only</button>
-          <button class="filter-pill" data-lcls="SNIa">SNIa</button>
-          <button class="filter-pill" data-lcls="SNII">SNII</button>
-          <button class="filter-pill" data-lcls="TDE">TDE</button>
-          <button class="filter-pill" data-lcls="muLens-Single">μLens</button>
-          <button class="filter-pill" data-lcls="AGN">AGN</button>
-          <button class="filter-pill" data-lcls="EB">EB</button>
-          <button class="filter-pill" data-lcls="RRL">RRL</button>
-        </div>
-      </div>
-
-      <div class="lsst-action-row">
+      <div class="triage-tools">
         <div class="search-wrap">
-          <span class="search-icon">⌕</span>
-          <input type="text" id="lsstSearchInput" placeholder="Filter diaObjectId, TNS, SIMBAD…" />
+          <svg class="search-icon ico ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="7.25" cy="7.25" r="4.5"/>
+            <path d="M10.7 10.7L13.5 13.5"/>
+          </svg>
+          <input type="text" id="lsstSearchInput" placeholder="Search TNS, class, or paste ANT… / Rubin ID" />
+          <kbd class="search-kbd" aria-hidden="true">/</kbd>
         </div>
-        <select id="lsstSortSelect" title="Sort live Rubin alerts">
-          <option value="latest_mjd">Sort: Latest MJD</option>
-          <option value="top_prob">Sort: Top Prob</option>
-          <option value="ood">Sort: Mahalanobis OOD</option>
-          <option value="jsd">Sort: Epistemic JSD</option>
+
+        <select id="lsstSortSelect" aria-label="Sort Rubin alerts">
+          <option value="latest_mjd">Newest first</option>
+          <option value="top_prob">Highest confidence</option>
+          <option value="ood">Most unusual (OOD)</option>
+          <option value="jsd">Most model disagreement</option>
         </select>
-        <div class="lsst-lookup-group">
-          <input type="text" id="lsstLiveOidInput" class="mono" placeholder="ANTARES locus (ANT2026…) or diaObjectId" />
-          <button class="btn btn-primary btn-sm" id="btnLsstLiveLookup" title="Fetch real-time 6-band photometry from ANTARES v2 or Fink LSST and score with 3-seed ONNX">⚡ Score Live</button>
-        </div>
-        <button class="btn btn-ghost btn-sm" id="btnLsstPoll" title="Poll latest live Rubin Observatory alerts from NOIRLab ANTARES v2 (admin-guarded if token set)">⟳ Poll ANTARES</button>
-        <a class="btn btn-ghost btn-sm" id="btnLsstExportCsv" href="/api/v1/lsst/alerts.csv">CSV ↓</a>
+
+        <a class="btn btn-ghost btn-sm" id="btnLsstExportCsv" href="/api/v1/lsst/alerts.csv" title="Download matching alerts as CSV">
+          <svg class="ico ico-xs" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M8 2.75v7.5M5 7.5l3 3 3-3M3 13h10"/>
+          </svg>
+          <span>CSV</span>
+        </a>
       </div>
     </div>
 
-    <div class="workspace lsst-workspace">
-      <section class="panel table-panel">
-        <div class="panel-header">
-          <div class="panel-title-group">
-            <h2>Live Vera C. Rubin / LSST Stream</h2>
-            <span class="count-chip mono" id="lsstTableCount">Loading…</span>
-          </div>
-          <span class="muted">6-band <span class="mono">ugrizy</span> · continuous-time Transformer · 95% Mondrian Conformal</span>
+    <!-- Contextual Live Lookup Prompt (appears automatically when user pastes an 18-digit Rubin ID) -->
+    <div class="live-lookup-banner hidden" id="lsstLiveLookupBanner">
+      <span id="lsstLiveLookupHint">Fetch real-time 6-band photometry directly from NOIRLab ANTARES v2 / Fink:</span>
+      <button class="btn btn-primary btn-sm" id="btnLsstLiveLookup">Fetch &amp; classify live</button>
+    </div>
+
+    <!-- Master-Detail Split: 34% Scannable Queue | 66% Focused Observatory Dossier -->
+    <div class="master-detail">
+      <section class="panel queue-panel" aria-label="Rubin alert queue">
+        <div class="queue-header">
+          <span class="queue-title">Classified Rubin Stream</span>
+          <span class="queue-meta mono" id="lsstTableCount">Loading…</span>
         </div>
-        <div class="table-wrap">
-          <table class="alert-table">
-            <thead>
-              <tr>
-                <th>diaObjectId · Catalog</th>
-                <th>Predicted Class</th>
-                <th class="num">Prob</th>
-                <th>95% Conformal Set</th>
-                <th class="num">Maha</th>
-                <th class="num">JSD</th>
-                <th class="num">Obs · MJD</th>
-              </tr>
-            </thead>
-            <tbody id="lsstTableBody">
-              <tr><td colspan="7" class="empty-cell">Loading live Vera C. Rubin / LSST alerts…</td></tr>
-            </tbody>
-          </table>
+        <div class="queue-list" id="lsstTableBody" role="listbox" aria-label="Rubin objects">
+          <div class="empty-state">Loading live Vera C. Rubin / LSST alerts…</div>
         </div>
       </section>
 
-      <aside class="panel inspector-panel" id="lsstInspectorPanel">
+      <aside class="panel dossier-panel" id="lsstInspectorPanel" aria-label="Selected Rubin object">
         <div class="inspector-empty" id="lsstInspectorEmpty">
-          <div class="empty-ring">✦</div>
-          <h3>Select or lookup a Rubin / LSST object</h3>
-          <p>Click any live alert on the left, or paste any Vera C. Rubin <span class="mono">diaObjectId</span> in the <b>Score Live</b> bar above to fetch real-time 6-band <span class="mono">ugrizy</span> signed DIA photometry from Cerro Pachón and classify it in ~4 ms with the 3-seed zero-PyTorch ONNX ensemble.</p>
+          <div class="empty-ring" aria-hidden="true">
+            <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round">
+              <circle cx="24" cy="24" r="18" stroke-dasharray="3 3" opacity="0.45"/>
+              <circle cx="24" cy="24" r="9.5" opacity="0.8"/>
+              <circle cx="24" cy="24" r="2" fill="currentColor" stroke="none"/>
+              <path d="M24 2v7M24 39v7M2 24h7M39 24h7" opacity="0.5"/>
+            </svg>
+          </div>
+          <h3>Select a Rubin / LSST alert</h3>
+          <p>Choose any object from the queue, or paste an 18-digit Rubin <span class="mono">diaObjectId</span> into the search bar to fetch and classify its live 6-band light curve.</p>
         </div>
 
         <div class="inspector-content hidden" id="lsstInspectorContent">
-          <div class="inspector-head">
-            <div class="inspector-identity">
-              <div class="inspector-title-row">
-                <h2 class="mono" id="lsstInspOid">—</h2>
-                <span class="class-badge" id="lsstInspClass">—</span>
-                <span class="ood-badge mono hidden" id="lsstInspOodBadge">CLASS-99 OOD</span>
-                <span class="truth-pill mono hidden" id="lsstInspTnsBadge"></span>
+          <!-- Step 1: Identity & Actions -->
+          <div class="dossier-head">
+            <div class="dossier-head-main">
+              <div class="dossier-title-row">
+                <h1 class="mono" id="lsstInspOid">—</h1>
+                <span class="badge badge-tns hidden" id="lsstInspTnsBadge"></span>
+                <span class="badge badge-neutral hidden" id="lsstInspOodBadge">Unusual</span>
               </div>
-              <div class="inspector-coords mono" id="lsstInspCoords">—</div>
-              <div class="inspector-metrics-row" id="lsstInspMetaChips"></div>
+              <div class="dossier-sub-row">
+                <span class="mono" id="lsstInspCoords">—</span>
+                <button class="inline-copy-btn" id="btnLsstCopyCoords" title="Copy RA/Dec coordinates">Copy</button>
+              </div>
             </div>
-            <div class="inspector-actions">
-              <a class="btn btn-ghost btn-sm" id="lsstBtnFinkPortal" href="#" target="_blank" rel="noopener">Fink Portal ↗</a>
+            <div class="dossier-actions">
+              <button class="btn btn-ghost btn-sm" id="btnLsstShareLink" title="Copy direct link to this object">Share</button>
+              <a class="btn btn-primary btn-sm" id="lsstBtnFinkPortal" href="#" target="_blank" rel="noopener">
+                <span id="lsstBtnPortalText">ANTARES</span>
+                <svg class="ico ico-xs" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 11L11 5M6.5 5H11v4.5"/></svg>
+              </a>
             </div>
           </div>
 
-          <div class="workbench-card">
-            <div class="card-head card-head-wrap">
-              <div class="card-title-row">
-                <h3>6-Band <span class="mono">ugrizy</span> Signed DIA Photometry</h3>
-                <span class="muted">● diaSource · ○ forced-phot baseline</span>
+          <!-- Step 2: Plain-English Verdict Summary (Whisper-Minimal, No Duplicate Pill) -->
+          <div class="verdict-card" id="lsstVerdictCard">
+            <div class="verdict-top">
+              <span class="verdict-dot" id="lsstVerdictDot" aria-hidden="true"></span>
+              <span class="verdict-headline" id="lsstVerdictHeadline">—</span>
+              <span class="class-badge hidden" id="lsstInspClass">—</span>
+            </div>
+            <p class="verdict-detail" id="lsstVerdictDetail">—</p>
+          </div>
+
+          <!-- Step 3: Full-Width Light Curve (Primary Visual Focus) -->
+          <div class="dossier-section">
+            <div class="section-head">
+              <div class="section-title-group">
+                <h2>Light Curve</h2>
+                <div class="seg-group" id="lsstRangeTabs">
+                  <button class="seg-btn active" data-lsst-range="full">Full history</button>
+                  <button class="seg-btn" data-lsst-range="30d">Last 30d</button>
+                  <button class="seg-btn" data-lsst-range="det">Detections only</button>
+                </div>
               </div>
               <div class="plot-tools">
-                <button class="chip-toggle active" id="btnLsstErrBars" title="Toggle ±1σ flux error bars">±1σ</button>
+                <button class="chip-toggle active" id="btnLsstForcedPhot" title="Show or hide forced-photometry baseline points">Forced phot</button>
+                <button class="chip-toggle" id="btnLsstErrBars" title="Toggle ±1σ flux error bars">±1σ</button>
+                <button class="chip-toggle active" id="btnLsstClipOutliers" title="Prevent single extreme outliers from flattening the light curve">Auto-scale Y</button>
               </div>
             </div>
-            <div id="lsstLcPlot" class="plot-box"></div>
+
+            <!-- Quiet Inline Outlier Caption (only visible when spikes were actually clipped) -->
+            <div class="plot-notice hidden" id="lsstOutlierNotice">
+              <span id="lsstOutlierText"></span>
+              <button class="inline-action-btn" id="btnLsstShowFullY">Show full scale</button>
+            </div>
+
+            <div id="lsstLcPlot" class="plot-box plot-box-lg"></div>
           </div>
 
-          <div class="vetting-grid">
-            <div class="workbench-card">
-              <div class="card-head">
-                <h3 id="lsstPosteriorHeading">Calibrated Posterior</h3>
-                <span class="muted mono" id="lsstInspPriorLabel">Rubin-Sky</span>
+          <!-- Step 4: Top Class Probabilities (Clean, Uncrowded) -->
+          <div class="dossier-section">
+            <div class="section-head">
+              <div class="section-title-group">
+                <h2>Top Predictions</h2>
+                <span class="muted" id="lsstInspPriorLabel">Rubin sky-rate prior</span>
               </div>
-              <div class="prob-bars" id="lsstInspProbBars"></div>
+              <button class="inline-action-btn" id="btnLsstToggleAllProbs">Show all 20</button>
             </div>
+            <div class="prob-bars prob-bars-two-col" id="lsstInspProbBars"></div>
+          </div>
 
-            <div class="workbench-card">
-              <div class="card-head">
-                <h3>Conformal Set &amp; OOD Diagnostics</h3>
-                <span class="muted mono" id="lsstInspLatency">—</span>
+          <!-- Step 5: Progressive Disclosure Drawer for Deep Diagnostics & Priors -->
+          <details class="dossier-drawer" id="lsstDetailsDrawer">
+            <summary class="drawer-summary">
+              <span>Model Diagnostics, Priors &amp; Metadata</span>
+              <span class="muted mono" id="lsstInspLatency">—</span>
+            </summary>
+            <div class="drawer-body">
+              <div class="drawer-prior-row">
+                <div>
+                  <div class="drawer-label">Probability Prior</div>
+                  <div class="muted">Rubin-Sky weights classes by real sky rates; Balanced removes sky weighting to compare pure curve shape.</div>
+                </div>
+                <div class="seg-group" id="lsstPriorMode">
+                  <button class="seg-btn active" data-prior="sky">Rubin-Sky</button>
+                  <button class="seg-btn" data-prior="plasticc" id="lsstAltPriorBtn">Balanced</button>
+                </div>
               </div>
+
+              <div class="inspector-metrics-row" id="lsstInspMetaChips"></div>
               <div class="lsst-diag-block" id="lsstInspDiagnostics"></div>
             </div>
-          </div>
+          </details>
         </div>
       </aside>
     </div>
   </section>
 
-  <!-- VIEW 2: Galactic Bulge Sky Map -->
-  <section class="panel skymap-view hidden" id="view-skymap">
-    <div class="panel-header">
-      <div class="panel-title-group">
-        <h2>Roman GBTDS Galactic Bulge Fields (6 WFI Pointings)</h2>
-        <span class="muted">True cos(−29°) sky aspect · Click legend classes to toggle · Click any star to vet.</span>
+  <!-- ======================================================================
+       VIEW 2: Classified Roman Stream (Pre-Launch Replay / Live Broker)
+       ====================================================================== -->
+  <section class="page-shell hidden" id="view-stream">
+    <!-- Minimalist Single-Row Triage Bar (Matches Rubin / LSST Architecture) -->
+    <div class="triage-bar" id="streamFilters">
+      <div class="queue-tabs" id="tierPills" role="tablist" aria-label="Roman classified queues">
+        <button class="queue-pill active" data-tier="ALERTS">Active</button>
+        <button class="queue-pill" data-tier="ANOMALIES">Anomalies <span class="q-count mono" id="kpiConfirmed">—</span></button>
+        <button class="queue-pill pill-ood" data-tier="OOD">OOD <span class="q-count mono" id="kpiOodSub">—</span></button>
+        <button class="queue-pill" data-tier="ALL">All <span class="q-count mono" id="kpiTotal">—</span></button>
+        <select id="romanClassSelect" class="queue-select" aria-label="Filter Roman objects by class">
+          <option value="">All classes</option>
+          <option value="MICROLENSING" id="optRomanPspl">Single-Lens</option>
+          <option value="ERUPTIVE" id="optRomanEruptive">Eruptive</option>
+          <option value="PERIODIC" id="optRomanPeriodic">Periodic</option>
+          <option value="LPV" id="optRomanLpv">Long-Period</option>
+        </select>
       </div>
-      <select id="skymapColorBy">
-        <option value="label">Color by: Dominant Stellar Class (All 6)</option>
-        <option value="tier">Color by: Alert Tier (incl. OOD)</option>
-        <option value="p_nonpspl">Color by: P(NonPSPL) Anomaly Score</option>
-        <option value="p_micro">Color by: P(Microlensing)</option>
-      </select>
-    </div>
-    <div id="skymapPlot" class="skymap-box"></div>
-  </section>
 
-  <!-- VIEW 2.5: Interactive Event Simulator Lab + Custom CSV / ASCII Light-Curve Upload -->
-  <section class="sim-view hidden" id="view-simulator">
-    <div class="sim-grid">
-      <div class="panel sim-controls-panel">
-        <div class="panel-header">
-          <div class="panel-title-group">
-            <h2>Roman GBTDS Workbench</h2>
-            <div class="seg-group" id="simModeTabs">
-              <button class="seg-btn active" data-sim-mode="presets">14 Presets</button>
-              <button class="seg-btn" data-sim-mode="upload">↑ Upload CSV / ASCII</button>
-            </div>
-          </div>
-          <span class="muted">12.1m F146 · 6.2h pauses</span>
+      <div class="triage-tools">
+        <div class="search-wrap">
+          <svg class="search-icon ico ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="7.25" cy="7.25" r="4.5"/>
+            <path d="M10.7 10.7L13.5 13.5"/>
+          </svg>
+          <input type="text" id="searchInput" placeholder="Search OID, field, or ra,dec" />
+          <kbd class="search-kbd" aria-hidden="true">/</kbd>
         </div>
 
-        <!-- Mode A: 10-Family Parametric Event Simulator -->
-        <div class="sim-body" id="simPresetsPane">
+        <select id="sortSelect" aria-label="Sort Roman objects">
+          <option value="priority">Priority</option>
+          <option value="p_nonpspl">P(Anomaly)</option>
+          <option value="p_micro">P(Microlensing)</option>
+          <option value="delta_p">Rising ΔP</option>
+          <option value="persistence">Persistence</option>
+          <option value="latest">Latest MJD</option>
+        </select>
+
+        <button class="btn btn-ghost btn-sm" id="btnUnvettedOnly" title="Show only objects without a collaborator disposition">Unvetted</button>
+
+        <label class="toggle-chip" id="truthToggleWrap" title="Reveal simulation ground truth (replay mode only)">
+          <input type="checkbox" id="truthToggle" />
+          <span>Truth</span>
+        </label>
+
+        <a class="btn btn-ghost btn-sm" id="btnExportCsv" href="/api/v1/alerts.csv?tier=ALERTS">
+          <svg class="ico ico-xs" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M8 2.75v7.5M5 7.5l3 3 3-3M3 13h10"/>
+          </svg>
+          <span>CSV</span>
+        </a>
+      </div>
+    </div>
+
+    <!-- Master-Detail Split: 34% Scannable Queue | 66% Focused Observatory Dossier -->
+    <div class="master-detail">
+      <section class="panel queue-panel" aria-label="Roman classified queue">
+        <div class="queue-header">
+          <span class="queue-title">Classified Roman Stream</span>
+          <span class="queue-meta mono" id="tableCount">Loading…</span>
+        </div>
+        <!-- Flush Architectural 6-Class Population Spectrum + Min P Slider -->
+        <div class="queue-subbar" id="telemetrySection">
+          <div class="spectrum-wrap spectrum-flush" title="Live 6-class Roman stream population mix">
+            <div class="spectrum-bar" id="populationSpectrum"></div>
+          </div>
+          <div class="queue-subbar-row">
+            <span class="muted mono" id="kpiLatencyInline">—</span>
+            <label class="range-inline" title="Minimum anomaly probability filter">
+              <span class="muted">P≥<strong class="mono" id="minPVal">0.00</strong></span>
+              <input type="range" id="minPSlider" min="0" max="0.98" step="0.02" value="0" />
+            </label>
+          </div>
+        </div>
+        <div class="queue-list" id="alertTableBody" role="listbox" aria-label="Roman objects">
+          <div class="empty-state">Loading classified Roman stream…</div>
+        </div>
+      </section>
+
+      <aside class="panel dossier-panel" id="inspectorPanel" aria-label="Selected Roman object">
+        <div class="inspector-empty" id="inspectorEmpty">
+          <div class="empty-ring" aria-hidden="true">
+            <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round">
+              <circle cx="24" cy="24" r="18" stroke-dasharray="3 3" opacity="0.45"/>
+              <circle cx="24" cy="24" r="9.5" opacity="0.8"/>
+              <circle cx="24" cy="24" r="2" fill="currentColor" stroke="none"/>
+              <path d="M24 2v7M24 39v7M2 24h7M39 24h7" opacity="0.5"/>
+            </svg>
+          </div>
+          <h3>Select a classified Roman object</h3>
+          <p>Inspect multi-band Roman F146 / F087 / F213 photometry, phase folds, Lomb–Scargle periodograms, sky cutouts, and external catalog matches.</p>
+        </div>
+
+        <div class="inspector-content hidden" id="inspectorContent">
+          <div class="dossier-head">
+            <div class="dossier-head-main">
+              <div class="dossier-title-row">
+                <h1 class="mono" id="inspOid">—</h1>
+                <span class="tier-badge" id="inspTier">—</span>
+                <span class="class-badge" id="inspLabel">—</span>
+                <span class="ood-badge mono hidden" id="inspOodBadge">OOD</span>
+                <span class="truth-pill mono hidden" id="inspTruthBadge"></span>
+              </div>
+              <div class="dossier-sub-row">
+                <span class="mono" id="inspCoords">—</span>
+                <button class="inline-copy-btn" id="btnRomanCopyCoords" title="Copy RA/Dec coordinates">Copy</button>
+              </div>
+            </div>
+            <div class="dossier-actions">
+              <button class="btn btn-ghost btn-sm" id="btnShareLink" title="Copy direct link to this object">Share</button>
+              <a class="btn btn-ghost btn-sm" id="btnEventCsv" href="#">CSV</a>
+            </div>
+          </div>
+
+          <div class="inspector-metrics-row">
+            <span class="meta-chip" id="inspBaseline">—</span>
+            <span class="meta-chip meta-chip-accent mono" id="inspPeakDelta">Δm —</span>
+            <span class="meta-chip mono" id="inspNdet">—</span>
+            <span class="meta-chip mono" id="inspEnergy" title="Logit Energy E(x): higher values indicate out-of-distribution morphology">E —</span>
+          </div>
+
+          <!-- Primary Focus: Multi-Band Photometry -->
+          <div class="dossier-section">
+            <div class="section-head">
+              <div class="section-title-group">
+                <h2>Roman Photometry</h2>
+                <div class="seg-group" id="inspLcModeTabs">
+                  <button class="seg-btn active" data-lc-mode="time">Time Series</button>
+                  <button class="seg-btn" data-lc-mode="phase">Phase Fold</button>
+                  <button class="seg-btn" data-lc-mode="periodogram">Periodogram</button>
+                </div>
+              </div>
+              <div class="plot-tools">
+                <div class="seg-group" id="inspMagScale">
+                  <button class="seg-btn active" data-scale="delta" title="Align quiescent baselines to Δm = 0">Δmag</button>
+                  <button class="seg-btn" data-scale="raw" title="Raw AB magnitudes">AB Mag</button>
+                </div>
+                <button class="chip-toggle" id="btnInspErrBars" title="Toggle ±1σ error bars">±1σ</button>
+                <div class="band-toggles" id="inspBandToggles">
+                  <button class="band-chip active" data-band="F146"><i style="background:#38BDF8"></i>F146</button>
+                  <button class="band-chip active" data-band="F087"><i style="background:#F59E0B"></i>F087</button>
+                  <button class="band-chip active" data-band="F213"><i style="background:#F43F5E"></i>F213</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="phase-toolbar hidden" id="inspPhaseBar">
+              <label class="phase-label">Period (d)
+                <input type="number" step="0.001" min="0.04" max="72" id="inspPeriodInput" class="mono phase-input" value="1.000" />
+              </label>
+              <button class="btn btn-ghost btn-xs" id="btnInspHalfP" title="Halve period">×½</button>
+              <button class="btn btn-ghost btn-xs" id="btnInspDoubleP" title="Double period">×2</button>
+              <div class="peak-chips" id="inspPeakChips"></div>
+            </div>
+
+            <div id="lcPlot" class="plot-box plot-box-lg"></div>
+          </div>
+
+          <!-- Streaming 6-Class Probability Evolution -->
+          <div class="dossier-section">
+            <div class="section-head">
+              <h2>Probability Over Time</h2>
+              <span class="muted">Threshold <span class="mono" id="evoThreshLabel">0.9563</span></span>
+            </div>
+            <div id="evoPlot" class="plot-box plot-box-sm"></div>
+          </div>
+
+          <!-- Class Probabilities -->
+          <div class="dossier-section">
+            <div class="section-head">
+              <h2>Class Breakdown</h2>
+              <span class="muted mono" id="inspTopConf">—</span>
+            </div>
+            <div class="prob-bars prob-bars-two-col" id="inspProbBars"></div>
+          </div>
+
+          <!-- Progressive Disclosure: Vetting, Sky Cutout & External Catalogs -->
+          <details class="dossier-drawer" open>
+            <summary class="drawer-summary">
+              <span>Vetting &amp; Notes</span>
+              <a class="inline-action-btn" href="/api/v1/vetting/export.csv" onclick="event.stopPropagation()">Export CSV</a>
+            </summary>
+            <div class="drawer-body">
+              <div class="vet-top-row">
+                <div class="vet-pills" id="vetDispPills">
+                  <button class="vet-pill" data-disp="FOLLOW_UP">Follow-Up</button>
+                  <button class="vet-pill" data-disp="CONFIRMED_PLANET">Planet</button>
+                  <button class="vet-pill" data-disp="BINARY_LENS">Binary Lens</button>
+                  <button class="vet-pill" data-disp="CONFIRMED_PSPL">PSPL</button>
+                  <button class="vet-pill" data-disp="TRANSIT_CAND">Transit</button>
+                  <button class="vet-pill" data-disp="KNOWN_VARIABLE">Variable</button>
+                  <button class="vet-pill" data-disp="ARTIFACT">Artifact</button>
+                </div>
+                <input type="text" id="vetReviewerInput" class="vet-reviewer mono" placeholder="Your name" title="Saved locally in browser" />
+              </div>
+              <div class="vet-note-row">
+                <input type="text" id="vetNoteInput" placeholder="Add a scientific note (optional)…" />
+                <button class="btn btn-primary btn-sm" id="btnSubmitVet">Save</button>
+              </div>
+              <div class="vet-history" id="vetHistoryList"></div>
+            </div>
+          </details>
+
+          <details class="dossier-drawer" id="romanSkyDrawer">
+            <summary class="drawer-summary">
+              <span>Sky Cutout (Aladin) &amp; External Catalogs</span>
+              <span class="muted">SIMBAD · VSX · Gaia DR3</span>
+            </summary>
+            <div class="drawer-body">
+              <div class="drawer-subhead">
+                <h3>Optical / IR Sky Cutout</h3>
+                <div class="aladin-controls">
+                  <div class="seg-group" id="aladinFovGroup">
+                    <button class="seg-btn" data-fov="0.00833">0.5′</button>
+                    <button class="seg-btn active" data-fov="0.025">1.5′</button>
+                    <button class="seg-btn" data-fov="0.0833">5′</button>
+                  </div>
+                  <select id="aladinSurvey" class="select-sm">
+                    <option value="P/2MASS/color">2MASS IR</option>
+                    <option value="P/DECaPS/DR2/color">DECaPS2</option>
+                    <option value="P/DSS2/color">DSS2 Color</option>
+                    <option value="P/allWISE/color">AllWISE</option>
+                    <option value="P/PanSTARRS/DR1/color-z-zg-g">Pan-STARRS</option>
+                  </select>
+                </div>
+              </div>
+              <div class="aladin-eyepiece">
+                <div id="aladinContainer" class="aladin-box"></div>
+                <span class="eyepiece-corner ec-tl" aria-hidden="true"></span>
+                <span class="eyepiece-corner ec-tr" aria-hidden="true"></span>
+                <span class="eyepiece-corner ec-bl" aria-hidden="true"></span>
+                <span class="eyepiece-corner ec-br" aria-hidden="true"></span>
+              </div>
+
+              <div class="drawer-subhead" style="margin-top:20px">
+                <h3>External Catalog Cross-Match</h3>
+                <button class="btn btn-primary btn-sm" id="btnRunXmatch">Run Cross-Match</button>
+              </div>
+              <div class="xmatch-grid" id="inspXmatchGrid">
+                <div class="muted xmatch-placeholder">Click <strong>Run Cross-Match</strong> to query SIMBAD, AAVSO VSX, and Gaia DR3.</div>
+              </div>
+            </div>
+          </details>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ======================================================================
+       VIEW 3: Classified Rubin & Roman Sky Map
+       ====================================================================== -->
+  <section class="page-shell hidden" id="view-skymap">
+    <div class="panel">
+      <div class="panel-header">
+        <div class="panel-title-group">
+          <h2>Classified Rubin &amp; Roman Sky Map</h2>
+          <span class="muted" id="skymapSummary">Click any classified object to inspect its light curve</span>
+        </div>
+        <div class="skymap-controls">
+          <div class="survey-toggles" role="group" aria-label="Toggle sky map streams">
+            <button class="survey-toggle active" id="btnSkymapLsst" aria-pressed="true" title="Toggle classified Rubin / LSST stream">
+              <span class="survey-dot" style="background:var(--c-eruptive)"></span>
+              <span>Rubin / LSST</span>
+              <span class="q-count mono" id="skymapLsstCount">—</span>
+            </button>
+            <button class="survey-toggle active" id="btnSkymapRoman" aria-pressed="true" title="Toggle classified Roman stream">
+              <span class="survey-dot" style="background:var(--c-nonpspl)"></span>
+              <span>Roman</span>
+              <span class="q-count mono" id="skymapRomanCount">—</span>
+            </button>
+          </div>
+          <select id="skymapColorBy" aria-label="Color sky map by">
+            <option value="label">Color by: Classified Type</option>
+            <option value="survey">Color by: Survey (Rubin vs Roman)</option>
+            <option value="confidence">Color by: Confidence</option>
+            <option value="ood">Color by: Anomaly / OOD</option>
+          </select>
+        </div>
+      </div>
+      <div id="skymapPlot" class="skymap-box"></div>
+    </div>
+  </section>
+
+  <!-- ======================================================================
+       VIEW 4: Test Simulator & Roman/LSST CSV Upload
+       ====================================================================== -->
+  <section class="page-shell hidden" id="view-simulator">
+    <div class="sim-grid">
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title-group">
+            <h2>Test &amp; Upload</h2>
+            <div class="seg-group" id="simModeTabs">
+              <button class="seg-btn active" data-sim-mode="upload">Upload CSV</button>
+              <button class="seg-btn" data-sim-mode="presets">Simulate Event</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Mode A: Roman / LSST Only CSV Upload -->
+        <div class="sim-body" id="simUploadPane">
+          <div class="dropzone" id="csvDropzone">
+            <div class="dropzone-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 16V4M7.5 8.5L12 4l4.5 4.5"/>
+                <path d="M4 15.5v2.5A2 2 0 0 0 6 20h12a2 2 0 0 0 2-2v-2.5"/>
+              </svg>
+            </div>
+            <div class="dropzone-title">Drop a Roman or Rubin / LSST light curve</div>
+            <div class="muted">Accepts <strong>Roman</strong> (<code>F146, F087, F213</code>) and <strong>LSST</strong> (<code>u, g, r, i, z, y</code>) CSV/TSV with <code>band, time, mag[, err]</code>.</div>
+            <div class="dropzone-actions">
+              <label class="btn btn-primary btn-sm">
+                Choose file
+                <input type="file" id="csvFileInput" accept=".csv,.tsv,.txt,.dat,.lc" class="hidden" />
+              </label>
+              <button class="btn btn-ghost btn-sm" id="btnLoadSampleCsv">Sample Roman CSV</button>
+              <button class="btn btn-ghost btn-sm" id="btnLoadSampleLsstCsv">Sample LSST CSV</button>
+            </div>
+          </div>
+
+          <textarea id="csvTextarea" class="csv-textarea mono" rows="7" placeholder="band,day,mag,mag_err&#10;F146,0.010,20.004,0.008&#10;F146,0.018,19.997,0.008"></textarea>
+
+          <details class="inline-advanced">
+            <summary class="muted">Optional overrides (baseline magnitude, start time)</summary>
+            <div class="sim-params-grid" style="margin-top:10px">
+              <div class="sim-field">
+                <label>Baseline magnitude (m_base_ref)</label>
+                <input type="number" step="0.01" id="uploadMBase" placeholder="Auto (65th pct)" />
+              </div>
+              <div class="sim-field">
+                <label>Start time (day or MJD ≥ 60973)</label>
+                <input type="number" step="0.1" id="uploadTStart" placeholder="Auto" />
+              </div>
+            </div>
+          </details>
+
+          <div class="sim-actions">
+            <button class="btn btn-primary" id="btnClassifyUpload">Classify Light Curve</button>
+            <span class="muted mono" id="uploadFileStatus"></span>
+          </div>
+        </div>
+
+        <!-- Mode B: 10-Family Parametric Simulator -->
+        <div class="sim-body hidden" id="simPresetsPane">
           <div class="sim-presets" id="simPresetCards"></div>
           <div class="sim-params-head">
-            <h3 id="simSelectedTitle">Select a template above</h3>
+            <h3 id="simSelectedTitle">Select a template</h3>
             <span class="muted" id="simSelectedDesc"></span>
           </div>
           <div class="sim-params-grid" id="simParamInputs"></div>
           <div class="sim-actions">
-            <button class="btn btn-primary" id="btnSimPreview">⚡ Simulate &amp; Classify (72d)</button>
-            <button class="btn btn-ghost" id="btnSimInject">＋ Inject Into Live Stream</button>
-            <button class="btn btn-ghost btn-sm" id="btnSimRandomSeed">🎲 New Seed</button>
-          </div>
-        </div>
-
-        <!-- Mode B: Drag-and-Drop Custom Light-Curve CSV / ASCII Upload -->
-        <div class="sim-body hidden" id="simUploadPane">
-          <div class="dropzone" id="csvDropzone">
-            <div class="dropzone-icon">⬆</div>
-            <div class="dropzone-title">Drop a Roman / OGLE / KMTNet / TESS light curve here</div>
-            <div class="muted">Accepts CSV, TSV, or whitespace ASCII (<code>time, mag[, err[, band]]</code> or headered columns).</div>
-            <div class="dropzone-actions">
-              <label class="btn btn-ghost btn-sm">
-                Choose File…
-                <input type="file" id="csvFileInput" accept=".csv,.tsv,.txt,.dat,.lc" class="hidden" />
-              </label>
-              <button class="btn btn-ghost btn-sm" id="btnLoadSampleCsv">Load Sample Transit CSV</button>
-            </div>
-          </div>
-          <textarea id="csvTextarea" class="csv-textarea mono" rows="7" placeholder="band,day,mag,mag_err&#10;F146,0.010,20.004,0.008&#10;F146,0.018,19.997,0.008&#10;..."></textarea>
-          <div class="sim-params-grid" style="margin-top:8px">
-            <div class="sim-field">
-              <label>m_base_ref override (optional)</label>
-              <input type="number" step="0.01" id="uploadMBase" placeholder="Auto (65th pct F146)" />
-            </div>
-            <div class="sim-field">
-              <label>t_start override (optional)</label>
-              <input type="number" step="0.1" id="uploadTStart" placeholder="Auto (min time)" />
-            </div>
-          </div>
-          <div class="sim-actions">
-            <button class="btn btn-primary" id="btnClassifyUpload">⚡ Classify Uploaded Light Curve</button>
-            <span class="muted mono" id="uploadFileStatus"></span>
+            <button class="btn btn-primary" id="btnSimPreview">Run Simulation</button>
+            <button class="btn btn-ghost" id="btnSimInject">Inject into Roman Stream</button>
+            <button class="btn btn-ghost btn-sm" id="btnSimRandomSeed">New Seed</button>
           </div>
         </div>
       </div>
 
-      <div class="panel sim-results-panel">
+      <div class="panel">
         <div class="panel-header">
           <div class="panel-title-group">
-            <h2>Live BinML Classifier Response</h2>
-            <span class="class-badge" id="simVerdictLabel">—</span>
-            <span class="ood-badge mono hidden" id="simOodBadge">OOD NOVELTY</span>
+            <h2>Classifier Response</h2>
+            <span class="class-badge hidden" id="simVerdictLabel">—</span>
+            <span class="ood-badge mono hidden" id="simOodBadge">OOD</span>
           </div>
-          <span class="muted mono" id="simVerdictMeta">Click Simulate or Upload to run BinMLv5</span>
+          <span class="muted mono" id="simVerdictMeta">Ready for Roman or Rubin / LSST photometry</span>
         </div>
-        <div class="sim-results-body">
-          <div class="workbench-card">
-            <div class="card-head card-head-wrap">
-              <div class="card-title-row">
-                <h3>Multi-Band Roman Light Curve</h3>
+
+        <div class="inspector-empty" id="simResultsEmpty">
+          <div class="empty-ring" aria-hidden="true">
+            <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round">
+              <circle cx="24" cy="24" r="18" stroke-dasharray="3 3" opacity="0.4"/>
+              <path d="M12 28c4 0 6-12 10-12s6 18 10 10 4-4 6-4" opacity="0.85"/>
+            </svg>
+          </div>
+          <h3>No light curve classified yet</h3>
+          <p>Drop a Roman or Rubin / LSST CSV on the left, try <strong>Sample LSST CSV</strong>, or switch to <strong>Simulate Event</strong> to inspect the light curve and 6-class probabilities.</p>
+        </div>
+
+        <div class="sim-results-body hidden" id="simResultsContent">
+          <div class="dossier-section" style="border-top:none;padding-top:0">
+            <div class="section-head">
+              <div class="section-title-group">
+                <h2>Light Curve</h2>
                 <div class="seg-group" id="simLcModeTabs">
                   <button class="seg-btn active" data-sim-lc-mode="time">Time Series</button>
                   <button class="seg-btn" data-sim-lc-mode="phase">Phase Fold</button>
@@ -660,9 +708,9 @@
                 </div>
                 <button class="chip-toggle" id="btnSimErrBars">±1σ</button>
                 <div class="band-toggles" id="simBandToggles">
-                  <button class="band-chip active" data-sim-band="F146"><i style="background:#38bdf8"></i>F146</button>
-                  <button class="band-chip active" data-sim-band="F087"><i style="background:#f59e0b"></i>F087</button>
-                  <button class="band-chip active" data-sim-band="F213"><i style="background:#f43f5e"></i>F213</button>
+                  <button class="band-chip active" data-sim-band="F146"><i style="background:#38BDF8"></i>F146</button>
+                  <button class="band-chip active" data-sim-band="F087"><i style="background:#F59E0B"></i>F087</button>
+                  <button class="band-chip active" data-sim-band="F213"><i style="background:#F43F5E"></i>F213</button>
                 </div>
               </div>
             </div>
@@ -676,55 +724,60 @@
             </div>
             <div id="simLcPlot" class="plot-box"></div>
           </div>
-          <div class="workbench-card">
-            <div class="card-head">
-              <h3>72-Day Streaming 6-Class Probability Evolution</h3>
-              <span class="muted">How BinML reacts as the season reveals this event</span>
+
+          <div class="dossier-section">
+            <div class="section-head">
+              <h2>Probability Over Time</h2>
+              <span class="muted">How predictions evolve across the 72-day window</span>
             </div>
             <div id="simEvoPlot" class="plot-box plot-box-sm"></div>
           </div>
-          <div class="workbench-card">
-            <div class="card-head">
-              <h3>End-of-Season 6-Class Probabilities &amp; Diagnostics</h3>
+
+          <div class="dossier-section">
+            <div class="section-head">
+              <h2>Class Breakdown</h2>
               <span class="muted mono" id="simDiagMeta">—</span>
             </div>
-            <div class="prob-bars sim-prob-grid" id="simProbBars"></div>
+            <div class="prob-bars prob-bars-two-col" id="simProbBars"></div>
           </div>
         </div>
       </div>
     </div>
   </section>
 
-  <!-- VIEW 3: API & Collaboration -->
-  <section class="api-view hidden" id="view-api">
+  <!-- ======================================================================
+       VIEW 5: API & Model Provenance
+       ====================================================================== -->
+  <section class="page-shell hidden" id="view-api">
     <div class="api-grid">
       <div class="panel api-card">
-        <div class="card-head">
-          <h2>Collaborator REST &amp; Python API</h2>
+        <div class="api-card-head">
+          <h2>REST &amp; Python API</h2>
           <button class="btn btn-ghost btn-sm" id="btnCopySnippet">Copy Python</button>
         </div>
-        <p class="muted">Open CORS JSON/CSV/Atom endpoints compatible with Python, AstroPy, and <span class="mono">kunalb541/Brahmaand</span>, stamped with full model SHA-256 provenance.</p>
+        <p class="muted">Open JSON, CSV, and Atom endpoints for classified Rubin/LSST and Roman streams, stamped with checkpoint SHA-256 provenance.</p>
         <pre class="code-block" id="pythonSnippet"></pre>
         <div class="api-links">
-          <a class="btn btn-ghost btn-sm" href="/api/v1/alerts?tier=ALERTS" target="_blank" rel="noopener">GET /api/v1/alerts ↗</a>
-          <a class="btn btn-ghost btn-sm" href="/api/v1/feeds/alerts.atom?tier=ALERTS" target="_blank" rel="noopener">Atom/RSS Feed ↗</a>
-          <a class="btn btn-ghost btn-sm" href="/api/v1/snapshot/tonight-roman.json" target="_blank" rel="noopener">Roman Snapshot ↗</a>
+          <a class="btn btn-ghost btn-sm" href="/api/v1/lsst/alerts" target="_blank" rel="noopener">LSST Alerts JSON ↗</a>
           <a class="btn btn-ghost btn-sm" href="/api/v1/lsst/status" target="_blank" rel="noopener">LSST Status ↗</a>
-          <a class="btn btn-ghost btn-sm" href="/api/v1/lsst/alerts" target="_blank" rel="noopener">LSST Live Alerts ↗</a>
-          <a class="btn btn-ghost btn-sm" href="/api/v1/lsst/snapshot/tonight-lsst.json" target="_blank" rel="noopener">LSST Snapshot ↗</a>
-          <a class="btn btn-ghost btn-sm" href="/api/v1/ready" target="_blank" rel="noopener">GET /api/v1/ready ↗</a>
-          <a class="btn btn-ghost btn-sm" href="/api/v1/vetting/export.csv">Vetting Log CSV ↓</a>
+          <a class="btn btn-ghost btn-sm" href="/api/v1/alerts?tier=ALERTS" target="_blank" rel="noopener">Roman Alerts JSON ↗</a>
+          <a class="btn btn-ghost btn-sm" href="/api/v1/feeds/alerts.atom?tier=ALERTS" target="_blank" rel="noopener">Atom Feed ↗</a>
+          <a class="btn btn-ghost btn-sm" href="/docs" target="_blank" rel="noopener">OpenAPI Docs ↗</a>
         </div>
       </div>
 
       <div class="panel api-card">
-        <h2>Scientific Provenance &amp; Operating Policy</h2>
+        <div class="api-card-head">
+          <h2>Model Provenance</h2>
+        </div>
         <div id="provenanceDetails" class="prov-list"></div>
         <div class="notice-box" id="scientificNotice"></div>
       </div>
 
       <div class="panel api-card api-wide">
-        <h2>Recent 2-Day Ingest &amp; CPU Inference Runs</h2>
+        <div class="api-card-head">
+          <h2>Recent Roman Ingest Runs</h2>
+        </div>
         <div class="table-wrap">
           <table class="alert-table">
             <thead>
@@ -732,11 +785,11 @@
                 <th>Run</th>
                 <th>UTC</th>
                 <th>Source</th>
-                <th>Window (Days)</th>
+                <th>Window</th>
                 <th class="num">Stars</th>
                 <th class="num">New Epochs</th>
                 <th class="num">Confirmed</th>
-                <th class="num">Inference</th>
+                <th class="num">Latency</th>
                 <th>Backend</th>
               </tr>
             </thead>
@@ -747,47 +800,51 @@
     </div>
   </section>
 
-  <!-- Mission Timeline Modal -->
+  <!-- Schedule Modal -->
   <div class="modal-backdrop hidden" id="timelineModal">
     <div class="modal-card">
       <div class="modal-head">
-        <h2>Roman GBTDS Mission Schedule &amp; Data Latency</h2>
-        <button class="btn btn-ghost btn-sm" id="btnCloseModal">✕</button>
+        <h2>Rubin / LSST &amp; Roman Schedule</h2>
+        <button class="btn btn-ghost btn-sm btn-icon" id="btnCloseModal" aria-label="Close modal">
+          <svg class="ico ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
       </div>
       <div class="timeline-list" id="timelineBody"></div>
     </div>
   </div>
 
-  <!-- Subscribe / Alert Feed Modal -->
+  <!-- Alerts Feed Subscribe Modal -->
   <div class="modal-backdrop hidden" id="subscribeModal">
     <div class="modal-card">
       <div class="modal-head">
-        <h2>🔔 Subscribe to Bramhaand Alerts (Powered by BinML)</h2>
-        <button class="btn btn-ghost btn-sm" id="btnCloseSubModal">✕</button>
+        <h2>Subscribe to Alert Feeds</h2>
+        <button class="btn btn-ghost btn-sm btn-icon" id="btnCloseSubModal" aria-label="Close modal">
+          <svg class="ico ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
       </div>
-      <p class="muted" style="margin-top:0">Pre-configured with your active stream filters (<span class="mono" id="subFilterSummary">ALERTS</span>). Paste into any RSS reader, Slack RSS app, or cron script.</p>
+      <p class="muted modal-desc">Pre-configured with your active filter (<span class="mono" id="subFilterSummary">ALERTS</span>).</p>
       <div class="sub-block">
-        <div class="sub-label">Atom / RSS Feed URL</div>
+        <div class="sub-label">Atom / RSS Feed</div>
         <div class="sub-row">
           <input type="text" readonly id="subAtomUrl" class="mono" />
           <button class="btn btn-primary btn-sm" id="btnCopyAtom">Copy</button>
         </div>
       </div>
       <div class="sub-block">
-        <div class="sub-label">Live JSON Endpoint URL</div>
+        <div class="sub-label">JSON Endpoint</div>
         <div class="sub-row">
           <input type="text" readonly id="subJsonUrl" class="mono" />
           <button class="btn btn-ghost btn-sm" id="btnCopyJson">Copy</button>
         </div>
       </div>
       <div class="sub-block">
-        <div class="sub-label">Slack / Discord Poller (Python)</div>
+        <div class="sub-label">Python Poller</div>
         <pre class="code-block" id="subSlackSnippet"></pre>
       </div>
     </div>
   </div>
 
-  <div class="toast hidden" id="toast"></div>
-  <script src="/static/app.js?v=2.3" defer></script>
+  <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+  <script src="/static/app.js?v=3.4" defer></script>
 </body>
 </html>
