@@ -300,3 +300,118 @@ def test_lsst_v2_hierarchical_loss_strictly_proper_and_augmentations_breaker10(t
     assert model.training is True  # Non-mutating deep-copy verified!
     assert info["max_logit_diff"] < 1e-3 and info["max_embed_diff"] < 1e-3
     assert info["size_mb"] < 8.0
+
+
+def test_lsst_v2_onnx_scorer_and_cohosted_fastapi_endpoints(tmp_path):
+    """End-to-end zero-PyTorch ONNX scorer + co-hosted FastAPI v2 routes + prospective TNS accuracy."""
+    pytest.importorskip("onnx")
+    pytest.importorskip("onnxruntime")
+    pytest.importorskip("fastapi")
+    import json
+    from fastapi.testclient import TestClient
+    from broker.api import create_app
+    from broker.config import BrokerConfig
+    from broker.engine import BrokerEngine
+    from broker.lsst_scorer import OnnxLSSTEnsembleScorer
+    from pipeline.lsst.onnx_export import export_lsst_model_to_onnx
+
+    # 1. Export a tiny 2-member synthetic v2 ONNX bundle (`20` classes, `15`-D meta)
+    bdir = tmp_path / "lsst_v2_onnx"
+    bdir.mkdir(parents=True, exist_ok=True)
+    members_meta = []
+    unif = [1.0 / N_CLASSES_LSST_V2] * N_CLASSES_LSST_V2
+    for s in (1, 2):
+        torch.manual_seed(100 + s)
+        m = build_binml_lsst_v2(d_model=32, n_heads=4, n_layers=1, embed_dim=16).eval()
+        exp = export_lsst_model_to_onnx(m, bdir / f"lsst_v2_s{s}.onnx", opset=17, verify=True)
+        members_meta.append({
+            "seed": s,
+            "onnx_file": f"lsst_v2_s{s}.onnx",
+            "size_mb": exp["size_mb"],
+            "calibration": {
+                "temperature": 1.0,
+                "prior_bias": [0.0] * N_CLASSES_LSST_V2,
+                "nll_before": 1.0, "nll_after": 1.0, "ece_before": 0.01, "ece_after": 0.01,
+                "normalize_logits": True,
+            },
+            "train_effective_prior": unif,
+            "mahalanobis": {
+                "class_means": np.zeros((N_CLASSES_LSST_V2, 16)).tolist(),
+                "precision": np.eye(16).tolist(),
+                "threshold_95": 10.0,
+                "threshold_99": 20.0,
+            },
+        })
+    bundle = {
+        "bundle_version": "binml-lsst-v2-elasticc2-onnx",
+        "taxonomy": "elasticc2-20class",
+        "meta_dim": META_DIM_LSST_V2,
+        "class_names": list(CLASS_NAMES_LSST_V2),
+        "n_members": 2,
+        "members": members_meta,
+        "ens_calibration": {
+            "temperature": 1.0, "prior_bias": [0.0] * N_CLASSES_LSST_V2,
+            "nll_before": 1.0, "nll_after": 1.0, "ece_before": 0.01, "ece_after": 0.01,
+            "normalize_logits": False,
+        },
+        "balanced_prior": unif,
+        "sky_prior": unif,
+        "ens_maha_thresholds": [1.0, 2.0],
+        "conformal_q95_balanced": [0.99] * N_CLASSES_LSST_V2,
+        "conformal_q95_sky": [0.99] * N_CLASSES_LSST_V2,
+        "benchmark_summary": {"elasticc2_20class_sky_acc": 0.91, "elasticc2_5broad_acc": 0.97},
+    }
+    (bdir / "lsst_v2_ens3_bundle.json").write_text(json.dumps(bundle))
+
+    # 2. Scorer directly auto-detects v2 (`20` classes, `15`-D meta, 5-way ELAsTiCC hierarchy + top2)
+    sc = OnnxLSSTEnsembleScorer(bdir)
+    assert sc.is_v2 is True and sc.n_classes == 20 and sc.meta_dim == 15
+    tok = from_fink_lsst_api_v2(
+        [{"r:midpointMjdTai": 61380.0, "r:band": "r", "r:psfFlux": 5000.0, "r:psfFluxErr": 120.0, "r:ra": 180.0, "r:dec": 10.0}],
+        include_metadata=True,
+    )
+    out = sc.score_one(tok)
+    assert out["taxonomy"] == "elasticc2-20class"
+    assert len(out["probabilities"]) == 20
+    assert set(out["superclass_probabilities"].keys()) == set(BROAD_NAMES_V2)
+    assert set(out["top2_probabilities"].keys()) == {"Non-Recurring", "Recurring"}
+
+    # 3. Co-hosted FastAPI app mounts v2 bundle cleanly across all LSST endpoints!
+    cfg = BrokerConfig(
+        db_path=tmp_path / "roman.db",
+        lsst_db_path=tmp_path / "lsst.db",
+        lsst_onnx_dir=bdir,
+        lsst_auto_poll_minutes=0,
+    )
+    app = create_app(BrokerEngine(cfg))
+    with TestClient(app) as client:
+        st = client.get("/api/v1/lsst/status").json()
+        assert st["online"] is True and st["model"]["is_v2"] is True and len(st["classes"]) == 20
+        assert "prospective_tns" in st
+
+        # Upload CSV with 15-D optional host metadata
+        r_up = client.post("/api/v1/lsst/classify/upload", json={
+            "text": "mjd,band,flux,flux_err\n61380.0,g,120.0,5.0\n61382.0,r,180.0,6.0\n",
+            "ra_deg": 180.0, "dec_deg": 10.0, "hostgal_photoz": 0.15, "hostgal_snsep": 1.2, "hostgal_mag_r": 21.0,
+        })
+        assert r_up.status_code == 200 and len(r_up.json()["probabilities"]) == 20
+
+        # Raw DIA packet (8-D adapter auto-upgraded to 15-D seamlessly!)
+        r_dia = client.post("/api/v1/lsst/classify/dia", json={
+            "packet": {
+                "diaSources": [{"midpointMjdTai": 61380.0, "band": "r", "psfFlux": 8000.0, "psfFluxErr": 200.0}],
+                "diaObject": {"ra": 180.0, "decl": 10.0, "hostgal_photoz": 0.2},
+            }
+        })
+        assert r_dia.status_code == 200 and len(r_dia.json()["probabilities"]) == 20
+
+        # Fink API endpoint (uses from_fink_lsst_api_v2!)
+        r_fink = client.post("/api/v1/lsst/classify/fink-api", json={
+            "sources": [{"r:midpointMjdTai": 61380.0, "r:band": "r", "r:psfFlux": 8000.0, "r:psfFluxErr": 200.0, "r:ra": 150.0, "r:dec": 3.0, "f:xm_milliquas_redshift": 0.34}],
+        })
+        assert r_fink.status_code == 200 and r_fink.json()["score"]["taxonomy"] == "elasticc2-20class"
+
+        # Balanced prior query parameter works seamlessly!
+        r_al = client.get("/api/v1/lsst/alerts?prior_mode=balanced")
+        assert r_al.status_code == 200 and r_al.json()["prior_mode"] == "balanced"
+

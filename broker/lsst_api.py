@@ -42,6 +42,12 @@ from pipeline.lsst.broker_adapter import (
 )
 from pipeline.lsst.classes_lsst import CLASS_NAMES_LSST
 from pipeline.lsst.features_lsst import encode_lsst_metadata, tokenize_lsst_lightcurve
+from pipeline.lsst.features_lsst_v2 import (
+    encode_lsst_metadata_v2,
+    from_fink_lsst_api_v2,
+    map_plasticc_v1_meta8_to_v2_meta15,
+    tokenize_lsst_v2_lightcurve,
+)
 from .ingest.fink_lsst import (
     DEFAULT_FINK_LSST_TAGS,
     FINK_LSST_API_BASE,
@@ -76,6 +82,10 @@ class LSSTUploadCsvRequest(BaseModel):
     hostgal_photoz: Optional[float] = Field(default=None, ge=0.0, le=10.0)
     hostgal_photoz_err: Optional[float] = Field(default=None, ge=0.0, le=5.0)
     mwebv: Optional[float] = Field(default=None, ge=0.0, le=20.0)
+    hostgal_snsep: Optional[float] = Field(default=None, ge=0.0, le=600.0)
+    hostgal_ddlr: Optional[float] = Field(default=None, ge=0.0, le=50.0)
+    hostgal_mag_g: Optional[float] = Field(default=None, ge=10.0, le=35.0)
+    hostgal_mag_r: Optional[float] = Field(default=None, ge=10.0, le=35.0)
     ddf_bool: int = Field(default=0, ge=0, le=1)
     horizon_days: Optional[float] = Field(default=None, ge=0.0, le=2000.0)
 
@@ -191,12 +201,18 @@ def _parse_lsst_csv(text: str) -> Dict[str, Any]:
 
 
 def resolve_default_lsst_bundle_dir() -> Optional[Path]:
-    """Locate the exported 3-seed LSST ONNX bundle via env var or standard local/container paths."""
+    """Locate the exported 3-seed LSST ONNX bundle (preferring v2 ELAsTiCC2 over v1 PLAsTiCC)."""
     env_dir = os.environ.get("BINML_LSST_ONNX_DIR", "").strip()
     candidates: List[Path] = []
     if env_dir:
         candidates.append(Path(env_dir))
     candidates.extend([
+        Path("/data/lsst_v2_onnx"),
+        Path("/data/lsst_v2_onnx/lsst_v2_ens3_onnx"),
+        Path("/app/models/lsst_v2_onnx"),
+        Path("/app/models/lsst_v2_onnx/lsst_v2_ens3_onnx"),
+        Path("models/lsst_v2_onnx/lsst_v2_ens3_onnx"),
+        Path("models/lsst_v2_onnx"),
         Path("/data/lsst_v1_onnx"),
         Path("/data/lsst_v1_onnx/lsst_v1_ens3_onnx"),
         Path("/app/models/lsst_v1_onnx"),
@@ -205,9 +221,23 @@ def resolve_default_lsst_bundle_dir() -> Optional[Path]:
         Path("models/lsst_v1_onnx"),
     ])
     for c in candidates:
-        if (c / "lsst_ens3_bundle.json").is_file():
+        if (c / "lsst_v2_ens3_bundle.json").is_file() or (c / "lsst_ens3_bundle.json").is_file():
             return c
     return None
+
+
+def _adapt_tok_meta_for_scorer(tok: Dict[str, Any], sc: OnnxLSSTEnsembleScorer) -> Dict[str, Any]:
+    """Ensure tokenized `meta` matches active scorer (`8-D` v1 vs `15-D` v2) seamlessly."""
+    if not sc.is_v2:
+        return tok
+    mt = np.asarray(tok["meta"], dtype=np.float32)
+    if mt.shape == (sc.meta_dim,):
+        return tok
+    if mt.shape == (8,):
+        out = dict(tok)
+        out["meta"] = map_plasticc_v1_meta8_to_v2_meta15(mt[None, :])[0]
+        return out
+    return tok
 
 
 def build_lsst_router(
@@ -261,16 +291,17 @@ def build_lsst_router(
             "online": scorer is not None,
             "load_error": load_error,
             "model": scorer.info() if scorer is not None else None,
-            "classes": list(CLASS_NAMES_LSST),
+            "classes": list(scorer.class_names) if scorer is not None else list(CLASS_NAMES_LSST),
             "live_feed_source": FINK_LSST_API_BASE,
             "available_fink_tags": list(DEFAULT_FINK_LSST_TAGS),
             "public_url": public_url,
             "alerts": stats,
+            "prospective_tns": store.prospective_tns_summary(),
         }
 
     @router.get("/alerts")
     def lsst_list_alerts(
-        prior_mode: str = Query("sky", pattern="^(sky|plasticc)$"),
+        prior_mode: str = Query("sky", pattern="^(sky|plasticc|balanced)$"),
         top_class: Optional[str] = Query(None),
         ood_only: bool = Query(False),
         tns_only: bool = Query(False),
@@ -303,7 +334,7 @@ def build_lsst_router(
 
     @router.get("/alerts.csv")
     def lsst_export_alerts_csv(
-        prior_mode: str = Query("sky", pattern="^(sky|plasticc)$"),
+        prior_mode: str = Query("sky", pattern="^(sky|plasticc|balanced)$"),
         top_class: Optional[str] = Query(None),
         ood_only: bool = Query(False),
         tns_only: bool = Query(False),
@@ -407,7 +438,7 @@ def build_lsst_router(
                     tok = from_fink_alert(req.packet, horizon_days=req.horizon_days)
                 except (ValueError, TypeError, KeyError, AttributeError) as exc:
                     raise HTTPException(status_code=422, detail=f"Invalid Fink packet: {exc}")
-                return sc.score_one(tok)
+                return sc.score_one(_adapt_tok_meta_for_scorer(tok, sc))
             return await asyncio.to_thread(_run)
 
     @router.post("/classify/fink-api")
@@ -415,8 +446,9 @@ def build_lsst_router(
         sc = _need_scorer()
         async with compute_sem_getter():
             def _run():
+                adapter = from_fink_lsst_api_v2 if sc.is_v2 else from_fink_lsst_api
                 try:
-                    tok = from_fink_lsst_api(
+                    tok = adapter(
                         req.sources,
                         fp_rows=req.forced_sources,
                         object_row=req.dia_object,
@@ -437,7 +469,7 @@ def build_lsst_router(
                     tok = from_antares_locus(req.packet, horizon_days=req.horizon_days)
                 except (ValueError, TypeError, KeyError, AttributeError) as exc:
                     raise HTTPException(status_code=422, detail=f"Invalid ANTARES locus: {exc}")
-                return sc.score_one(tok)
+                return sc.score_one(_adapt_tok_meta_for_scorer(tok, sc))
             return await asyncio.to_thread(_run)
 
     @router.post("/classify/dia")
@@ -477,7 +509,7 @@ def build_lsst_router(
                     )
                 except (ValueError, TypeError, KeyError, AttributeError) as exc:
                     raise HTTPException(status_code=422, detail=f"Invalid Rubin DIA packet: {exc}")
-                return sc.score_one(tok)
+                return sc.score_one(_adapt_tok_meta_for_scorer(tok, sc))
             return await asyncio.to_thread(_run)
 
     @router.post("/classify/upload")
@@ -489,23 +521,45 @@ def build_lsst_router(
                     parsed = _parse_lsst_csv(req.text)
                 except ValueError as exc:
                     raise HTTPException(status_code=400, detail=str(exc))
-                meta_vec = encode_lsst_metadata(
-                    hostgal_photoz=req.hostgal_photoz,
-                    hostgal_photoz_err=req.hostgal_photoz_err,
-                    mwebv=req.mwebv,
-                    ddf_bool=req.ddf_bool,
-                    ra_deg=req.ra_deg,
-                    dec_deg=req.dec_deg,
-                )
-                tok = tokenize_lsst_lightcurve(
-                    mjd=parsed["mjd"],
-                    bands=parsed["bands"],
-                    flux=parsed["flux"],
-                    flux_err=parsed["flux_err"],
-                    detected=parsed["detected"],
-                    meta_vec=meta_vec,
-                    horizon_days=req.horizon_days,
-                )
+                if sc.is_v2:
+                    meta_vec = encode_lsst_metadata_v2(
+                        hostgal_photoz=req.hostgal_photoz,
+                        hostgal_photoz_err=req.hostgal_photoz_err,
+                        mwebv=req.mwebv,
+                        ra_deg=req.ra_deg,
+                        dec_deg=req.dec_deg,
+                        hostgal_snsep=req.hostgal_snsep,
+                        hostgal_ddlr=req.hostgal_ddlr,
+                        hostgal_mag_g=req.hostgal_mag_g,
+                        hostgal_mag_r=req.hostgal_mag_r,
+                    )
+                    tok = tokenize_lsst_v2_lightcurve(
+                        mjd=parsed["mjd"],
+                        bands=parsed["bands"],
+                        flux=parsed["flux"],
+                        flux_err=parsed["flux_err"],
+                        detected=parsed["detected"],
+                        meta_vec=meta_vec,
+                        horizon_days=req.horizon_days,
+                    )
+                else:
+                    meta_vec = encode_lsst_metadata(
+                        hostgal_photoz=req.hostgal_photoz,
+                        hostgal_photoz_err=req.hostgal_photoz_err,
+                        mwebv=req.mwebv,
+                        ddf_bool=req.ddf_bool,
+                        ra_deg=req.ra_deg,
+                        dec_deg=req.dec_deg,
+                    )
+                    tok = tokenize_lsst_lightcurve(
+                        mjd=parsed["mjd"],
+                        bands=parsed["bands"],
+                        flux=parsed["flux"],
+                        flux_err=parsed["flux_err"],
+                        detected=parsed["detected"],
+                        meta_vec=meta_vec,
+                        horizon_days=req.horizon_days,
+                    )
                 if int(tok.get("n_valid", 0)) == 0:
                     raise HTTPException(
                         status_code=400,

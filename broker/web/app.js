@@ -43,11 +43,19 @@ const LSST_CLASS_COLORS = {
   'SLSN-I': '#a78bfa',
   TDE: '#f472b6',
   KN: '#fb7185',
+  ILOT: '#f97316',
+  CART: '#eab308',
+  PISN: '#c026d3',
   AGN: '#f59e0b',
   'muLens-Single': '#ff6b4a',
+  'uLens-Single': '#ff6b4a',
+  'uLens-Binary': '#ec4899',
   'M-dwarf': '#fb923c',
+  'Dwarf-Nova': '#fda4af',
   EB: '#94a3b8',
   RRL: '#c084fc',
+  Cepheid: '#2dd4bf',
+  'Delta-Scuti': '#67e8f9',
   Mira: '#e879f9',
 };
 
@@ -1505,19 +1513,88 @@ function buildLsstQueryParams() {
   return qp;
 }
 
+function renderLsstClassPills(isV2) {
+  const wrap = document.getElementById('lsstClassPills');
+  if (!wrap || wrap.dataset.v2Mode === String(Boolean(isV2))) return;
+  wrap.dataset.v2Mode = String(Boolean(isV2));
+  const pills = isV2
+    ? [
+        ['', 'All 20', ''],
+        ['__OOD__', 'OOD', 'pill-ood'],
+        ['__TNS__', 'TNS Only', ''],
+        ['SNIa', 'SNIa', ''],
+        ['SNII', 'SNII', ''],
+        ['TDE', 'TDE', ''],
+        ['KN', 'KN', ''],
+        ['uLens-Single', 'μLens-1', ''],
+        ['uLens-Binary', 'μLens-2', ''],
+        ['AGN', 'AGN', ''],
+        ['EB', 'EB', ''],
+        ['RRL', 'RRL', ''],
+      ]
+    : [
+        ['', 'All 14', ''],
+        ['__OOD__', 'Class-99 OOD', 'pill-ood'],
+        ['__TNS__', 'TNS Only', ''],
+        ['SNIa', 'SNIa', ''],
+        ['SNII', 'SNII', ''],
+        ['TDE', 'TDE', ''],
+        ['muLens-Single', 'μLens', ''],
+        ['AGN', 'AGN', ''],
+        ['EB', 'EB', ''],
+        ['RRL', 'RRL', ''],
+      ];
+  const curVal = state.lsst.oodOnly ? '__OOD__' : (state.lsst.tnsOnly ? '__TNS__' : state.lsst.classFilter);
+  wrap.innerHTML = pills.map(([val, lbl, extra]) =>
+    `<button class="filter-pill ${extra} ${val === curVal ? 'active' : ''}" data-lcls="${esc(val)}">${esc(lbl)}</button>`
+  ).join('');
+}
+
 async function refreshLsstStatus() {
   const st = await apiJson('/api/v1/lsst/status');
   state.lsst.status = st;
   const a = st.alerts || {};
+  const m = st.model || {};
+  const bs = m.benchmark_summary || {};
+  const isV2 = Boolean(m.is_v2);
+  renderLsstClassPills(isV2);
+
   document.getElementById('lsstKpiTotal').textContent = a.total_objects ?? 0;
   document.getElementById('lsstKpiOod').textContent = a.class99_ood_candidates ?? 0;
   document.getElementById('lsstKpiTns').textContent = a.tns_crossmatched ?? 0;
+  const ptns = st.prospective_tns || {};
+  const tnsSub = document.getElementById('lsstKpiTnsSub');
+  if (tnsSub) {
+    tnsSub.textContent = ptns.n_classified_tns > 0
+      ? `Spec match: ${ptns.top1_match_count}/${ptns.n_classified_tns} top-1 · ${ptns.conformal95_match_count}/${ptns.n_classified_tns} Conf95`
+      : 'Confirmed SNe & ATs from Cerro Pachón';
+  }
   document.getElementById('lsstLatestMjd').textContent = a.latest_mjd != null ? Number(a.latest_mjd).toFixed(2) : '—';
   const tagEl = document.getElementById('lsstOnlineTag');
-  tagEl.textContent = st.online ? 'ONLINE · 3×ONNX' : 'NO WEIGHTS';
+  tagEl.textContent = st.online ? (isV2 ? 'v2 · 20-CLASS' : 'v1 · 14-CLASS') : 'NO WEIGHTS';
   tagEl.style.color = st.online ? '#34d399' : '#f59e0b';
-  const pollEl = document.getElementById('lsstLastPoll');
-  pollEl.textContent = a.last_poll_utc ? `poll ${String(a.last_poll_utc).slice(11, 16)}Z` : 'ready';
+
+  const engLbl = document.getElementById('lsstEngineLabel');
+  const engVal = document.getElementById('lsstKpiEngine');
+  const engSub = document.getElementById('lsstKpiEngineSub');
+  const altBtn = document.getElementById('lsstAltPriorBtn');
+  const postHd = document.getElementById('lsstPosteriorHeading');
+  const pollTxt = a.last_poll_utc ? `poll ${String(a.last_poll_utc).slice(11, 16)}Z` : 'ready';
+  if (isV2) {
+    if (engLbl) engLbl.textContent = 'BinML-LSST v2 (ELAsTiCC2)';
+    if (engVal) engVal.textContent = bs.elasticc2_20class_sky_acc != null ? `${(bs.elasticc2_20class_sky_acc * 100).toFixed(2)}% 20-Cls` : 'ELAsTiCC v2';
+    const b5 = bs.elasticc2_5broad_acc != null ? `5-Broad ${(bs.elasticc2_5broad_acc * 100).toFixed(1)}% · ` : '';
+    if (engSub) engSub.innerHTML = `${b5}0-PyTorch · <span class="mono" id="lsstLastPoll">${esc(pollTxt)}</span>`;
+    if (altBtn) altBtn.textContent = 'ELAsTiCC Balanced';
+    if (postHd) postHd.textContent = '20-Class Calibrated Posterior';
+  } else {
+    if (engLbl) engLbl.textContent = 'BinML-LSST v1 (PLAsTiCC)';
+    if (engVal) engVal.textContent = bs.sky_accuracy != null ? `${(bs.sky_accuracy * 100).toFixed(2)}% Sky` : '94.80% Sky';
+    const wll = bs.plasticc_wll_lincc != null ? `WLL ${Number(bs.plasticc_wll_lincc).toFixed(4)} · ` : '';
+    if (engSub) engSub.innerHTML = `${wll}0-PyTorch · <span class="mono" id="lsstLastPoll">${esc(pollTxt)}</span>`;
+    if (altBtn) altBtn.textContent = 'PLAsTiCC Prior';
+    if (postHd) postHd.textContent = '14-Class Calibrated Posterior';
+  }
   const dot = document.getElementById('lsstOnlineDot');
   if (dot) dot.classList.toggle('hidden', !st.online);
 }
@@ -1655,8 +1732,9 @@ function renderLsstInspector(item, phot) {
   if (item.fink_tag) chips.push(`<span class="meta-chip mono">tag:${esc(item.fink_tag)}</span>`);
   document.getElementById('lsstInspMetaChips').innerHTML = chips.join('');
 
+  const isV2 = Boolean(state.lsst.status?.model?.is_v2 || Object.keys(probs).length >= 19);
   document.getElementById('lsstBtnFinkPortal').href = `https://lsst.fink-portal.org/${encodeURIComponent(item.dia_object_id)}`;
-  document.getElementById('lsstInspPriorLabel').textContent = usePl ? 'PLAsTiCC Balanced' : 'Rubin-Sky Prior';
+  document.getElementById('lsstInspPriorLabel').textContent = usePl ? (isV2 ? 'ELAsTiCC Balanced' : 'PLAsTiCC Balanced') : 'Rubin-Sky Prior';
   document.getElementById('lsstInspLatency').textContent = item.latency_ms != null ? `${Number(item.latency_ms).toFixed(1)} ms (3×ONNX)` : '3×ONNX CPU';
 
   // Top 8 sorted probabilities (reusing Roman's crisp .pbar-* classes)
@@ -1679,13 +1757,21 @@ function renderLsstInspector(item, phot) {
   const csetChips = cset.length
     ? cset.map((c) => `<span class="conformal-chip">${esc(c)}</span>`).join('')
     : '<span class="ood-badge mono">EMPTY (OOD)</span>';
-  // Compute 4-way superclass directly from the active prior's 14-class probabilities
-  const scGroups = {
-    SN: ['SNIa', 'SNIa-91bg', 'SNIax', 'SNIbc', 'SNII', 'SLSN-I'],
-    Exotic: ['TDE', 'KN'],
-    AGN: ['AGN'],
-    Galactic: ['muLens-Single', 'M-dwarf', 'EB', 'RRL', 'Mira'],
-  };
+  // Compute exact taxonomy hierarchy from active prior's probabilities (5-Way ELAsTiCC v2 OR 4-Way PLAsTiCC v1)
+  const scGroups = isV2
+    ? {
+        'SN-like': ['SNIa', 'SNIa-91bg', 'SNIax', 'SNIbc', 'SNII'],
+        Fast: ['KN', 'M-dwarf', 'Dwarf-Nova', 'uLens-Single', 'uLens-Binary'],
+        Long: ['SLSN-I', 'TDE', 'ILOT', 'CART', 'PISN'],
+        Periodic: ['Cepheid', 'RRL', 'Delta-Scuti', 'EB'],
+        AGN: ['AGN'],
+      }
+    : {
+        SN: ['SNIa', 'SNIa-91bg', 'SNIax', 'SNIbc', 'SNII', 'SLSN-I'],
+        Exotic: ['TDE', 'KN'],
+        AGN: ['AGN'],
+        Galactic: ['muLens-Single', 'M-dwarf', 'EB', 'RRL', 'Mira'],
+      };
   const sc = {};
   for (const [grp, members] of Object.entries(scGroups)) {
     sc[grp] = members.reduce((acc, m) => acc + Number(probs[m] || 0), 0);
@@ -1693,18 +1779,19 @@ function renderLsstInspector(item, phot) {
   const scStr = Object.entries(sc).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${(v * 100).toFixed(0)}%`).join(' · ');
 
   let cadenceNote = '';
-  if (spanDays !== null && spanDays < 14.0) {
+  if (!isV2 && spanDays !== null && spanDays < 14.0) {
     cadenceNote = `<div class="lsst-cadence-note"><b>Year-1 Rubin Commissioning Cadence:</b> Baseline span is <b>${spanDays.toFixed(1)} d</b> (vs 3-yr PLAsTiCC WFD training). Elevated Mahalanobis distance on rapid multi-night streams honestly reflects this cadence domain shift; verify against the 95% conformal set &amp; TNS/SIMBAD context.</div>`;
   }
+  const altLbl = isV2 ? 'Balanced vs Rubin-Sky' : 'PLAsTiCC vs Rubin-Sky';
   document.getElementById('lsstInspDiagnostics').innerHTML = `
     <div>
       <div class="muted" style="margin-bottom:4px">95% Mondrian Conformal Prediction Set (${cset.length} class${cset.length === 1 ? '' : 'es'})</div>
       <div class="conformal-chips">${csetChips}</div>
     </div>
-    <div class="lsst-diag-row"><span class="muted">4-Way Superclass</span><span class="mono" style="font-size:11px">${esc(scStr || '—')}</span></div>
+    <div class="lsst-diag-row"><span class="muted">${isV2 ? '5-Way ELAsTiCC Hierarchy' : '4-Way Superclass'}</span><span class="mono" style="font-size:11px">${esc(scStr || '—')}</span></div>
     <div class="lsst-diag-row"><span class="muted">Mahalanobis OOD (norm)</span><strong class="mono" style="color:${item.is_ood_99 ? 'var(--c-ood)' : (item.is_ood_95 ? 'var(--c-warn)' : '#34d399')}">${Number(item.mahalanobis_norm_score).toFixed(3)} ${item.is_ood_99 ? '(>99%)' : (item.is_ood_95 ? '(>95%)' : '(ID)')}</strong></div>
     <div class="lsst-diag-row"><span class="muted">3-Seed Epistemic JSD</span><strong class="mono">${Number(item.epistemic_jsd).toFixed(4)}</strong></div>
-    <div class="lsst-diag-row"><span class="muted">PLAsTiCC vs Rubin-Sky</span><span class="mono">${esc(item.top_class_plasticc)} (${(Number(item.top_prob_plasticc) * 100).toFixed(0)}%) vs ${esc(item.top_class)} (${(Number(item.top_prob) * 100).toFixed(0)}%)</span></div>
+    <div class="lsst-diag-row"><span class="muted">${altLbl}</span><span class="mono">${esc(item.top_class_plasticc)} (${(Number(item.top_prob_plasticc) * 100).toFixed(0)}%) vs ${esc(item.top_class)} (${(Number(item.top_prob) * 100).toFixed(0)}%)</span></div>
     ${cadenceNote}
   `;
 
@@ -2148,15 +2235,15 @@ function wireEvents() {
       if (state.lsst.currentItem) renderLsstInspector(state.lsst.currentItem, state.lsst.currentPhot || {});
     });
   });
-  document.querySelectorAll('#lsstClassPills .filter-pill').forEach((p) => {
-    p.addEventListener('click', () => {
-      const v = p.dataset.lcls;
-      document.querySelectorAll('#lsstClassPills .filter-pill').forEach((x) => x.classList.toggle('active', x === p));
-      state.lsst.oodOnly = (v === '__OOD__');
-      state.lsst.tnsOnly = (v === '__TNS__');
-      state.lsst.classFilter = (v && !v.startsWith('__')) ? v : '';
-      refreshLsstAlerts();
-    });
+  document.getElementById('lsstClassPills').addEventListener('click', (e) => {
+    const p = e.target.closest('.filter-pill');
+    if (!p) return;
+    const v = p.dataset.lcls;
+    document.querySelectorAll('#lsstClassPills .filter-pill').forEach((x) => x.classList.toggle('active', x === p));
+    state.lsst.oodOnly = (v === '__OOD__');
+    state.lsst.tnsOnly = (v === '__TNS__');
+    state.lsst.classFilter = (v && !v.startsWith('__')) ? v : '';
+    refreshLsstAlerts();
   });
   document.getElementById('lsstTileTotal').addEventListener('click', () => {
     document.querySelector('#lsstClassPills .filter-pill[data-lcls=""]')?.click();

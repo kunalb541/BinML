@@ -365,8 +365,8 @@ class LSSTAlertStore:
         limit: int = 100,
         offset: int = 0,
     ) -> List[Dict[str, Any]]:
-        cls_col = "top_class_pl" if prior_mode == "plasticc" else "top_class_sky"
-        prob_col = "top_prob_pl" if prior_mode == "plasticc" else "top_prob_sky"
+        cls_col = "top_class_pl" if prior_mode in ("plasticc", "balanced") else "top_class_sky"
+        prob_col = "top_prob_pl" if prior_mode in ("plasticc", "balanced") else "top_prob_sky"
         clauses = ["1=1"]
         params: List[Any] = []
         if top_class:
@@ -407,7 +407,7 @@ class LSSTAlertStore:
         tag: Optional[str] = None,
         search: Optional[str] = None,
     ) -> int:
-        cls_col = "top_class_pl" if prior_mode == "plasticc" else "top_class_sky"
+        cls_col = "top_class_pl" if prior_mode in ("plasticc", "balanced") else "top_class_sky"
         clauses = ["1=1"]
         params: List[Any] = []
         if top_class:
@@ -444,6 +444,82 @@ class LSSTAlertStore:
         if row is None:
             return None
         return _decompress_json(row["lc_blob"])
+
+    @staticmethod
+    def _tns_type_to_expected_classes(tns_type: Optional[str]) -> Optional[tuple[str, ...]]:
+        """Map confirmed TNS spectroscopic classifications to expected BinML-LSST leaf classes."""
+        if not tns_type:
+            return None
+        s = str(tns_type).strip().lower()
+        if not s or s in ("at", "unknown", "none", "other"):
+            return None
+        if "91bg" in s:
+            return ("SNIa-91bg", "SNIa")
+        if "iax" in s or "02cx" in s:
+            return ("SNIax", "SNIa")
+        if "sn ia" in s or s == "ia":
+            return ("SNIa", "SNIa-91bg", "SNIax")
+        if "slsn-i" in s or "slsn i" in s:
+            return ("SLSN-I",)
+        if "sn ib" in s or "sn ic" in s or "ib/c" in s or "iib" in s:
+            return ("SNIbc", "SNII")
+        if "sn ii" in s or s.startswith("ii"):
+            return ("SNII",)
+        if "tde" in s:
+            return ("TDE",)
+        if "kn" in s or "kilonova" in s:
+            return ("KN",)
+        if "cv" in s or "nova" in s:
+            return ("Dwarf-Nova", "M-dwarf")
+        if "agn" in s or "qso" in s or "blazar" in s:
+            return ("AGN",)
+        if "microlens" in s or "ulens" in s:
+            return ("uLens-Single", "uLens-Binary", "muLens-Single")
+        return None
+
+    def prospective_tns_summary(self) -> Dict[str, Any]:
+        """Compute live prospective Rubin spectroscopic match rates across TNS-classified alerts."""
+        def _q(con: sqlite3.Connection) -> List[sqlite3.Row]:
+            return con.execute(
+                "SELECT dia_object_id, tns_name, tns_type, top_class_sky, top_prob_sky, conformal_set_sky_json "
+                "FROM lsst_alerts WHERE tns_type IS NOT NULL AND tns_type != '' ORDER BY latest_mjd DESC"
+            ).fetchall()
+
+        rows = self._exec_read(_q)
+        n_eval = 0
+        n_top1 = 0
+        n_c95 = 0
+        items: List[Dict[str, Any]] = []
+        for r in rows:
+            exp = self._tns_type_to_expected_classes(r["tns_type"])
+            if not exp:
+                continue
+            n_eval += 1
+            pred = str(r["top_class_sky"])
+            cset = json.loads(r["conformal_set_sky_json"]) if r["conformal_set_sky_json"] else []
+            hit_top1 = pred in exp
+            hit_c95 = any(c in exp for c in cset)
+            if hit_top1:
+                n_top1 += 1
+            if hit_c95:
+                n_c95 += 1
+            items.append({
+                "dia_object_id": r["dia_object_id"],
+                "tns_name": r["tns_name"],
+                "tns_type": r["tns_type"],
+                "pred": pred,
+                "prob": round(float(r["top_prob_sky"]), 4),
+                "top1_match": hit_top1,
+                "conformal95_match": hit_c95,
+            })
+        return {
+            "n_classified_tns": n_eval,
+            "top1_match_count": n_top1,
+            "top1_match_rate": round(n_top1 / n_eval, 4) if n_eval > 0 else None,
+            "conformal95_match_count": n_c95,
+            "conformal95_match_rate": round(n_c95 / n_eval, 4) if n_eval > 0 else None,
+            "recent": items[:20],
+        }
 
     def summary_stats(self) -> Dict[str, Any]:
         def _q(con: sqlite3.Connection) -> Dict[str, Any]:

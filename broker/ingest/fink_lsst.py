@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import httpx
 
 from pipeline.lsst.broker_adapter import from_fink_lsst_api
+from pipeline.lsst.features_lsst_v2 import from_fink_lsst_api_v2
 from ..db import utc_now_iso
 from ..lsst_db import LSSTAlertStore
 from ..lsst_scorer import OnnxLSSTEnsembleScorer
@@ -137,7 +138,8 @@ def score_fink_object_payload(
     """Tokenize and CPU-score an already-fetched Fink LSST object payload (pure CPU, no network)."""
     if not src_rows and not fp_rows:
         raise ValueError(f"No Rubin photometry returned by Fink LSST for diaObjectId={dia_object_id}")
-    tok = from_fink_lsst_api(
+    adapter = from_fink_lsst_api_v2 if getattr(scorer, "is_v2", False) else from_fink_lsst_api
+    tok = adapter(
         src_rows,
         fp_rows=fp_rows,
         object_row=obj_row,

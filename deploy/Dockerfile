@@ -43,7 +43,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     BINML_BROKER_THREADS=1 \
     BINML_BROKER_PUBLIC_URL=https://www.bramhaand.com \
     BINML_LSST_DB=/data/lsst_broker.db \
-    BINML_LSST_ONNX_DIR=/data/lsst_v1_onnx \
+    BINML_LSST_ONNX_DIR= \
     BINML_LSST_AUTO_POLL_MINUTES=0 \
     BINML_TRUSTED_PROXY_IPS=127.0.0.1,::1,172.16.0.0/12 \
     BINML_BROKER_HOST=0.0.0.0 \
@@ -61,7 +61,7 @@ RUN pip install --upgrade pip "setuptools>=77.0.3" wheel && \
     pip install numpy onnxruntime fastapi uvicorn httpx duckdb pyarrow pandas && \
     pip install --no-deps --no-build-isolation -e . && \
     useradd -r -u 10001 -m broker && \
-    mkdir -p /data /data/lsst_v1_onnx /app/models/lsst_v1_onnx && \
+    mkdir -p /data /data/lsst_v2_onnx /data/lsst_v1_onnx /app/models/lsst_v2_onnx /app/models/lsst_v1_onnx && \
     chown -R broker:broker /data && chown -R root:root /app
 
 USER broker

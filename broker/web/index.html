@@ -41,7 +41,7 @@
           <span class="latency-chip mono" id="kpiLatencyInline">—</span>
         </div>
         <div class="brand-caption">
-          Multi-Survey Time-Domain Broker · Roman GBTDS (6-Class NIR) &amp; Live Rubin/LSST (14-Class + OOD ugrizy)
+          Multi-Survey Time-Domain Broker · Roman GBTDS (6-Class NIR) &amp; Live Rubin/LSST (6-Band ugrizy + OOD)
         </div>
       </div>
     </div>
@@ -409,25 +409,25 @@
           <span class="kpi-tag mono">Spectroscopic</span>
         </div>
         <div class="kpi-value mono" style="color: var(--c-warn)" id="lsstKpiTns">—</div>
-        <div class="kpi-sub">Confirmed SNe &amp; ATs from Cerro Pachón</div>
+        <div class="kpi-sub" id="lsstKpiTnsSub">Confirmed SNe &amp; ATs from Cerro Pachón</div>
       </button>
 
       <div class="kpi-tile kpi-tile-static">
         <div class="kpi-accent" style="background: var(--c-pspl)"></div>
         <div class="kpi-top">
-          <span class="kpi-label">BinML-LSST Engine</span>
+          <span class="kpi-label" id="lsstEngineLabel">BinML-LSST Engine</span>
           <span class="kpi-tag mono">3× ONNX CPU</span>
         </div>
-        <div class="kpi-value mono" style="font-size: 16px; color: var(--c-pspl)" id="lsstKpiEngine">94.80% Sky</div>
-        <div class="kpi-sub">WLL 0.1402 · 0-PyTorch · <span class="mono" id="lsstLastPoll">idle</span></div>
+        <div class="kpi-value mono" style="font-size: 16px; color: var(--c-pspl)" id="lsstKpiEngine">—</div>
+        <div class="kpi-sub" id="lsstKpiEngineSub">0-PyTorch · <span class="mono" id="lsstLastPoll">idle</span></div>
       </div>
     </div>
 
     <div class="lsst-toolbar">
       <div class="lsst-filter-row">
         <div class="seg-group" id="lsstPriorMode">
-          <button class="seg-btn active" data-prior="sky" title="Realistic Rubin sky prior (94.80% Acc, 0.9148 Macro-F1)">Rubin-Sky Prior</button>
-          <button class="seg-btn" data-prior="plasticc" title="PLAsTiCC balanced-class evaluation prior (WLL 0.1402)">PLAsTiCC Prior</button>
+          <button class="seg-btn active" data-prior="sky" title="Realistic Rubin natural-sky prior">Rubin-Sky Prior</button>
+          <button class="seg-btn" id="lsstAltPriorBtn" data-prior="plasticc" title="Balanced-class evaluation prior">Balanced Prior</button>
         </div>
 
         <div class="pill-group" id="lsstClassPills">
@@ -533,7 +533,7 @@
           <div class="vetting-grid">
             <div class="workbench-card">
               <div class="card-head">
-                <h3>14-Class Calibrated Posterior</h3>
+                <h3 id="lsstPosteriorHeading">Calibrated Posterior</h3>
                 <span class="muted mono" id="lsstInspPriorLabel">Rubin-Sky</span>
               </div>
               <div class="prob-bars" id="lsstInspProbBars"></div>
