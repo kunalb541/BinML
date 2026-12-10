@@ -2883,17 +2883,9 @@ function renderLsstActiveGraph() {
 
 async function renderLsstAntaresGraph(item) {
   const plotEl = document.getElementById('lsstLcPlot');
-  const embedWrap = document.getElementById('lsstAntaresEmbedWrap');
-  const frame = document.getElementById('lsstAntaresFrame');
-  const notice = document.getElementById('lsstAntaresNotice');
-  const extLink = document.getElementById('lsstAntaresExtLink');
   if (!item || !plotEl) return;
 
   const oid = String(item.dia_object_id || '');
-  const viewMode = state.lsst.antaresView || 'mag';
-  document.querySelectorAll('#lsstAntaresViewTabs .seg-btn').forEach((b) => {
-    b.classList.toggle('active', b.dataset.antaresView === viewMode);
-  });
 
   if (state.lsst.antaresAbort) state.lsst.antaresAbort.abort();
   const ctrl = new AbortController();
@@ -2902,7 +2894,6 @@ async function renderLsstAntaresGraph(item) {
   let data = state.lsst.antaresCache[oid];
   if (!data) {
     plotEl.classList.remove('hidden');
-    embedWrap?.classList.add('hidden');
     if (window.Plotly) {
       Plotly.react(plotEl, [], {
         paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)', font: PLOTLY_FONT,
@@ -2927,23 +2918,7 @@ async function renderLsstAntaresGraph(item) {
 
   if (state.lsst.graphSource !== 'antares' || state.lsst.selectedOid !== oid) return;
 
-  const antId = data.antares_locus_id || '';
   const nPts = Number(data.n_points || (data.mjd || []).length || 0);
-
-  if (viewMode === 'embed') {
-    if (antId && embedWrap && frame) {
-      plotEl.classList.add('hidden');
-      embedWrap.classList.remove('hidden');
-      const targetUrl = `https://antares.noirlab.edu/loci/${encodeURIComponent(antId)}`;
-      if (frame.getAttribute('src') !== targetUrl) frame.setAttribute('src', targetUrl);
-      return;
-    }
-    showToast('No ANTARES locus page indexed for this object — showing AB Magnitude plot');
-    state.lsst.antaresView = 'mag';
-    document.querySelectorAll('#lsstAntaresViewTabs .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.antaresView === 'mag'));
-  }
-
-  embedWrap?.classList.add('hidden');
   plotEl.classList.remove('hidden');
   if (typeof Plotly === 'undefined') return;
 
