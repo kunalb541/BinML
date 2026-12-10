@@ -2929,17 +2929,6 @@ async function renderLsstAntaresGraph(item) {
 
   const antId = data.antares_locus_id || '';
   const nPts = Number(data.n_points || (data.mjd || []).length || 0);
-  if (notice) {
-    const srcLabel = data.source === 'antares_v2'
-      ? `NOIRLab ANTARES v2 · ${antId} · ${nPts.toLocaleString()} alerts (AB Mag)`
-      : `AB Magnitude view converted from Rubin DIA flux · ${nPts.toLocaleString()} epochs`;
-    setText('lsstAntaresNoticeText', srcLabel);
-    if (extLink) {
-      extLink.href = data.portal_url || (antId ? `https://antares.noirlab.edu/loci/${encodeURIComponent(antId)}` : `https://lsst.fink-portal.org/${encodeURIComponent(oid)}`);
-      extLink.textContent = antId ? 'Open in ANTARES ↗' : 'Open in Fink ↗';
-    }
-    notice.classList.remove('hidden');
-  }
 
   if (viewMode === 'embed') {
     if (antId && embedWrap && frame) {

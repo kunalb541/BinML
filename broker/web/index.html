@@ -9,7 +9,7 @@
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" defer></script>
   <script src="https://aladin.cds.unistra.fr/AladinLite/api/v3/latest/aladin.js" defer></script>
-  <link rel="stylesheet" href="/static/styles.css?v=3.7" />
+  <link rel="stylesheet" href="/static/styles.css?v=3.8" />
 </head>
 <body>
   <div class="sky-backdrop" aria-hidden="true"></div>
@@ -299,14 +299,10 @@
               </div>
             </div>
 
-            <!-- Quiet Inline Caption (Outlier clipping in BinML mode OR ANTARES source info in ANTARES mode) -->
+            <!-- Quiet Inline Caption (Outlier clipping in BinML mode) -->
             <div class="plot-notice hidden" id="lsstOutlierNotice">
               <span id="lsstOutlierText"></span>
               <button class="inline-action-btn" id="btnLsstShowFullY">Show full scale</button>
-            </div>
-            <div class="plot-notice hidden" id="lsstAntaresNotice">
-              <span id="lsstAntaresNoticeText"></span>
-              <a class="inline-action-btn" id="lsstAntaresExtLink" href="#" target="_blank" rel="noopener">Open in ANTARES ↗</a>
             </div>
 
             <div id="lsstLcPlot" class="plot-box plot-box-lg"></div>
@@ -901,6 +897,6 @@
   </div>
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=3.7" defer></script>
+  <script src="/static/app.js?v=3.8" defer></script>
 </body>
 </html>
