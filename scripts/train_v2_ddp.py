@@ -7,8 +7,9 @@ Built for 4x H100 / 4x A100 Modal runs (launched via `torchrun --nproc_per_node=
     Split Conformal, Level-0/1 hierarchical + inverse-keep_prob metrics, and diagnostic
     PNG plotting from `scripts/train_v2_local_ssd.py` (zero logic drift!).
   * Partitions train shards disjointly across ranks (`tr_shards[rank::world_size]`) and
-    decompresses each rank's slice ONCE in parallel into RAM (`~6.8 GB/rank` for 1.44M,
-    `~25 GB/rank` for 5M) — zero per-epoch `.npz` zlib overhead!
+    decompresses each rank's slice ONCE in parallel into a single pre-allocated contiguous
+    RAM buffer (~6.3 GiB/rank for 1.44M, ~12 GiB/rank for 2.5M; for 5M use >=192 GiB RAM)
+    with ZERO double-buffering and ZERO per-epoch `.npz` zlib overhead!
   * Synchronizes exact per-rank step count via `all_reduce(MIN)` so unequal shard counts
     can NEVER deadlock DDP.
   * Freezes unused Season-1 `prior_proj` so `DDP(..., find_unused_parameters=False)` +
@@ -61,39 +62,46 @@ from scripts.train_v2_local_ssd import (
 
 
 def _load_shards_parallel_ram(
-    paths: Sequence[Path], max_workers: int = 4
+    paths: Sequence[Path],
+    max_workers: int = 4,
+    sizes: Optional[Sequence[int]] = None,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Decompress a list of `.npz` shards in parallel directly into contiguous pre-allocated RAM."""
-    def _read_one(p: Path):
-        with np.load(p) as d:
-            return (
-                np.ascontiguousarray(d["F146"], dtype=np.float16),
-                np.ascontiguousarray(d["F087"], dtype=np.float16),
-                np.ascontiguousarray(d["F213"], dtype=np.float16),
-                np.ascontiguousarray(d["present"], dtype=np.bool_),
-                np.ascontiguousarray(d["label"], dtype=np.int64),
-            )
+    """Decompress `.npz` shards in parallel directly into a SINGLE pre-allocated RAM buffer (no 2x peak!)."""
+    if sizes is None:
+        _, shard_sizes = _scan_shards(paths)
+    else:
+        shard_sizes = [int(s) for s in sizes]
+        if len(shard_sizes) != len(paths):
+            raise ValueError(f"sizes length ({len(shard_sizes)}) != paths length ({len(paths)})")
 
-    with ThreadPoolExecutor(max_workers=max(1, min(max_workers, len(paths)))) as pool:
-        parts = list(pool.map(_read_one, paths))
+    offsets: List[int] = []
+    n_tot = 0
+    for k in shard_sizes:
+        offsets.append(n_tot)
+        n_tot += k
 
-    n_tot = sum(p[4].size for p in parts)
     f146 = np.empty((n_tot, BAND_BINS_V6["F146"], IN_CH_V6), dtype=np.float16)
     f087 = np.empty((n_tot, BAND_BINS_V6["F087"], IN_CH_V6), dtype=np.float16)
     f213 = np.empty((n_tot, BAND_BINS_V6["F213"], IN_CH_V6), dtype=np.float16)
     pres = np.empty((n_tot, 3), dtype=np.bool_)
     lab = np.empty((n_tot,), dtype=np.int64)
 
-    off = 0
-    for a146, a087, a213, apr, alb in parts:
-        k = alb.size
-        f146[off : off + k] = a146
-        f087[off : off + k] = a087
-        f213[off : off + k] = a213
-        pres[off : off + k] = apr
-        lab[off : off + k] = alb
-        off += k
-    del parts
+    def _fill_one(item: Tuple[Path, int, int]) -> None:
+        p, off, expected_k = item
+        with np.load(p) as d:
+            alb = np.asarray(d["label"], dtype=np.int64)
+            k = int(alb.size)
+            if k != expected_k:
+                raise RuntimeError(f"Shard {p} size mismatch during load: expected {expected_k}, got {k}")
+            f146[off : off + k] = d["F146"]
+            f087[off : off + k] = d["F087"]
+            f213[off : off + k] = d["F213"]
+            pres[off : off + k] = d["present"]
+            lab[off : off + k] = alb
+
+    items = list(zip(paths, offsets, shard_sizes))
+    with ThreadPoolExecutor(max_workers=max(1, min(max_workers, len(paths)))) as pool:
+        list(pool.map(_fill_one, items))
     gc.collect()
     return f146, f087, f213, pres, lab
 
@@ -191,20 +199,27 @@ def run_ddp_training(args: argparse.Namespace) -> Optional[Dict[str, Any]]:
     tr_shards, vsel_shards, vcal_shards, te_shards = _split_shards_4way(
         all_shards, args.val_shards, args.cal_shards, args.test_shards
     )
+    if len(tr_shards) < world_size:
+        if is_dist:
+            dist.destroy_process_group()
+        raise RuntimeError(
+            f"Need at least world_size ({world_size}) train shards for DDP, got {len(tr_shards)}"
+        )
 
-    # Exact train-only inverse-sqrt class weights (identical across all ranks)
-    tr_counts, _ = _scan_shards(tr_shards)
+    # Exact train-only inverse-sqrt class weights & per-shard sizes (identical across all ranks)
+    tr_counts, tr_sizes = _scan_shards(tr_shards)
     n_train_events = int(tr_counts.sum())
     cw = np.where(tr_counts > 0, (tr_counts.sum() / np.maximum(tr_counts, 1.0)) ** 0.5, 1.0)
     cw = cw / cw.mean()
     class_weights = torch.tensor(cw, dtype=torch.float32, device=device)
 
     my_tr_shards = tr_shards[rank::world_size]
-    if not my_tr_shards:
-        raise RuntimeError(f"Rank {rank} received 0 train shards (len(tr_shards)={len(tr_shards)}, world_size={world_size})")
+    my_tr_sizes = tr_sizes[rank::world_size]
 
     t_load0 = time.perf_counter()
-    f146, f087, f213, pres, lab = _load_shards_parallel_ram(my_tr_shards, max_workers=args.load_workers)
+    f146, f087, f213, pres, lab = _load_shards_parallel_ram(
+        my_tr_shards, max_workers=args.load_workers, sizes=my_tr_sizes
+    )
     vsel_data = _load_shards_parallel_ram(vsel_shards, max_workers=4) if is_main else None
     t_load = time.perf_counter() - t_load0
 
@@ -269,7 +284,7 @@ def run_ddp_training(args: argparse.Namespace) -> Optional[Dict[str, Any]]:
     if device.type == "cuda":
         torch.cuda.manual_seed(args.seed * 1009 + rank * 37)
 
-    git_sha = _git_head()
+    git_sha = getattr(args, "git_commit", "") or _git_head()
     ver_tag = args.version_tag
     if is_main:
         gpu_name = torch.cuda.get_device_name(device) if device.type == "cuda" else "cpu"
@@ -501,6 +516,8 @@ def run_ddp_training(args: argparse.Namespace) -> Optional[Dict[str, Any]]:
                 "n_val_select_events": int(vsel_y.size),
                 "n_val_cal_events": int(vcal_y.size),
                 "n_test_events": int(test_y.size),
+                "train_class_counts": [int(x) for x in tr_counts.tolist()],
+                "val_select_class_counts": [int(x) for x in np.bincount(vsel_y, minlength=N_CLASSES_V2).tolist()],
             },
             "per_class_test": test_pc,
             "history": history,
@@ -560,6 +577,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--shard-dir", required=True)
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--version-tag", default="v22")
+    ap.add_argument("--git-commit", default="", help="Optional git SHA override (useful inside remote containers)")
     ap.add_argument("--max-shards", type=int, default=0)
     ap.add_argument("--val-shards", type=int, default=6)
     ap.add_argument("--cal-shards", type=int, default=6)

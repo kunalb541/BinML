@@ -125,3 +125,61 @@ Following our independent 4-agent review and two ruthless physics/trainer "Break
 | **Continuous cooling & strictly causal `StellarFlare`** | `dt=0` jump (`-7.5%` F087 / `+4.0%` F213); `5.32%` of truncated `StellarFlare` had zero flare in `[0, t_cut]` (spotted host) | Continuous Kowalski+2013 `T(dt)` cooling (`|Δ(0^+)-Δ(0^-)| < 1e-4`), chromatic spots, and flare-only causal relabelling (`-> Pulsator` or `-> Flat` if no flare falls in `[0, t_cut]`, `0.0%` causal leak!) |
 | **Observable baselines & SNR-physical jitter** | Fixed `LogU(5, 25)` mmag jitter caused `12.3%` of bright `Flat` stars to sit at `>3σ` DC shift; outburst-only `F087` created `-3 mag` colour outliers | Cap undetectable colour baselines at `3σ` survey limit, guard Season-1 quantiles against sparse outburst-only bands, SNR-physical catalog jitter (`Flat` bright `|med_z| > 3σ = 0.0%`!) |
 | **`BinMLv6` temporal causality & MPS trainer fixes** | `GroupNorm` leaked post-`t_cut` zeros across time (`151.8%` L2 distortion on early tokens); empty patches unmasked; `float64` crashed Step 0 on MPS; MPS RNG not resumed | Per-timestep `_ChannelLayerNorm1d` (`0.0%` `t_cut` distortion), empty-patch `attn_mask`, `acc_dtype=float32` on MPS, `torch.mps.get_rng_state()` (`0.00e+00` mid-epoch resume diff), 61–81× faster BLAS Mahalanobis, hardened AWS Spot launcher (`set -euxo pipefail`, versioned auto-bundle, 3× S3 retry, safe shard cursor) |
+
+---
+
+## 8. Production `BinML v2.2` Seed-1 Training & Strictly Untouched 80k Test Benchmark
+
+### A. Global `1,440,000`-Event (`144`-Shard) Stationary Horvitz–Thompson Audit
+Before training Seed 1, all `144 / 144` production AWS Spot shards (`binml_v2_shard_0000.npz`–`0143.npz`, `1,440,000` events, `0` corrupt files) were audited globally for stationary proposal + Bernoulli thinning Horvitz–Thompson (`1 / keep_prob`) closure:
+- **Horvitz–Thompson empirical vs. inverse-weight closure:** `NonPSPL` `0.0629` vs `0.0628` (`Δ = 0.0001`), `FFP` `0.6269` vs `0.6270` (`Δ = 0.0002`), `PSPL` `0.7936` vs `0.7926` (`Δ = 0.0010`), `Transit` `0.1809` vs `0.1819` (`Δ = 0.0010`), `StellarFlare` `0.4265` vs `0.4275` (`Δ = 0.0010`).
+- **Purity & balance:** `Flat` true native share `70.24%` (`~51.6%` causally truncated), `PSPL` true single-lens share `74.09%`, Bright (`m < 19.5`) vs Faint (`m > 23.5`) `Flat` median `intra_chi2` `0.6581` vs `0.6542` (**`0.6%` relative drift across a 59× scatter jump**), bright `Flat` median `|med_z| = 0.20σ` (`0.6% > 3σ`).
+
+### B. `4× NVIDIA H100` DDP + `torch.compile` Training Protocol & Results
+Trained via [`scripts/train_v2_ddp.py`](../scripts/train_v2_ddp.py) and [`deploy/modal_train_v2.py`](../deploy/modal_train_v2.py) (`4× NVIDIA H100 80GB HBM3`, `bf16`, `torch.compile(DDP(BinMLv6))`, fused `AdamW`, `global_bs = 1024`, `lr = 3.0e-3`, `24` epochs, `20%` random `F087`/`F213` band-dropout, train-only inverse-sqrt class weights) with strict 4-way disjoint shard isolation (`124` Train = `1,240,000` / `6` Val-Select = `60,000` / `6` Val-Cal = `60,000` / `8` Untouched Test = `80,000`).
+- **Throughput & Wall-Clock:** `17.5 s` parallel RAM load (`31` shards/rank), **`71,600–76,300 ev/s`** (`~17 s/epoch`), **`481.9 s` (`8.0 min`) total end-to-end** including calibration, OOD, conformal, test evaluation, and plot generation.
+- **Full machine-readable summary:** [`results/v22/binml_v22_s1_summary.json`](../results/v22/binml_v22_s1_summary.json) (best Val-Select Epoch `21`: `val_macro_f1 = 0.9692`).
+
+| Untouched Test Metric (`N = 80,000`, `shards 0136..0143`, 50% causally truncated) | Value | Notes |
+|---|---:|---|
+| **10-Class Top-1 Accuracy / Macro-F1** | **`0.9709`** / **`0.9699`** | All 10 classes `0.9165–0.9913` F1 |
+| **Calibration ECE (Before → After `Temp+Bias`)** | `0.00829` → **`0.00138`** | Fitted on Val-Select (`T = 0.05444`), evaluated on untouched Test |
+| **95% Mondrian Split Conformal Coverage** | **`0.9518`** | Fitted on disjoint Val-Cal; every class in `[0.9484, 0.9553]`; mean set size `0.981` |
+| **128-D Mahalanobis OOD Test `FPR95` / `FPR99`** | **`0.0515`** / **`0.0107`** | Targets `0.0500` / `0.0100` (disjoint Val-Cal thresholds) |
+| **Level 0 (`Flat vs Active`) ROC-AUC / PR-AUC** | **`0.99869`** / **`0.99986`** | Early streaming (`t_cut < 15 d`): `ROC = 0.99410`, `PR = 0.99859` |
+| **Level 0 `Transit` Active Recall (`P(Active) >= 0.50`)** | **`0.9906`** | High sensitivity before Stage-1/2 fine classification |
+| **Level 1 (5 Super-Classes) Accuracy / Macro-F1** | **`0.9759`** / **`0.9730`** | `Flat`, `Microlensing`, `Dippers`, `Periodic`, `Outbursts` |
+| **Horvitz–Thompson (`1/keep_prob`) Accuracy / Macro-F1** | **`0.9325`** / **`0.9031`** | Full un-thinned raw proposal population (up-weights hard truncations) |
+
+| Class | Test Support | Precision | Recall | F1 | 95% Mondrian Coverage |
+|---|---:|---:|---:|---:|---:|
+| `Flat` | 7,665 | 0.9475 | 0.9599 | 0.9537 | 0.9495 |
+| `PSPL` | 7,319 | 0.9257 | 0.9075 | 0.9165 | 0.9542 |
+| `FFP` | 7,287 | 0.9850 | 0.9889 | 0.9869 | 0.9516 |
+| `NonPSPL` | 9,187 | 0.9821 | 0.9836 | 0.9828 | 0.9516 |
+| `Transit` | 9,673 | 0.9899 | 0.9882 | 0.9890 | 0.9553 |
+| `EclipsingBinary` | 7,561 | 0.9887 | 0.9861 | 0.9874 | 0.9489 |
+| `Pulsator` | 7,274 | 0.9834 | 0.9843 | 0.9839 | 0.9484 |
+| `LongPeriodVar` | 7,977 | 0.9462 | 0.9510 | 0.9486 | 0.9499 |
+| `Eruptive` | 7,590 | 0.9617 | 0.9559 | 0.9588 | 0.9534 |
+| `StellarFlare` | 8,467 | 0.9893 | 0.9934 | 0.9913 | 0.9539 |
+
+![BinML v2.2 Seed-1 Training Curves](figures/v22_s1_training_curves.png)
+![BinML v2.2 Seed-1 Untouched 80k Confusion Matrix](figures/v22_s1_confusion_matrix_test.png)
+![BinML v2.2 Seed-1 Post-Hoc Reliability Diagram](figures/v22_s1_calibration_reliability_test.png)
+
+---
+
+## 9. Breaker Audit #3 — DDP, Hierarchical Cascade, Proper Scoring & 3.6M Stress-Test Engine
+
+Before executing the **3,600,000-event (`360` strictly unseen S3 shards `0144..0503`)** multi-GPU stress test, an independent ruthless audit ("Breaker #3") verified every line of [`scripts/stress_test_v2.py`](../scripts/stress_test_v2.py), [`scripts/train_v2_ddp.py`](../scripts/train_v2_ddp.py), [`scripts/train_v2_local_ssd.py`](../scripts/train_v2_local_ssd.py), and [`deploy/modal_train_v2.py`](../deploy/modal_train_v2.py) live against `scikit-learn 1.8.0` and multi-rank DDP. Every confirmed defect was fixed and regression-tested (`test_breaker3_statistical_edge_cases_aurc_ties_sky_shift_and_saturation`):
+
+| Severity & Component | Defect Proven Live Before Fix | Verified Fix & Regression Check |
+|---|---|---|
+| **CRITICAL-1: Selective Classification AURC & `acc@coverage`** (`stress_test_v2.py`) | Linear `[0, 1]` 1,000-bin confidence collapsed `>90%` of LogitNorm (`T≈0.04`) predictions into bin `999`, flatlining `acc@70–90%`, while `np.trapezoid(risk, cov)` dropped `[0, cov[0]]` (`-13%` to `-100%` AURC error) | Binned calibrated logit-margin `z_top - logsumexp(z_{!=top})` over `[-5, +45]` (`4,000` bins) + exact analytical bin integral `r*m + (e0 - r*n0)*ln((n0+m)/n0)` + exact crossing-bin interpolation (`< 1e-4` vs exact sample-sorted AURC; `0.050000` exact on single-bin `5%` error) |
+| **CRITICAL-2: Roman Bulge 96%-Flat Sky-Prior Shift** (`stress_test_v2.py`, trainers) | Hardcoded uniform `0.10` source prior instead of empirical calibration prior (`9.1%–12.1%`) AND unnormalized `w_sky` over-weighted `Transit` rows by `+25.7%` (`+5.5 pp` fake alert-purity bias) | Save `val_select_class_counts` / `train_class_counts` in checkpoints (with `per_class_test` fallback for Seed 1), shift calibrated logits `z_cal` directly, accumulate unweighted integer `cm_sky_counts`, and row-renormalize to exact `N * ROMAN_SKY_PRIOR[c]` post-merge |
+| **CRITICAL-3: Stage-0 `recall@FPR<=1e-4` LogitNorm Collapse** (`stress_test_v2.py`) | `1 - p_0` float64 cancellation + `±14` logit clip piled all `p_0 < 8.3e-7` events into bin `9999`, collapsing `fpr<=0.0001` recall from `51.1%` to `0.0%` | Compute exact calibrated log-odds `logsumexp(z_cal[:, 1:]) - z_cal[:, 0]` directly from `z_cal` in `20,000` bins over `[-45, +45]` (matches `sklearn.metrics.roc_curve` across `1%`, `0.1%`, `0.01%` FPR) |
+| **CRITICAL-4: `_binary_roc_pr_auc` Tie-Breaking Bias** (`train_v2_local_ssd.py`) | Per-element `cumsum` broke tied scores by input order (`±0.50` on all-tied arrays, `-0.0069..+0.0020` AP drift on `1 - p_0 == 1.0` ties) | Collapse distinct score blocks (`np.flatnonzero(np.diff(s_sorted))`) and rank Stage-0 ROC/PR using `-p_flat` (matches `sklearn` to `dROC = 0.00e+00`, `dAP = 1.11e-16`) |
+| **HIGH-1: 2× Peak RAM Double-Buffering in DDP Loader** (`train_v2_ddp.py`) | `_load_shards_parallel_ram` held both `parts` list and output arrays simultaneously (`67.8 GiB` peak for 1.44M; OOM at 2.5M+ on 96 GiB) | Pre-allocate single contiguous arrays from `_scan_shards` sizes and write disjoint slices in worker threads (cuts peak RAM 2×); added collective `len(tr_shards) < world_size` guard |
+| **HIGH-2: Stage-2 `Diluted BEB vs Transit` Contamination** (`stress_test_v2.py`) | Included demoted `lab == 0` Flat BEBs (`-0.023` ROC-AUC, `-10.2 pp` recall@`1e-3` FPR) and clamped `p_4 + p_5` at `1e-12` | Use exact `z_cal[:, 4] - z_cal[:, 5]` on detectable diluted BEBs `(tc==5) & (lab==5) & (fs<0.25)` for Stage-2 Dipper ROC/PR, and report both `diluted_beb_active_to_transit` and `diluted_beb_all_to_transit` in `tail_rates` |
+| **HIGH-3 & MEDIUM-1..4: Modal Hygiene & Leakage Guards** (`modal_train_v2.py`, `stress_test_v2.py`) | `stress_test_s3_batch` didn't block `test_shards` or empty metadata; `--make-manifest` accepted stray `.tmp.npz`; missing `vol.reload()`; NLL clipped at `1e-12`; `--gpus` lacked validation / per-mode LR | Block full 4-way union (`train | val_select | val_cal | test`) + empty-metadata + duplicate manifest guards; strict numbered `.npz` filter (rejects `.tmp.npz`); `vol.reload()` on all volume readers; exact unclipped `z_cal` NLL; raw `tail_hits` exported for Clopper–Pearson CIs; validate `--gpus in (1, 4)` and embed exact local `git_commit` |

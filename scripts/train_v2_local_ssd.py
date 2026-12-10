@@ -184,7 +184,7 @@ def _per_class_metrics(preds: np.ndarray, y: np.ndarray) -> Tuple[Dict[str, Dict
 
 
 def _binary_roc_pr_auc(scores: np.ndarray, y_bin: np.ndarray) -> Tuple[float, float]:
-    """Exact pure-NumPy binary ROC-AUC and Average Precision (PR-AUC) for Level-0 Flat-vs-Event."""
+    """Exact tie-aware pure-NumPy binary ROC-AUC and Average Precision (matches sklearn < 1e-12)."""
     s = np.asarray(scores, dtype=np.float64)
     y = np.asarray(y_bin, dtype=np.int64)
     n_pos = int((y == 1).sum())
@@ -192,14 +192,17 @@ def _binary_roc_pr_auc(scores: np.ndarray, y_bin: np.ndarray) -> Tuple[float, fl
     if n_pos == 0 or n_neg == 0:
         return 0.0, 0.0
     order = np.argsort(-s, kind="mergesort")
+    s_sorted = s[order]
     y_sorted = y[order]
-    tp = np.cumsum(y_sorted)
-    fp = np.cumsum(1 - y_sorted)
-    tpr = np.concatenate([[0.0], tp / n_pos])
-    fpr = np.concatenate([[0.0], fp / n_neg])
+    distinct = np.r_[np.flatnonzero(np.diff(s_sorted)), s_sorted.size - 1]
+    tp = np.cumsum(y_sorted)[distinct]
+    fp = (1 + distinct) - tp
+    tpr = np.r_[0.0, tp / n_pos]
+    fpr = np.r_[0.0, fp / n_neg]
     roc_auc = float(np.trapezoid(tpr, fpr) if hasattr(np, "trapezoid") else np.trapz(tpr, fpr))
+    d_tp = np.diff(np.r_[0, tp])
     prec = tp / np.maximum(tp + fp, 1)
-    ap = float(np.sum(prec[y_sorted == 1]) / n_pos)
+    ap = float(np.sum(prec * d_tp) / n_pos)
     return roc_auc, ap
 
 
@@ -209,9 +212,11 @@ def _hierarchical_test_metrics(
     te_shards: Sequence[Path],
 ) -> Dict[str, Any]:
     """Compute Level-0 (Flat vs Active), Level-1 (5 Super-Classes), and inverse-keep_prob metrics."""
-    p_active = 1.0 - test_probs[:, 0]
+    # Use -p_flat for ROC/PR ranking to avoid float64 cancellation in `1.0 - p_flat` near p_flat -> 0
+    s_active = -np.asarray(test_probs[:, 0], dtype=np.float64)
+    p_active = 1.0 - np.asarray(test_probs[:, 0], dtype=np.float64)
     y_active = (test_y != 0).astype(np.int64)
-    roc_all, pr_all = _binary_roc_pr_auc(p_active, y_active)
+    roc_all, pr_all = _binary_roc_pr_auc(s_active, y_active)
 
     # Load lightweight per-event t_cut and keep_prob from untouched test shards
     tcuts, kps = [], []
@@ -224,7 +229,7 @@ def _hierarchical_test_metrics(
 
     # Early prefix (t_cut < 15 d) Flat-vs-Active ROC-AUC & Transit active recall at P(Active) >= 0.5
     m_early = tcut < 15.0
-    roc_early, pr_early = _binary_roc_pr_auc(p_active[m_early], y_active[m_early]) if np.any(m_early) else (0.0, 0.0)
+    roc_early, pr_early = _binary_roc_pr_auc(s_active[m_early], y_active[m_early]) if np.any(m_early) else (0.0, 0.0)
     m_tr = test_y == 4  # Transit
     tr_act_rec50 = float((p_active[m_tr] >= 0.5).mean()) if np.any(m_tr) else 0.0
 
@@ -639,7 +644,7 @@ def run_training(
     elif progress_log.exists():
         progress_log.unlink()
 
-    git_sha = _git_head()
+    git_sha = getattr(args, "git_commit", "") or _git_head()
     obs_tokens = sum(model.n_tokens.values())
     ver_tag = args.version_tag
     print(
@@ -955,6 +960,8 @@ def run_training(
                 "n_val_select_events": int(vsel_y.size),
                 "n_val_cal_events": int(vcal_y.size),
                 "n_test_events": int(test_y.size),
+                "train_class_counts": [int(x) for x in tr_counts.tolist()],
+                "val_select_class_counts": [int(x) for x in np.bincount(vsel_y, minlength=N_CLASSES_V2).tolist()],
             },
             "per_class_test": test_pc,
             "history": history,
@@ -1013,6 +1020,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--shard-dir", required=True, help="Directory containing binml_v2_shard_*.npz files")
     ap.add_argument("--out-dir", required=True, help="Output directory for checkpoints, logs, and plots")
     ap.add_argument("--version-tag", default="v22", help="Version tag embedded in checkpoint/summary filenames")
+    ap.add_argument("--git-commit", default="", help="Optional git SHA override (useful inside remote containers)")
     ap.add_argument("--max-shards", type=int, default=0, help="Optional cap on number of shards (0 = all)")
     ap.add_argument("--val-shards", type=int, default=6, help="Disjoint shards for model selection & Temp/Bias/Mahalanobis fit")
     ap.add_argument("--cal-shards", type=int, default=6, help="Strictly disjoint shards for Mondrian Conformal & OOD thresholds")

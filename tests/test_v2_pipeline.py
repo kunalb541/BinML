@@ -342,4 +342,151 @@ def test_local_ssd_trainer_4way_split_resume_logitnorm_cal_and_masked_carry(tmp_
     assert len(ckpt_saved["history"]) == 2
     assert ckpt_saved["conformal_q95"].dtype == np.float64
     assert 0.0 <= summary["test_metrics"]["mondrian_95_coverage"] <= 1.0
+    assert "hierarchical" in summary["test_metrics"]
+    assert "level0_flat_vs_active_roc_auc" in summary["test_metrics"]["hierarchical"]
+
+
+def test_stress_test_cascade_and_probability_exact_merge(tmp_path):
+    """Verify exact additive merge equivalence for 3.6M-scale stress test, cascade & probability audit."""
+    from scripts.stress_test_v2 import (
+        empty_accumulator,
+        load_v2_checkpoint,
+        merge_accumulators,
+        save_stress_test_plot,
+        score_shard_into_acc,
+        summarize_accumulator,
+    )
+
+    shard_p = str(tmp_path / "st_shard.npz")
+    generate_shard_v2(shard_id=9, n_events=40, out_path=shard_p, workers=1, base_seed=321)
+    ckpt_p = str(tmp_path / "st_ckpt.pt")
+    train_binml_v2(
+        [shard_p],
+        out_path=ckpt_p,
+        epochs=1,
+        batch_size=10,
+        device_str="cpu",
+        cfg=ModelConfigV6(d_model=16, n_layers=1, n_heads=4, dim_ff=32, stem_channels=16),
+    )
+
+    model, cal, maha, q95, _ = load_v2_checkpoint(ckpt_p, torch.device("cpu"))
+    with np.load(shard_p) as d:
+        full = {k: d[k] for k in ("F146", "F087", "F213", "present", "label", "true_class", "m_base", "f_s_ref", "t_cut", "keep_prob")}
+    p1 = {k: v[:17] for k, v in full.items()}
+    p2 = {k: v[17:] for k, v in full.items()}
+
+    acc_f, acc_1, acc_2 = empty_accumulator(), empty_accumulator(), empty_accumulator()
+    score_shard_into_acc(acc_f, model, cal, maha, q95, full, torch.device("cpu"), batch_size=16)
+    score_shard_into_acc(acc_1, model, cal, maha, q95, p1, torch.device("cpu"), batch_size=16)
+    score_shard_into_acc(acc_2, model, cal, maha, q95, p2, torch.device("cpu"), batch_size=16)
+
+    sf = summarize_accumulator(acc_f)
+    sm = summarize_accumulator(merge_accumulators([acc_1, acc_2]))
+    sf["n_shards"] = sm["n_shards"] = 0
+    assert sf == sm
+    assert 0.0 <= sf["probability_and_uncertainty"]["brier_score"] <= 2.0
+    assert "stage2_transit_vs_diluted_beb_active_fs_lt_025" in sf["cascade_evaluation"]
+    assert "tail_hits" in sf
+    png = save_stress_test_plot(sf, tmp_path / "diag.png")
+    assert (tmp_path / "diag.png").stat().st_size > 10000
+
+
+def test_breaker3_statistical_edge_cases_aurc_ties_sky_shift_and_saturation():
+    """Ruthless mathematical verification of ALL Breaker #3 fixes against exact analytical truth."""
+    from scripts.stress_test_v2 import (
+        ROMAN_SKY_PRIOR,
+        _N_RC_BINS,
+        _N_ROC_BINS,
+        _RC_LOGIT_MAX,
+        _RC_LOGIT_MIN,
+        _ROC_LOGIT_MAX,
+        _ROC_LOGIT_MIN,
+        _bin_scalar,
+        _logsumexp,
+        _risk_coverage_from_hist,
+        _roc_pr_from_hist,
+        empty_accumulator,
+        summarize_accumulator,
+    )
+    from scripts.train_v2_local_ssd import _binary_roc_pr_auc
+
+    # 1. Tie-aware _binary_roc_pr_auc matches exact Mann-Whitney / AP under all tie orderings!
+    for y_tied in (
+        np.array([1, 1, 1, 0, 0, 0]),
+        np.array([0, 0, 0, 1, 1, 1]),
+        np.array([1, 0, 1, 0, 1, 0]),
+    ):
+        roc, ap = _binary_roc_pr_auc(np.ones_like(y_tied, dtype=np.float64), y_tied)
+        assert abs(roc - 0.5) < 1e-12, f"Tied ROC-AUC biased: {roc}"
+        assert abs(ap - 0.5) < 1e-12, f"Tied AP biased: {ap}"
+
+    # 2. Exact analytical AURC & acc_at_coverage:
+    #    (a) All samples in a single bin with 5% error -> AURC MUST equal exact 0.05 (not 0.0!)
+    rc_c = np.zeros(_N_RC_BINS, dtype=np.int64)
+    rc_e = np.zeros(_N_RC_BINS, dtype=np.int64)
+    rc_c[-1] = 10000
+    rc_e[-1] = 500
+    out_single = _risk_coverage_from_hist(rc_c, rc_e)
+    assert abs(out_single["aurc"] - 0.05) < 1e-6
+    assert out_single["acc_at_coverage"]["cov=70%"] == 0.95
+
+    #    (b) Calibrated LogitNorm (T=0.04) where >90% have p_max >= 0.999 -> matches exact sample-sorted AURC!
+    rng = np.random.default_rng(1234)
+    n_mc = 40000
+    z_mc = rng.normal(0.0, 4.0, size=(n_mc, 10))
+    y_mc = rng.integers(0, 10, size=n_mc)
+    # Strong LogitNorm margins up to +32
+    margins = rng.exponential(scale=12.0, size=n_mc)
+    z_mc[np.arange(n_mc), y_mc] = np.max(z_mc, axis=1) + margins
+    # Inject ~3% hard misclassifications mostly at lower margins
+    err_mask = rng.random(n_mc) < (0.35 / (1.0 + np.exp(0.45 * (margins - 4.0))))
+    y_mc[err_mask] = (y_mc[err_mask] + 1) % 10
+    preds_mc = z_mc.argmax(axis=1)
+    is_err = (preds_mc != y_mc).astype(np.int64)
+    z_oth = z_mc.copy()
+    z_oth[np.arange(n_mc), preds_mc] = -np.inf
+    conf_l = z_mc[np.arange(n_mc), preds_mc] - _logsumexp(z_oth, axis=1)
+
+    # Exact sample-sorted reference AURC
+    ord_ex = np.argsort(-conf_l, kind="mergesort")
+    cum_err_ex = np.cumsum(is_err[ord_ex])
+    exact_aurc = float(np.mean(cum_err_ex / np.arange(1, n_mc + 1)))
+
+    h_c = np.zeros(_N_RC_BINS, dtype=np.int64)
+    h_e = np.zeros(_N_RC_BINS, dtype=np.int64)
+    rb_c = _bin_scalar(conf_l, _RC_LOGIT_MIN, _RC_LOGIT_MAX, _N_RC_BINS)
+    np.add.at(h_c, rb_c, 1)
+    np.add.at(h_e, rb_c, is_err)
+    hist_rc = _risk_coverage_from_hist(h_c, h_e)
+    assert abs(hist_rc["aurc"] - exact_aurc) < 1e-4, f"AURC drift: {hist_rc['aurc']} vs {exact_aurc}"
+    # Verify acc@70% > acc@90% > acc@99% (no [0.999, 1.0] flatline!)
+    assert hist_rc["acc_at_coverage"]["cov=70%"] >= hist_rc["acc_at_coverage"]["cov=90%"] > hist_rc["acc_at_coverage"]["cov=99%"]
+
+    # 3. Stage-0 recall_at_fixed_flat_fpr<=0.0001 does NOT collapse under LogitNorm logits up to +32!
+    n_pos, n_neg = 90000, 20000
+    l_pos = rng.normal(24.0, 6.0, size=n_pos)
+    l_neg = np.concatenate([rng.normal(-12.0, 5.0, size=n_neg - 30), rng.uniform(15.0, 22.0, size=30)])
+    hp = np.zeros(_N_ROC_BINS, dtype=np.int64)
+    hn = np.zeros(_N_ROC_BINS, dtype=np.int64)
+    np.add.at(hp, _bin_scalar(l_pos, _ROC_LOGIT_MIN, _ROC_LOGIT_MAX, _N_ROC_BINS), 1)
+    np.add.at(hn, _bin_scalar(l_neg, _ROC_LOGIT_MIN, _ROC_LOGIT_MAX, _N_ROC_BINS), 1)
+    roc_s, pr_s, rec_fpr = _roc_pr_from_hist(hp, hn)
+    assert roc_s > 0.998 and pr_s > 0.999
+    assert rec_fpr["fpr<=0.0001"] > 0.50, f"LogitNorm fpr<=1e-4 collapsed: {rec_fpr}"
+
+    # 4. Exact Roman sky-prior row marginals in summarize_accumulator even under 4x shard class imbalance!
+    acc = empty_accumulator()
+    acc["n_shards"] = 1
+    acc["n_events"] = 10000
+    # Deliberately imbalanced class counts (e.g. Transit 2000, PSPL 500)
+    imbal = np.array([1000, 500, 800, 1100, 2000, 900, 700, 1200, 800, 1000], dtype=np.int64)
+    for c in range(10):
+        acc["cm_sky_counts"][c, c] = int(imbal[c] * 0.9)
+        acc["cm_sky_counts"][c, 0] += int(imbal[c] - acc["cm_sky_counts"][c, c])
+    summ = summarize_accumulator(acc)
+    sky_pc = summ["roman_bulge_sky_prior_96pct_flat"]["per_class"]
+    for c, cname in enumerate(CLASS_NAMES_V2):
+        expected_sup = round(10000.0 * float(ROMAN_SKY_PRIOR[c]), 1)
+        assert abs(sky_pc[cname]["support"] - expected_sup) <= 0.11, f"Sky prior mismatch on {cname}: {sky_pc[cname]['support']} vs {expected_sup}"
+
 

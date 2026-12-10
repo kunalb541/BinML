@@ -71,6 +71,7 @@ env/
 # Model checkpoints (but allow best_model.pt in results)
 *.pth
 *.pt
+checkpoints/
 !results/**/best_model.pt
 !validation/referee_round_archive/*.pt
 

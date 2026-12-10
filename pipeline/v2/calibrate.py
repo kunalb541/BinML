@@ -77,9 +77,13 @@ class TempBiasCalibration:
     ece_after: float
     normalize_logits: bool = False
 
-    def apply(self, logits: np.ndarray) -> np.ndarray:
+    def apply_logits(self, logits: np.ndarray) -> np.ndarray:
+        """Return calibrated float64 logits ``z_cal`` prior to softmax."""
         z = _prep_logits(logits, self.normalize_logits)
-        return _softmax_np(z / self.temperature + self.prior_bias[None, :])
+        return z / self.temperature + self.prior_bias[None, :]
+
+    def apply(self, logits: np.ndarray) -> np.ndarray:
+        return _softmax_np(self.apply_logits(logits))
 
     def to_dict(self) -> Dict[str, Any]:
         return {
