@@ -59,6 +59,14 @@ def expected_calibration_error(
     return float(ece)
 
 
+def _prep_logits(logits: np.ndarray, normalize_logits: bool) -> np.ndarray:
+    z = np.asarray(logits, dtype=np.float64)
+    if normalize_logits:
+        norms = np.maximum(np.linalg.norm(z, axis=1, keepdims=True), 1e-6)
+        z = z / norms
+    return z
+
+
 @dataclass
 class TempBiasCalibration:
     temperature: float
@@ -67,10 +75,11 @@ class TempBiasCalibration:
     nll_after: float
     ece_before: float
     ece_after: float
+    normalize_logits: bool = False
 
     def apply(self, logits: np.ndarray) -> np.ndarray:
-        z = np.asarray(logits, dtype=np.float64) / self.temperature + self.prior_bias[None, :]
-        return _softmax_np(z)
+        z = _prep_logits(logits, self.normalize_logits)
+        return _softmax_np(z / self.temperature + self.prior_bias[None, :])
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -80,6 +89,7 @@ class TempBiasCalibration:
             "nll_after": float(self.nll_after),
             "ece_before": float(self.ece_before),
             "ece_after": float(self.ece_after),
+            "normalize_logits": bool(self.normalize_logits),
         }
 
 
@@ -88,16 +98,25 @@ def fit_temperature_and_bias(
     labels: np.ndarray,
     weights: Optional[np.ndarray] = None,
     fit_bias: bool = True,
+    normalize_logits: bool = False,
+    init_temperature: Optional[float] = None,
 ) -> TempBiasCalibration:
-    """Fit scalar temperature T > 0 and optional K-class prior bias b minimizing weighted NLL."""
-    z = np.asarray(logits, dtype=np.float64)
+    """Fit scalar temperature T > 0 and optional K-class prior bias b minimizing weighted NLL.
+
+    When calibrating a LogitNorm model (Wei et al. 2022), pass ``normalize_logits=True`` so
+    sample-wise L2 norm drift is divided out before temperature scaling and L-BFGS-B optimizes
+    cleanly over ``T in [exp(-6), exp(3)] = [0.00248, 20.09]`` via true box bounds.
+    """
+    import math
+
+    z = _prep_logits(logits, normalize_logits)
     y = np.asarray(labels, dtype=np.int64)
     n, k = z.shape
     w = np.ones(n, dtype=np.float64) if weights is None else np.asarray(weights, dtype=np.float64)
     w = w / max(w.sum(), 1e-12)
 
     def _nll(params: np.ndarray) -> Tuple[float, np.ndarray]:
-        log_t = float(np.clip(params[0], -3.0, 3.0))
+        log_t = float(params[0])
         t = math.exp(log_t)
         b = params[1:] if fit_bias else np.zeros(k, dtype=np.float64)
         scaled = z / t + b[None, :]
@@ -105,7 +124,6 @@ def fit_temperature_and_bias(
         lse = m[:, 0] + np.log(np.sum(np.exp(scaled - m), axis=1))
         chosen = scaled[np.arange(n), y]
         loss = float(np.sum(w * (lse - chosen)))
-        # Tiny L2 regularization on bias to keep zero-support classes finite
         if fit_bias:
             loss += 1e-5 * float(np.sum(b * b))
 
@@ -121,20 +139,23 @@ def fit_temperature_and_bias(
             grad = np.array([grad_log_t], dtype=np.float64)
         return loss, grad
 
-    import math
+    t_init = float(init_temperature) if init_temperature is not None else (0.04 if normalize_logits else 1.0)
+    log_t0 = float(np.clip(math.log(max(t_init, 1e-3)), -5.5, 2.5))
+    x0 = np.zeros(1 + k if fit_bias else 1, dtype=np.float64)
+    x0[0] = log_t0
 
-    p_before = _softmax_np(z)
-    nll_before, _ = _nll(np.zeros(1 + k if fit_bias else 1))
+    p_before = _softmax_np(z / math.exp(log_t0))
+    nll_before, _ = _nll(x0)
     ece_before = expected_calibration_error(p_before, y, weights=w)
 
-    x0 = np.zeros(1 + k if fit_bias else 1, dtype=np.float64)
-    res = minimize(_nll, x0, jac=True, method="L-BFGS-B", options={"maxiter": 200})
-    t_opt = float(np.exp(np.clip(res.x[0], -3.0, 3.0)))
+    bounds = [(-6.0, 3.0)] + ([(None, None)] * k if fit_bias else [])
+    res = minimize(_nll, x0, jac=True, method="L-BFGS-B", bounds=bounds, options={"maxiter": 250})
+    t_opt = float(math.exp(float(np.clip(res.x[0], -6.0, 3.0))))
     b_opt = res.x[1:].copy() if fit_bias else np.zeros(k, dtype=np.float64)
     # Center bias (adding a constant to all logits leaves softmax invariant)
     b_opt = b_opt - float(np.mean(b_opt))
     p_after = _softmax_np(z / t_opt + b_opt[None, :])
-    nll_after, _ = _nll(np.concatenate([[np.log(t_opt)], b_opt]) if fit_bias else np.array([np.log(t_opt)]))
+    nll_after, _ = _nll(np.concatenate([[math.log(t_opt)], b_opt]) if fit_bias else np.array([math.log(t_opt)]))
     ece_after = expected_calibration_error(p_after, y, weights=w)
 
     return TempBiasCalibration(
@@ -144,6 +165,7 @@ def fit_temperature_and_bias(
         nll_after=nll_after,
         ece_before=ece_before,
         ece_after=ece_after,
+        normalize_logits=normalize_logits,
     )
 
 
@@ -206,18 +228,23 @@ def fit_mondrian_conformal(
     n_classes: int,
     alpha: float = 0.05,
 ) -> np.ndarray:
-    """Fit per-class Mondrian Split Conformal nonconformity quantiles q_c (1 - alpha coverage)."""
+    """Fit exact finite-sample per-class Mondrian Split Conformal nonconformity quantiles q_c."""
+    import math
+
     p = np.asarray(probs, dtype=np.float64)
     y = np.asarray(labels, dtype=np.int64)
-    q = np.ones(n_classes, dtype=np.float64)
+    q = np.full(n_classes, np.inf, dtype=np.float64)
     for c in range(n_classes):
         m = (y == c)
         nc = int(m.sum())
         if nc == 0:
             continue
-        scores = 1.0 - p[m, c]
-        level = min(1.0, float(np.ceil((nc + 1) * (1.0 - alpha)) / nc))
-        q[c] = float(np.quantile(scores, level, method="higher"))
+        k = int(math.ceil((nc + 1) * (1.0 - alpha)))
+        if k > nc:
+            q[c] = np.inf
+        else:
+            scores = np.sort(1.0 - p[m, c])
+            q[c] = float(scores[max(k - 1, 0)])
     return q
 
 

@@ -16,7 +16,7 @@
 
 > [!IMPORTANT]
 > **Paper Provenance & Branch Separation (`ASCOM-D-26-00349` / [arXiv:2612.04300](https://arxiv.org/abs/2612.04300)):**
-> - **Frozen Manuscript Release (`BinML 1.0.0`, under review at *Astronomy and Computing*):** The [`main`](https://github.com/kunalb541/BinML/tree/main) branch and archival tags [`submitted-ac-2026-08-15`](https://github.com/kunalb541/BinML/releases/tag/submitted-ac-2026-08-15) (`08337ed`) and [`resubmitted-ac-2026-09-15`](https://github.com/kunalb541/BinML/releases/tag/resubmitted-ac-2026-09-15) (`fd29a01`) remain **100% frozen and untouched**.
+> - **Frozen Manuscript Tags (`BinML 1.0.0`, under review at *Astronomy and Computing*):** The archival tags [`submitted-ac-2026-08-15`](https://github.com/kunalb541/BinML/releases/tag/submitted-ac-2026-08-15) (`08337ed`) and [`resubmitted-ac-2026-09-15`](https://github.com/kunalb541/BinML/releases/tag/resubmitted-ac-2026-09-15) (`fd29a01`) are immutable. On [`main`](https://github.com/kunalb541/BinML/tree/main) (`d1561bb`), `paper/paper.tex`, `paper/results/`, `binml/weights/`, and all v1.0 science code remain bit-exact since `fd29a01` (only README/citation/CI maintenance commits sit on top).
 > - **Active Post-v1.0 Development (`feat/roman-broker`):** This branch builds the **Roman·BinML v1.5 Live Galactic Bulge Broker** (`broker/`) and the next-generation **10-Class BinML v2.1** simulator & `BinMLv6` architecture (`pipeline/v2/`) *alongside* `binml` `1.0.0` with **zero changes** to `paper/`, `binml/weights/`, or default v1 paper reproduction scripts.
 
 ---
@@ -165,11 +165,12 @@ Command line: `binml classify lc.csv --m-base 22.1` (`--m-base` is required; see
 ```bash
 # one shard of simulated data (all 6 classes) -> cache -> train -> evaluate
 python -m pipeline.run_shard --shard 0 --n-shards 1 --out data/raw
+mkdir -p data/cache
 python -c "from pipeline.cache import build_cache; import glob; \
 build_cache(sorted(glob.glob('data/raw/*.h5')), 'data/cache/shard_00000.h5')"
 python -m pipeline.to_memmap --in-dir data/cache --out data/mm
 python -m pipeline.train    --cache data/mm --out runs/binml.pt --epochs 6 --device mps
-python -m pipeline.evaluate  --ckpt runs/binml.pt --cache data/mm_test --out eval/
+python -m pipeline.evaluate --ckpt runs/binml.pt --cache data/mm --out eval/ --device cpu  # use a disjoint test memmap for final scoring
 ```
 File-by-file walkthrough: [`docs/pipeline.md`](docs/pipeline.md).
 
@@ -214,26 +215,26 @@ A lightweight, low-cost (~$12/mo AWS Lightsail `us-east-1`) live time-domain tri
 
 Quick local launch:
 ```bash
-pip install -e ".[broker,onnx]"
+pip install -e ".[broker,onnx]"   # add `pip install onnx` if running `binml-broker export-onnx` locally
 binml-broker serve --source synthetic --n-events 120 --bootstrap-days 32 --port 8080
 ```
 Full architecture, API, and AWS Lightsail deployment guide: [`docs/broker.md`](docs/broker.md).
 
 ### 2. BinML v2.1 — 10-Class Uncertainty-Aware Galactic Bulge Pipeline (`pipeline/v2/`, `v2.1.0-dev`)
-Extends the 6-class legacy benchmark to **10 Galactic Bulge time-domain classes** (`Flat`, `PSPL`, `NonPSPL`, **`FFP`**, **`Transit`**, **`EclipsingBinary`**, `PeriodicVar`, `LongPeriodVar`, `Eruptive`, **`StellarFlare`**) under native **ROTAC 2025** (`12.1 min / 66 s`, filter-wheel displacement, Nishiyama extinction, non-grey bulge SEDs, RMDC26 pauses):
-- **`BinMLv6` (`1.065M` params, `IN_CH=9`):** Adds per-bin measured-flux SNR (`z_mean, z_min, z_max`) + dimensionless `intra_chi2` (eliminating the white-noise shortcut and enabling 3–15 mmag transit sensitivity), `1024 → 256` F146 tokens (`6.75 h/token`), 4 non-learned extrema carry lanes, optional 6 prior-season summary tokens, and `LogitNorm` loss + post-hoc Temperature/Bias + 128-D Mahalanobis OOD + 95% Mondrian Split Conformal prediction sets.
-- **Audited Gold-Standard Dataset (`v2.1`):** `1,440,000` events (`144` shards) verified visually and against peer-reviewed literature (`Wilson+2023`, `Johnson+2020`, `Lee+2009`, `Davenport+2014`, `Mendoza+2022`, `ROTAC 2025`, `RMDC26`) with **zero audit flags** — full report & figures in [`docs/scientific_verification_v2.md`](docs/scientific_verification_v2.md).
-- **Resumable Local SSD & Cloud Training:** [`scripts/train_v2_local_ssd.py`](scripts/train_v2_local_ssd.py) (strict zero-leakage 128/8/8 Train/Val/Test shard split, Apple Silicon MPS `bf16` streaming in `< 2.5 GB` RAM) and [`deploy/modal_train_v2.py`](deploy/modal_train_v2.py) (A100 GPU).
+Extends the 6-class legacy benchmark to **10 Galactic Bulge time-domain classes** in canonical index order (`0: Flat`, `1: PSPL`, **`2: FFP`**, `3: NonPSPL`, **`4: Transit`**, **`5: EclipsingBinary`**, **`6: Pulsator`**, `7: LongPeriodVar`, `8: Eruptive`, **`9: StellarFlare`**) under native **ROTAC 2025** (`12.1 min / 66 s`, filter-wheel displacement, Nishiyama extinction, non-grey bulge SEDs, RMDC26 pauses):
+- **`BinMLv6` (`1.065M` params, `IN_CH=9`):** Adds per-bin measured-flux SNR (`z_mean, z_min, z_max`) + dimensionless `intra_chi2` (eliminating the white-noise shortcut and enabling 3–15 mmag transit sensitivity), `1024 → 256` F146 tokens (`6.75 h/token`), 4 non-learned empty-masked extrema carry lanes, `GroupNorm` conv stems, optional 6 prior-season summary tokens, and `LogitNorm` loss + unit-norm Temperature/Bias + 128-D Mahalanobis OOD + exact finite-sample 95% Mondrian Split Conformal prediction sets.
+- **Audited Dataset (`v2.1`):** `1,440,000` events (`144` shards) visually and statistically audited on 20,000 sampled S3 events (`Wilson+2023`, `Johnson+2020`, `Lee+2009`, `Davenport+2014`, `Mendoza+2022`, `ROTAC 2025`, `RMDC26`) — full report, figures & planned `v2.2` physics upgrades in [`docs/scientific_verification_v2.md`](docs/scientific_verification_v2.md).
+- **Resumable Local SSD & Cloud Training:** [`scripts/train_v2_local_ssd.py`](scripts/train_v2_local_ssd.py) (strict zero-leakage 124/6/6/8 Train/Val-Select/Val-Cal/Test 4-way shard split, Apple Silicon MPS `bf16` streaming in `< 2.5 GB` RAM) and [`deploy/modal_train_v2.py`](deploy/modal_train_v2.py) (A100 GPU).
 
 ### 3. Branch & Tag Provenance Map
 
 | Git Ref | Scope | Paper (`arXiv:2612.04300` / `ASCOM-D-26-00349`) Status |
 |---|---|---|
-| Tag `submitted-ac-2026-08-15` (`08337ed`) | Initial *Astronomy and Computing* submission | Frozen archival tag |
-| Tag `resubmitted-ac-2026-09-15` (`fd29a01`) | Revised submission with RMDC26 & `binml-gapaware.pt` | Frozen archival tag |
-| Branch `main` (`5af0d2a`) | `BinML 1.0.0` (6-class paper release) | **Untouched / under review** |
+| Tag `submitted-ac-2026-08-15` (`08337ed`) | Initial *Astronomy and Computing* submission | Immutable archival tag |
+| Tag `resubmitted-ac-2026-09-15` (`fd29a01`) | Revised submission with RMDC26 & `binml-gapaware.pt` | Immutable archival tag |
+| Branch `main` (`d1561bb`) | `BinML 1.0.0` (6-class paper release + `arXiv:2612.04300` README/CITATION/CI maintenance) | Science code, `paper/paper.tex`, `paper/results/` & `binml/weights/` bit-exact since `fd29a01` |
 | Branch `feat/roman-broker` | `broker v1.5.0` + `pipeline.v2 v2.1.0-dev` | Active post-v1.0 development (zero edits to `paper/` or `binml/weights/`) |
-| Tag `broker-v1.5.0-v2.1-data` | Verified v1.5 Lightsail broker + audited 1.44M v2.1 dataset & local SSD trainer | Pre-training milestone on `feat/roman-broker` |
+| Tag `broker-v1.5.0-v2.1-data` (`5ccb75a`) | Verified v1.5 Lightsail broker + audited 1.44M v2.1 dataset & local SSD trainer | Pre-training milestone on `feat/roman-broker` (HEAD continues advancing) |
 
 ## Repository layout
 

@@ -261,7 +261,7 @@ class CatalogMatcher:
         """Query SIMBAD, AAVSO VSX, and Gaia DR3 concurrently using the shared rate-limit semaphore."""
         sem = self._shared_sem()
         headers = {"User-Agent": "BinML-Roman-Broker/1.0 (https://roman.bramhaand.com)"}
-        async with httpx.AsyncClient(headers=headers, follow_redirects=True) as client:
+        async with httpx.AsyncClient(headers=headers, follow_redirects=False) as client:
             matches = list(await asyncio.gather(
                 self.query_simbad(client, ra_deg, dec_deg, sem=sem),
                 self.query_vsx(client, ra_deg, dec_deg, sem=sem),

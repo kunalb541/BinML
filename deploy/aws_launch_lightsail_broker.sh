@@ -14,7 +14,9 @@ AZ="us-east-1a"
 NAME="${LIGHTSAIL_NAME:-roman-binml-broker}"
 IP_NAME="${LIGHTSAIL_IP_NAME:-roman-binml-ip}"
 BUNDLE="${LIGHTSAIL_BUNDLE:-small_3_0}"
-BUCKET="${BINML_V2_BUCKET:-roman-binml-v2-036281891592-us-east-1}"
+BUCKET="${BINML_V2_BUCKET:?Set BINML_V2_BUCKET to your private S3 bucket name}"
+ADMIN_TOKEN="${BINML_ADMIN_TOKEN:-$(openssl rand -hex 32)}"
+CORS_ORIGINS="${BINML_BROKER_CORS:-https://roman.bramhaand.com,https://kunalb541.github.io}"
 
 PRESIGNED_URL=$(aws s3 presign "s3://$BUCKET/code/binml_v2_bundle.tgz" --region us-east-1 --expires-in 1800)
 
@@ -45,56 +47,16 @@ docker rm -f roman-binml 2>/dev/null || true
 docker run -d --name roman-binml --restart unless-stopped \
   -p 127.0.0.1:8080:8080 \
   -v /srv/roman-binml/data:/data \
-  -e BINML_MODE=replay \
-  -e BINML_REPLAY_SOURCE=synthetic \
-  -e BINML_REPLAY_N_EVENTS=120 \
-  -e BINML_BOOTSTRAP_DAYS=32 \
+  -e BINML_BROKER_MODE=replay \
+  -e BINML_BROKER_REPLAY_SOURCE=synthetic \
+  -e BINML_BROKER_REPLAY_N=120 \
   -e BINML_BROKER_PUBLIC_URL=https://roman.bramhaand.com \
+  -e BINML_BROKER_CORS="$CORS_ORIGINS" \
+  -e BINML_ADMIN_TOKEN="$ADMIN_TOKEN" \
   roman-binml:v1.5
 
-# Nginx reverse proxy on port 80 with rate limits (ready for certbot --nginx -d roman.bramhaand.com)
-cat > /etc/nginx/sites-available/roman-binml <<'NGINX'
-limit_req_zone \$binary_remote_addr zone=binml_xmatch:10m rate=10r/m;
-limit_req_zone \$binary_remote_addr zone=binml_api:10m rate=60r/m;
-
-server {
-    listen 80 default_server;
-    listen [::]:80 default_server;
-    server_name roman.bramhaand.com _;
-
-    client_max_body_size 2m;
-    gzip on;
-    gzip_types application/json text/csv text/css application/javascript application/atom+xml;
-
-    location ~ ^/api/v1/(alerts/[^/]+/(xmatch|vetting|periodogram)|simulate/|classify/upload) {
-        limit_req zone=binml_xmatch burst=6 nodelay;
-        proxy_pass http://127.0.0.1:8080;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-        proxy_read_timeout 45s;
-    }
-
-    location /api/ {
-        limit_req zone=binml_api burst=30 nodelay;
-        proxy_pass http://127.0.0.1:8080;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-    }
-
-    location / {
-        proxy_pass http://127.0.0.1:8080;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-    }
-}
-NGINX
-
+# Deploy the single canonical hardened Nginx config from the repo bundle
+cp /opt/roman-binml/deploy/nginx-roman.bramhaand.com.conf /etc/nginx/sites-available/roman-binml
 rm -f /etc/nginx/sites-enabled/default
 ln -sf /etc/nginx/sites-available/roman-binml /etc/nginx/sites-enabled/roman-binml
 nginx -t && systemctl reload nginx

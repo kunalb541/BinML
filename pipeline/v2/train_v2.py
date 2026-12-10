@@ -165,9 +165,9 @@ def train_binml_v2(
         sched.step()
 
         val_lg, _, val_y = _collect_val_outputs(model, val_loader, device)
-        val_t = torch.from_numpy(val_lg)
-        val_yt = torch.from_numpy(val_y)
-        val_loss = float(torch.nn.functional.cross_entropy(val_t, val_yt).item())
+        val_t = torch.from_numpy(val_lg).to(device)
+        val_yt = torch.from_numpy(val_y).to(device)
+        val_loss = float(model.logit_norm_loss(val_t, val_yt).item())
         val_acc = float((val_lg.argmax(axis=1) == val_y).mean())
         history.append({"epoch": ep, "train_loss": round(tr_loss_sum / max(tr_n, 1), 4),
                         "val_loss": round(val_loss, 4), "val_acc": round(val_acc, 4)})
@@ -180,7 +180,11 @@ def train_binml_v2(
 
     # Fit post-hoc calibration (T + bias), Mahalanobis OOD, and 95% Mondrian Conformal quantiles
     val_lg, val_pl, val_y = _collect_val_outputs(model, val_loader, device)
-    cal = fit_temperature_and_bias(val_lg, val_y)
+    cal = fit_temperature_and_bias(
+        val_lg, val_y,
+        normalize_logits=cfg.use_logit_norm,
+        init_temperature=cfg.logit_norm_tau if cfg.use_logit_norm else 1.0,
+    )
     cal_probs = cal.apply(val_lg)
     maha = fit_mahalanobis_ood(val_pl, val_y, n_classes=N_CLASSES_V2)
     conf_q = fit_mondrian_conformal(cal_probs, val_y, n_classes=N_CLASSES_V2, alpha=0.05)

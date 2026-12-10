@@ -2,8 +2,13 @@ name: publish to PyPI
 
 # Publishes `binml` to TestPyPI (manual dispatch) or PyPI (GitHub Release published)
 # using PyPI Trusted Publishing (OIDC) -- zero long-lived API tokens required.
-# Setup once at https://pypi.org/manage/account/publishing/ (owner: kunalb541, repo: BinML,
-# workflow: publish-pypi.yml, environment: pypi / testpypi). See docs/releasing.md.
+#
+# Safety gates:
+#   1. Production PyPI publishing ONLY triggers on an actual GitHub Release (`release: published`),
+#      never via manual `workflow_dispatch` (which targets TestPyPI only!).
+#   2. Fail-closed version & tag gate verifies `v<pyproject.version>` == `v<binml.__version__>` == release tag,
+#      preventing accidental publication of `1.0.0` from a post-v1.0 development branch.
+#   3. Smoke-tests the built wheel in an isolated venv with `binml.Classifier()` and package API tests.
 
 on:
   release:
@@ -11,13 +16,12 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: "Destination package index"
+        description: "Dry-run destination (production PyPI requires creating a GitHub Release)"
         required: true
         default: "testpypi"
         type: choice
         options:
           - testpypi
-          - pypi
 
 permissions:
   contents: read
@@ -37,18 +41,35 @@ jobs:
       - name: Install build & verification tools
         run: python -m pip install --upgrade pip build twine pytest
 
+      - name: Fail-closed version & release-tag guard
+        run: |
+          python - <<'PY'
+          import os, tomllib
+          with open("pyproject.toml", "rb") as f:
+              py_ver = tomllib.load(f)["project"]["version"]
+          import binml
+          assert binml.__version__ == py_ver, f"Version mismatch: binml.__version__={binml.__version__!r} vs pyproject={py_ver!r}"
+          ev = os.environ.get("GITHUB_EVENT_NAME", "")
+          ref_name = os.environ.get("GITHUB_REF_NAME", "")
+          if ev == "release":
+              expected = f"v{py_ver}"
+              assert ref_name == expected, f"Release tag {ref_name!r} does not match pyproject version {expected!r}"
+          print(f"Version guard passed: {py_ver} (event={ev}, ref={ref_name})")
+          PY
+
       - name: Build sdist and wheel
         run: python -m build
 
       - name: Check distributions strictly with twine
         run: python -m twine check --strict dist/*
 
-      - name: Verify wheel installs cleanly and passes smoke import
+      - name: Verify wheel installs cleanly and passes Classifier smoke test
         run: |
           python -m venv /tmp/wheel-test
           /tmp/wheel-test/bin/pip install --upgrade pip
-          /tmp/wheel-test/bin/pip install dist/*.whl
-          /tmp/wheel-test/bin/python -c "import binml; print('Installed binml', binml.__version__, binml.CLASS_NAMES)"
+          /tmp/wheel-test/bin/pip install dist/*.whl pytest
+          /tmp/wheel-test/bin/python -c "import numpy as np, binml; clf = binml.Classifier(); r = clf.predict(np.linspace(0, 72, 200), np.full(200, 21.0), m_base_ref=21.0); print('OK:', binml.__version__, r.label)"
+          /tmp/wheel-test/bin/python -m pytest tests/test_package_api.py -q
 
       - name: Upload built distributions
         uses: actions/upload-artifact@v4
@@ -57,7 +78,7 @@ jobs:
           path: dist/
 
   publish-testpypi:
-    if: github.event_name == 'workflow_dispatch' && inputs.target == 'testpypi'
+    if: github.event_name == 'workflow_dispatch'
     needs: build-and-verify
     runs-on: ubuntu-latest
     environment:
@@ -76,9 +97,7 @@ jobs:
           repository-url: https://test.pypi.org/legacy/
 
   publish-pypi:
-    if: >-
-      github.event_name == 'release' ||
-      (github.event_name == 'workflow_dispatch' && inputs.target == 'pypi')
+    if: github.event_name == 'release'
     needs: build-and-verify
     runs-on: ubuntu-latest
     environment:

@@ -56,7 +56,7 @@ RUN pip install --upgrade pip "setuptools>=77.0.3" wheel && \
     pip install numpy onnxruntime fastapi uvicorn httpx duckdb pyarrow pandas && \
     pip install --no-deps --no-build-isolation -e . && \
     useradd -r -u 10001 -m broker && \
-    mkdir -p /data && chown -R broker:broker /data /app
+    mkdir -p /data && chown -R broker:broker /data && chown -R root:root /app
 
 USER broker
 # Pre-install DuckDB httpfs extension into broker user's home so runtime works offline/read-only
@@ -68,4 +68,4 @@ EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
     CMD python -c "import os, urllib.request; port = os.environ.get('BINML_BROKER_PORT', '8080'); urllib.request.urlopen(f'http://127.0.0.1:{port}/api/v1/ready', timeout=3)" || exit 1
 
-CMD ["binml-broker", "serve", "--host", "0.0.0.0", "--port", "8080"]
+CMD ["sh", "-c", "exec binml-broker serve --host 0.0.0.0 --port \"${BINML_BROKER_PORT:-8080}\""]

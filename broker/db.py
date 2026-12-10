@@ -33,6 +33,7 @@ _BAND_ORDER = ("F146", "F087", "F213")
 
 SCHEMA_SQL = """
 PRAGMA journal_mode = WAL;
+PRAGMA journal_size_limit = 67108864;
 PRAGMA synchronous = NORMAL;
 PRAGMA foreign_keys = ON;
 PRAGMA busy_timeout = 30000;
@@ -266,20 +267,30 @@ def pack_lc_blob(
     return zlib.compress(b"".join(parts), level=5), total_pts
 
 
+_MAX_LC_BLOB_BYTES = 1_048_576
+
+
 def unpack_lc_blob_arrays(blob: bytes) -> Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]]:
-    """Unpack ``lc_blob`` into ``band -> (rel_day_f64, mag_f64, mag_err_f64)``."""
-    raw = zlib.decompress(blob)
+    """Unpack ``lc_blob`` into ``band -> (rel_day_f64, mag_f64, mag_err_f64)`` with zip-bomb cap."""
+    dobj = zlib.decompressobj()
+    raw = dobj.decompress(blob, _MAX_LC_BLOB_BYTES + 1)
+    if len(raw) > _MAX_LC_BLOB_BYTES or not dobj.eof:
+        raise ValueError("lc_blob exceeds maximum decompressed size")
     if not raw.startswith(_LC_MAGIC):
         raise ValueError("invalid lc_blob header")
     pos = len(_LC_MAGIC)
     out: Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
     for b in _BAND_ORDER:
+        if pos + 4 > len(raw):
+            raise ValueError("truncated lc_blob band count")
         (n,) = struct.unpack_from("<I", raw, pos)
         pos += 4
         if n == 0:
             out[b] = (np.empty(0, np.float64), np.empty(0, np.float64), np.empty(0, np.float64))
             continue
         nb = n * 4
+        if pos + 3 * nb > len(raw):
+            raise ValueError("truncated lc_blob payload")
         r = np.frombuffer(raw, dtype="<f4", count=n, offset=pos).astype(np.float64)
         pos += nb
         m = np.frombuffer(raw, dtype="<f4", count=n, offset=pos).astype(np.float64)
@@ -323,7 +334,8 @@ class BrokerDB:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA query_only = ON;")
             conn.execute("PRAGMA busy_timeout = 15000;")
-            conn.execute("PRAGMA cache_size = -16000;")
+            # 2 MB/thread keeps 40-thread worst-case cache <= 80 MB on 2 GB Lightsail (vs 640 MB at -16000)
+            conn.execute("PRAGMA cache_size = -2000;")
             self._ro_local.conn = conn
             with self._lock:
                 self._ro_conns.append(conn)
@@ -868,26 +880,33 @@ class BrokerDB:
     # -- cached skymap & summary counts ---------------------------------------------------
     def get_skymap(self, max_stars: int = 3000) -> Dict[str, Any]:
         """Bounded skymap payload: individual active/alerted stars + 2D background density grid."""
-        key = (str(self.get_meta("last_ingest_utc", "")), int(max_stars))
-        if self._skymap_cache is not None and self._skymap_cache_key == key:
-            return self._skymap_cache
+        req_max = max(1, min(int(max_stars), 10_000))
+        cache_cap = max(req_max, 3000)
+        key = (str(self.get_meta("last_ingest_utc", "")), cache_cap)
+        with self._lock:
+            if self._skymap_cache is not None and self._skymap_cache_key == key:
+                cached = self._skymap_cache
+                return {
+                    "total": cached["total"],
+                    "stars": cached["stars"][:req_max],
+                    "background_grid": cached["background_grid"],
+                }
 
         conn = self._get_read_conn()
         def _q():
             total = int(conn.execute("SELECT COUNT(*) FROM events").fetchone()[0])
-            if total <= max_stars:
+            if total <= cache_cap:
                 rows = conn.execute(
                     "SELECT oid, name, ra_deg, dec_deg, galactic_l, galactic_b, field, "
                     "latest_label, p_nonpspl, p_micro, alert_tier, tier_rank, ndet, ood_flag "
                     "FROM events ORDER BY tier_rank ASC, p_nonpspl ASC"
                 ).fetchall()
                 return [dict(r) for r in rows], [], total
-            # At 10k-100k scale: send top alerted stars + compact 2D density grid of background
             rows = conn.execute(
                 "SELECT oid, name, ra_deg, dec_deg, galactic_l, galactic_b, field, "
                 "latest_label, p_nonpspl, p_micro, alert_tier, tier_rank, ndet, ood_flag "
                 "FROM events ORDER BY tier_rank DESC, p_nonpspl DESC LIMIT ?",
-                (max_stars,),
+                (cache_cap,),
             ).fetchall()
             grid_rows = conn.execute(
                 "SELECT ROUND(ra_deg, 2) AS ra_bin, ROUND(dec_deg, 2) AS dec_bin, COUNT(*) AS n "
@@ -902,14 +921,16 @@ class BrokerDB:
             stars, bg_grid, total = _q()
 
         payload = {"total": total, "stars": stars, "background_grid": bg_grid}
-        self._skymap_cache_key = key
-        self._skymap_cache = payload
-        return payload
+        with self._lock:
+            self._skymap_cache_key = key
+            self._skymap_cache = payload
+        return {"total": total, "stars": stars[:req_max], "background_grid": bg_grid}
 
     def get_summary_counts(self) -> Dict[str, Any]:
         key = str(self.get_meta("last_ingest_utc", ""))
-        if self._summary_cache is not None and self._summary_cache_key == key:
-            return self._summary_cache
+        with self._lock:
+            if self._summary_cache is not None and self._summary_cache_key == key:
+                return self._summary_cache
 
         conn = self._get_read_conn()
         def _q():
@@ -947,21 +968,25 @@ class BrokerDB:
             "counts": {k: int(counts[k] or 0) for k in counts.keys()},
             "recent_runs": [dict(r) for r in runs],
         }
-        self._summary_cache_key = key
-        self._summary_cache = res
+        with self._lock:
+            self._summary_cache_key = key
+            self._summary_cache = res
         return res
 
     def check_health(self) -> Dict[str, Any]:
-        conn = self._get_read_conn()
-        if self._is_memory:
-            with self._lock:
-                n = int(conn.execute("SELECT COUNT(*) FROM events").fetchone()[0])
-            return {"db_ok": True, "n_events": n, "db_bytes": 0, "wal_bytes": 0}
-        n = int(conn.execute("SELECT COUNT(*) FROM events").fetchone()[0])
-        db_b = os.path.getsize(self.db_path) if os.path.exists(self.db_path) else 0
-        wal_p = self.db_path + "-wal"
-        wal_b = os.path.getsize(wal_p) if os.path.exists(wal_p) else 0
-        return {"db_ok": True, "n_events": n, "db_bytes": db_b, "wal_bytes": wal_b}
+        try:
+            conn = self._get_read_conn()
+            if self._is_memory:
+                with self._lock:
+                    n = int(conn.execute("SELECT COUNT(*) FROM events").fetchone()[0])
+                return {"db_ok": True, "n_events": n, "db_bytes": 0, "wal_bytes": 0}
+            n = int(conn.execute("SELECT COUNT(*) FROM events").fetchone()[0])
+            db_b = os.path.getsize(self.db_path) if os.path.exists(self.db_path) else 0
+            wal_p = self.db_path + "-wal"
+            wal_b = os.path.getsize(wal_p) if os.path.exists(wal_p) else 0
+            return {"db_ok": True, "n_events": n, "db_bytes": db_b, "wal_bytes": wal_b}
+        except Exception:
+            return {"db_ok": False, "n_events": 0, "db_bytes": 0, "wal_bytes": 0}
 
     @staticmethod
     def _row_to_event(r: sqlite3.Row) -> Dict[str, Any]:

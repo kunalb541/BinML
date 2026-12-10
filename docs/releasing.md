@@ -23,7 +23,11 @@ Keep the manuscript release strictly separated from post-v1.0 broker and v2.1 10
 
 ## 2. One-Time PyPI Trusted Publishing Setup (5 Minutes, Zero API Tokens)
 
-`binml` is available on both **PyPI** and **TestPyPI**, and [`.github/workflows/publish-pypi.yml`](../.github/workflows/publish-pypi.yml) uses PyPI **Trusted Publishing (OIDC)** so no static secret token ever needs to be stored:
+The package name `binml` is currently **unclaimed** on both **PyPI** and **TestPyPI**, and [`.github/workflows/publish-pypi.yml`](../.github/workflows/publish-pypi.yml) uses PyPI **Trusted Publishing (OIDC)** so no static secret token ever needs to be stored:
+
+> **Note for `binml==1.0.0` (frozen `main`):** Because `.github/workflows/publish-pypi.yml` lives on `feat/roman-broker` (leaving `main` untouched for peer review), publish `binml==1.0.0` from a clean checkout of `main` using **Option B (local `twine upload`)** below. Use **Option A (automated GitHub Release OIDC)** for `binml>=1.5.0` (which enforces a fail-closed version/tag gate so `feat/roman-broker` can never accidentally overwrite `1.0.0`).
+>
+> **Pre-`1.5.0` Packaging Prerequisite:** Before publishing `1.5.0` to PyPI, nest `broker/` and `pipeline/v2/` under `binml/` (or publish `binml-broker` as a companion distribution) so `pip install binml` does not claim generic top-level `broker` / `pipeline` module names in users' `site-packages`.
 
 1. Create GitHub repository environments named **`testpypi`** and **`pypi`** under:
    `Settings → Environments` on `kunalb541/BinML`.
@@ -59,10 +63,10 @@ rm -rf /tmp/binml-smoke
 
 ### Version Bump Files (for `1.5.0` / `2.0.0`)
 When preparing a new release version:
-1. Update `version` in [`pyproject.toml`](../pyproject.toml) and `__version__` in [`binml/__init__.py`](../binml/__init__.py) (and update `tests/test_package_api.py` version assertion).
+1. Update `version` (and `description` for `2.0.0`) in [`pyproject.toml`](../pyproject.toml), `__version__` in [`binml/__init__.py`](../binml/__init__.py), [`broker/__init__.py`](../broker/__init__.py), and [`pipeline/v2/__init__.py`](../pipeline/v2/__init__.py) (and update `tests/test_package_api.py`).
 2. Update `version` and `date-released` in [`CITATION.cff`](../CITATION.cff).
 3. Add a dated release entry at the top of [`CHANGELOG.md`](../CHANGELOG.md).
-4. Update install instructions in [`README.md`](../README.md) (`pip install binml` / `pip install "binml[broker,onnx]"`).
+4. Update install instructions in [`README.md`](../README.md), [`docs/usage.md`](usage.md), and [`CONTRIBUTING.md`](../CONTRIBUTING.md).
 
 ---
 

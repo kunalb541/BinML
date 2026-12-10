@@ -212,11 +212,19 @@ def _pspl_refit_dchi2(t: np.ndarray, mag_true: np.ndarray, sigma: np.ndarray,
         t_peak = float(t_fit[i_peak])
         if abs(t_peak - params["t0"]) > 0.05 * tE0:
             dm_peak = max(float(m_base - mag_fit[i_peak]), 0.02)
-            amp_peak = 10.0 ** (0.4 * dm_peak)
-            u0_peak = max(min(1.0 / max(amp_peak, 1.05), 1.5), 1e-4)
+            # Account for blending f_s when converting observed delta-mag peak to source magnification
+            obs_amp = 10.0 ** (0.4 * dm_peak)
+            src_amp = 1.0 + (obs_amp - 1.0) / max(fs0, 0.05)
+            u0_peak = max(min(1.0 / max(src_amp, 1.05), 1.5), 1e-4)
+            # Contiguous FWHM around i_peak (avoids spanning inter-peak gaps on double-peaked binaries)
             half_m = m_base - 0.5 * dm_peak
-            above = t_fit[mag_fit <= half_m]
-            tE_peak = max(float(above[-1] - above[0]) if above.size >= 2 else 0.5 * tE0, 0.05)
+            lo = i_peak
+            while lo > 0 and mag_fit[lo - 1] <= half_m:
+                lo -= 1
+            hi = i_peak
+            while hi + 1 < t_fit.size and mag_fit[hi + 1] <= half_m:
+                hi += 1
+            tE_peak = max(float(t_fit[hi] - t_fit[lo]) if hi > lo else 0.5 * tE0, 0.05)
             seeds.append(np.array([t_peak, math.log(tE_peak), u0_peak, logit_fs0, m_base]))
 
     best = p0

@@ -31,8 +31,8 @@ class DetectabilityRuleV2:
 
     Unlike v1's blanket 0.02-mag amplitude floor (which silently relabelled every Warm Neptune
     and super-Earth transit as Flat), BinML v2 splits detectability by coherent signal physics:
-      * Periodic transits fold across N_tr transits -> detectable when dchi2_event >= 100 and
-        depth >= 0.0025 mag (2.5x Roman's 1 mmag systematic floor).
+      * Periodic transits fold across N_tr transits -> detectable when dchi2_event >= 180 and
+        depth >= 0.0030 mag (3x Roman's 1 mmag systematic floor).
       * Impulsive flares / sub-day FFPs peak over hours -> detectable when dchi2_event >= 80
         and peak amplitude >= 0.015 mag.
       * Standard microlensing / variables keep dchi2_event >= 250 and amplitude >= 0.015 mag.

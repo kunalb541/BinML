@@ -1,6 +1,9 @@
-# BinML v2 (10-Class) — AWS Expiring Free Credits & Spot Fleet Playbook
+# BinML v2 (10-Class) — AWS Credits & Spot Fleet Playbook
 
-> **Timeline target:** Burn expiring **February 2027 AWS credits** during **December 2026 – January 2027** to generate 5–10 million audited 10-class Galactic Bulge light curves, train & calibrate a 3-seed **`BinML v2` (`BinMLv6`)** ensemble, validate on RMDC26 + synthetic OOD + real OGLE/KMTNet light curves, and deploy to `roman.bramhaand.com` ahead of **Roman GBTDS Season 1 (February 12, 2027)**.
+> **Execution Status Update (2026-12-10):** This planning memo has been **superseded by the actual executed v2.1 workflow**:
+> - **Shard generation:** Executed via [`deploy/aws_launch_v2_spot_fleet.sh`](../deploy/aws_launch_v2_spot_fleet.sh) across 36 Free-Tier-eligible `c7i-flex.large` Spot nodes in 9 AWS regions (`144` shards = `1,440,000` events = **`18.74 GB`**, ~`13 KB/event`, total cost **~\$0.75** in credits). Always install **`VBBinaryLensing`** (never omit it — `run_shard_v2.py` now fails closed without `has_vbb()`!).
+> - **Training:** Do **not** run in-memory `pipeline.v2.train_v2` on `1.44M`–`5M` events (`ShardDatasetV2` loads all shards into RAM at once -> OOM). Use the streaming trainers: [`scripts/train_v2_local_ssd.py`](../scripts/train_v2_local_ssd.py) (Apple Silicon MPS, `< 2.5 GB` RAM) or [`deploy/modal_train_v2.py`](../deploy/modal_train_v2.py) (Modal A100 GPU).
+> - **Live Broker:** See [`docs/operations_security_scaling.md`](operations_security_scaling.md) and [`deploy/aws_launch_lightsail_broker.sh`](../deploy/aws_launch_lightsail_broker.sh) (`\$12/mo` `small_3_0`, `BINML_BROKER_MODE=live`, `BINML_BROKER_LIVE_SOURCE=rapid_kafka`).
 
 ---
 
@@ -35,7 +38,7 @@ Total training sprint: **~\$40–\$70 in AWS credits** for a full 5-million-even
 | Limitation Found in Audit of v1 (`binml-gapaware.pt`) | Fixed in `pipeline/v2/` |
 |---|---|
 | M-dwarf flares trigger `P(NonPSPL)=0.962` (8/10 false planetary alerts) | Explicit Class 9 **`StellarFlare`** (Davenport/Mendoza blue-peaked templates) + LogitNorm + Mahalanobis OOD |
-| Hot Jupiter transits buried in `PeriodicVar`; Warm Neptunes killed by 0.02-mag cut | Explicit Class 4 **`Transit`** (Mandel–Agol limb-darkened) with SNR-conditioned floor $\Delta\chi^2_{\text{transit}} \ge 100$ down to ~3 mmag |
+| Hot Jupiter transits buried in `PeriodicVar`; Warm Neptunes killed by 0.02-mag cut | Explicit Class 4 **`Transit`** with SNR-conditioned floor $\Delta\chi^2_{\text{transit}} \ge 180$ down to ~3 mmag |
 | Sub-day Free-Floating Planets split across NonPSPL/Eruptive/PSPL | Explicit Class 2 **`FFP`** (finite-source ESPL $t_E \in [0.05, 1.5]$ d) + 2.4× sharper F146 tokens (`6.75 h/token`) |
 | `mag_err` ignored → doubling flat-star noise shifts `P(Flat) 0.997 → 0.349` | **`IN_CH = 9`** adds measured-flux `z_mean, z_min, z_max, intra_chi2` + **4 non-learned extrema carry lanes** (`dm_min/max, z_min/max`) |
 | ~71% of wide-binary ($s>2.9$) misses caused by single-start CM-seeded LM | Multi-start peak-seeded LM fixed directly in `pipeline/assemble.py:_pspl_refit_dchi2` |
@@ -70,7 +73,7 @@ trap 'sudo shutdown -h now' EXIT
 
 git clone -b feat/roman-broker https://github.com/kunalb541/BinML.git /opt/BinML
 cd /opt/BinML
-pip3 install --no-cache-dir numpy scipy torch
+pip3 install --no-cache-dir numpy scipy VBBinaryLensing
 
 for sid in $(seq "$SHARD_START" "$SHARD_END"); do
   OUT="/tmp/binml_v2_shard_$(printf '%04d' "$sid").npz"
@@ -102,23 +105,24 @@ done
 ```
 
 ### Step D — Deploy to `roman.bramhaand.com` (Lightsail `us-east-1`) Before Feb 12, 2027
-1. Build and start the **2-stage Auto-ONNX container** (zero PyTorch in runtime, ~180 MB RAM, ~4–8 ms/star CPU):
+1. Build and start the **2-stage Auto-ONNX container** (zero PyTorch in runtime, ~180 MB RAM, ~2.7 ms/star CPU; install `confluent-kafka` if consuming RAPID Kafka directly):
    ```bash
    docker build -f deploy/Dockerfile -t roman-binml:v1.5 .
    docker run -d --name roman-binml --restart unless-stopped \
      -p 127.0.0.1:8080:8080 \
      -v /srv/roman-binml/data:/data \
-     -e BINML_MODE=live \
+     -e BINML_BROKER_MODE=live \
+     -e BINML_BROKER_LIVE_SOURCE=rapid_kafka \
      -e BINML_ADMIN_TOKEN="<strong-random-token>" \
      -e BINML_KAFKA_BOOTSTRAP="<rapid-kafka-bootstrap:9092>" \
      -e BINML_KAFKA_TOPICS="rapid.roman.alerts" \
      roman-binml:v1.5
    ```
-2. Add the Nginx vhost from [`deploy/nginx-roman.bramhaand.com.conf`](../deploy/nginx-roman.bramhaand.com.conf) alongside your existing `bramhaand.com` config and issue a free TLS cert:
+2. Add the Nginx vhost from [`deploy/nginx-roman.bramhaand.com.conf`](../deploy/nginx-roman.bramhaand.com.conf) and issue a free TLS cert:
    ```bash
    sudo certbot --nginx -d roman.bramhaand.com
    ```
 3. Run your first live GBTDS Season 1 ingestion check as soon as RAPID / MAST S3 L3/L4 products stream (~Feb 15–20, 2027):
    ```bash
-   docker exec roman-binml python -m broker.cli step --source kafka --db /data/roman_broker.db
+   docker exec roman-binml python -m broker.cli step --mode live --db /data/roman_broker.db
    ```

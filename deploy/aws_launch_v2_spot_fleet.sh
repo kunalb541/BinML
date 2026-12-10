@@ -8,7 +8,7 @@
 set -euo pipefail
 export AWS_PAGER=""
 
-BUCKET="${BINML_V2_BUCKET:-roman-binml-v2-036281891592-us-east-1}"
+BUCKET="${BINML_V2_BUCKET:?Set BINML_V2_BUCKET to your private S3 bucket name}"
 S3_PREFIX="${BINML_V2_PREFIX:-shards_v21}"
 PROFILE="${BINML_V2_PROFILE:-roman-binml-v2-worker}"
 NODES_PER_REGION="${NODES_PER_REGION:-4}"

@@ -23,9 +23,11 @@ import io
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import time
 from typing import Any, Dict, Iterator, List, Optional
+from urllib.parse import quote
 import xml.etree.ElementTree as ET
 
 import numpy as np
@@ -36,6 +38,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 import binml
+from . import __version__ as BROKER_VERSION
 from .config import BrokerConfig
 from .db import utc_now_iso
 from .engine import BrokerEngine
@@ -82,9 +85,9 @@ class SimulateRequest(BaseModel):
 
 
 class PeriodogramRequest(BaseModel):
-    time_days: List[float]
-    mag: List[float]
-    mag_err: Optional[List[Optional[float]]] = None
+    time_days: List[float] = Field(..., max_length=10_000)
+    mag: List[float] = Field(..., max_length=10_000)
+    mag_err: Optional[List[Optional[float]]] = Field(default=None, max_length=10_000)
     p_min: float = Field(default=0.08, gt=0.02, le=30.0)
     p_max: float = Field(default=36.0, gt=0.1, le=72.0)
 
@@ -120,8 +123,32 @@ def _to_brahmaand_cls(ev: Dict[str, Any]) -> str:
     return "FLAT"
 
 
+_XML_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_NUMERIC_STR_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$")
+
+
 def _clean_comment(val: Any) -> str:
     return str(val or "").replace("\r", " ").replace("\n", " ").strip()
+
+
+def _clean_xml_text(val: Any) -> str:
+    return _XML_CTRL_RE.sub("", str(val or ""))
+
+
+def _sanitize_csv_cell(val: Any) -> Any:
+    """Prevent CSV formula/DDE injection (`=`, `+`, `-`, `@`, `\\t`, `\\r`) while preserving real numbers."""
+    if not isinstance(val, str):
+        return val
+    s = val.lstrip(" ")
+    if not s:
+        return val
+    if s[0] in ("=", "+", "-", "@", "\t", "\r") and not _NUMERIC_STR_RE.match(s):
+        return "'" + val
+    return val
+
+
+def _sanitize_csv_row(row: Dict[str, Any], cols: List[str]) -> Dict[str, Any]:
+    return {k: _sanitize_csv_cell(row.get(k)) for k in cols}
 
 
 def _classifier_version(cfg: BrokerConfig) -> str:
@@ -385,7 +412,7 @@ def create_app(engine: BrokerEngine) -> FastAPI:
             "Low-cost, gap-aware 6-class Galactic Bulge stellar time-domain broker for the "
             "Nancy Grace Roman Space Telescope (GBTDS). Powered by BinML."
         ),
-        version=binml.__version__,
+        version=BROKER_VERSION,
         lifespan=lifespan,
     )
 
@@ -401,28 +428,48 @@ def create_app(engine: BrokerEngine) -> FastAPI:
     # Bounded per-IP token-bucket rate limiter (max 4,096 IPs in memory -> OOM-safe on 2 GB Lightsail)
     _rate_buckets: "OrderedDict[str, List[float]]" = OrderedDict()
     _RATE_MAX_IPS = 4096
+    _trusted_proxies = {p.strip() for p in str(cfg.trusted_proxy_ips or "").split(",") if p.strip()}
     _EXPENSIVE_POST_PREFIXES = (
         "/api/v1/classify/upload",
         "/api/v1/simulate/",
         "/api/v1/replay/",
     )
     _EXPENSIVE_POST_SUFFIXES = ("/xmatch", "/vetting")
+    _EXPENSIVE_GET_EXACT = {"/api/v1/alerts.csv", "/api/v1/vetting/export.csv"}
+    _EXPENSIVE_GET_SUFFIXES = ("/periodogram",)
     _CACHEABLE_READ_PATHS = {
         "/api/v1/skymap",
         "/api/v1/feeds/alerts.atom",
         "/api/v1/snapshot/tonight-roman.json",
         "/api/v1/simulate/presets",
     }
+    _CSP_HTML = (
+        "default-src 'self'; "
+        "script-src 'self' https://cdn.plot.ly https://aladin.cds.unistra.fr 'unsafe-eval'; "
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://aladin.cds.unistra.fr; "
+        "font-src 'self' https://fonts.gstatic.com data:; "
+        "img-src 'self' data: blob: https:; "
+        "connect-src 'self' https://aladin.cds.unistra.fr https://alasky.cds.unistra.fr https://alaskybis.cds.unistra.fr https:; "
+        "worker-src 'self' blob:; "
+        "object-src 'none'; frame-ancestors 'none'; base-uri 'self'"
+    )
 
     def _client_ip(request: Request) -> str:
-        if cfg.trust_proxy_headers:
-            cf_ip = request.headers.get("cf-connecting-ip")
-            if cf_ip:
-                return cf_ip.strip()
+        peer = request.client.host if request.client else "unknown"
+        if cfg.trust_proxy_headers and peer in _trusted_proxies:
+            x_real = request.headers.get("x-real-ip")
+            if x_real and x_real.strip():
+                return x_real.strip()
             xff = request.headers.get("x-forwarded-for")
             if xff:
-                return xff.split(",")[0].strip()
-        return request.client.host if request.client else "unknown"
+                # Take rightmost hop not in trusted proxies (prevents client-controlled leftmost spoofing)
+                hops = [h.strip() for h in xff.split(",") if h.strip()]
+                for hop in reversed(hops):
+                    if hop not in _trusted_proxies:
+                        return hop
+                if hops:
+                    return hops[-1]
+        return peer
 
     def _is_rate_limited(ip: str) -> Optional[int]:
         rpm = int(cfg.rate_limit_rpm or 0)
@@ -450,16 +497,26 @@ def create_app(engine: BrokerEngine) -> FastAPI:
     async def security_and_rate_limit_middleware(request: Request, call_next):
         path = request.url.path
         if request.method == "POST":
-            cl = request.headers.get("content-length")
-            if cl is not None and cfg.max_request_bytes > 0:
-                try:
-                    if int(cl) > cfg.max_request_bytes:
+            limit_bytes = int(cfg.max_request_bytes or 0)
+            if limit_bytes > 0:
+                cl = request.headers.get("content-length")
+                if cl is not None:
+                    try:
+                        if int(cl) > limit_bytes:
+                            return JSONResponse(
+                                status_code=413,
+                                content={"detail": f"Request payload exceeds {limit_bytes} byte limit"},
+                            )
+                    except ValueError:
+                        return JSONResponse(status_code=400, content={"detail": "Invalid Content-Length header"})
+                else:
+                    # Streaming guard for chunked Transfer-Encoding (no Content-Length)
+                    raw_body = await request.body()
+                    if len(raw_body) > limit_bytes:
                         return JSONResponse(
                             status_code=413,
-                            content={"detail": f"Request payload exceeds {cfg.max_request_bytes} byte limit"},
+                            content={"detail": f"Request payload exceeds {limit_bytes} byte limit"},
                         )
-                except ValueError:
-                    pass
             if path.startswith(_EXPENSIVE_POST_PREFIXES) or path.endswith(_EXPENSIVE_POST_SUFFIXES):
                 retry_after = _is_rate_limited(_client_ip(request))
                 if retry_after is not None:
@@ -468,12 +525,23 @@ def create_app(engine: BrokerEngine) -> FastAPI:
                         content={"detail": "Rate limit exceeded; please retry shortly."},
                         headers={"Retry-After": str(retry_after)},
                     )
+        elif request.method == "GET" and (path in _EXPENSIVE_GET_EXACT or path.endswith(_EXPENSIVE_GET_SUFFIXES)):
+            retry_after = _is_rate_limited(_client_ip(request))
+            if retry_after is not None:
+                return JSONResponse(
+                    status_code=429,
+                    content={"detail": "Rate limit exceeded; please retry shortly."},
+                    headers={"Retry-After": str(retry_after)},
+                )
 
         response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        ctype = response.headers.get("content-type", "")
+        if "text/html" in ctype:
+            response.headers.setdefault("Content-Security-Policy", _CSP_HTML)
         if request.method == "GET" and path in _CACHEABLE_READ_PATHS and response.status_code == 200:
             response.headers.setdefault("Cache-Control", "public, max-age=30")
         return response
@@ -498,15 +566,17 @@ def create_app(engine: BrokerEngine) -> FastAPI:
         check_path = os.path.dirname(os.path.abspath(cfg.db_path)) if cfg.db_path != ":memory:" else "."
         disk = shutil.disk_usage(check_path)
         free_gb = round(disk.free / (1024 ** 3), 2)
-        return {
-            "status": "ok" if db_info["db_ok"] and free_gb > 0.5 else "degraded",
+        healthy = bool(db_info["db_ok"] and free_gb > 0.5)
+        payload = {
+            "status": "ok" if healthy else "degraded",
             "utc": utc_now_iso(),
             "mode": cfg.mode,
             "season_id": cfg.season_id,
             "db": db_info,
             "disk_free_gb": free_gb,
-            "last_ingest_utc": engine.db.get_meta("last_ingest_utc"),
+            "last_ingest_utc": engine.db.get_meta("last_ingest_utc") if db_info["db_ok"] else None,
         }
+        return JSONResponse(content=payload, status_code=200 if healthy else 503)
 
     @app.get("/api/v1/status")
     def status():
@@ -639,7 +709,7 @@ def create_app(engine: BrokerEngine) -> FastAPI:
             yield buf.getvalue()
             for r in rows:
                 buf.seek(0); buf.truncate(0)
-                w.writerow(r)
+                w.writerow(_sanitize_csv_row(r, cols))
                 yield buf.getvalue()
 
         return StreamingResponse(
@@ -654,7 +724,7 @@ def create_app(engine: BrokerEngine) -> FastAPI:
         min_p_nonpspl: float = Query(0.0, ge=0.0, le=1.0),
         ra: Optional[float] = Query(None, ge=0.0, le=360.0),
         dec: Optional[float] = Query(None, ge=-90.0, le=90.0),
-        radius: Optional[float] = Query(None, gt=0.0, le=180.0),
+        radius: Optional[float] = Query(None, gt=0.0, le=30.0),
         limit: int = Query(50, ge=1, le=200),
     ):
         """Native Atom/RSS subscription feed honoring active broker filters."""
@@ -666,20 +736,22 @@ def create_app(engine: BrokerEngine) -> FastAPI:
         )
         base_url = cfg.public_url.rstrip("/")
         feed = ET.Element("feed", xmlns="http://www.w3.org/2005/Atom")
-        ET.SubElement(feed, "title").text = f"Roman·BinML Galactic Bulge Alerts ({tier or 'ALL'})"
+        safe_tier = _clean_xml_text((tier or "ALL")[:32])
+        ET.SubElement(feed, "title").text = f"Roman·BinML Galactic Bulge Alerts ({safe_tier})"
         ET.SubElement(feed, "id").text = f"{base_url}/api/v1/feeds/alerts.atom"
         ET.SubElement(feed, "updated").text = utc_now_iso()
         ET.SubElement(feed, "link", href=f"{base_url}/", rel="alternate")
         for r in rows:
             entry = ET.SubElement(feed, "entry")
-            ET.SubElement(entry, "id").text = f"{base_url}/?oid={r['oid']}"
-            ET.SubElement(entry, "title").text = (
+            q_oid = quote(str(r["oid"]), safe="")
+            ET.SubElement(entry, "id").text = f"{base_url}/?oid={q_oid}"
+            ET.SubElement(entry, "title").text = _clean_xml_text(
                 f"[{r['alert_tier']}] {r['oid']} — {r['latest_label']} "
                 f"(P_anom={r['p_nonpspl']:.3f}, P_micro={r['p_micro']:.3f})"
             )
-            ET.SubElement(entry, "link", href=f"{base_url}/?oid={r['oid']}")
-            ET.SubElement(entry, "updated").text = r["updated_utc"]
-            ET.SubElement(entry, "summary").text = (
+            ET.SubElement(entry, "link", href=f"{base_url}/?oid={q_oid}")
+            ET.SubElement(entry, "updated").text = _clean_xml_text(r["updated_utc"])
+            ET.SubElement(entry, "summary").text = _clean_xml_text(
                 f"Field {r['field']} | RA={r['ra_deg']:.5f}, Dec={r['dec_deg']:.5f} "
                 f"(l={r['galactic_l']:.2f}, b={r['galactic_b']:.2f}) | "
                 f"m_base={r['m_base_ref']:.2f} ({r['baseline_source']}) | "
@@ -791,6 +863,8 @@ def create_app(engine: BrokerEngine) -> FastAPI:
         p_min: float = Query(0.08, gt=0.02, le=30.0),
         p_max: float = Query(36.0, gt=0.1, le=72.0),
     ):
+        if p_min >= p_max:
+            raise HTTPException(status_code=422, detail="p_min must be strictly less than p_max")
         ev = await asyncio.to_thread(engine.db.get_event, oid)
         if ev is None:
             raise HTTPException(status_code=404, detail=f"Event {oid!r} not found")
@@ -810,13 +884,19 @@ def create_app(engine: BrokerEngine) -> FastAPI:
 
     @app.post("/api/v1/simulate/periodogram")
     async def run_custom_periodogram(req: PeriodogramRequest):
+        if req.p_min >= req.p_max:
+            raise HTTPException(status_code=422, detail="p_min must be strictly less than p_max")
         if len(req.time_days) != len(req.mag) or len(req.time_days) > 10_000:
             raise HTTPException(status_code=422, detail="time_days and mag must have equal length (<= 10000)")
-        t_arr = np.asarray(req.time_days, dtype=np.float64)
-        m_arr = np.asarray(req.mag, dtype=np.float64)
-        e_arr = None if req.mag_err is None else np.array([np.nan if x is None else float(x) for x in req.mag_err])
+        if req.mag_err is not None and len(req.mag_err) != len(req.time_days):
+            raise HTTPException(status_code=422, detail="mag_err must have the same length as time_days")
         async with _compute_sem():
-            return await asyncio.to_thread(generalized_lomb_scargle, t_arr, m_arr, e_arr, req.p_min, req.p_max)
+            def _run():
+                t_arr = np.asarray(req.time_days, dtype=np.float64)
+                m_arr = np.asarray(req.mag, dtype=np.float64)
+                e_arr = None if req.mag_err is None else np.array([np.nan if x is None else float(x) for x in req.mag_err], dtype=np.float64)
+                return generalized_lomb_scargle(t_arr, m_arr, e_arr, req.p_min, req.p_max)
+            return await asyncio.to_thread(_run)
 
     @app.get("/api/v1/alerts/{oid}/probabilities")
     def get_probabilities(oid: str, format: str = Query("full")):
@@ -855,14 +935,15 @@ def create_app(engine: BrokerEngine) -> FastAPI:
         force: bool = Query(False),
         authorization: Optional[str] = Header(default=None),
     ):
-        if cfg.mode == "live":
+        # Always require admin token for ?force=true (prevents unauthenticated TAP flooding in replay mode)
+        if cfg.mode == "live" or force:
             _require_admin(authorization)
         ev = await asyncio.to_thread(engine.db.get_event, oid)
         if ev is None:
             raise HTTPException(status_code=404, detail=f"Event {oid!r} not found")
         cached = await asyncio.to_thread(engine.db.get_catalog_matches, oid)
         has_error = any(m.get("status") == "error" for m in cached)
-        allow_refetch = (not cached) or has_error or (force and cfg.mode == "replay")
+        allow_refetch = (not cached) or has_error or force
         if cached and not allow_refetch:
             return {"oid": oid, "cached": True, "summary": ev["xmatch_summary"], "matches": cached}
         matches, summary = await engine.matcher.crossmatch_all(ev["ra_deg"], ev["dec_deg"])
@@ -917,7 +998,7 @@ def create_app(engine: BrokerEngine) -> FastAPI:
             yield buf.getvalue()
             for r in records:
                 buf.seek(0); buf.truncate(0)
-                w.writerow(r)
+                w.writerow(_sanitize_csv_row(r, cols))
                 yield buf.getvalue()
 
         return StreamingResponse(
@@ -988,37 +1069,36 @@ def create_app(engine: BrokerEngine) -> FastAPI:
         if req.event_type not in EVENT_PRESETS:
             raise HTTPException(status_code=422, detail=f"Unknown event_type {req.event_type!r}")
         async with _compute_sem():
-            sim_ev = await asyncio.to_thread(simulate_event, req.event_type, req.params, req.seed)
-            return await asyncio.to_thread(
-                _score_and_pack_preview,
-                engine, sim_ev.bands, sim_ev.m_base_ref, 0.0,
-                req.n_steps, sim_ev.event_type, sim_ev.label_hint, sim_ev.params,
-            )
+            try:
+                sim_ev = await asyncio.to_thread(simulate_event, req.event_type, req.params, req.seed)
+                return await asyncio.to_thread(
+                    _score_and_pack_preview,
+                    engine, sim_ev.bands, sim_ev.m_base_ref, 0.0,
+                    req.n_steps, sim_ev.event_type, sim_ev.label_hint, sim_ev.params,
+                )
+            except (ValueError, TypeError) as exc:
+                raise HTTPException(status_code=422, detail=f"Invalid simulation parameters: {exc}")
 
     @app.post("/api/v1/classify/upload")
     async def classify_uploaded_lightcurve(req: UploadLightcurveRequest):
         """Stateless drag-and-drop CSV/TSV/ASCII light-curve classification + 72d evolution."""
-        try:
-            bands_full = _parse_uploaded_lightcurve(req.text)
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc))
-
-        t146, m146, _ = bands_full["F146"]
-        t_start = float(req.t_start) if (req.t_start is not None and math.isfinite(req.t_start)) else float(t146.min())
-        if req.m_base_ref is not None and math.isfinite(req.m_base_ref):
-            m_base = float(req.m_base_ref)
-        else:
-            # Robust faint-side estimate (65th percentile balances flat noise vs brightening bias)
-            m_base = float(np.percentile(m146, 65))
-
         async with _compute_sem():
-            try:
-                return await asyncio.to_thread(
-                    _score_and_pack_preview,
+            def _parse_and_score():
+                bands_full = _parse_uploaded_lightcurve(req.text)
+                t146, m146, _ = bands_full["F146"]
+                t_start = float(req.t_start) if (req.t_start is not None and math.isfinite(req.t_start)) else float(t146.min())
+                if req.m_base_ref is not None and math.isfinite(req.m_base_ref):
+                    m_base = float(req.m_base_ref)
+                else:
+                    m_base = float(np.percentile(m146, 65))
+                return _score_and_pack_preview(
                     engine, bands_full, m_base, t_start,
                     req.n_steps, "uploaded_csv", f"Uploaded ({_clean_comment(req.filename)})",
                     {"filename": req.filename, "m_base_ref": round(m_base, 4), "t_start": round(t_start, 4)},
                 )
+
+            try:
+                return await asyncio.to_thread(_parse_and_score)
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail=str(exc))
 
@@ -1036,12 +1116,16 @@ def create_app(engine: BrokerEngine) -> FastAPI:
         tag = req.event_type.upper()[:6]
         oid = (req.oid or f"SIM-{tag}-{abs(int(req.seed)) % 10000:04d}").strip()
         oid = "".join(c for c in oid if c.isalnum() or c in ("-", "_"))[:32] or "SIM-CUSTOM"
+        safe_field = "".join(c for c in str(req.field or "GBTDS-SIM") if c.isalnum() or c in ("-", "_"))[:24] or "GBTDS-SIM"
 
-        engine.ingestor.add_simulated_event(
-            oid=oid, event_type=req.event_type,
-            ra_deg=req.ra_deg, dec_deg=req.dec_deg,
-            field=req.field[:24], params=req.params, seed=req.seed,
-        )
+        try:
+            engine.ingestor.add_simulated_event(
+                oid=oid, event_type=req.event_type,
+                ra_deg=req.ra_deg, dec_deg=req.dec_deg,
+                field=safe_field, params=req.params, seed=req.seed,
+            )
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=422, detail=f"Invalid simulation parameters: {exc}")
         cur_day = max(float(engine.db.get_meta("current_day", 0.0)), cfg.step_days)
         dt = cfg.step_days
         d = 0.0

@@ -187,8 +187,17 @@ def main() -> None:
     ap.add_argument("--base-seed", type=int, default=20270212)
     ap.add_argument("--out", required=True, help="Output .npz path")
     ap.add_argument("--no-truncation", action="store_true", help="Disable random streaming day truncation")
+    ap.add_argument("--allow-no-vbb", action="store_true", help="Dev-only: allow running without VBBinaryLensing")
     ap.add_argument("--s3-dest", default=None, help="Optional s3://bucket/prefix/ to upload via aws cli")
     args = ap.parse_args()
+
+    from pipeline.generators import has_vbb
+    if not args.allow_no_vbb and not has_vbb():
+        raise SystemExit(
+            "ERROR: VBBinaryLensing is required for binary/planetary microlensing shards "
+            "(without it, NonPSPL silently degrades to single-lens). Install `pip install VBBinaryLensing` "
+            "or pass --allow-no-vbb for non-production smoke tests."
+        )
 
     stats = generate_shard_v2(
         shard_id=args.shard_id,

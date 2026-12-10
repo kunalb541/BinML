@@ -3,9 +3,6 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
-      args:
-        # Switch to "onnx" after running `binml-broker export-onnx` for ~180 MB RAM footprint
-        BUILD_BACKEND: torch
     container_name: roman-binml-broker
     restart: unless-stopped
     ports:
@@ -14,14 +11,17 @@ services:
     environment:
       BINML_BROKER_DB: /data/roman_broker.db
       BINML_BROKER_REPLAY_CACHE: /data/rmdc26_replay.parquet
-      BINML_BROKER_WEIGHTS: gapaware
-      BINML_BROKER_BACKEND: auto
-      BINML_BROKER_MODE: replay          # switch to "live" when Roman Season 1 begins (Feb 2027)
+      # Uses the zero-PyTorch ONNX model auto-exported during Stage 1 of deploy/Dockerfile (~180 MB RSS)
+      BINML_BROKER_WEIGHTS: /app/models/binml-gapaware.onnx
+      BINML_BROKER_BACKEND: onnx
+      BINML_BROKER_MODE: replay              # switch to "live" when Roman Season 1 begins (Feb 2027)
       BINML_BROKER_REPLAY_SOURCE: synthetic  # "synthetic" | "rmdc26" | "hybrid"
       BINML_BROKER_REPLAY_N: "120"
       BINML_BROKER_PUBLIC_URL: https://roman.bramhaand.com
       BINML_BROKER_BRAHMAAND_URL: https://kunalb541.github.io/Brahmaand/
-      BINML_BROKER_CORS: "*"
+      # Lock CORS & set a strong 32-byte token (`openssl rand -hex 32`) before public exposure!
+      BINML_BROKER_CORS: "${BINML_BROKER_CORS:-https://roman.bramhaand.com,https://kunalb541.github.io}"
+      BINML_ADMIN_TOKEN: "${BINML_ADMIN_TOKEN:-}"
     volumes:
       - broker_data:/data
     deploy:

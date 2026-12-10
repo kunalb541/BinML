@@ -575,7 +575,33 @@ def test_v15_api_ready_atom_periodogram_upload_vetting_and_admin_auth(tmp_path):
     assert r_vcsv.status_code == 200
     assert "Sharp caustic ingress" in r_vcsv.text
 
-    # 7. Defense-in-depth security headers, CDN Cache-Control, 413 body cap & 429 per-IP rate limit
+    # 7. CSV formula injection neutralization, ?force=true xmatch admin gate, mag_err 422, CSP, 413 & 429
+    r_inj_vet = client.post(
+        f"/api/v1/alerts/{oid}/vetting",
+        headers=auth,
+        json={"reviewer": "=CMD()", "disposition": "ARTIFACT", "note": "+1+1 formula"},
+    )
+    assert r_inj_vet.status_code == 200
+    r_vcsv2 = client.get("/api/v1/vetting/export.csv")
+    assert "'=CMD()" in r_vcsv2.text and "'+1+1 formula" in r_vcsv2.text
+
+    # ?force=true on /xmatch must require admin token even in replay mode
+    assert client.post(f"/api/v1/alerts/{oid}/xmatch?force=true").status_code == 401
+
+    # Mismatched mag_err length or inverted p_min >= p_max returns 422 (never 500)
+    assert client.post(
+        "/api/v1/simulate/periodogram",
+        json={"time_days": [0.0, 1.0, 2.0], "mag": [20.0, 20.1, 20.2], "mag_err": [0.01]},
+    ).status_code == 422
+    assert client.post(
+        "/api/v1/simulate/periodogram",
+        json={"time_days": [0.0, 1.0], "mag": [20.0, 20.1], "p_min": 5.0, "p_max": 1.0},
+    ).status_code == 422
+
+    r_html = client.get("/")
+    assert r_html.status_code == 200
+    assert "frame-ancestors 'none'" in (r_html.headers.get("content-security-policy") or "")
+
     r_hdr = client.get("/api/v1/skymap")
     assert r_hdr.status_code == 200
     assert r_hdr.headers.get("x-content-type-options") == "nosniff"
@@ -598,7 +624,7 @@ def test_v15_api_ready_atom_periodogram_upload_vetting_and_admin_auth(tmp_path):
         client_rl.post(
             "/api/v1/simulate/periodogram",
             json={"time_days": [0.0, 1.0], "mag": [20.0, 20.1]},
-            headers={"X-Forwarded-For": "203.0.113.42"},
+            headers={"X-Real-IP": "203.0.113.42"},
         ).status_code
         for _ in range(8)
     ]

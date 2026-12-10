@@ -180,11 +180,12 @@ def test_v2_literature_physics_invariants():
             assert float(t.max()) <= 14.0 + 1e-9
 
 
-def test_local_ssd_trainer_3way_split_resume_and_versions(tmp_path):
-    """Verify 3-way zero-leakage split, mid/epoch resume, and independent v1/broker/v2 versions."""
+def test_local_ssd_trainer_4way_split_resume_logitnorm_cal_and_masked_carry(tmp_path):
+    """Verify 4-way zero-leakage split, resume, LogitNorm unit calibration, empty-bin carry masking & versions."""
     import json
     import subprocess
     import sys
+    from pathlib import Path
     import binml
     import broker
     import pipeline.v2 as pv2
@@ -193,32 +194,50 @@ def test_local_ssd_trainer_3way_split_resume_and_versions(tmp_path):
     assert broker.__version__ == "1.5.0"
     assert pv2.__version__.startswith("2.1.")
 
+    # 1. Verify L-BFGS-B unit-norm LogitNorm calibration converges cleanly below old e^-3 floor
+    rng = np.random.default_rng(11)
+    y = rng.integers(0, 6, size=1000)
+    z = rng.normal(0, 0.1, size=(1000, 6))
+    z[np.arange(1000), y] += 0.5
+    z = z / np.linalg.norm(z, axis=1, keepdims=True) * 0.5
+    cal_ln = fit_temperature_and_bias(z, y, normalize_logits=True, init_temperature=0.04)
+    assert cal_ln.temperature < 0.045 and cal_ln.nll_after <= cal_ln.nll_before
+
+    # 2. Verify ConvStemV6 empty-bin masking does NOT zero-corrupt brightened dm_max
+    x_test = torch.zeros(1, IN_CH_V6, 8)
+    x_test[0, 1, 0] = -0.5
+    x_test[0, 2, 0] = -0.3
+    x_test[0, 4, 0] = 1.0  # only bin 0 observed; bin 1 is empty 0.0
+    stem = BinMLv6(ModelConfigV6(d_model=16, n_layers=1, n_heads=4, dim_ff=32, stem_channels=16)).stems["F146"]
+    assert torch.all(torch.isfinite(stem(x_test)))
+
+    # 3. End-to-end 4-way split (train/val_select/val_cal/test) + resume
     shard_dir = tmp_path / "shards"
     shard_dir.mkdir()
-    for sid in range(3):
+    for sid in range(4):
         generate_shard_v2(shard_id=sid, n_events=20, out_path=str(shard_dir / f"binml_v2_shard_{sid:04d}.npz"), workers=1, base_seed=500)
 
     out_dir = tmp_path / "run_s1"
-    from pathlib import Path
     trainer = Path(__file__).resolve().parents[1] / "scripts" / "train_v2_local_ssd.py"
 
     base_cmd = [
         sys.executable, str(trainer),
         "--shard-dir", str(shard_dir),
         "--out-dir", str(out_dir),
-        "--val-shards", "1", "--test-shards", "1", "--shards-per-chunk", "1",
+        "--val-shards", "1", "--cal-shards", "1", "--test-shards", "1", "--shards-per-chunk", "1",
         "--batch-size", "10", "--device", "cpu", "--precision", "fp32",
         "--d-model", "32", "--n-layers", "1", "--stem-channels", "16", "--seed", "3",
     ]
     subprocess.run(base_cmd + ["--epochs", "1"], check=True)
     assert (out_dir / "latest_resume.pt").is_file()
-    # Resume cleanly for epoch 2
     subprocess.run(base_cmd + ["--epochs", "2", "--resume"], check=True)
 
     summary = json.loads((out_dir / "binml_v21_s3_summary.json").read_text())
     assert summary["split"]["n_train_shards"] == 1
-    assert summary["split"]["n_val_shards"] == 1
+    assert summary["split"]["n_val_select_shards"] == 1
+    assert summary["split"]["n_val_cal_shards"] == 1
     assert summary["split"]["n_test_shards"] == 1
+    assert summary["val_calibration"]["normalize_logits"] is True
     assert len(torch.load(out_dir / "binml_v21_s3.pt", map_location="cpu", weights_only=False)["history"]) == 2
     assert 0.0 <= summary["test_metrics"]["mondrian_95_coverage"] <= 1.0
 

@@ -8,7 +8,7 @@ calibration, 128-D Mahalanobis OOD, and 95% Mondrian Split Conformal quantiles.
 Quick Start (after `pip install modal && modal setup`):
   1. Generate a 2-hour presigned manifest of your S3 shards (zero keys leave your Mac!):
        python3 deploy/modal_train_v2.py --make-manifest /tmp/v2_manifest.json \
-           --bucket roman-binml-v2-036281891592-us-east-1
+           --bucket "$BINML_V2_BUCKET"
   2. Sync shards onto Modal Volume + train Seed 1 on A100 (~15-25 min, ~$0.80!):
        modal run deploy/modal_train_v2.py --manifest /tmp/v2_manifest.json --seed 1 --epochs 25
   3. Train Seeds 2 & 3 (reuses cached Modal Volume — zero re-download!):
@@ -29,7 +29,7 @@ from typing import Any, Dict, List
 if "--make-manifest" in sys.argv:
     ap = argparse.ArgumentParser()
     ap.add_argument("--make-manifest", required=True)
-    ap.add_argument("--bucket", default="roman-binml-v2-036281891592-us-east-1")
+    ap.add_argument("--bucket", default=os.environ.get("BINML_V2_BUCKET", ""), required=not bool(os.environ.get("BINML_V2_BUCKET")))
     ap.add_argument("--prefix", default="shards_v21/")
     ap.add_argument("--expires", type=int, default=7200)
     args = ap.parse_args()

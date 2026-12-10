@@ -133,22 +133,29 @@ async function apiJson(url, opts = {}) {
   if ((resp.status === 401 || resp.status === 403) && state.status?.admin_protected && opts.method === 'POST') {
     const tok = window.prompt('Admin Bearer token required for this action (stored for this browser tab only):');
     if (tok && tok.trim()) {
-      sessionStorage.setItem('roman_binml_admin_token', tok.trim());
-      const retryOpts = { ...opts, headers: getAuthHeaders(opts.headers || {}) };
-      const resp2 = await fetch(url, retryOpts);
-      if (!resp2.ok) throw new Error(`HTTP ${resp2.status}: ${await resp2.text()}`);
+      const candidate = tok.trim();
+      const retryHeaders = { ...(opts.headers || {}), Authorization: `Bearer ${candidate}` };
+      const resp2 = await fetch(url, { ...opts, headers: retryHeaders });
+      if (!resp2.ok) {
+        const txt2 = await resp2.text();
+        throw new Error(`HTTP ${resp2.status}: ${txt2}`);
+      }
+      // Only cache token after server accepts it!
+      sessionStorage.setItem('roman_binml_admin_token', candidate);
       return resp2.json();
     }
   }
   if (!resp.ok) {
     const txt = await resp.text();
-    throw new Error(`HTTP ${resp.status}: ${txt}`);
+    let msg = txt;
+    try { const parsed = JSON.parse(txt); if (parsed?.detail) msg = parsed.detail; } catch (_) {}
+    throw new Error(`HTTP ${resp.status}: ${msg}`);
   }
   return resp.json();
 }
 
 function parseConeSearch(text) {
-  const m = text.trim().match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)(?:\s*,\s*(\d+(?:\.\d+)?))?$/);
+  const m = text.trim().match(/^(-?\d+(?:\.\d+)?)(?:\s*,\s*|\s+)(-?\d+(?:\.\d+)?)(?:(?:\s*,\s*|\s+)(\d+(?:\.\d+)?))?$/);
   if (!m) return null;
   return { ra: parseFloat(m[1]), dec: parseFloat(m[2]), radius: m[3] ? parseFloat(m[3]) : 0.25 };
 }
@@ -409,6 +416,8 @@ async function selectStar(oid, { silentMissing = false } = {}) {
     state.currentDetail = detail;
     state.currentLc = lc;
     state.inspPeriodogram = null;
+    const peakEl = document.getElementById('inspPeakChips');
+    if (peakEl) peakEl.innerHTML = '';
 
     const u = new URL(window.location.href);
     u.searchParams.set('oid', oid);
@@ -432,8 +441,9 @@ function renderInspector(detail, lc) {
 
   document.getElementById('inspOid').textContent = ev.oid;
   const tierEl = document.getElementById('inspTier');
+  const safeTier = String(ev.alert_tier || 'QUIET').replace(/[^A-Z0-9_-]/gi, '');
   tierEl.textContent = ev.alert_tier;
-  tierEl.className = `tier-badge tier-${ev.alert_tier}`;
+  tierEl.className = `tier-badge tier-${safeTier}`;
   const lblEl = document.getElementById('inspLabel');
   lblEl.textContent = ev.latest_label;
   lblEl.style.color = CLASS_COLORS[ev.latest_label] || '#f8fafc';
@@ -452,12 +462,18 @@ function renderInspector(detail, lc) {
   let peakDeltaStr = 'ΔF146 —';
   if (f146Pts.length) {
     const base = Number(ev.m_base_ref);
-    const mags = f146Pts.map((p) => Number(p.mag));
-    const brightDm = Math.min(...mags) - base; // negative = brighter
-    const dimDm = Math.max(...mags) - base;    // positive = dimmer
-    const dm = Math.abs(dimDm) > Math.abs(brightDm) ? dimDm : brightDm;
-    const arrow = dm <= 0 ? '↑' : '↓';
-    peakDeltaStr = `Peak ΔF146: ${arrow} ${dm >= 0 ? '+' : ''}${dm.toFixed(3)} mag`;
+    let mn = Infinity, mx = -Infinity;
+    for (const p of f146Pts) {
+      const mv = Number(p.mag);
+      if (Number.isFinite(mv)) { if (mv < mn) mn = mv; if (mv > mx) mx = mv; }
+    }
+    if (Number.isFinite(mn) && Number.isFinite(mx)) {
+      const brightDm = mn - base;
+      const dimDm = mx - base;
+      const dm = Math.abs(dimDm) > Math.abs(brightDm) ? dimDm : brightDm;
+      const arrow = dm <= 0 ? '↑' : '↓';
+      peakDeltaStr = `Peak ΔF146: ${arrow} ${dm >= 0 ? '+' : ''}${dm.toFixed(3)} mag`;
+    }
   }
   document.getElementById('inspPeakDelta').textContent = peakDeltaStr;
   document.getElementById('inspNdet').textContent = `F146:${ev.n_f146} · F087:${ev.n_f087} · F213:${ev.n_f213}`;
@@ -472,7 +488,8 @@ function renderInspector(detail, lc) {
     eEl.className = 'meta-chip mono';
   }
 
-  document.getElementById('btnOpenBrahmaand').href = detail.brahmaand_deep_link || '#';
+  const deepLink = String(detail.brahmaand_deep_link || '');
+  document.getElementById('btnOpenBrahmaand').href = /^https?:\/\//i.test(deepLink) ? deepLink : '#';
   document.getElementById('btnEventCsv').href = `/api/v1/alerts/${encodeURIComponent(ev.oid)}/export.csv`;
 
   const truthBadge = document.getElementById('inspTruthBadge');
@@ -536,9 +553,18 @@ function renderLightcurveShared({
   const f146Days = (bandsObj.F146 || []).map((p) => p.day);
   const pauseShapes = detectPauseShapes(f146Days);
 
+  // Always clear stale click & relayout listeners before re-rendering in a new mode
+  lcEl.removeAllListeners?.('plotly_click');
+  lcEl.removeAllListeners?.('plotly_relayout');
+  evoEl?.removeAllListeners?.('plotly_relayout');
+
   if (mode === 'periodogram') {
     if (!periodogram || !periodogram.periods || !periodogram.periods.length) {
-      lcEl.innerHTML = '<div class="muted" style="padding:24px;text-align:center">Computing Generalized Lomb–Scargle periodogram…</div>';
+      Plotly.purge(lcEl);
+      const msg = (periodogram && periodogram.n_points !== undefined && periodogram.n_points < 12)
+        ? `Need at least 12 F146 epochs to compute a GLS periodogram (currently ${periodogram.n_points}).`
+        : 'Computing Generalized Lomb–Scargle periodogram…';
+      lcEl.innerHTML = `<div class="muted" style="padding:24px;text-align:center">${esc(msg)}</div>`;
     } else {
       const trace = {
         x: periodogram.periods,
@@ -751,9 +777,12 @@ function renderLightcurveShared({
 }
 
 async function ensureInspectorPeriodogram() {
-  if (!state.selectedOid || state.inspPeriodogram) return;
+  const reqOid = state.selectedOid;
+  if (!reqOid || state.inspPeriodogram) return;
   try {
-    const pg = await apiJson(`/api/v1/alerts/${encodeURIComponent(state.selectedOid)}/periodogram`);
+    const pg = await apiJson(`/api/v1/alerts/${encodeURIComponent(reqOid)}/periodogram`);
+    // Guard against user switching stars while periodogram was computing
+    if (state.selectedOid !== reqOid) return;
     state.inspPeriodogram = pg;
     if (pg.best_period) {
       state.inspPeriod = pg.best_period;
@@ -765,16 +794,19 @@ async function ensureInspectorPeriodogram() {
       setInspLcMode('phase');
     });
   } catch (err) {
-    showToast(`Periodogram error: ${err.message}`);
+    if (state.selectedOid === reqOid) showToast(`Periodogram error: ${err.message}`);
   }
 }
 
 function renderPeakChips(containerId, peaks, onClick) {
   const el = document.getElementById(containerId);
   if (!el) return;
-  el.innerHTML = (peaks || []).slice(0, 4).map((pk) =>
-    `<button class="peak-chip" data-p="${pk.period_d}" title="Power ${pk.power} · FAP ${pk.fap}">P=${pk.period_d.toFixed(3)}d</button>`
-  ).join('');
+  el.innerHTML = (peaks || []).slice(0, 4).filter((pk) => Number.isFinite(Number(pk.period_d))).map((pk) => {
+    const pd = Number(pk.period_d);
+    const pw = Number(pk.power || 0);
+    const fap = Number(pk.fap || 1);
+    return `<button class="peak-chip" data-p="${pd}" title="Power ${pw.toFixed(3)} · FAP ${fap.toExponential(1)}">P=${pd.toFixed(3)}d</button>`;
+  }).join('');
   el.querySelectorAll('.peak-chip').forEach((b) => {
     b.addEventListener('click', () => onClick(parseFloat(b.dataset.p)));
   });
@@ -823,11 +855,9 @@ async function renderInspectorLightcurveView() {
 
 /* ---------------------------------------------------------------------- Collaborator Vetting */
 function renderVettingHistory(records, currentDisp) {
-  if (currentDisp) {
-    state.selectedDisp = currentDisp;
-  }
+  state.selectedDisp = currentDisp || 'FOLLOW_UP';
   document.querySelectorAll('#vetDispPills .vet-pill').forEach((p) => {
-    p.classList.toggle('active', p.dataset.disp === state.selectedDisp);
+    p.classList.toggle('active', Boolean(currentDisp) && p.dataset.disp === currentDisp);
   });
   const list = document.getElementById('vetHistoryList');
   if (!records || !records.length) {
@@ -842,21 +872,25 @@ function renderVettingHistory(records, currentDisp) {
 }
 
 async function submitVetting() {
-  if (!state.selectedOid) return;
+  const reqOid = state.selectedOid;
+  if (!reqOid) return;
+  const disp = state.selectedDisp || 'FOLLOW_UP';
   const reviewer = (document.getElementById('vetReviewerInput').value || 'observer').trim();
   localStorage.setItem('roman_binml_reviewer', reviewer);
   const note = document.getElementById('vetNoteInput').value.trim();
   const btn = document.getElementById('btnSubmitVet');
   btn.disabled = true;
   try {
-    const res = await apiJson(`/api/v1/alerts/${encodeURIComponent(state.selectedOid)}/vetting`, {
+    const res = await apiJson(`/api/v1/alerts/${encodeURIComponent(reqOid)}/vetting`, {
       method: 'POST',
       headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ reviewer, disposition: state.selectedDisp, note }),
+      body: JSON.stringify({ reviewer, disposition: disp, note }),
     });
-    document.getElementById('vetNoteInput').value = '';
-    renderVettingHistory(res.records || [], state.selectedDisp);
-    showToast(`Saved ${state.selectedDisp} for ${state.selectedOid}`);
+    if (state.selectedOid === reqOid) {
+      document.getElementById('vetNoteInput').value = '';
+      renderVettingHistory(res.records || [], disp);
+    }
+    showToast(`Saved ${disp} for ${reqOid}`);
     await refreshStatus();
     await refreshAlerts();
   } catch (err) {
@@ -1423,6 +1457,7 @@ async function stepReplay() {
     const res = await apiJson('/api/v1/replay/step', { method: 'POST', headers: getAuthHeaders() });
     await refreshStatus();
     await refreshAlerts();
+    if (state.activeView === 'skymap') renderSkymap().catch(() => {});
     if (res.season_complete) {
       stopAutoPlay();
       showToast('72-day GBTDS season complete!');
@@ -1464,16 +1499,17 @@ function toggleAutoPlay() {
 }
 
 async function runLiveXmatch() {
-  if (!state.selectedOid) return;
+  const reqOid = state.selectedOid;
+  if (!reqOid) return;
   const btn = document.getElementById('btnRunXmatch');
   btn.disabled = true;
   btn.textContent = 'Querying TAP…';
   try {
-    const res = await apiJson(`/api/v1/alerts/${encodeURIComponent(state.selectedOid)}/xmatch`, {
+    const res = await apiJson(`/api/v1/alerts/${encodeURIComponent(reqOid)}/xmatch`, {
       method: 'POST', headers: getAuthHeaders(),
     });
-    renderXmatchCards(res.matches || []);
-    showToast(`Cross-match ${res.cached ? '(cached)' : 'complete'}: ${res.summary}`);
+    if (state.selectedOid === reqOid) renderXmatchCards(res.matches || []);
+    showToast(`Cross-match ${res.cached ? '(cached)' : 'complete'} for ${reqOid}: ${res.summary}`);
     await refreshAlerts();
   } catch (err) {
     showToast(`Cross-match failed: ${err.message}`);

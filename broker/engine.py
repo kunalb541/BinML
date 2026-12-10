@@ -378,14 +378,26 @@ class BrokerEngine:
         """Run one live ingestion cycle (RAPID Kafka or MAST S3 Parquet), committing offsets post-DB."""
         if self.ingestor is None:
             raise RuntimeError("No live ingestor attached to BrokerEngine")
-        dt = float(step_days if step_days is not None else self.config.step_days)
-        cur = float(self.db.get_meta("current_day", 0.0))
-        nxt = min(72.0, cur + dt)
-        chunks = self.ingestor.fetch_window(cur, nxt)
-        res = self.ingest_chunks(chunks, day_lo=cur, day_hi=nxt, source_name=self.ingestor.source_name)
-        if hasattr(self.ingestor, "commit"):
-            self.ingestor.commit()
-        return res
+        with self._ingest_lock:
+            dt = float(step_days if step_days is not None else self.config.step_days)
+            cur = float(self.db.get_meta("current_day", 0.0))
+            nxt = min(72.0, cur + dt)
+            chunks = self.ingestor.fetch_window(cur, nxt)
+            # In live mode, prefer true elapsed season day from latest observed MJD when available
+            if chunks:
+                max_mjd = max(
+                    float(np.max(t))
+                    for ch in chunks
+                    for (t, _m, _e) in ch.bands.values()
+                    if t.size > 0
+                )
+                live_day = max(0.0, min(72.0, max_mjd - float(self.config.season_start_mjd)))
+                if live_day > cur:
+                    nxt = live_day
+            res = self.ingest_chunks(chunks, day_lo=cur, day_hi=nxt, source_name=self.ingestor.source_name)
+            if hasattr(self.ingestor, "commit"):
+                self.ingestor.commit()
+            return res
 
     def step_replay(self, step_days: Optional[float] = None) -> Dict[str, Any]:
         """Advance the configured replay ingestor by ``step_days`` (default: 2.0 days)."""

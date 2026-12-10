@@ -58,34 +58,47 @@ class ModelConfigV6:
 
 
 class ConvStemV6(nn.Module):
-    """Strided conv stem with 4 non-learned extrema carry lanes (`dm_min, dm_max, z_min, z_max`)."""
+    """Strided conv stem with 4 non-learned extrema carry lanes (`dm_min, dm_max, z_min, z_max`).
+
+    Uses `GroupNorm` (sample-independent, preventing absent colour bands from polluting batch stats)
+    and masks empty bins (`obs_mask == 0`) before min/max extrema pooling so zero-filled pauses do
+    not overwrite genuine brightening/dimming extrema.
+    """
 
     def __init__(self, cfg: ModelConfigV6, stride: int):
         super().__init__()
         c = cfg.stem_channels
+        conv_c = c - 4
+        n_groups = 4 if (conv_c % 4 == 0 and conv_c >= 4) else 1
         self.stages = nn.ModuleList()
         in_c, remaining = IN_CH_V6, stride
         while remaining > 1:
             self.stages.append(nn.Sequential(
-                nn.Conv1d(in_c, c - 4, kernel_size=5, stride=2, padding=2),
+                nn.Conv1d(in_c, conv_c, kernel_size=5, stride=2, padding=2),
                 nn.GELU(),
-                nn.BatchNorm1d(c - 4),
+                nn.GroupNorm(n_groups, conv_c),
             ))
             in_c, remaining = c, remaining // 2
         self.out = nn.Conv1d(in_c, cfg.d_model, kernel_size=3, padding=1)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        obs = (x[:, 4:5] > 0.5).to(x.dtype)
         dm_mn = x[:, CH_DM_MIN:CH_DM_MIN + 1]
         dm_mx = x[:, CH_DM_MAX:CH_DM_MAX + 1]
         z_mn = x[:, CH_Z_MIN:CH_Z_MIN + 1]
         z_mx = x[:, CH_Z_MAX:CH_Z_MAX + 1]
+        sent = 1e4
         for stage in self.stages:
             y = stage(x)
-            dm_mx = F.max_pool1d(dm_mx, 2)
-            dm_mn = -F.max_pool1d(-dm_mn, 2)
-            z_mx = F.max_pool1d(z_mx, 2)
-            z_mn = -F.max_pool1d(-z_mn, 2)
-            x = torch.cat([y, dm_mn, dm_mx, z_mn, z_mx], dim=1)
+            # Mask empty bins with +/-sentinel before pooling so zero-fill cannot clip real extrema
+            valid = obs > 0.5
+            obs = F.max_pool1d(obs, 2)
+            pooled_valid = obs > 0.5
+            dm_mx = torch.where(pooled_valid, F.max_pool1d(torch.where(valid, dm_mx, -sent), 2), torch.zeros_like(obs))
+            dm_mn = torch.where(pooled_valid, -F.max_pool1d(-torch.where(valid, dm_mn, sent), 2), torch.zeros_like(obs))
+            z_mx = torch.where(pooled_valid, F.max_pool1d(torch.where(valid, z_mx, -sent), 2), torch.zeros_like(obs))
+            z_mn = torch.where(pooled_valid, -F.max_pool1d(-torch.where(valid, z_mn, sent), 2), torch.zeros_like(obs))
+            x = torch.cat([y, dm_mn.to(y.dtype), dm_mx.to(y.dtype), z_mn.to(y.dtype), z_mx.to(y.dtype)], dim=1)
         return self.out(x)
 
 
@@ -150,19 +163,17 @@ class BinMLv6(nn.Module):
             toks.append(t)
             keypad.append((~present[b]).unsqueeze(1).expand(-1, t.shape[1]))
 
-        if prior_tokens is None:
-            p_tok = torch.zeros((B, self.cfg.n_prior_tokens, self.cfg.d_model), device=device, dtype=dtype)
-            p_pad = torch.ones((B, self.cfg.n_prior_tokens), device=device, dtype=torch.bool)
-        else:
-            p_tok = self.prior_proj(prior_tokens)
+        if prior_tokens is not None and self.cfg.n_prior_tokens > 0:
+            p_tok = self.prior_proj(prior_tokens).to(toks[0].dtype)
             if prior_mask is None:
                 p_pad = torch.zeros((B, self.cfg.n_prior_tokens), device=device, dtype=torch.bool)
             else:
                 p_pad = ~prior_mask.bool()
-        toks.append(p_tok)
-        keypad.append(p_pad)
+            toks.append(p_tok)
+            keypad.append(p_pad)
 
-        h = torch.cat(toks, dim=1) + self.pos
+        h = torch.cat(toks, dim=1)
+        h = h + self.pos[:, :h.shape[1], :].to(h.dtype)
         pad = torch.cat(keypad, dim=1)  # True = masked out
         attn_mask = (~pad)[:, None, None, :]
         for blk in self.blocks:

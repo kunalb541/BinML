@@ -1,6 +1,6 @@
 # Roman·BinML Galactic Bulge Time-Domain Broker (`v1.5.0`)
 
-A lightweight, low-cost (**\$10–\$20/month AWS Lightsail `us-east-1`**) live stellar monitoring broker and observatory dashboard powered by the frozen **BinML 1.0.0** gap-aware checkpoint (`binml-gapaware.pt`, 505,479 parameters, 2.0 MB; methods paper: [arXiv:2612.04300](https://arxiv.org/abs/2612.04300)).
+A lightweight, low-cost (**\$12–\$24/month AWS Lightsail `us-east-1`**) live stellar monitoring broker and observatory dashboard powered by the frozen **BinML 1.0.0** gap-aware checkpoint (`binml-gapaware.pt`, 505,479 parameters, 2.0 MB; methods paper: [arXiv:2612.04300](https://arxiv.org/abs/2612.04300)).
 
 Unlike extragalactic optical alert brokers tuned for supernovae or sparse nightly surveys, **Roman·BinML** is built specifically for **high-cadence Galactic Bulge stellar time-domain monitoring** in Roman's Galactic Bulge Time-Domain Survey (**GBTDS**) — tracking **all six stellar classes** simultaneously as each 72-day season unfolds in ~2-day telemetry updates:
 
@@ -64,7 +64,7 @@ binml-broker serve --weights deploy/binml-gapaware.onnx --backend onnx --port 80
 ## 3. Alert Tiers, OOD Guardrails, Persistence & Reproducibility
 
 Every run records exact scientific provenance in SQLite (`meta_state` + `ingest_runs`) and exposes it at `GET /api/v1/status`:
-- **Model & Weights SHA-256:** `binml-gapaware.pt` (`GAPAWARE_THRESHOLD = 0.9563422799110413`, chosen at 90% purity on gapped simulated seasons), with optional **3-seed ensemble** (`--weights gapaware_ensemble` reporting `epistemic_std`) and optional **Temperature + Prior-Bias** calibration (`BINML_CAL_TEMPERATURE` / `BINML_CAL_BIAS`).
+- **Model & Weights SHA-256:** `binml-gapaware.pt` (`GAPAWARE_THRESHOLD = 0.9563422799110413`, chosen at 90% purity on gapped simulated seasons), with optional **3-seed ensemble** (`--weights gapaware_ensemble` reporting `epistemic_std`) and optional **Temperature + Prior-Bias** calibration (`BINML_BROKER_CAL_TEMP` / `BINML_BROKER_CAL_BIAS`).
 - **Time-Gated Persistence Rule:** Promoting an event to `ANOMALY_CONFIRMED` requires **2 consecutive updates spaced ≥ 1.5 days apart** (`persistence_required = 2`, `min_persistence_gap_days = 1.5`) above `GAPAWARE_THRESHOLD`, preventing rapid 12-minute Kafka re-deliveries from double-confirming a single transient spike.
 - **Logit Energy OOD & Faintness Guardrails:** Out-of-distribution bulge transients (such as impulsive M-dwarf flares with Logit Energy $E(x) > -5.5$) are automatically routed to **`OOD_NOVELTY`** instead of falsely triggering planetary microlensing alerts; faint low-SNR stars (`m_base_ref > 24.5`) are capped at `WATCH` with tag `faint_source_caution`.
 - **All-Star Alert Tiers (`broker/alerts.py`):**
@@ -88,7 +88,7 @@ Every run records exact scientific provenance in SQLite (`meta_state` + `ingest_
 ### Scientific Scope & Honest Caveats
 1. **Triage & monitoring, not autonomous rapid follow-up triggering:** Given Roman's ~2-day L2 downlink/calibration cadence plus BinML's measured conditional onset latency (~+5 days in simulation), use outputs to prioritise modelling, catalog vetting, and stellar monitoring.
 2. **Simulation-trained weights:** The released `gapaware` checkpoint is trained on synthetic curves + RMDC26 pauses and validated on 56,975 RMDC26 events; operating thresholds and calibration must be verified against real Roman Season 1 photometry in Feb–Apr 2027.
-3. **Scale boundary:** A single \$10–\$20/mo Lightsail box handles **~10k–100k actively monitored/pre-filtered bulge stars** cleanly (~1.2 GB bin state, ~2–10 min CPU batch scoring every 2 days). For the full ~100M+ Roman bulge stellar catalog, rely on RAPID's Kafka stream or an upstream flux-excursion filter to select active candidates before scoring.
+3. **Scale boundary:** A single \$12–\$24/mo Lightsail box handles **~10k–100k actively monitored/pre-filtered bulge stars** cleanly (~1.2–2.5 GB SQLite WAL + bin state, ~4.5 min ONNX CPU batch scoring at 100k stars). For the full ~100M–200M Roman bulge stellar catalog, rely on RAPID's Kafka stream or an upstream flux-excursion filter to select active candidates before scoring.
 
 ---
 
@@ -98,16 +98,19 @@ All endpoints return JSON (or CSV) with CORS enabled and interactive Swagger doc
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /api/v1/ready` | Production readiness probe (SQLite WAL size, DB health, free disk GB, last ingest UTC) |
+| `GET /api/v1/health` | Fast liveness check (`status: ok`, UTC timestamp, active mode) |
+| `GET /api/v1/ready` | Production readiness probe (SQLite WAL size, DB health, free disk GB, last ingest UTC; HTTP `503` when degraded) |
 | `GET /api/v1/status` | Live health, season day, model SHA-256, alert/OOD/vetting counts, verified Roman timeline, ingest latencies |
 | `GET /api/v1/alerts` | Filterable stream (`tier`, `label`, `vetting=UNVETTED\|VETTED`, `min_p_nonpspl`, `search`, spherical cone `ra,dec,radius`, `sort`) |
-| `GET /api/v1/alerts.csv` | Streaming bulk CSV export honoring all active search/cone/sort filters + `#` provenance headers |
+| `GET /api/v1/alerts.csv` | Bulk CSV export honoring active search/cone/sort filters + `#` provenance headers + formula-injection neutralization |
 | `GET /api/v1/feeds/alerts.atom` | Native Atom/RSS subscription feed honoring active tier, probability, and cone filters |
 | `GET /api/v1/alerts/{oid}` | Event summary, 6-class probs, Energy/OOD/epistemic diagnostics, evolution, catalog matches, vetting log, Brahmaand link |
 | `GET /api/v1/alerts/{oid}/lightcurve` | Dip+spike-preserving multi-band photometry (`F146`, `F087`, `F213`) in native & `Brahmaand` schemas |
 | `GET /api/v1/alerts/{oid}/periodogram` | Generalized Lomb–Scargle periodogram, analytic Baluev 1%/0.1% FAP thresholds, and top-5 peaks |
 | `GET /api/v1/alerts/{oid}/probabilities` | `ClassProb[]` (`?format=brahmaand` drop-in array) + Energy/OOD + streaming `evolution` |
-| `POST /api/v1/alerts/{oid}/xmatch` | Rate-limited cached cross-match against **SIMBAD TAP**, **AAVSO VSX**, and **ESA Gaia DR3 TAP** (`BINML_ADMIN_TOKEN` in live mode) |
+| `GET /api/v1/alerts/{oid}/catalogs` | Read cached SIMBAD / AAVSO VSX / ESA Gaia DR3 cross-match records for an event |
+| `POST /api/v1/alerts/{oid}/xmatch` | Rate-limited cached cross-match against **SIMBAD TAP**, **AAVSO VSX**, and **ESA Gaia DR3 TAP** (`BINML_ADMIN_TOKEN` for live mode & `?force=true`) |
+| `POST /api/v1/replay/step` & `/reset` | Advance or reset replay season window (`BINML_ADMIN_TOKEN` guarded; `403` in live mode) |
 | `GET / POST /api/v1/alerts/{oid}/vetting` | Read/record collaborator dispositions + notes stamped with model SHA-256 (`BINML_ADMIN_TOKEN` guarded when set) |
 | `GET /api/v1/vetting/export.csv` | Full collaborator vetting log CSV export |
 | `GET /api/v1/alerts/{oid}/export.csv` | Per-star photometry CSV with model provenance header |
@@ -125,7 +128,7 @@ See [`deploy/brahmaand-integration.md`](../deploy/brahmaand-integration.md) for 
 
 ## 5. Deploying on AWS Lightsail (`us-east-1`) + `roman.bramhaand.com`
 
-1. Provision a **\$10/mo (2 GB RAM) or \$20/mo (4 GB RAM) Lightsail** instance in **`us-east-1`** (same region as MAST Roman S3).
+1. Provision a **\$12/mo (`small_3_0`, 2 GB RAM) or \$24/mo (`medium_3_0`, 4 GB RAM) Lightsail** instance in **`us-east-1`** (same region as MAST Roman S3).
 2. Point DNS `A` record for **`roman.bramhaand.com`** to your Lightsail static IP (leaves your existing `bramhaand.com` service completely untouched).
 3. Launch the container:
    ```bash
@@ -142,6 +145,6 @@ See [`deploy/brahmaand-integration.md`](../deploy/brahmaand-integration.md) for 
 | Dimension | All-Sky Brokers (ANTARES / Fink / ALeRCE / Arandu) | Roman·BinML Broker |
 |---|---|---|
 | **Primary domain** | 10M+ nightly optical/IR alerts (SNe, TDEs, AGN, asteroids, general variables) | Dedicated **12.1-min Roman Galactic Bulge 6-class stellar monitoring** (`NonPSPL`, `PSPL`, `Eruptive`, `PeriodicVar`, `LongPeriodVar`, `Flat`) |
-| **Infrastructure cost** | Multi-node Kafka + Cassandra/Mongo + Spark/GPU clusters | Single **\$10–\$20/mo AWS Lightsail (`us-east-1`)** + SQLite WAL + 2 MB ONNX model |
+| **Infrastructure cost** | Multi-node Kafka + Cassandra/Mongo + Spark/GPU clusters | Single **\$12–\$24/mo AWS Lightsail (`us-east-1`)** + SQLite WAL + 2 MB ONNX model |
 | **Catalog matching** | Multi-TB local catalog mirrors | $0/mo on-demand cached **SIMBAD + AAVSO VSX + Gaia DR3** TAP queries for active stars |
 | **Relationship** | Full all-sky broker ecosystems | Complementary **domain micro-broker**: consumes RAPID/MAST upstream and can also be plugged *into* ANTARES / Fink / Arandu as a 2 MB ONNX classifier module |

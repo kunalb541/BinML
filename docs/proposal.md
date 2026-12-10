@@ -1,6 +1,8 @@
 # Roman·BinML: A Lightweight, Open 6-Class Galactic Bulge Time-Domain Broker for the Nancy Grace Roman Space Telescope
 
-**Live Service Target:** `roman.bramhaand.com` · **Codebase:** `kunalb541/BinML` · **Operating Footprint:** \$10–\$20/month (AWS Lightsail `us-east-1`)
+**Live Service Target:** `roman.bramhaand.com` · **Codebase:** `kunalb541/BinML` · **Methods Paper:** [arXiv:2612.04300](https://arxiv.org/abs/2612.04300) · **Operating Footprint:** \$12–\$24/month (AWS Lightsail `us-east-1`)
+
+> *Note: For the complete v1.5 API surface (including `OOD_NOVELTY`, GLS periodograms, CSV upload, collaborator vetting, and Atom feeds), security/scaling runbook, and next-generation 10-class `BinML v2` roadmap, see [`docs/broker.md`](broker.md), [`docs/operations_security_scaling.md`](operations_security_scaling.md), and [`docs/scientific_verification_v2.md`](scientific_verification_v2.md).*
 
 ---
 
@@ -22,9 +24,9 @@ No open, lightweight, high-cadence **6-class Galactic Bulge stellar monitor** ex
 
 ---
 
-## 2. Technical Design & Why It Costs \$10–\$20/Month
+## 2. Technical Design & Why It Costs \$12–\$24/Month
 
-Roman·BinML achieves survey-relevant triage on a single **\$10/mo (2 GB RAM)** or **\$20/mo (4 GB RAM)** AWS Lightsail node in **`us-east-1`** through four architectural choices:
+Roman·BinML achieves survey-relevant triage on a single **\$12/mo (`small_3_0`, 2 GB RAM)** or **\$24/mo (`medium_3_0`, 4 GB RAM)** AWS Lightsail node in **`us-east-1`** through four architectural choices:
 
 1. **Zero DIA Duplication & Zero Egress:** Co-locating in `us-east-1` with **MAST AWS S3** eliminates cross-region egress fees. The broker consumes upstream **RAPID Kafka** alerts and **MSOS L4 Parquet / Fiducial catalogs** directly rather than reprocessing raw pixels.
 2. **2.0 MB Gap-Aware Model & Compact Incremental State:** Inference uses the **505,479-parameter `BinMLv5` gap-aware checkpoint** (`binml-gapaware.pt` or **ONNX Runtime CPU** at ~180 MB RSS with zero PyTorch runtime, ~2.7 ms/star). A convolutional stem feeds a 4-block pre-norm transformer (`156 tokens × 5 channels`), reserving **non-learned min/max pooling carry lanes** so narrow caustic spikes survive downsampling by construction. Per-star light-curve state is stored in SQLite (WAL) as zlib-compressed `IncrementalEventBins` (~3–12 KB/star), supporting ~2-day L2 cadence appends and $O(1)$ Season-1 baseline (`m_base_ref`) updates via `shift_baseline()` whenever MSOS refines its L4 Fiducial Catalog.
@@ -51,6 +53,6 @@ Roman·BinML achieves survey-relevant triage on a single **\$10/mo (2 GB RAM)** 
 
 - **Triage and Monitoring, Not Sub-Hour Triggering:** Roman's ~2-day L2 downlink/calibration cadence and BinML's measured conditional onset latency (+5.0-day median in simulation) position this broker for modelling prioritization, catalog vetting, and stellar variability monitoring—not autonomous sub-hour follow-up triggering.
 - **Simulation-Trained Weights Requiring Season-1 Calibration:** `binml-gapaware.pt` was trained on synthetic multi-band light curves (legacy Cycle-7-inspired 15-min `F146` / 6-h colour base cadence with imposed RMDC26 pauses) and validated on 56,975 RMDC26 events. Operating thresholds (`0.9563`) and class calibration must be empirically verified against real Season-1 Roman GBTDS photometry (~12-min `F146`, 66-s exposures) in February–April 2027.
-- **Scale Boundary:** One \$10–\$20/month Lightsail instance cleanly sustains **~10k–100k pre-filtered active bulge stars** (~1.2 GB bin state, ~2–10 min CPU batch scoring every 2 days), relying on RAPID's Kafka stream or an upstream flux-excursion filter to pre-select active targets from the ~100M+ Roman bulge catalog.
+- **Scale Boundary:** One \$12–\$24/month Lightsail instance cleanly sustains **~10k–100k pre-filtered active bulge stars** (~1.2–2.5 GB SQLite WAL + bin state, ~4.5 min ONNX CPU batch scoring at 100k stars), relying on RAPID's Kafka stream or an upstream flux-excursion filter to pre-select active targets from the ~100M–200M Roman bulge catalog.
 
 **Call for Collaborators:** We welcome partnerships with **RGES-PIT**, **RAPID**, **Arandu**, and **Galactic Bulge stellar-variability teams** ahead of GBTDS Season 1 on: (1) validating live RAPID Kafka / MSOS L4 Parquet schemas during January 2027 early operations, (2) empirically recalibrating thresholds and 6-class priors on early Season-1 photometry, and (3) embedding the 2 MB ONNX classifier or consuming `roman.bramhaand.com` alerts in downstream modelling and variable-star workflows.
