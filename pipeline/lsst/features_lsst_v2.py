@@ -165,6 +165,118 @@ def encode_lsst_metadata_v2(
     return out
 
 
+def assess_lsst_detectability(
+    mjd: np.ndarray,
+    bands: Sequence[Any] | np.ndarray,
+    flux: np.ndarray,
+    flux_err: np.ndarray,
+    detected: Optional[np.ndarray] = None,
+    *,
+    horizon_days: Optional[float] = None,
+    t_trigger_mjd: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Stage-0 Hierarchical Detectability / Variability Gate (`Flat` vs `Active`) on signed DIA flux.
+
+    Evaluates statistically calibrated evidence of astrophysical variability/detection above pure
+    constant-baseline photometric noise (`flux == 0` in difference-imaging / baseline-subtracted flux):
+      - `is_flat = True` iff zero 5-sigma survey detections (`n_detected == 0`), `peak_abs_snr < 5.0`,
+        at most 1 random `>= 3-sigma` noise excursion (`n_snr3 <= 1`), and no significant global
+        chi-square excess (`excess_var_z < 3.5` or `chi2_null_red < 1.8`).
+      - Never suppresses genuine active Rubin DIA alerts (including short 2-3 epoch plateaus where
+        difference flux is >= 5-sigma above zero!) while cleanly catching constant/quiescent stars
+        from uploaded CSVs, forced photometry, or the `Flat` simulator preset.
+    """
+    t = np.asarray(mjd, dtype=np.float64).reshape(-1)
+    f = np.asarray(flux, dtype=np.float64).reshape(-1)
+    fe = np.asarray(flux_err, dtype=np.float64).reshape(-1)
+    n = min(t.size, f.size, fe.size, len(bands))
+    if n == 0:
+        return {
+            "stage0_label": "Flat",
+            "is_flat": True,
+            "p_flat": 0.99,
+            "p_active": 0.01,
+            "n_valid": 0,
+            "n_detected": 0,
+            "n_snr5": 0,
+            "n_snr3": 0,
+            "peak_abs_snr": 0.0,
+            "chi2_null_red": 0.0,
+            "excess_var_z": 0.0,
+        }
+    t, f, fe = t[:n], f[:n], fe[:n]
+    det = np.abs(f) >= 5.0 * np.maximum(fe, 1e-6) if detected is None else np.asarray(detected, dtype=np.bool_).reshape(-1)[:n]
+    ok = np.isfinite(t) & np.isfinite(f) & np.isfinite(fe) & (fe > 0.0)
+    if horizon_days is not None and np.any(ok):
+        det_ok = ok & det
+        t0 = float(t_trigger_mjd) if t_trigger_mjd is not None else (
+            float(np.min(t[det_ok])) if np.any(det_ok) else float(np.min(t[ok]))
+        )
+        ok = ok & ((t - t0) <= float(horizon_days) + 1e-9)
+
+    n_valid = int(np.sum(ok))
+    if n_valid == 0:
+        return {
+            "stage0_label": "Flat",
+            "is_flat": True,
+            "p_flat": 0.99,
+            "p_active": 0.01,
+            "n_valid": 0,
+            "n_detected": 0,
+            "n_snr5": 0,
+            "n_snr3": 0,
+            "peak_abs_snr": 0.0,
+            "chi2_null_red": 0.0,
+            "excess_var_z": 0.0,
+        }
+
+    f_v = f[ok]
+    fe_v = np.maximum(fe[ok], 1e-6)
+    det_v = det[ok]
+    snr = f_v / fe_v
+    abs_snr = np.abs(snr)
+    n_det = int(np.sum(det_v))
+    n_snr5 = int(np.sum(abs_snr >= 5.0))
+    n_snr3 = int(np.sum(abs_snr >= 3.0))
+    peak_snr = float(np.max(abs_snr))
+    chi2_sum = float(np.sum(np.minimum(snr * snr, 1e6)))
+    chi2_red = chi2_sum / float(n_valid)
+    excess_z = (chi2_sum - float(n_valid)) / math.sqrt(2.0 * float(n_valid))
+
+    is_flat = bool(
+        (n_det == 0)
+        and (peak_snr < 5.0)
+        and (n_snr3 <= 1)
+        and ((excess_z < 3.5) or (chi2_red < 1.8))
+    )
+    score_act = (
+        (2.4 if n_det >= 1 else 0.0)
+        + 0.90 * max(0.0, peak_snr - 4.0)
+        + 0.65 * max(0.0, float(n_snr3 - 1))
+        + 0.45 * max(0.0, excess_z - 2.5)
+    )
+    if is_flat:
+        p_flat = float(np.clip(1.0 / (1.0 + math.exp(-(2.8 - score_act))), 0.55, 0.995))
+        p_active = 1.0 - p_flat
+    else:
+        p_active = float(np.clip(1.0 / (1.0 + math.exp(-(score_act - 0.8))), 0.55, 0.999))
+        p_flat = 1.0 - p_active
+
+    return {
+        "stage0_label": "Flat" if is_flat else "Active",
+        "is_flat": is_flat,
+        "p_flat": round(p_flat, 5),
+        "p_active": round(p_active, 5),
+        "n_valid": n_valid,
+        "n_detected": n_det,
+        "n_snr5": n_snr5,
+        "n_snr3": n_snr3,
+        "peak_abs_snr": round(peak_snr, 2),
+        "chi2_null_red": round(chi2_red, 3),
+        "excess_var_z": round(excess_z, 2),
+    }
+
+
 def tokenize_lsst_v2_lightcurve(
     mjd: np.ndarray,
     bands: Sequence[Any] | np.ndarray,
@@ -177,7 +289,7 @@ def tokenize_lsst_v2_lightcurve(
     max_len: int = MAX_SEQ_LEN_LSST,
     t_trigger_mjd: Optional[float] = None,
 ) -> Dict[str, Any]:
-    """Tokenize 6-band `ugrizy` photometry with 15-D v2 observation-time metadata."""
+    """Tokenize 6-band `ugrizy` photometry with 15-D v2 observation-time metadata + Stage-0 detectability."""
     mv = (
         np.asarray(meta_vec, dtype=np.float32)
         if meta_vec is not None
@@ -185,7 +297,7 @@ def tokenize_lsst_v2_lightcurve(
     )
     if mv.shape != (META_DIM_LSST_V2,):
         raise ValueError(f"Expected v2 meta_vec of shape ({META_DIM_LSST_V2},), got {mv.shape}")
-    return tokenize_lsst_lightcurve(
+    out = tokenize_lsst_lightcurve(
         mjd=mjd,
         bands=bands,
         flux=flux,
@@ -196,6 +308,16 @@ def tokenize_lsst_v2_lightcurve(
         max_len=max_len,
         t_trigger_mjd=t_trigger_mjd,
     )
+    out["detectability"] = assess_lsst_detectability(
+        mjd=mjd,
+        bands=bands,
+        flux=flux,
+        flux_err=flux_err,
+        detected=detected,
+        horizon_days=horizon_days,
+        t_trigger_mjd=t_trigger_mjd,
+    )
+    return out
 
 
 def tokenize_zenodo_lsst_microlensing_row_v2(

@@ -596,7 +596,7 @@ def fetch_antares_magnitude_lightcurve(
         r = cli.get(f"{base}/loci/{lid_q}/alerts")
         r.raise_for_status()
         alerts = [a for a in (_safe_json_obj(r).get("data") or []) if isinstance(a, dict)]
-        rows: List[Tuple[float, str, Optional[float], Optional[float], Optional[float], bool, str]] = []
+        rows: List[Tuple[float, str, Optional[float], Optional[float], Optional[float], bool, str, Optional[str]]] = []
         for al in alerts:
             props = al.get("properties") or {}
             mjd = _valid_float(props.get("ant_mjd") or al.get("mjd"), 40000.0, 90000.0)
@@ -606,7 +606,14 @@ def fetch_antares_magnitude_lightcurve(
             if not band_raw:
                 continue
             survey_id = props.get("ant_survey")
-            survey_lbl = "LSST" if str(survey_id) == "4" or str(al.get("id") or "").startswith("lsst:") else str(al.get("survey") or survey_id or "ANTARES")
+            al_id_str = str(al.get("alert_id") or al.get("id") or "")
+            survey_lbl = "LSST" if str(survey_id) == "4" or al_id_str.startswith("lsst:") else str(al.get("survey") or survey_id or "ANTARES")
+            raw_dsid = props.get("lsst_diaSource_diaSourceId")
+            dsid_str: Optional[str] = None
+            if raw_dsid is not None and str(raw_dsid).strip().isdigit():
+                dsid_str = str(raw_dsid).strip()
+            elif al_id_str.startswith("lsst:") and al_id_str[5:].strip().isdigit():
+                dsid_str = al_id_str[5:].strip()
             mag = _valid_float(props.get("ant_mag"), 5.0, 35.0)
             mag_err = _valid_float(props.get("ant_magerr"), 0.0, 10.0)
             mag_lim = _valid_float(props.get("ant_maglim"), 5.0, 35.0)
@@ -626,7 +633,7 @@ def fetch_antares_magnitude_lightcurve(
                     is_ul = True
                 else:
                     continue
-            rows.append((mjd, band_raw, mag, mag_err, mag_lim, is_ul, survey_lbl))
+            rows.append((mjd, band_raw, mag, mag_err, mag_lim, is_ul, survey_lbl, dsid_str))
         # When a locus contains genuine Vera C. Rubin / LSST alerts alongside historical ZTF data,
         # keep strictly the Rubin / LSST 6-band ugrizy points so multi-year ZTF history does not clutter the curve.
         lsst_rows = [r for r in rows if r[6] == "LSST"]
@@ -645,6 +652,7 @@ def fetch_antares_magnitude_lightcurve(
             "mag_lim": [round(r[4], 4) if r[4] is not None else None for r in rows],
             "is_upper_limit": [r[5] for r in rows],
             "survey": [r[6] for r in rows],
+            "dia_source_id": [r[7] for r in rows],
         }
     finally:
         if own:

@@ -850,7 +850,11 @@ def test_breaker12_all_regressions(tmp_path):
         assert 'id="lsstSearchInput"' not in html and 'id="lsstInspLatency"' not in html
         assert 'data-lcls="__TNS__"' not in html and 'data-lcls=""' not in html
         assert 'id="lsstCutoutImg"' in html and 'id="simSurveyTabs"' in html
+        assert 'id="lsstEpochCutoutStrip"' in html and 'id="lsstEpochImgDiff"' in html
         assert '<option value="n_obs" selected>Most observations</option>' in html
+        # Per-epoch cutout endpoint rejects non-numeric dia_source_id cleanly (400)
+        r_bad_ds = client.get("/api/v1/lsst/alerts/170019717277810782/cutout?kind=difference&dia_source_id=../etc")
+        assert r_bad_ds.status_code == 400
         # Verify ANTARES v2 includes both Extragalactic and Galactic Rubin streams
         from broker.ingest.antares_lsst import DEFAULT_ANTARES_LSST_TAGS, _ANTARES_LSST_QUERY_SPECS
         assert "young_rubin_transients" in DEFAULT_ANTARES_LSST_TAGS
@@ -889,6 +893,160 @@ def test_lsst_db_galactic_extragalactic_counts(tmp_path):
     assert [r["dia_object_id"] for r in st.list_alerts(ra=267.0, dec=-29.0, radius=0.2)] == ["1002"]
     assert st.count_alerts(search="267.0, -29.0, 2.0") == 2
     st.close()
+
+
+def test_v21_detection_only_and_obs_cap_augmentations():
+    """Verify v2.1 Year-1 Rubin detection-only & sparse obs-cap GPU augmentations stay strictly causal & finite."""
+    import torch
+    from pipeline.lsst.model_lsst_v2 import apply_lsst_v2_train_augmentations
+
+    bsz, seq = 4, 48
+    obs = torch.zeros((bsz, seq, 9), dtype=torch.float32)
+    times = torch.linspace(-20.0, 40.0, seq).unsqueeze(0).repeat(bsz, 1)
+    bands = (torch.arange(seq) % 6).unsqueeze(0).repeat(bsz, 1)
+    valid = torch.ones((bsz, seq), dtype=torch.bool)
+    meta = torch.ones((bsz, 15), dtype=torch.float32) * 0.5
+    bstats = torch.zeros((bsz, 30), dtype=torch.float32)
+    # Only observations at index >= 20 are detections (detected_bool = ch 4)
+    obs[:, 20:, 0] = 3.0
+    obs[:, 20:, 2] = 2.0
+    obs[:, 20:, 3] = 1.0
+    obs[:, 20:, 4] = 1.0
+
+    gen = torch.Generator()
+    gen.manual_seed(123)
+    o2, t2, b2, v2, m2, s2 = apply_lsst_v2_train_augmentations(
+        obs, times, bands, valid, meta, bstats,
+        detect_only_prob=1.0,
+        causal_prefix_prob=0.0,
+        pre_crop_prob=0.0,
+        band_subset_drop_prob=0.0,
+        obs_drop_prob=0.0,
+        max_obs_cap_prob=1.0,
+        max_obs_range=(4, 8),
+        time_jitter_days=0.0,
+        generator=gen,
+    )
+    assert torch.isfinite(o2).all() and torch.isfinite(t2).all() and torch.isfinite(s2).all()
+    # Zero non-detections survive!
+    assert not (v2[:, :20]).any()
+    # Surviving counts strictly within [4, 8] and t=0 re-anchored to first surviving detection
+    counts = v2.sum(dim=1)
+    assert (counts >= 4).all() and (counts <= 8).all()
+    for i in range(bsz):
+        t_first = t2[i, v2[i]].min().item()
+        assert abs(t_first) < 1e-4
+
+
+def test_web_ui_all_transients_legend_and_cutout_invariants():
+    """Verify the web dashboard includes an in-flow legend covering all 20 Rubin/LSST classes + per-epoch cutouts."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    html = (root / "broker/web/index.html").read_text(encoding="utf-8")
+    js = (root / "broker/web/app.js").read_text(encoding="utf-8")
+    assert 'id="lsstClassLegendPanel"' in html
+    assert 'id="btnLsstClassLegend"' in html
+    assert 'id="skymapClassLegend"' in html
+    assert 'id="lsstEpochCutoutStrip"' in html
+    assert "Stage-0 Detectability Gate" in html
+    assert "LSST_CLASS_LEGEND_GROUPS" in js
+    assert "code: 'Flat'" in js
+    for cname in CLASS_NAMES_LSST_V2:
+        assert f"code: '{cname}'" in js, f"Missing {cname} in LSST_CLASS_LEGEND_GROUPS"
+
+
+def test_stage0_hierarchical_flat_detectability_gate(tmp_path):
+    """Verify Stage-0 Detectability Gate cleanly labels flat/quiescent curves `Flat` with P(Flat) vs P(Active) only."""
+    pytest.importorskip("onnx")
+    pytest.importorskip("onnxruntime")
+    import json
+    import torch
+    from broker.lsst_api import _parse_lsst_csv
+    from broker.lsst_scorer import OnnxLSSTEnsembleScorer
+    from broker.lsst_simulator import LSST_SIM_PRESETS, simulate_lsst_event
+    from pipeline.lsst.features_lsst_v2 import assess_lsst_detectability, encode_lsst_metadata_v2, tokenize_lsst_v2_lightcurve
+    from pipeline.lsst.model_lsst_v2 import build_binml_lsst_v2
+    from pipeline.lsst.onnx_export import export_lsst_model_to_onnx
+
+    # 1. Pure constant AB-magnitude CSV upload -> Flat (Stage-0)
+    rng = np.random.default_rng(7)
+    lines = ["band,mjd,mag,mag_err"]
+    for i in range(28):
+        b = ["g", "r", "i", "z"][i % 4]
+        m_val = 20.50 + float(rng.normal(0.0, 0.015))
+        lines.append(f"{b},{61000.0 + i * 2.5:.3f},{m_val:.4f},0.0200")
+    parsed = _parse_lsst_csv("\n".join(lines))
+    det_flat = assess_lsst_detectability(parsed["mjd"], parsed["bands"], parsed["flux"], parsed["flux_err"], parsed["detected"])
+    assert det_flat["is_flat"] is True
+    assert det_flat["stage0_label"] == "Flat"
+    assert det_flat["p_flat"] > 0.70 and abs(det_flat["p_flat"] + det_flat["p_active"] - 1.0) < 1e-4
+
+    # 2. Simulated `flat` Rubin preset -> Flat; active `snia` preset -> Active
+    assert "flat" in LSST_SIM_PRESETS
+    sim_flat = simulate_lsst_event("flat", seed=42)
+    det_sf = assess_lsst_detectability(sim_flat["mjd"], sim_flat["bands"], sim_flat["flux"], sim_flat["flux_err"], sim_flat["detected"])
+    assert det_sf["is_flat"] is True
+
+    sim_sn = simulate_lsst_event("snia", seed=42)
+    det_sn = assess_lsst_detectability(sim_sn["mjd"], sim_sn["bands"], sim_sn["flux"], sim_sn["flux_err"], sim_sn["detected"])
+    assert det_sn["is_flat"] is False and det_sn["stage0_label"] == "Active" and det_sn["p_active"] > 0.90
+
+    # 3. 3-epoch constant-flux Type II-P supernova plateau in DIA flux (>15 sigma above zero) MUST stay Active!
+    det_plat = assess_lsst_detectability(
+        np.array([61000.0, 61003.0, 61006.0]),
+        ["r", "r", "r"],
+        np.array([120.0, 122.0, 119.0]),
+        np.array([8.0, 8.0, 8.0]),
+        np.array([True, True, True]),
+    )
+    assert det_plat["is_flat"] is False and det_plat["stage0_label"] == "Active"
+
+    # 4. End-to-end ONNX scorer: Flat returns ONLY `{"Flat", "Active"}` probabilities and suppresses OOD!
+    model = build_binml_lsst_v2(d_model=32, n_heads=2, n_layers=1, embed_dim=16)
+    bdir = tmp_path / "v2_flat_bundle"
+    bdir.mkdir()
+    export_lsst_model_to_onnx(model, bdir / "m1.onnx", opset=17, verify=False)
+    pi = (np.ones(N_CLASSES_LSST_V2) / N_CLASSES_LSST_V2).tolist()
+    bundle = {
+        "bundle_version": "binml-lsst-v2-test",
+        "taxonomy": "elasticc2-20class",
+        "meta_dim": 15,
+        "class_names": list(CLASS_NAMES_LSST_V2),
+        "n_members": 1,
+        "members": [{
+            "seed": 1,
+            "onnx_file": "m1.onnx",
+            "calibration": {"temperature": 1.0, "prior_bias": [0.0] * N_CLASSES_LSST_V2, "nll_before": 1.0, "nll_after": 1.0, "ece_before": 0.1, "ece_after": 0.1, "normalize_logits": True},
+            "train_effective_prior": pi,
+            "mahalanobis": {"class_means": np.zeros((N_CLASSES_LSST_V2, 16)).tolist(), "precision": np.eye(16).tolist(), "threshold_95": 10.0, "threshold_99": 20.0},
+        }],
+        "ens_calibration": {"temperature": 1.0, "prior_bias": [0.0] * N_CLASSES_LSST_V2, "nll_before": 1.0, "nll_after": 1.0, "ece_before": 0.1, "ece_after": 0.1, "normalize_logits": False},
+        "balanced_prior": pi,
+        "sky_prior": pi,
+        "ens_maha_thresholds": [1.0, 1.4],
+        "conformal_q95_balanced": [0.95] * N_CLASSES_LSST_V2,
+        "conformal_q95_sky": [0.95] * N_CLASSES_LSST_V2,
+    }
+    (bdir / "lsst_v2_ens3_bundle.json").write_text(json.dumps(bundle))
+    sc = OnnxLSSTEnsembleScorer(bdir)
+
+    mv = encode_lsst_metadata_v2(ra_deg=150.0, dec_deg=1.0)
+    tok_flat = tokenize_lsst_v2_lightcurve(sim_flat["mjd"], sim_flat["bands"], sim_flat["flux"], sim_flat["flux_err"], sim_flat["detected"], meta_vec=mv)
+    res_flat = sc.score_one(tok_flat)
+    assert res_flat["top_class"] == "Flat"
+    assert res_flat["suppress_probabilities"] is True
+    assert set(res_flat["probabilities"].keys()) == {"Flat", "Active"}
+    assert res_flat["is_ood_95"] is False and res_flat["is_class99_anomaly_candidate"] is False
+
+    tok_sn = tokenize_lsst_v2_lightcurve(sim_sn["mjd"], sim_sn["bands"], sim_sn["flux"], sim_sn["flux_err"], sim_sn["detected"], meta_vec=mv)
+    res_sn = sc.score_one(tok_sn)
+    assert res_sn["top_class"] != "Flat"
+    assert res_sn["suppress_probabilities"] is False
+    assert len(res_sn["probabilities"]) == N_CLASSES_LSST_V2
+
+
+
 
 
 

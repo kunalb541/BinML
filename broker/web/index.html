@@ -9,7 +9,7 @@
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" defer></script>
   <script src="https://aladin.cds.unistra.fr/AladinLite/api/v3/latest/aladin.js" defer></script>
-  <link rel="stylesheet" href="/static/styles.css?v=4.2" />
+  <link rel="stylesheet" href="/static/styles.css?v=4.4" />
 </head>
 <body>
   <div class="sky-backdrop" aria-hidden="true"></div>
@@ -155,6 +155,7 @@
           <option value="RRL">RR Lyrae (RRL)</option>
           <option value="Delta-Scuti">Delta-Scuti</option>
           <option value="EB">Eclipsing Binary (EB)</option>
+          <option value="Flat">Flat (Stage-0)</option>
         </select>
       </div>
 
@@ -167,6 +168,14 @@
           <option value="jsd">Most model disagreement</option>
         </select>
 
+        <button type="button" class="btn btn-ghost btn-sm" id="btnLsstClassLegend" aria-expanded="false" aria-controls="lsstClassLegendPanel" title="Show legend and descriptions for all 20 Rubin/LSST transient &amp; variable classes">
+          <svg class="ico ico-xs" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="8" cy="8" r="6"/>
+            <path d="M8 7.2v3.6M8 4.9h.01"/>
+          </svg>
+          <span>Legend</span>
+        </button>
+
         <a class="btn btn-ghost btn-sm" id="btnLsstExportCsv" href="/api/v1/lsst/alerts.csv" title="Download matching alerts as CSV">
           <svg class="ico ico-xs" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M8 2.75v7.5M5 7.5l3 3 3-3M3 13h10"/>
@@ -175,6 +184,22 @@
         </a>
       </div>
     </div>
+
+    <!-- In-Flow Collapsible All-20 Transient & Variable Class Legend (Zero Floating Elements) -->
+    <section class="panel class-legend-panel hidden" id="lsstClassLegendPanel" aria-label="Transient and variable class legend">
+      <div class="class-legend-head">
+        <div class="class-legend-title-group">
+          <h2>Transient &amp; Variable Class Legend</h2>
+          <span class="muted">All 20 Rubin / LSST classes (click any class to filter the stream)</span>
+        </div>
+        <button type="button" class="obs-mini-btn" id="btnCloseLsstClassLegend" aria-label="Hide class legend">Close ×</button>
+      </div>
+      <div class="class-legend-grid" id="lsstClassLegendGrid"></div>
+      <div class="class-legend-footnote">
+        <span><strong>Stage-0 Detectability Gate (<code>Flat</code> vs <code>Active</code>):</strong> Constant or sub-threshold curves with no ≥ 5σ variability show <code>Flat — Needs more data points</code> with only <code>P(Flat)</code> vs <code>P(Active)</code> until real variability arrives.</span>
+        <span><strong>Transits &amp; unmodeled objects:</strong> Deep periodic dips map to <code>EB</code>, while out-of-taxonomy physics (e.g., Miras, exoplanet transits, rare artifacts) are flagged <code>Unusual (OOD)</code>.</span>
+      </div>
+    </section>
 
     <!-- Contextual Live Lookup Prompt (appears automatically when user pastes an 18-digit Rubin ID) -->
     <div class="live-lookup-banner hidden" id="lsstLiveLookupBanner">
@@ -294,6 +319,65 @@
             </div>
 
             <div id="lsstLcPlot" class="plot-box plot-box-lg"></div>
+
+            <!-- In-Flow Per-Epoch Rubin Cutout Strip (appears on graph point click; zero floating elements) -->
+            <div class="epoch-cutout-hint" id="lsstEpochCutoutHint">
+              Click any detection point on the light curve to inspect its Rubin <strong>Science</strong>, <strong>Template</strong>, and <strong>Difference</strong> cutouts for that epoch.
+            </div>
+            <div class="epoch-cutout-strip hidden" id="lsstEpochCutoutStrip" aria-live="polite">
+              <div class="epoch-cutout-info">
+                <div class="epoch-cutout-top">
+                  <span class="epoch-band-badge mono" id="lsstEpochBand">—</span>
+                  <span class="epoch-mjd mono" id="lsstEpochMjd">MJD —</span>
+                </div>
+                <div class="epoch-cutout-sub mono" id="lsstEpochMag">—</div>
+                <div class="epoch-cutout-id mono" id="lsstEpochSourceId">diaSourceId —</div>
+                <div class="epoch-cutout-nav">
+                  <button type="button" class="obs-mini-btn" id="btnLsstEpochPrev" title="Previous observation">‹ Prev</button>
+                  <span class="epoch-idx-label mono" id="lsstEpochCounter">0 / 0</span>
+                  <button type="button" class="obs-mini-btn" id="btnLsstEpochNext" title="Next observation">Next ›</button>
+                  <button type="button" class="obs-mini-btn" id="btnLsstEpochClose" title="Hide epoch cutouts" aria-label="Hide epoch cutouts">×</button>
+                </div>
+              </div>
+              <div class="epoch-stamps-row">
+                <div class="epoch-stamp-tile">
+                  <div class="epoch-stamp-frame">
+                    <img id="lsstEpochImgSci" class="pixelated-stamp" alt="Rubin Science stamp for clicked epoch" />
+                    <div class="obs-cutout-fallback hidden" id="lsstEpochFbSci">Unavailable</div>
+                    <svg class="obs-reticle" viewBox="0 0 100 100" aria-hidden="true">
+                      <line x1="50" y1="30" x2="50" y2="43" /><line x1="50" y1="57" x2="50" y2="70" />
+                      <line x1="30" y1="50" x2="43" y2="50" /><line x1="57" y1="50" x2="70" y2="50" />
+                      <circle cx="50" cy="50" r="10" fill="none" />
+                    </svg>
+                  </div>
+                  <span class="epoch-stamp-label mono">Science</span>
+                </div>
+                <div class="epoch-stamp-tile">
+                  <div class="epoch-stamp-frame">
+                    <img id="lsstEpochImgTmp" class="pixelated-stamp" alt="Rubin Template stamp for clicked epoch" />
+                    <div class="obs-cutout-fallback hidden" id="lsstEpochFbTmp">Unavailable</div>
+                    <svg class="obs-reticle" viewBox="0 0 100 100" aria-hidden="true">
+                      <line x1="50" y1="30" x2="50" y2="43" /><line x1="50" y1="57" x2="50" y2="70" />
+                      <line x1="30" y1="50" x2="43" y2="50" /><line x1="57" y1="50" x2="70" y2="50" />
+                      <circle cx="50" cy="50" r="10" fill="none" />
+                    </svg>
+                  </div>
+                  <span class="epoch-stamp-label mono">Template</span>
+                </div>
+                <div class="epoch-stamp-tile epoch-stamp-tile-diff">
+                  <div class="epoch-stamp-frame">
+                    <img id="lsstEpochImgDiff" class="pixelated-stamp" alt="Rubin Difference stamp for clicked epoch" />
+                    <div class="obs-cutout-fallback hidden" id="lsstEpochFbDiff">Unavailable</div>
+                    <svg class="obs-reticle" viewBox="0 0 100 100" aria-hidden="true">
+                      <line x1="50" y1="30" x2="50" y2="43" /><line x1="50" y1="57" x2="50" y2="70" />
+                      <line x1="30" y1="50" x2="43" y2="50" /><line x1="57" y1="50" x2="70" y2="50" />
+                      <circle cx="50" cy="50" r="10" fill="none" />
+                    </svg>
+                  </div>
+                  <span class="epoch-stamp-label mono">Difference</span>
+                </div>
+              </div>
+            </div>
           </div>
 
           <!-- Step 4: Top Class Probabilities (Clean, Uncrowded) -->
@@ -303,7 +387,10 @@
                 <h2>Top Predictions</h2>
                 <span class="muted" id="lsstInspPriorLabel">Rubin sky-rate prior</span>
               </div>
-              <button class="inline-action-btn" id="btnLsstToggleAllProbs">Show all 20</button>
+              <div class="section-actions-inline">
+                <button type="button" class="inline-action-btn" id="btnLsstOpenLegendFromProbs">Class legend</button>
+                <button class="inline-action-btn" id="btnLsstToggleAllProbs">Show all 20</button>
+              </div>
             </div>
             <div class="prob-bars prob-bars-two-col" id="lsstInspProbBars"></div>
           </div>
@@ -657,6 +744,7 @@
         </div>
       </div>
       <div id="skymapPlot" class="skymap-box"></div>
+      <div class="skymap-legend-strip" id="skymapClassLegend" aria-label="Sky map transient class color legend"></div>
     </div>
   </section>
 
@@ -891,6 +979,6 @@
   </div>
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=4.2" defer></script>
+  <script src="/static/app.js?v=4.4" defer></script>
 </body>
 </html>

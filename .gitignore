@@ -142,3 +142,4 @@ paper/SUBMISSION_FIELDS.txt
 *.onnx
 models/lsst_v1_onnx/
 models/lsst_v2_onnx/
+models/lsst_v21_onnx/

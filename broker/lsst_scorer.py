@@ -78,6 +78,70 @@ def _locate_bundle_file(bundle_dir: Path) -> Tuple[Path, Path]:
     )
 
 
+def _detectability_from_tok(tok: Dict[str, Any], obs_row: np.ndarray, vld_row: np.ndarray) -> Dict[str, Any]:
+    """Return Stage-0 detectability stats from `tok['detectability']` or reconstruct from tokenized SNR/det."""
+    det_dict = tok.get("detectability")
+    if isinstance(det_dict, dict) and "is_flat" in det_dict:
+        return det_dict
+    m = vld_row.astype(np.bool_)
+    n_v = int(np.sum(m))
+    if n_v == 0:
+        return {
+            "stage0_label": "Flat",
+            "is_flat": True,
+            "p_flat": 0.99,
+            "p_active": 0.01,
+            "n_valid": 0,
+            "n_detected": 0,
+            "n_snr5": 0,
+            "n_snr3": 0,
+            "peak_abs_snr": 0.0,
+            "chi2_null_red": 0.0,
+            "excess_var_z": 0.0,
+        }
+    # ch2 = asinh(snr / 3.0), ch4 = detected flag
+    snr = 3.0 * np.sinh(np.clip(obs_row[m, 2].astype(np.float64), -12.0, 12.0))
+    abs_snr = np.abs(snr)
+    n_det = int(np.sum(obs_row[m, 4] > 0.5))
+    n_snr5 = int(np.sum(abs_snr >= 5.0))
+    n_snr3 = int(np.sum(abs_snr >= 3.0))
+    peak_snr = float(np.max(abs_snr))
+    chi2_sum = float(np.sum(np.minimum(snr * snr, 1e6)))
+    chi2_red = chi2_sum / float(n_v)
+    excess_z = (chi2_sum - float(n_v)) / float(np.sqrt(2.0 * float(n_v)))
+    is_flat = bool(
+        (n_det == 0)
+        and (peak_snr < 5.0)
+        and (n_snr3 <= 1)
+        and ((excess_z < 3.5) or (chi2_red < 1.8))
+    )
+    score_act = (
+        (2.4 if n_det >= 1 else 0.0)
+        + 0.90 * max(0.0, peak_snr - 4.0)
+        + 0.65 * max(0.0, float(n_snr3 - 1))
+        + 0.45 * max(0.0, excess_z - 2.5)
+    )
+    if is_flat:
+        p_flat = float(np.clip(1.0 / (1.0 + np.exp(-(2.8 - score_act))), 0.55, 0.995))
+        p_active = 1.0 - p_flat
+    else:
+        p_active = float(np.clip(1.0 / (1.0 + np.exp(-(score_act - 0.8))), 0.55, 0.999))
+        p_flat = 1.0 - p_active
+    return {
+        "stage0_label": "Flat" if is_flat else "Active",
+        "is_flat": is_flat,
+        "p_flat": round(p_flat, 5),
+        "p_active": round(p_active, 5),
+        "n_valid": n_v,
+        "n_detected": n_det,
+        "n_snr5": n_snr5,
+        "n_snr3": n_snr3,
+        "peak_abs_snr": round(peak_snr, 2),
+        "chi2_null_red": round(chi2_red, 3),
+        "excess_var_z": round(excess_z, 2),
+    }
+
+
 class OnnxLSSTEnsembleScorer:
     """Thread-safe, low-RAM ONNX Runtime CPU scorer for calibrated `BinML-LSST` v1 or v2 ensembles."""
 
@@ -244,25 +308,46 @@ class OnnxLSSTEnsembleScorer:
                 top_alt = int(np.argmax(p_alt))
                 md_v = float(md_ens[i])
                 jsd_v = float(jsd_arr[i])
-                is_m95 = bool(md_v > self.ens_maha_thrs[0])
-                is_m99 = bool(md_v > self.ens_maha_thrs[1])
-                cset_sky, empty_sky = _build_conformal_set(p_sky, self.q95_sky, self.class_names)
-                cset_alt, _ = _build_conformal_set(p_alt, self.q95_plasticc, self.class_names)
-                is_c99 = bool(is_m99 or (is_m95 and jsd_v >= self.jsd_ood_threshold) or empty_sky)
+                det_info = _detectability_from_tok(tok, obs[i], vld[i])
+                is_flat = bool(det_info.get("is_flat", False))
+                is_m95 = False if is_flat else bool(md_v > self.ens_maha_thrs[0])
+                is_m99 = False if is_flat else bool(md_v > self.ens_maha_thrs[1])
+                cset_sky, empty_sky = (["Flat"], False) if is_flat else _build_conformal_set(p_sky, self.q95_sky, self.class_names)
+                cset_alt, _ = (["Flat"], False) if is_flat else _build_conformal_set(p_alt, self.q95_plasticc, self.class_names)
+                is_c99 = False if is_flat else bool(is_m99 or (is_m95 and jsd_v >= self.jsd_ood_threshold) or empty_sky)
                 sc_sky = broad5_prob_dict(p_sky) if self.is_v2 else _superclass_probs_v1(p_sky)
                 sc_alt = broad5_prob_dict(p_alt) if self.is_v2 else _superclass_probs_v1(p_alt)
+                cond_top_cls = self.class_names[top_sky]
+                cond_top_prob = round(float(p_sky[top_sky]), 5)
+                final_top_sky = "Flat" if is_flat else cond_top_cls
+                final_prob_sky = round(float(det_info["p_flat"]), 5) if is_flat else cond_top_prob
+                final_top_alt = "Flat" if is_flat else self.class_names[top_alt]
+                final_prob_alt = round(float(det_info["p_flat"]), 5) if is_flat else round(float(p_alt[top_alt]), 5)
+                p_flat_val = round(float(det_info["p_flat"]), 5)
+                p_act_val = round(float(det_info["p_active"]), 5)
+                probs_sky_out = {"Flat": p_flat_val, "Active": p_act_val} if is_flat else {
+                    self.class_names[c]: round(float(p_sky[c]), 5) for c in range(self.n_classes)
+                }
+                probs_alt_out = {"Flat": p_flat_val, "Active": p_act_val} if is_flat else {
+                    self.class_names[c]: round(float(p_alt[c]), 5) for c in range(self.n_classes)
+                }
+                sc_sky_out = {"Flat": p_flat_val, "Active": p_act_val} if is_flat else sc_sky
+                sc_alt_out = {"Flat": p_flat_val, "Active": p_act_val} if is_flat else sc_alt
                 rec: Dict[str, Any] = {
                     "taxonomy": self.taxonomy,
                     "alt_prior_name": self.alt_prior_name,
-                    "top_class": self.class_names[top_sky],
-                    "top_prob": round(float(p_sky[top_sky]), 5),
-                    "top_class_plasticc": self.class_names[top_alt],
-                    "top_prob_plasticc": round(float(p_alt[top_alt]), 5),
+                    "top_class": final_top_sky,
+                    "top_prob": final_prob_sky,
+                    "top_class_plasticc": final_top_alt,
+                    "top_prob_plasticc": final_prob_alt,
+                    "hierarchical_label": final_top_sky,
+                    "suppress_probabilities": is_flat,
+                    "detectability": det_info,
                     "n_valid_obs": int(tok.get("n_valid", int(vld[i].sum()))),
-                    "probabilities": {self.class_names[c]: round(float(p_sky[c]), 5) for c in range(self.n_classes)},
-                    "probabilities_plasticc": {self.class_names[c]: round(float(p_alt[c]), 5) for c in range(self.n_classes)},
-                    "superclass_probabilities": sc_sky,
-                    "superclass_probabilities_plasticc": sc_alt,
+                    "probabilities": probs_sky_out,
+                    "probabilities_plasticc": probs_alt_out,
+                    "superclass_probabilities": sc_sky_out,
+                    "superclass_probabilities_plasticc": sc_alt_out,
                     "conformal_set_95": cset_sky,
                     "conformal_set_size": len(cset_sky),
                     "conformal_set_95_plasticc": cset_alt,
@@ -273,7 +358,7 @@ class OnnxLSSTEnsembleScorer:
                     "is_class99_anomaly_candidate": is_c99,
                     "latency_ms": round(lat_ms, 2),
                 }
-                if self.is_v2:
+                if self.is_v2 and not is_flat:
                     rec["top2_probabilities"] = top2_prob_dict(p_sky)
                 results.append(rec)
         return results

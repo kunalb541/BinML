@@ -234,16 +234,32 @@ def _parse_lsst_csv(text: str) -> Dict[str, Any]:
     det_arr = np.asarray(dets, dtype=np.bool_)
     if use_mag:
         # Convert AB magnitudes per band causally into signed relative FLUXCAL (ZP=27.5)
-        out_f = np.zeros_like(fl_arr)
-        out_fe = np.zeros_like(fe_arr)
-        out_det = np.zeros_like(det_arr)
+        out_t_list: List[np.ndarray] = []
+        out_b_list: List[str] = []
+        out_f_list: List[np.ndarray] = []
+        out_fe_list: List[np.ndarray] = []
+        out_d_list: List[np.ndarray] = []
         for b_uniq in sorted(set(bands)):
             idx_b = np.asarray([i for i, bb in enumerate(bands) if bb == b_uniq], dtype=np.int64)
-            f_b, fe_b, d_b, _ = causal_mag_to_lsst_relative_flux(mjd_arr[idx_b], fl_arr[idx_b], fe_arr[idx_b])
-            out_f[idx_b] = f_b
-            out_fe[idx_b] = fe_b
-            out_det[idx_b] = d_b
-        fl_arr, fe_arr, det_arr = out_f, out_fe, out_det
+            t_b, f_b, fe_b, d_b = causal_mag_to_lsst_relative_flux(mjd_arr[idx_b], fl_arr[idx_b], fe_arr[idx_b])
+            if t_b.size > 0:
+                out_t_list.append(t_b)
+                out_b_list.extend([b_uniq] * int(t_b.size))
+                out_f_list.append(f_b)
+                out_fe_list.append(fe_b)
+                out_d_list.append(d_b)
+        if not out_t_list:
+            raise ValueError("No valid finite AB magnitude rows remained after per-band conversion")
+        mjd_arr = np.concatenate(out_t_list)
+        fl_arr = np.concatenate(out_f_list)
+        fe_arr = np.concatenate(out_fe_list)
+        det_arr = np.concatenate(out_d_list)
+        order = np.argsort(mjd_arr, kind="mergesort")
+        mjd_arr = mjd_arr[order]
+        fl_arr = fl_arr[order]
+        fe_arr = fe_arr[order]
+        det_arr = det_arr[order]
+        bands = [out_b_list[int(i)] for i in order]
     elif is_njy:
         from pipeline.lsst.features_lsst import nJy_to_fluxcal
         fl_arr, fe_arr = nJy_to_fluxcal(fl_arr, fe_arr)
@@ -518,6 +534,7 @@ def build_lsst_router(
             "mag_lim": [round(r[4], 4) if r[4] is not None else None for r in rows],
             "is_upper_limit": [r[5] for r in rows],
             "survey": ["LSST"] * len(rows),
+            "dia_source_id": [None] * len(rows),
         }
 
     @router.get("/alerts/{dia_object_id}/antares-lightcurve")
@@ -584,11 +601,22 @@ def build_lsst_router(
     async def lsst_get_rubin_cutout(
         dia_object_id: str,
         kind: str = Query("science", pattern="^(science|template|difference)$"),
+        dia_source_id: Optional[str] = Query(
+            default=None,
+            description="Optional specific Rubin diaSourceId to fetch the exact per-epoch PNG stamp",
+        ),
     ):
-        """Fetch and cache the latest Vera C. Rubin Observatory PNG stamp (Science / Template / Difference) via Fink."""
+        """Fetch and cache a Vera C. Rubin Observatory PNG stamp (Science / Template / Difference) via Fink."""
         if not _is_safe_oid(dia_object_id):
             raise HTTPException(status_code=400, detail="Invalid dia_object_id format")
-        cache_key = (dia_object_id, kind)
+        dsid_clean: Optional[str] = None
+        if dia_source_id is not None and str(dia_source_id).strip() != "":
+            cand = str(dia_source_id).strip()
+            if not (cand.isdigit() and 1 <= len(cand) <= 30):
+                raise HTTPException(status_code=400, detail="Invalid dia_source_id format (expected numeric ID)")
+            dsid_clean = cand
+
+        cache_key = (dia_object_id, kind, dsid_clean or "latest")
         now_m = time.monotonic()
         with _aux_cache_lock:
             hit = _cutout_cache.get(cache_key)
@@ -600,26 +628,28 @@ def build_lsst_router(
                     headers={"Cache-Control": "public, max-age=3600"},
                 )
 
-        if not dia_object_id.isdigit():
-            raise HTTPException(status_code=404, detail="Rubin FITS/PNG stamps require numeric diaObjectId")
+        if dsid_clean is None and not dia_object_id.isdigit():
+            raise HTTPException(status_code=404, detail="Rubin FITS/PNG stamps require numeric diaObjectId or diaSourceId")
 
         fink_kind = {"science": "Science", "template": "Template", "difference": "Difference"}[kind]
 
         def _fetch_stamp() -> Optional[bytes]:
             with httpx.Client(timeout=10.0, follow_redirects=True) as cli:
-                rs = cli.post(
-                    f"{FINK_LSST_API_BASE}/api/v1/sources",
-                    json={"diaObjectId": dia_object_id, "columns": "r:diaSourceId,r:midpointMjdTai"},
-                )
-                if rs.status_code != 200:
-                    return None
-                rows = rs.json()
-                if not isinstance(rows, list) or not rows:
-                    return None
-                rows.sort(key=lambda x: float(x.get("r:midpointMjdTai") or 0.0), reverse=True)
-                dsid = rows[0].get("r:diaSourceId")
-                if not dsid:
-                    return None
+                dsid = dsid_clean
+                if dsid is None:
+                    rs = cli.post(
+                        f"{FINK_LSST_API_BASE}/api/v1/sources",
+                        json={"diaObjectId": dia_object_id, "columns": "r:diaSourceId,r:midpointMjdTai"},
+                    )
+                    if rs.status_code != 200:
+                        return None
+                    rows = rs.json()
+                    if not isinstance(rows, list) or not rows:
+                        return None
+                    rows.sort(key=lambda x: float(x.get("r:midpointMjdTai") or 0.0), reverse=True)
+                    dsid = rows[0].get("r:diaSourceId")
+                    if not dsid:
+                        return None
                 rc = cli.post(
                     f"{FINK_LSST_API_BASE}/api/v1/cutouts",
                     json={"diaSourceId": str(dsid), "kind": fink_kind, "output-format": "PNG"},

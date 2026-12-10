@@ -52,12 +52,74 @@ const LSST_CLASS_COLORS = {
   'muLens-Single': '#FF6B4A',
   'M-dwarf': '#FB923C',
   'Dwarf-Nova': '#2DD4BF',
-  Cepheid: '#38BDF8',
+  Cepheid: '#EAB308',
   EB: '#9AA1AE',
   RRL: '#C084FC',
   'Delta-Scuti': '#A855F7',
   Mira: '#E879F9',
+  Flat: '#64748B',
+  Active: '#38BDF8',
 };
+
+const LSST_CLASS_LEGEND_GROUPS = [
+  {
+    family: 'Supernovae',
+    domain: 'Extragalactic',
+    domainClass: 'exgal',
+    items: [
+      { code: 'SNIa', name: 'Type Ia SN', desc: 'Thermonuclear white-dwarf explosion; standardizable cosmological candle.' },
+      { code: 'SNIa-91bg', name: 'SN Ia-91bg', desc: 'Sub-luminous, fast-declining, redder Type Ia supernova subtype.' },
+      { code: 'SNIax', name: 'SN Iax', desc: 'Peculiar low-energy, partially disrupted thermonuclear supernova.' },
+      { code: 'SNIbc', name: 'Type Ib/Ic SN', desc: 'Stripped-envelope core-collapse explosion of a massive star.' },
+      { code: 'SNII', name: 'Type II SN', desc: 'Hydrogen-rich core-collapse supernova with plateau or linear decline.' },
+    ],
+  },
+  {
+    family: 'Fast & Exotic',
+    domain: 'Extragalactic',
+    domainClass: 'exgal',
+    items: [
+      { code: 'SLSN-I', name: 'Superluminous SN', desc: 'Hydrogen-poor, ultra-bright, slow-evolving massive-star explosion.' },
+      { code: 'TDE', name: 'Tidal Disruption', desc: 'Persistent blue nuclear flare as a star is shredded by a supermassive BH.' },
+      { code: 'KN', name: 'Kilonova', desc: 'Fast, rapidly reddening r-process glow from a binary neutron-star merger.' },
+      { code: 'ILOT', name: 'Interm. Lum. Transient', desc: 'Gap transient between novae and supernovae (e.g., luminous red nova).' },
+      { code: 'CART', name: 'Ca-Rich Transient', desc: 'Fast, faint, red explosion frequently located in galaxy outskirts.' },
+      { code: 'PISN', name: 'Pair-Instability SN', desc: 'Ultra-long thermonuclear disruption of a very massive, metal-poor star.' },
+    ],
+  },
+  {
+    family: 'Galactic Transients',
+    domain: 'Galactic',
+    domainClass: 'gal',
+    items: [
+      { code: 'uLens-Single', name: 'Single Microlens', desc: 'Smooth, symmetric, achromatic Paczyński gravitational lensing brightening.' },
+      { code: 'uLens-Binary', name: 'Binary / Planet Lens', desc: 'Microlensing with sharp caustic spikes or planetary deviations.' },
+      { code: 'Dwarf-Nova', name: 'Dwarf Nova (CV)', desc: 'Recurrent accretion-disk outburst in a close white-dwarf binary.' },
+      { code: 'M-dwarf', name: 'M-Dwarf Flare', desc: 'Rapid, blue magnetic-reconnection flare on a red dwarf star.' },
+    ],
+  },
+  {
+    family: 'Periodic Variables',
+    domain: 'Galactic',
+    domainClass: 'gal',
+    items: [
+      { code: 'RRL', name: 'RR Lyrae', desc: 'Old, short-period (~0.2–1d) pulsating horizontal-branch star.' },
+      { code: 'Cepheid', name: 'Classical Cepheid', desc: 'Luminous (~1–100d) pulsating supergiant; distance-ladder anchor.' },
+      { code: 'Delta-Scuti', name: 'Delta Scuti', desc: 'Rapid (~0.02–0.3d) pulsating A/F-type main-sequence star.' },
+      { code: 'EB', name: 'Eclipsing Binary', desc: 'Periodic dips from two mutually eclipsing stars (and deep transit-like dips).' },
+    ],
+  },
+  {
+    family: 'Active Galaxies & Stage-0 / OOD',
+    domain: 'Extragalactic / Gates',
+    domainClass: 'exgal',
+    items: [
+      { code: 'AGN', name: 'Active Galactic Nucleus', desc: 'Persistent stochastic multi-season variability from an accreting SMBH.' },
+      { code: 'Flat', name: 'Flat / Quiescent (Stage-0)', desc: 'No ≥ 5σ variability above noise yet — shows Flat vs Active only until more data arrives.' },
+      { code: '__OOD__', name: 'Unusual (OOD)', desc: 'Mahalanobis distance >95th pct — flags unmodeled physics (Miras, transits, anomalies).' },
+    ],
+  },
+];
 
 const LSST_GALACTIC_CLASSES = new Set([
   'M-dwarf', 'Dwarf-Nova', 'uLens-Single', 'uLens-Binary',
@@ -208,6 +270,8 @@ const state = {
     antaresShowErr: true,
     antaresCache: {},
     cutoutMode: 'sky',
+    epochPoints: [],
+    selectedEpochIdx: -1,
     showAllProbs: false,
     limit: 200,
     total: 0,
@@ -1670,28 +1734,38 @@ function renderSimLsstResults(res) {
   document.getElementById('simResultsContent')?.classList.remove('hidden');
 
   const sc = res.score || res;
-  const topCls = sc.top_class || '—';
+  const isFlat = (sc.top_class === 'Flat') || Boolean(sc.detectability?.is_flat) || Boolean(sc.suppress_probabilities);
+  const topCls = isFlat ? 'Flat' : (sc.top_class || '—');
   const topProb = Number(sc.top_prob || 0);
   const col = LSST_CLASS_COLORS[topCls] || '#38BDF8';
   const lblEl = document.getElementById('simVerdictLabel');
   if (lblEl) {
-    lblEl.textContent = `BinML-LSST v2: ${topCls} ${(topProb * 100).toFixed(1)}%`;
+    lblEl.textContent = isFlat ? 'Flat' : `BinML-LSST v2.1: ${topCls} ${(topProb * 100).toFixed(1)}%`;
     lblEl.style.color = col;
     lblEl.classList.remove('hidden');
   }
-  document.getElementById('simOodBadge')?.classList.toggle('hidden', !sc.is_class99_anomaly_candidate);
+  document.getElementById('simOodBadge')?.classList.toggle('hidden', isFlat || !sc.is_class99_anomaly_candidate);
 
   const hint = res.label_hint || res.title || 'Rubin / LSST 6-band ugrizy';
   const seasInfo = res.seasons || null;
   const nSeas = Number(seasInfo?.n_seasons || 1);
   const spanD = Number(seasInfo?.span_days || 0);
-  setText('simVerdictMeta', `${hint} · ${sc.n_valid_obs ?? 0} obs${nSeas >= 2 ? ` · ${nSeas} seasons (${Math.round(spanD)} d)` : ''} · ${Number(sc.latency_ms ?? 0).toFixed(1)} ms`);
+  setText(
+    'simVerdictMeta',
+    isFlat
+      ? 'Needs more data points'
+      : `${hint} · ${sc.n_valid_obs ?? 0} obs${nSeas >= 2 ? ` · ${nSeas} seasons (${Math.round(spanD)} d)` : ''} · ${Number(sc.latency_ms ?? 0).toFixed(1)} ms`,
+  );
 
   const simDom = document.getElementById('simDomainBadge');
   if (simDom) {
-    const isGal = LSST_GALACTIC_CLASSES.has(topCls);
-    simDom.textContent = isGal ? 'Galactic' : 'Extragalactic';
-    simDom.className = `domain-pill ${isGal ? 'domain-galactic' : 'domain-extragalactic'}`;
+    if (isFlat) {
+      simDom.classList.add('hidden');
+    } else {
+      const isGal = LSST_GALACTIC_CLASSES.has(topCls);
+      simDom.textContent = isGal ? 'Galactic' : 'Extragalactic';
+      simDom.className = `domain-pill ${isGal ? 'domain-galactic' : 'domain-extragalactic'}`;
+    }
   }
   const simSeasEl = document.getElementById('simSeasonBadge');
   if (simSeasEl) {
@@ -1742,10 +1816,19 @@ function renderSimLsstResults(res) {
   const cset = sc.conformal_set_95 || [];
   setText(
     'simDiagMeta',
-    `95% Conformal: [${cset.join(', ') || 'empty'}] · Maha ${Number(sc.mahalanobis_norm_score ?? 0).toFixed(2)} · JSD ${Number(sc.epistemic_jsd ?? 0).toFixed(4)}`,
+    isFlat
+      ? 'Stage-0 detectability gate · Flat vs Active'
+      : `95% Conformal: [${cset.join(', ') || 'empty'}] · Maha ${Number(sc.mahalanobis_norm_score ?? 0).toFixed(2)} · JSD ${Number(sc.epistemic_jsd ?? 0).toFixed(4)}`,
   );
 
-  const pairs = Object.entries(sc.probabilities || {}).sort((a, b) => Number(b[1]) - Number(a[1])).slice(0, 10);
+  const simEvoSec = document.getElementById('simEvoPlot')?.closest('.dossier-section');
+  if (simEvoSec) simEvoSec.classList.toggle('hidden', isFlat);
+
+  const pFlatSim = Number(sc.detectability?.p_flat ?? sc.probabilities?.Flat ?? topProb ?? 0.95);
+  const pActSim = Number(sc.detectability?.p_active ?? sc.probabilities?.Active ?? Math.max(0, 1 - pFlatSim));
+  const pairs = isFlat
+    ? [['Flat', pFlatSim], ['Active', pActSim]]
+    : Object.entries(sc.probabilities || {}).sort((a, b) => Number(b[1]) - Number(a[1])).slice(0, 10);
   const barsEl = document.getElementById('simProbBars');
   if (barsEl) {
     barsEl.innerHTML = pairs.map(([cls, p]) => {
@@ -2606,6 +2689,7 @@ function renderLsstTable() {
     const cls = usePl ? ev.top_class_plasticc : ev.top_class;
     const prob = Number(usePl ? ev.top_prob_plasticc : ev.top_prob);
     const col = LSST_CLASS_COLORS[cls] || '#38BDF8';
+    const isFlatRow = cls === 'Flat';
     const isSel = ev.dia_object_id === state.lsst.selectedOid;
 
     let subLeft = '';
@@ -2627,10 +2711,10 @@ function renderLsstTable() {
       <button type="button" class="queue-row ${isSel ? 'selected' : ''}" data-loid="${esc(ev.dia_object_id)}" role="option" aria-selected="${isSel ? 'true' : 'false'}">
         <div class="q-line-1">
           <span class="q-id mono">${esc(ev.dia_object_id)}</span>
-          <span class="q-class mono"><span class="q-dot" style="background:${col}"></span>${esc(cls)} ${(prob * 100).toFixed(0)}%</span>
+          <span class="q-class mono"><span class="q-dot" style="background:${col}"></span>${isFlatRow ? 'Flat' : `${esc(cls)} ${(prob * 100).toFixed(0)}%`}</span>
         </div>
         <div class="q-line-2">
-          <span class="q-sub-left">${subLeft || '<span>Rubin alert</span>'}</span>
+          <span class="q-sub-left">${isFlatRow ? '<span>Needs more data points</span>' : (subLeft || '<span>Rubin alert</span>')}</span>
           <span class="q-sub-right mono">${esc(sepStr)}${esc(dateStr)} · ${esc(obsStr)}</span>
         </div>
       </button>`;
@@ -2716,7 +2800,9 @@ function renderLsstInspector(item, phot) {
   document.getElementById('lsstInspectorContent')?.classList.remove('hidden');
 
   const usePl = state.lsst.priorMode === 'plasticc';
-  const topCls = usePl ? item.top_class_plasticc : item.top_class;
+  const rawTopCls = usePl ? item.top_class_plasticc : item.top_class;
+  const isFlat = (rawTopCls === 'Flat') || Boolean(item.detectability?.is_flat) || Boolean(item.suppress_probabilities);
+  const topCls = isFlat ? 'Flat' : rawTopCls;
   const topProb = Number(usePl ? item.top_prob_plasticc : item.top_prob);
   const probs = usePl ? (item.probabilities_plasticc || {}) : (item.probabilities || {});
   const cset = usePl ? (item.conformal_set_95_plasticc || []) : (item.conformal_set_95 || []);
@@ -2725,21 +2811,25 @@ function renderLsstInspector(item, phot) {
 
   const domBadge = document.getElementById('lsstGraphDomainBadge');
   if (domBadge) {
-    const isGal = LSST_GALACTIC_CLASSES.has(topCls);
-    domBadge.textContent = isGal ? 'Galactic' : 'Extragalactic';
-    domBadge.className = `domain-pill ${isGal ? 'domain-galactic' : 'domain-extragalactic'}`;
+    if (isFlat) {
+      domBadge.classList.add('hidden');
+    } else {
+      const isGal = LSST_GALACTIC_CLASSES.has(topCls);
+      domBadge.textContent = isGal ? 'Galactic' : 'Extragalactic';
+      domBadge.className = `domain-pill ${isGal ? 'domain-galactic' : 'domain-extragalactic'}`;
+    }
   }
 
   setText('lsstInspOid', item.dia_object_id);
   const clsEl = document.getElementById('lsstInspClass');
   if (clsEl) {
-    clsEl.textContent = `${topCls} · ${pctStr}`;
+    clsEl.textContent = isFlat ? 'Flat' : `${topCls} · ${pctStr}`;
     clsEl.style.color = col;
     clsEl.style.borderColor = `${col}44`;
     clsEl.style.background = `${col}14`;
   }
 
-  document.getElementById('lsstInspOodBadge')?.classList.toggle('hidden', !item.is_class99_anomaly_candidate);
+  document.getElementById('lsstInspOodBadge')?.classList.toggle('hidden', isFlat || !item.is_class99_anomaly_candidate);
   const tnsEl = document.getElementById('lsstInspTnsBadge');
   if (tnsEl) {
     if (item.tns_name) {
@@ -2764,7 +2854,11 @@ function renderLsstInspector(item, phot) {
   let verdictTitle = `Likely ${topCls} (${pctStr}) — High model agreement`;
   let verdictDesc = `95% conformal prediction set narrows to ${topCls}. Ensemble models agree (JSD ${jsd.toFixed(3)} · Mahalanobis ${maha.toFixed(2)}).`;
 
-  if (item.is_ood_99 || cset.length === 0) {
+  if (isFlat) {
+    verdictTone = 'verdict-neutral';
+    verdictTitle = 'Flat';
+    verdictDesc = 'Needs more data points';
+  } else if (item.is_ood_99 || cset.length === 0) {
     verdictTone = 'verdict-unusual';
     verdictTitle = `Best guess: ${topCls} (${pctStr}) — Outside training data, verify manually`;
     const spanNote = spanDays !== null && spanDays < 14.0
@@ -2780,11 +2874,23 @@ function renderLsstInspector(item, phot) {
   setText('lsstVerdictHeadline', verdictTitle);
   setText('lsstVerdictDetail', verdictDesc);
 
-  // Clean Top 4 (or All 14) probability bars
-  const sortedAll = Object.entries(probs).sort((a, b) => Number(b[1]) - Number(a[1]));
-  const visibleProbs = state.lsst.showAllProbs ? sortedAll : sortedAll.slice(0, 4);
+  // Clean Top 4 (or All 20) probability bars — or strictly Stage-0 P(Flat) vs P(Active) when Flat
+  const pFlatItem = Number(item.detectability?.p_flat ?? probs.Flat ?? topProb ?? 0.95);
+  const pActItem = Number(item.detectability?.p_active ?? probs.Active ?? Math.max(0, 1 - pFlatItem));
+  const sortedAll = isFlat
+    ? [['Flat', pFlatItem], ['Active', pActItem]]
+    : Object.entries(probs).sort((a, b) => Number(b[1]) - Number(a[1]));
+  const visibleProbs = isFlat ? sortedAll : (state.lsst.showAllProbs ? sortedAll : sortedAll.slice(0, 4));
   const toggleBtn = document.getElementById('btnLsstToggleAllProbs');
-  if (toggleBtn) toggleBtn.textContent = state.lsst.showAllProbs ? 'Show top 4' : `Show all ${sortedAll.length}`;
+  if (toggleBtn) {
+    toggleBtn.classList.toggle('hidden', isFlat);
+    if (!isFlat) toggleBtn.textContent = state.lsst.showAllProbs ? 'Show top 4' : `Show all ${sortedAll.length}`;
+  }
+  if (isFlat) {
+    setText('lsstInspPriorLabel', 'Stage-0 detectability gate (Flat vs Active)');
+  } else {
+    setText('lsstInspPriorLabel', usePl ? 'Balanced equal prior (1/20)' : 'Rubin sky-rate prior');
+  }
   const barsEl = document.getElementById('lsstInspProbBars');
   if (barsEl) {
     barsEl.innerHTML = visibleProbs.map(([name, val]) => {
@@ -2952,6 +3058,85 @@ function renderLsstCutout(item) {
   applyStep(queue[0]);
 }
 
+function resetLsstEpochCutout() {
+  state.lsst.selectedEpochIdx = -1;
+  document.getElementById('lsstEpochCutoutStrip')?.classList.add('hidden');
+  const hint = document.getElementById('lsstEpochCutoutHint');
+  if (hint) {
+    const hasEpochs = (state.lsst.epochPoints || []).some((pt) => pt.dsid);
+    hint.classList.toggle('hidden', !hasEpochs);
+  }
+}
+
+function renderLsstEpochCutout(epochIdx) {
+  const pts = state.lsst.epochPoints || [];
+  const item = state.lsst.currentItem;
+  const strip = document.getElementById('lsstEpochCutoutStrip');
+  const hint = document.getElementById('lsstEpochCutoutHint');
+  if (!item || !strip || !pts.length || epochIdx < 0 || epochIdx >= pts.length) {
+    resetLsstEpochCutout();
+    return;
+  }
+  state.lsst.selectedEpochIdx = epochIdx;
+  const pt = pts[epochIdx];
+  const oid = String(item.dia_object_id || '');
+  strip.classList.remove('hidden');
+  hint?.classList.add('hidden');
+
+  const bandEl = document.getElementById('lsstEpochBand');
+  if (bandEl) {
+    bandEl.textContent = pt.band || '—';
+    bandEl.style.background = LSST_BAND_COLORS[pt.band] || '#38BDF8';
+  }
+  setText('lsstEpochMjd', `MJD ${pt.mjd.toFixed(3)} · ${pt.utc}`);
+  const magTxt = Number.isFinite(pt.mag)
+    ? `AB Mag ${pt.mag.toFixed(3)}${Number.isFinite(pt.err) && pt.err > 0 ? ` ± ${pt.err.toFixed(3)}` : ''}`
+    : 'Detection';
+  setText('lsstEpochMag', magTxt);
+  setText('lsstEpochSourceId', pt.dsid ? `diaSourceId ${pt.dsid}` : `diaObjectId ${oid} (latest stamp)`);
+  setText('lsstEpochCounter', `${epochIdx + 1} / ${pts.length}`);
+
+  const prevBtn = document.getElementById('btnLsstEpochPrev');
+  const nextBtn = document.getElementById('btnLsstEpochNext');
+  if (prevBtn) prevBtn.disabled = epochIdx <= 0;
+  if (nextBtn) nextBtn.disabled = epochIdx >= pts.length - 1;
+
+  const qsDsid = pt.dsid ? `&dia_source_id=${encodeURIComponent(pt.dsid)}` : '';
+  const specs = [
+    { kind: 'science', imgId: 'lsstEpochImgSci', fbId: 'lsstEpochFbSci' },
+    { kind: 'template', imgId: 'lsstEpochImgTmp', fbId: 'lsstEpochFbTmp' },
+    { kind: 'difference', imgId: 'lsstEpochImgDiff', fbId: 'lsstEpochFbDiff' },
+  ];
+  for (const s of specs) {
+    const im = document.getElementById(s.imgId);
+    const fb = document.getElementById(s.fbId);
+    if (!im) continue;
+    im.classList.remove('hidden');
+    fb?.classList.add('hidden');
+    im.onerror = () => {
+      im.classList.add('hidden');
+      if (fb) {
+        fb.textContent = 'Unavailable';
+        fb.classList.remove('hidden');
+      }
+    };
+    im.src = `/api/v1/lsst/alerts/${encodeURIComponent(oid)}/cutout?kind=${s.kind}${qsDsid}`;
+  }
+
+  // Draw crisp vertical epoch cursor line on the ANTARES Plotly chart (without re-fetching!)
+  const plotEl = document.getElementById('lsstLcPlot');
+  if (plotEl && window.Plotly && plotEl.layout) {
+    const baseShapes = (plotEl.layout.shapes || []).filter((sh) => !sh._isEpochCursor);
+    baseShapes.push({
+      type: 'line', xref: 'x', yref: 'paper',
+      x0: pt.mjd, x1: pt.mjd, y0: 0, y1: 1,
+      line: { color: '#38BDF8', width: 1.5, dash: 'dash' },
+      _isEpochCursor: true,
+    });
+    Plotly.relayout(plotEl, { shapes: baseShapes });
+  }
+}
+
 function renderLsstActiveGraph(opts = {}) {
   renderLsstAntaresGraph(state.lsst.currentItem, opts);
 }
@@ -2962,6 +3147,8 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
 
   const oid = String(item.dia_object_id || '');
   const refBtn = document.getElementById('btnLsstGraphRefresh');
+  state.lsst.epochPoints = [];
+  resetLsstEpochCutout();
 
   if (state.lsst.antaresAbort) state.lsst.antaresAbort.abort();
   const ctrl = new AbortController();
@@ -3020,6 +3207,7 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
   const errs = data.mag_err || [];
   const lims = data.mag_lim || [];
   const isUls = data.is_upper_limit || [];
+  const dsids = data.dia_source_id || [];
 
   // Apply range window (Full history vs Last 30d) cleanly
   let maxAllMjd = -Infinity;
@@ -3032,6 +3220,7 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
 
   const byBand = {};
   const visMjds = [];
+  const epochPts = [];
   let minMjd = Infinity, maxMjd = -Infinity, visPts = 0;
   for (let i = 0; i < mjds.length; i++) {
     const m = Number(mjds[i]);
@@ -3042,10 +3231,15 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
     if (m < minMjd) minMjd = m;
     if (m > maxMjd) maxMjd = m;
     if (!isUls[i] && mags[i] != null && Number.isFinite(Number(mags[i]))) {
+      const magV = Number(mags[i]);
+      const errV = Number(errs[i] ?? 0);
+      const dsidV = dsids[i] ? String(dsids[i]) : '';
+      const epIdx = epochPts.length;
+      epochPts.push({ mjd: m, utc: utcStr, band: b, mag: magV, err: errV, dsid: dsidV });
       byBand[b].dx.push(m);
-      byBand[b].dy.push(Number(mags[i]));
-      byBand[b].de.push(Number(errs[i] ?? 0));
-      byBand[b].du.push(utcStr);
+      byBand[b].dy.push(magV);
+      byBand[b].de.push(errV);
+      byBand[b].du.push([utcStr, epIdx, dsidV ? 'Click for Sci/Diff cutout' : '']);
       visMjds.push(m);
       visPts += 1;
     } else if (lims[i] != null && Number.isFinite(Number(lims[i]))) {
@@ -3056,6 +3250,8 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
       visPts += 1;
     }
   }
+  state.lsst.epochPoints = epochPts;
+  resetLsstEpochCutout();
 
   // Detect authentic Rubin seasonal gaps (>= 60 days between consecutive epochs)
   const gapShapes = [];
@@ -3096,8 +3292,8 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
         type: 'scatter', mode: 'markers', name: `${b} (${nB})`,
         x: g.dx, y: g.dy, customdata: g.du,
         error_y: state.lsst.antaresShowErr ? { type: 'data', array: g.de, visible: true, thickness: 1.0, width: 0, color: `${col}66` } : undefined,
-        marker: { color: col, size: 6.0, opacity: 0.94, line: { color: '#07080A', width: 0.5 } },
-        hovertemplate: `<b>${b}</b> (From ANTARES) · MJD <b>%{x:.3f}</b> (%{customdata})<br>AB Mag <b>%{y:.3f}</b><extra></extra>`,
+        marker: { color: col, size: 6.5, opacity: 0.94, line: { color: '#07080A', width: 0.5 } },
+        hovertemplate: `<b>${b}</b> (From ANTARES) · MJD <b>%{x:.3f}</b> (%{customdata[0]})<br>AB Mag <b>%{y:.3f}</b> · <i>%{customdata[2]}</i><extra></extra>`,
       });
     }
     if (g.ux.length) {
@@ -3135,6 +3331,19 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
     },
     hovermode: 'closest',
   }, { responsive: true, displayModeBar: false, displaylogo: false });
+
+  // Click any detection dot to view its exact per-epoch Rubin Science / Template / Difference cutouts
+  if (typeof plotEl.removeAllListeners === 'function') {
+    plotEl.removeAllListeners('plotly_click');
+  }
+  plotEl.on('plotly_click', (evt) => {
+    const pt = evt?.points?.[0];
+    if (!pt || !Array.isArray(pt.customdata)) return;
+    const epIdx = Number(pt.customdata[1]);
+    if (Number.isInteger(epIdx) && epIdx >= 0) {
+      renderLsstEpochCutout(epIdx);
+    }
+  });
 }
 
 function renderLsstLightcurve(phot) {
@@ -3857,6 +4066,7 @@ function wireEvents() {
         state.lsst.classFilter = (v && !v.startsWith('__')) ? v : '';
       }
       state.lsst.limit = 200;
+      syncLsstLegendHighlight();
       refreshLsstAlerts({ forceSelectFirst: true });
     });
   });
@@ -3871,6 +4081,7 @@ function wireEvents() {
         x.classList.toggle('active', (x.dataset.domain || '') === state.lsst.domain);
       });
       state.lsst.limit = 200;
+      syncLsstLegendHighlight();
       refreshLsstAlerts({ forceSelectFirst: true });
     });
   });
@@ -3889,7 +4100,15 @@ function wireEvents() {
     document.querySelectorAll('#lsstClassPills .queue-pill').forEach((x) => {
       x.classList.remove('active');
     });
+    syncLsstLegendHighlight();
     refreshLsstAlerts({ forceSelectFirst: true });
+  });
+
+  document.getElementById('btnLsstClassLegend')?.addEventListener('click', () => toggleLsstClassLegend());
+  document.getElementById('btnCloseLsstClassLegend')?.addEventListener('click', () => toggleLsstClassLegend(false));
+  document.getElementById('btnLsstOpenLegendFromProbs')?.addEventListener('click', () => {
+    toggleLsstClassLegend(true);
+    document.getElementById('lsstClassLegendPanel')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   });
 
   document.getElementById('lsstSortSelect').addEventListener('change', (e) => {
@@ -3982,6 +4201,23 @@ function wireEvents() {
   document.getElementById('btnLsstGraphRefresh')?.addEventListener('click', () => {
     if (state.lsst.currentItem) renderLsstAntaresGraph(state.lsst.currentItem, { forceRefresh: true });
   });
+  document.getElementById('btnLsstEpochPrev')?.addEventListener('click', () => {
+    if (state.lsst.selectedEpochIdx > 0) renderLsstEpochCutout(state.lsst.selectedEpochIdx - 1);
+  });
+  document.getElementById('btnLsstEpochNext')?.addEventListener('click', () => {
+    const pts = state.lsst.epochPoints || [];
+    if (state.lsst.selectedEpochIdx >= 0 && state.lsst.selectedEpochIdx < pts.length - 1) {
+      renderLsstEpochCutout(state.lsst.selectedEpochIdx + 1);
+    }
+  });
+  document.getElementById('btnLsstEpochClose')?.addEventListener('click', () => {
+    resetLsstEpochCutout();
+    const plotEl = document.getElementById('lsstLcPlot');
+    if (plotEl && window.Plotly && plotEl.layout) {
+      const baseShapes = (plotEl.layout.shapes || []).filter((sh) => !sh._isEpochCursor);
+      Plotly.relayout(plotEl, { shapes: baseShapes });
+    }
+  });
   document.getElementById('btnLsstToggleAllProbs').addEventListener('click', () => {
     state.lsst.showAllProbs = !state.lsst.showAllProbs;
     if (state.lsst.currentItem) renderLsstInspector(state.lsst.currentItem, state.lsst.currentPhot || {});
@@ -4059,6 +4295,95 @@ function wireEvents() {
   });
 }
 
+function syncLsstLegendHighlight() {
+  const activeCode = state.lsst.oodOnly ? '__OOD__' : (state.lsst.classFilter || '');
+  document.querySelectorAll('#lsstClassLegendGrid .legend-item-btn').forEach((btn) => {
+    btn.classList.toggle('active', Boolean(activeCode) && btn.dataset.legendClass === activeCode);
+  });
+}
+
+function toggleLsstClassLegend(forceState) {
+  const panel = document.getElementById('lsstClassLegendPanel');
+  const btn = document.getElementById('btnLsstClassLegend');
+  if (!panel) return;
+  const open = typeof forceState === 'boolean' ? forceState : panel.classList.contains('hidden');
+  panel.classList.toggle('hidden', !open);
+  if (btn) {
+    btn.classList.toggle('active', open);
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+}
+
+function renderLsstClassLegend() {
+  const grid = document.getElementById('lsstClassLegendGrid');
+  if (grid) {
+    grid.innerHTML = LSST_CLASS_LEGEND_GROUPS.map((grp) => `
+      <div class="legend-family-card">
+        <div class="legend-family-head">
+          <span class="legend-family-title">${esc(grp.family)}</span>
+          <span class="legend-domain-tag ${esc(grp.domainClass)}">${esc(grp.domain)}</span>
+        </div>
+        <div class="legend-items">
+          ${grp.items.map((it) => {
+            const swatch = it.code === '__OOD__' ? '#F472B6' : (LSST_CLASS_COLORS[it.code] || '#38BDF8');
+            const displayCode = it.code === '__OOD__' ? 'Unusual' : it.code;
+            return `
+              <button type="button" class="legend-item-btn" data-legend-class="${esc(it.code)}" title="Filter Rubin stream by ${esc(displayCode)}">
+                <div class="legend-item-top">
+                  <span class="legend-swatch" style="background:${swatch}"></span>
+                  <span class="legend-code mono">${esc(displayCode)}</span>
+                  <span class="legend-fullname">${esc(it.name)}</span>
+                </div>
+                <div class="legend-desc">${esc(it.desc)}</div>
+              </button>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    `).join('');
+
+    grid.querySelectorAll('.legend-item-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const code = btn.dataset.legendClass || '';
+        const clsSel = document.getElementById('lsstClassSelect');
+        if (code === '__OOD__') {
+          state.lsst.oodOnly = !state.lsst.oodOnly;
+          state.lsst.classFilter = '';
+          state.lsst.tnsOnly = false;
+          if (clsSel) { clsSel.value = ''; clsSel.classList.remove('active'); }
+          document.querySelectorAll('#lsstClassPills .queue-pill[data-lcls="__OOD__"]').forEach((p) => {
+            p.classList.toggle('active', state.lsst.oodOnly);
+          });
+        } else {
+          const nextCls = (state.lsst.classFilter === code) ? '' : code;
+          state.lsst.classFilter = nextCls;
+          state.lsst.oodOnly = false;
+          state.lsst.tnsOnly = false;
+          state.lsst.domain = '';
+          if (clsSel) { clsSel.value = nextCls; clsSel.classList.toggle('active', Boolean(nextCls)); }
+          document.querySelectorAll('#lsstDomainGroup .seg-btn').forEach((x) => {
+            x.classList.toggle('active', (x.dataset.domain || '') === '');
+          });
+          document.querySelectorAll('#lsstClassPills .queue-pill').forEach((x) => x.classList.remove('active'));
+        }
+        state.lsst.limit = 200;
+        syncLsstLegendHighlight();
+        refreshLsstAlerts({ forceSelectFirst: true });
+      });
+    });
+    syncLsstLegendHighlight();
+  }
+
+  const skyStrip = document.getElementById('skymapClassLegend');
+  if (skyStrip) {
+    const allItems = LSST_CLASS_LEGEND_GROUPS.flatMap((g) => g.items).filter((it) => it.code !== '__OOD__');
+    skyStrip.innerHTML = allItems.map((it) => {
+      const swatch = LSST_CLASS_COLORS[it.code] || '#38BDF8';
+      return `<span class="skymap-legend-chip" title="${esc(it.name)}: ${esc(it.desc)}"><span class="legend-swatch" style="background:${swatch}"></span><span class="legend-code mono">${esc(it.code)}</span><span class="skymap-legend-sub">${esc(it.name)}</span></span>`;
+    }).join('');
+  }
+}
+
 async function boot() {
   // Capture URL deep-link parameters BEFORE anything mutates history state
   const initParams = new URLSearchParams(window.location.search);
@@ -4076,6 +4401,7 @@ async function boot() {
   }
 
   wireEvents();
+  renderLsstClassLegend();
   setActiveTier(state.tier);
   const lsstSortEl = document.getElementById('lsstSortSelect');
   if (lsstSortEl) lsstSortEl.value = state.lsst.sort;
