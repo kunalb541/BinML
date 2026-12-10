@@ -37,6 +37,7 @@ from __future__ import annotations
 import argparse
 import glob
 import json
+import math
 from pathlib import Path
 import sys
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -194,6 +195,12 @@ def empty_accumulator() -> Dict[str, Any]:
         "conf_pair2": np.zeros((N_CLASSES_V2, N_CLASSES_V2), dtype=np.int64),
         "maha_gt95": 0,
         "maha_gt99": 0,
+        # Epistemic ensemble disagreement (Jensen-Shannon divergence in nats; 0 for single model)
+        "jsd_sum": 0.0,
+        "jsd_correct_sum": 0.0,
+        "jsd_error_sum": 0.0,
+        "n_correct": 0,
+        "n_error": 0,
         # 20,000-bin calibrated log-odds ROC/PR histograms ([-45, +45], zero saturation!)
         "roc_pos": np.zeros(_N_ROC_BINS, dtype=np.int64),
         "roc_neg": np.zeros(_N_ROC_BINS, dtype=np.int64),
@@ -251,6 +258,11 @@ def merge_accumulators(accs: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
         out["conf_empty"] += int(a["conf_empty"])
         out["maha_gt95"] += int(a["maha_gt95"])
         out["maha_gt99"] += int(a["maha_gt99"])
+        out["jsd_sum"] += float(a.get("jsd_sum", 0.0))
+        out["jsd_correct_sum"] += float(a.get("jsd_correct_sum", 0.0))
+        out["jsd_error_sum"] += float(a.get("jsd_error_sum", 0.0))
+        out["n_correct"] += int(a.get("n_correct", 0))
+        out["n_error"] += int(a.get("n_error", 0))
         if out["src_prior"] is None and a.get("src_prior") is not None:
             out["src_prior"] = list(a["src_prior"])
             out["src_prior_origin"] = str(a.get("src_prior_origin", ""))
@@ -266,22 +278,61 @@ def merge_accumulators(accs: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     return out
 
 
-def score_shard_into_acc(
-    acc: Dict[str, Any],
+def _infer_member(
     model: BinMLv6,
     cal: TempBiasCalibration,
     maha: MahalanobisOODParams,
+    f146: np.ndarray,
+    f087: np.ndarray,
+    f213: np.ndarray,
+    pres: np.ndarray,
+    device: torch.device,
+    batch_size: int,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Run one calibrated model on shard arrays and return ``(z_cal, maha_gt95, maha_gt99)``."""
+    n = pres.shape[0]
+    amp_enabled = device.type == "cuda" and torch.cuda.is_bf16_supported()
+    in_dtype = torch.bfloat16 if amp_enabled else torch.float32
+    nb = device.type == "cuda"
+
+    lgs_list, pls_list = [], []
+    with torch.inference_mode():
+        for i in range(0, n, batch_size):
+            j = min(n, i + batch_size)
+            feats = {
+                "F146": torch.from_numpy(f146[i:j]).to(device, dtype=in_dtype, non_blocking=nb),
+                "F087": torch.from_numpy(f087[i:j]).to(device, dtype=in_dtype, non_blocking=nb),
+                "F213": torch.from_numpy(f213[i:j]).to(device, dtype=in_dtype, non_blocking=nb),
+            }
+            pr = torch.from_numpy(pres[i:j]).to(device, non_blocking=nb)
+            pmap = {"F146": pr[:, 0], "F087": pr[:, 1], "F213": pr[:, 2]}
+            if amp_enabled:
+                with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+                    lg, pl = model(feats, pmap, return_pooled=True)
+            else:
+                lg, pl = model(feats, pmap, return_pooled=True)
+            lgs_list.append(lg.float().cpu().numpy())
+            pls_list.append(pl.float().cpu().numpy())
+
+    z_cal = cal.apply_logits(np.concatenate(lgs_list, axis=0))
+    pooled = np.concatenate(pls_list, axis=0)
+    md = maha.score(pooled)
+    return z_cal, (md > maha.threshold_95), (md > maha.threshold_99)
+
+
+def _fold_predictions_into_acc(
+    acc: Dict[str, Any],
+    z_cal: np.ndarray,
+    probs: np.ndarray,
+    maha_gt95_mask: np.ndarray,
+    maha_gt99_mask: np.ndarray,
     conf_q95: np.ndarray,
     shard: Dict[str, np.ndarray],
-    device: torch.device,
-    batch_size: int = 512,
     src_prior: Optional[Sequence[float]] = None,
     src_prior_origin: str = "",
+    jsd: Optional[np.ndarray] = None,
 ) -> None:
-    """Evaluate one shard on GPU/CPU and fold its exact statistics into ``acc``."""
-    f146 = np.ascontiguousarray(shard["F146"])
-    f087 = np.ascontiguousarray(shard["F087"])
-    f213 = np.ascontiguousarray(shard["F213"])
+    """Fold exact calibrated log-probs ``z_cal`` and ``probs`` into ``acc`` (shared by 1-model & ensemble!)."""
     pres = np.ascontiguousarray(shard["present"], dtype=np.bool_)
     lab = np.ascontiguousarray(shard["label"], dtype=np.int64)
     tc = np.ascontiguousarray(shard["true_class"], dtype=np.int64) if "true_class" in shard else lab
@@ -306,35 +357,17 @@ def score_shard_into_acc(
         acc["src_prior"] = sp.tolist()
         acc["src_prior_origin"] = sp_origin
 
-    amp_enabled = device.type == "cuda" and torch.cuda.is_bf16_supported()
-    in_dtype = torch.bfloat16 if amp_enabled else torch.float32
-    nb = device.type == "cuda"
-
-    lgs_list, pls_list = [], []
-    with torch.inference_mode():
-        for i in range(0, n, batch_size):
-            j = min(n, i + batch_size)
-            feats = {
-                "F146": torch.from_numpy(f146[i:j]).to(device, dtype=in_dtype, non_blocking=nb),
-                "F087": torch.from_numpy(f087[i:j]).to(device, dtype=in_dtype, non_blocking=nb),
-                "F213": torch.from_numpy(f213[i:j]).to(device, dtype=in_dtype, non_blocking=nb),
-            }
-            pr = torch.from_numpy(pres[i:j]).to(device, non_blocking=nb)
-            pmap = {"F146": pr[:, 0], "F087": pr[:, 1], "F213": pr[:, 2]}
-            if amp_enabled:
-                with torch.amp.autocast("cuda", dtype=torch.bfloat16):
-                    lg, pl = model(feats, pmap, return_pooled=True)
-            else:
-                lg, pl = model(feats, pmap, return_pooled=True)
-            lgs_list.append(lg.float().cpu().numpy())
-            pls_list.append(pl.float().cpu().numpy())
-
-    logits = np.concatenate(lgs_list, axis=0)
-    pooled = np.concatenate(pls_list, axis=0)
-    z_cal = cal.apply_logits(logits)
-    probs = _softmax_np(z_cal)
     preds = z_cal.argmax(axis=1)
     w = 1.0 / kp
+    is_corr = preds == lab
+    acc["n_correct"] += int(is_corr.sum())
+    acc["n_error"] += int((~is_corr).sum())
+    if jsd is not None:
+        acc["jsd_sum"] += float(np.sum(jsd))
+        if np.any(is_corr):
+            acc["jsd_correct_sum"] += float(np.sum(jsd[is_corr]))
+        if np.any(~is_corr):
+            acc["jsd_error_sum"] += float(np.sum(jsd[~is_corr]))
 
     acc["n_shards"] += 1
     acc["n_events"] += int(n)
@@ -435,9 +468,8 @@ def score_shard_into_acc(
         acc["conf_pair2"] = acc["conf_pair2"] + co
 
     # 128-D Mahalanobis OOD
-    md = maha.score(pooled)
-    acc["maha_gt95"] += int((md > maha.threshold_95).sum())
-    acc["maha_gt99"] += int((md > maha.threshold_99).sum())
+    acc["maha_gt95"] += int(np.sum(maha_gt95_mask))
+    acc["maha_gt99"] += int(np.sum(maha_gt99_mask))
 
     # 20,000-bin exact calibrated log-odds ROC/PR histograms (zero 1-p_0 / 1e-12 saturation!)
     l_act = _logsumexp(z_cal[:, 1:], axis=1) - z_cal[:, 0]
@@ -503,6 +535,82 @@ def score_shard_into_acc(
         m = n_col == ci
         if np.any(m):
             np.add.at(acc["by_bands"][bname], (lab[m], preds[m]), 1)
+
+
+def score_shard_into_acc(
+    acc: Dict[str, Any],
+    model: BinMLv6,
+    cal: TempBiasCalibration,
+    maha: MahalanobisOODParams,
+    conf_q95: np.ndarray,
+    shard: Dict[str, np.ndarray],
+    device: torch.device,
+    batch_size: int = 512,
+    src_prior: Optional[Sequence[float]] = None,
+    src_prior_origin: str = "",
+) -> None:
+    """Evaluate a single calibrated checkpoint on one shard and fold exact statistics into ``acc``."""
+    f146 = np.ascontiguousarray(shard["F146"])
+    f087 = np.ascontiguousarray(shard["F087"])
+    f213 = np.ascontiguousarray(shard["F213"])
+    pres = np.ascontiguousarray(shard["present"], dtype=np.bool_)
+    if pres.shape[0] == 0:
+        return
+    z_cal, m95, m99 = _infer_member(model, cal, maha, f146, f087, f213, pres, device, batch_size)
+    probs = _softmax_np(z_cal)
+    _fold_predictions_into_acc(
+        acc, z_cal, probs, m95, m99, conf_q95, shard,
+        src_prior=src_prior, src_prior_origin=src_prior_origin, jsd=None,
+    )
+
+
+def score_shard_ensemble_into_acc(
+    acc: Dict[str, Any],
+    members: Sequence[Tuple[BinMLv6, TempBiasCalibration, MahalanobisOODParams]],
+    conf_q95: np.ndarray,
+    shard: Dict[str, np.ndarray],
+    device: torch.device,
+    batch_size: int = 512,
+    src_prior: Optional[Sequence[float]] = None,
+    src_prior_origin: str = "",
+) -> None:
+    """Evaluate an M-seed calibrated ensemble via exact zero-underflow log-mixture + epistemic JSD."""
+    if not members:
+        raise ValueError("Ensemble requires at least 1 member")
+    f146 = np.ascontiguousarray(shard["F146"])
+    f087 = np.ascontiguousarray(shard["F087"])
+    f213 = np.ascontiguousarray(shard["F213"])
+    pres = np.ascontiguousarray(shard["present"], dtype=np.bool_)
+    if pres.shape[0] == 0:
+        return
+
+    log_p_list, m95_list, m99_list = [], [], []
+    for model, cal, maha in members:
+        z_m, m95_m, m99_m = _infer_member(model, cal, maha, f146, f087, f213, pres, device, batch_size)
+        log_p_m = z_m - _logsumexp(z_m, axis=1)[:, None]
+        log_p_list.append(log_p_m)
+        m95_list.append(m95_m)
+        m99_list.append(m99_m)
+
+    m_cnt = len(members)
+    log_p_stack = np.stack(log_p_list, axis=0)  # (M, N, K)
+    log_p_ens = _logsumexp(log_p_stack, axis=0) - math.log(m_cnt)  # exact log(mean(p_m)), zero underflow!
+    probs_ens = _softmax_np(log_p_ens)
+
+    if m_cnt > 1:
+        p_stack = np.exp(log_p_stack)
+        h_ens = -np.sum(np.where(probs_ens > 0.0, probs_ens * log_p_ens, 0.0), axis=1)
+        h_mem = -np.sum(np.where(p_stack > 0.0, p_stack * log_p_stack, 0.0), axis=2)
+        jsd: Optional[np.ndarray] = np.maximum(h_ens - np.mean(h_mem, axis=0), 0.0)
+    else:
+        jsd = None
+
+    m95 = np.mean(m95_list, axis=0) >= 0.5
+    m99 = np.mean(m99_list, axis=0) >= 0.5
+    _fold_predictions_into_acc(
+        acc, log_p_ens, probs_ens, m95, m99, conf_q95, shard,
+        src_prior=src_prior, src_prior_origin=src_prior_origin, jsd=jsd,
+    )
 
 
 def _metrics_from_cm(cm: np.ndarray, names: Sequence[str] = CLASS_NAMES_V2) -> Dict[str, Any]:
@@ -710,6 +818,9 @@ def summarize_accumulator(acc: Dict[str, Any]) -> Dict[str, Any]:
             "mondrian_top_ambiguous_pairs": top_conf_pairs,
             "mahalanobis_fpr95": round(float(acc["maha_gt95"]) / n_tot, 4),
             "mahalanobis_fpr99": round(float(acc["maha_gt99"]) / n_tot, 4),
+            "epistemic_jsd_mean": round(float(acc.get("jsd_sum", 0.0)) / n_tot, 6),
+            "epistemic_jsd_correct": round(float(acc.get("jsd_correct_sum", 0.0)) / max(int(acc.get("n_correct", 0)), 1), 6),
+            "epistemic_jsd_error": round(float(acc.get("jsd_error_sum", 0.0)) / max(int(acc.get("n_error", 0)), 1), 6),
         },
         "tail_denoms": {k: int(v) for k, v in acc["tail_denoms"].items()},
         "tail_hits": tail_hits_out,

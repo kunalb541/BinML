@@ -333,12 +333,121 @@ def train_v2_on_gpu(
     volumes={"/vol": vol},
     timeout=1800,
 )
+def eval_ensemble_on_vol(
+    ckpt_vol_paths: List[str],
+    subdir: str = "shards_v22",
+    batch_size: int = 512,
+) -> Dict[str, Any]:
+    """Fit disjoint Val-Cal 95% Mondrian quantiles for an M-seed ensemble & evaluate on untouched Test."""
+    import math as _math
+    import sys as _sys
+    import numpy as np
+    import torch
+
+    vol.reload()
+    _sys.path.insert(0, "/root/repo")
+    from pipeline.v2.calibrate import _softmax_np, fit_mondrian_conformal
+    from pipeline.v2.classes_v2 import N_CLASSES_V2
+    from scripts.stress_test_v2 import (
+        _infer_member,
+        _logsumexp,
+        empty_accumulator,
+        load_v2_checkpoint,
+        score_shard_ensemble_into_acc,
+        summarize_accumulator,
+    )
+
+    if len(ckpt_vol_paths) < 2:
+        raise ValueError("eval_ensemble_on_vol expects >= 2 checkpoints")
+
+    device = torch.device("cuda")
+    torch.backends.cuda.matmul.allow_tf32 = True
+    members = []
+    metas = []
+    for p in ckpt_vol_paths:
+        model, cal, maha, _, meta = load_v2_checkpoint(p, device)
+        members.append((model, cal, maha))
+        metas.append(meta)
+
+    vcal_names = metas[0].get("val_cal_shards", [])
+    test_names = metas[0].get("test_shards", [])
+    if not vcal_names or not test_names:
+        raise RuntimeError("Missing val_cal_shards / test_shards in checkpoint metadata")
+    for m_i, meta in enumerate(metas[1:], start=1):
+        if meta.get("val_cal_shards") != vcal_names or meta.get("test_shards") != test_names:
+            raise RuntimeError(f"Ensemble split mismatch on member {m_i}!")
+
+    # Prefer a member that recorded exact val_select_class_counts for Bayes sky-shift source prior
+    src_prior = metas[0].get("_src_prior")
+    src_origin = str(metas[0].get("_src_prior_origin", ""))
+    for meta in metas:
+        if meta.get("_src_prior_origin") == "val_select_class_counts":
+            src_prior = meta["_src_prior"]
+            src_origin = "val_select_class_counts"
+            break
+
+    shard_dir = Path("/vol") / subdir
+    vcal_probs_l, vcal_y_l = [], []
+    for fname in vcal_names:
+        with np.load(shard_dir / fname) as d:
+            f146 = np.ascontiguousarray(d["F146"])
+            f087 = np.ascontiguousarray(d["F087"])
+            f213 = np.ascontiguousarray(d["F213"])
+            pres = np.ascontiguousarray(d["present"], dtype=np.bool_)
+            lab = np.ascontiguousarray(d["label"], dtype=np.int64)
+        lp_l = []
+        for model, cal, maha in members:
+            z_m, _, _ = _infer_member(model, cal, maha, f146, f087, f213, pres, device, batch_size)
+            lp_l.append(z_m - _logsumexp(z_m, axis=1)[:, None])
+        lp_ens = _logsumexp(np.stack(lp_l, axis=0), axis=0) - _math.log(len(members))
+        vcal_probs_l.append(_softmax_np(lp_ens))
+        vcal_y_l.append(lab)
+
+    vcal_probs = np.concatenate(vcal_probs_l, axis=0)
+    vcal_y = np.concatenate(vcal_y_l, axis=0)
+    q95_ens = fit_mondrian_conformal(vcal_probs, vcal_y, n_classes=N_CLASSES_V2, alpha=0.05)
+
+    acc_te = empty_accumulator()
+    for fname in test_names:
+        with np.load(shard_dir / fname) as d:
+            shard = {k: d[k] for k in d.files}
+        score_shard_ensemble_into_acc(
+            acc_te, members, q95_ens, shard, device,
+            batch_size=batch_size, src_prior=src_prior, src_prior_origin=src_origin,
+        )
+    test_summary = summarize_accumulator(acc_te)
+
+    ens_dir = Path("/vol/checkpoints/v22_ens_cal")
+    ens_dir.mkdir(parents=True, exist_ok=True)
+    cal_blob = {
+        "checkpoints": ckpt_vol_paths,
+        "val_cal_shards": vcal_names,
+        "test_shards": test_names,
+        "conformal_q95": [float(x) for x in q95_ens.tolist()],
+        "src_prior": src_prior,
+        "src_prior_origin": src_origin,
+        "test_summary": test_summary,
+    }
+    (ens_dir / f"ens{len(members)}_cal.json").write_text(json.dumps(cal_blob, indent=2))
+    vol.commit()
+    return cal_blob
+
+
+@app.function(
+    image=image,
+    gpu="A10G",
+    cpu=4,
+    memory=16384,
+    volumes={"/vol": vol},
+    timeout=1800,
+)
 def stress_test_s3_batch(
     ckpt_vol_path: str,
     shard_items: List[Dict[str, str]],
     batch_size: int = 512,
+    override_q95: List[float] | None = None,
 ) -> Dict[str, Any]:
-    """Stream-score a slice of unseen S3 presigned shards directly in RAM on GPU (zero disk bloat!)."""
+    """Stream-score a slice of unseen S3 presigned shards directly in RAM on GPU (1 model or M-seed ensemble!)."""
     from concurrent.futures import ThreadPoolExecutor
     import io
     import sys as _sys
@@ -348,28 +457,49 @@ def stress_test_s3_batch(
 
     vol.reload()
     _sys.path.insert(0, "/root/repo")
-    from scripts.stress_test_v2 import empty_accumulator, load_v2_checkpoint, score_shard_into_acc
+    from scripts.stress_test_v2 import (
+        empty_accumulator,
+        load_v2_checkpoint,
+        score_shard_ensemble_into_acc,
+        score_shard_into_acc,
+    )
 
     device = torch.device("cuda")
     torch.backends.cuda.matmul.allow_tf32 = True
-    model, cal, maha, conf_q95, meta = load_v2_checkpoint(ckpt_vol_path, device)
 
-    # Hard zero-leakage guard: refuse to score ANY dev shard (train/val_select/val_cal/test)!
-    used_shards = (
-        set(meta.get("train_shards", []))
-        | set(meta.get("val_select_shards", []))
-        | set(meta.get("val_cal_shards", []))
-        | set(meta.get("test_shards", []))
-    )
-    if not used_shards:
-        raise RuntimeError(f"Checkpoint metadata missing shard split lists in {ckpt_vol_path}")
+    ckpt_paths = [p.strip() for p in ckpt_vol_path.split(",") if p.strip()]
+    if not ckpt_paths:
+        raise ValueError("ckpt_vol_path is empty")
+
+    members = []
+    used_shards: set[str] = set()
+    q95_list = []
+    src_prior = None
+    src_origin = ""
+    for p in ckpt_paths:
+        model, cal, maha, q95_m, meta = load_v2_checkpoint(p, device)
+        members.append((model, cal, maha))
+        q95_list.append(q95_m)
+        m_used = (
+            set(meta.get("train_shards", []))
+            | set(meta.get("val_select_shards", []))
+            | set(meta.get("val_cal_shards", []))
+            | set(meta.get("test_shards", []))
+        )
+        if not m_used:
+            raise RuntimeError(f"Checkpoint metadata missing shard split lists in {p}")
+        used_shards |= m_used
+        if src_prior is None or meta.get("_src_prior_origin") == "val_select_class_counts":
+            src_prior = meta.get("_src_prior")
+            src_origin = str(meta.get("_src_prior_origin", ""))
+
+    # Hard zero-leakage guard: refuse to score ANY dev/test shard of ANY member checkpoint!
     overlap = [it["name"] for it in shard_items if it["name"] in used_shards]
     if overlap:
         raise RuntimeError(f"DATA LEAKAGE BLOCKED: stress-test manifest overlaps dev/test shards: {overlap[:5]}")
 
+    conf_q95 = np.asarray(override_q95, dtype=np.float64) if override_q95 is not None else np.mean(q95_list, axis=0)
     acc = empty_accumulator()
-    src_prior = meta.get("_src_prior")
-    src_origin = str(meta.get("_src_prior_origin", ""))
 
     with httpx.Client(timeout=240.0, follow_redirects=True) as client:
         def _fetch(item: Dict[str, str]) -> Dict[str, np.ndarray]:
@@ -394,12 +524,21 @@ def stress_test_s3_batch(
                 shard = fut.result()
                 if idx + 1 < len(shard_items):
                     fut = pool.submit(_fetch, shard_items[idx + 1])
-                score_shard_into_acc(
-                    acc, model, cal, maha, conf_q95, shard, device,
-                    batch_size=batch_size,
-                    src_prior=src_prior,
-                    src_prior_origin=src_origin,
-                )
+                if len(members) == 1:
+                    m0, c0, mh0 = members[0]
+                    score_shard_into_acc(
+                        acc, m0, c0, mh0, conf_q95, shard, device,
+                        batch_size=batch_size,
+                        src_prior=src_prior,
+                        src_prior_origin=src_origin,
+                    )
+                else:
+                    score_shard_ensemble_into_acc(
+                        acc, members, conf_q95, shard, device,
+                        batch_size=batch_size,
+                        src_prior=src_prior,
+                        src_prior_origin=src_origin,
+                    )
                 del shard
     return acc
 
@@ -408,8 +547,10 @@ def stress_test_s3_batch(
 def main(
     manifest: str = "",
     sync_only: bool = False,
+    eval_ensemble: str = "",
     stress_manifest: str = "",
     stress_ckpt_vol: str = "/vol/checkpoints/v22_ddp_s1/binml_v22_s1.pt",
+    stress_q95_json: str = "",
     stress_workers: int = 8,
     gpus: int = 4,
     seed: int = 1,
@@ -427,6 +568,25 @@ def main(
     no_compile: bool = False,
     resume: bool = True,
 ):
+    if eval_ensemble:
+        ckpt_list = [p.strip() for p in eval_ensemble.split(",") if p.strip()]
+        res = eval_ensemble_on_vol.remote(ckpt_list, subdir=subdir)
+        dest = Path(out_dir) if out_dir else Path(f"checkpoints/{version_tag}_ens{len(ckpt_list)}")
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / f"ens{len(ckpt_list)}_valcal_test.json").write_text(json.dumps(res, indent=2))
+        ts = res["test_summary"]
+        print(f"\n=== {len(ckpt_list)}-SEED ENSEMBLE VAL-CAL & UNTOUCHED 80K TEST COMPLETE ===")
+        print(json.dumps({
+            "conformal_q95": res["conformal_q95"],
+            "overall_unweighted": {k: ts["overall_unweighted"][k] for k in ("accuracy", "macro_f1")},
+            "overall_inv_keep_prob_weighted": {k: ts["overall_inv_keep_prob_weighted"][k] for k in ("accuracy", "macro_f1")},
+            "roman_bulge_sky_prior_96pct_flat": {k: ts["roman_bulge_sky_prior_96pct_flat"][k] for k in ("accuracy", "macro_f1")},
+            "probability_and_uncertainty": ts["probability_and_uncertainty"],
+            "stage0": ts["cascade_evaluation"]["stage0_flat_vs_active"],
+            "tail_rates": ts["tail_rates"],
+        }, indent=2))
+        return
+
     if stress_manifest:
         import sys as _sys
         _sys.path.insert(0, str(REPO_ROOT))
@@ -438,10 +598,13 @@ def main(
         names = [it["name"] for it in items]
         if len(set(names)) != len(names):
             raise ValueError(f"Stress-test manifest {stress_manifest} contains duplicate shard names!")
+        override_q95 = None
+        if stress_q95_json:
+            override_q95 = json.loads(Path(stress_q95_json).read_text())["conformal_q95"]
         n_w = max(1, min(stress_workers, len(items)))
         slices = [items[i::n_w] for i in range(n_w)]
         print(f"Dispatching {len(items)} unseen S3 shards ({len(items)*10_000:,} events) across {n_w} parallel Modal A10G GPUs...")
-        accs = list(stress_test_s3_batch.starmap([(stress_ckpt_vol, sl, 512) for sl in slices]))
+        accs = list(stress_test_s3_batch.starmap([(stress_ckpt_vol, sl, 512, override_q95) for sl in slices]))
         merged = merge_accumulators(accs)
         summary = summarize_accumulator(merged)
         dest = Path(out_dir) if out_dir else Path(f"checkpoints/{version_tag}_stress_test")

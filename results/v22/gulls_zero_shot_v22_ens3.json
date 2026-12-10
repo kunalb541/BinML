@@ -1,0 +1,233 @@
+{
+  "dataset": "RGES-PIT/MachineLearning (RMDC26 GULLS simulator, strictly zero-shot)",
+  "revision": "a338d5bab441b5caf551d2fea9469aadfdc81ec1",
+  "n_members": 3,
+  "checkpoints": [
+    "binml_v22_s1.pt",
+    "binml_v22_s2.pt",
+    "binml_v22_s3.pt"
+  ],
+  "n_total_cached": 1867,
+  "n_dense_total": 1649,
+  "windows": {
+    "RMDC26_1S1L_ML": [
+      58979,
+      61664
+    ],
+    "RMDC26_1S2L_ML": [
+      313390,
+      315046
+    ],
+    "RMDC26_2S2L_ML": [
+      369296,
+      370912
+    ],
+    "RMDC26_1S1L_SUBDAY": [
+      220903,
+      224082
+    ]
+  },
+  "by_group": {
+    "RMDC26_1S1L_ML_dense": {
+      "n_dense": 279,
+      "argmax_distribution": {
+        "Flat": 0.0,
+        "PSPL": 0.6631,
+        "FFP": 0.2294,
+        "NonPSPL": 0.0681,
+        "Transit": 0.0,
+        "EclipsingBinary": 0.0,
+        "Pulsator": 0.0,
+        "LongPeriodVar": 0.0143,
+        "Eruptive": 0.0251,
+        "StellarFlare": 0.0
+      },
+      "ulens_superclass_frac": 0.9606,
+      "p_nonpspl_over_thr": {
+        "p>=0.5": 0.0681,
+        "p>=0.8": 0.0215,
+        "p>=0.9": 0.0143,
+        "p>=0.9042": 0.0143,
+        "p>=0.95": 0.0108,
+        "p>=0.99": 0.0
+      },
+      "median_p_nonpspl": 0.0017,
+      "mondrian_mean_set_size": 0.9,
+      "mondrian_covers_pspl_or_ffp": 0.8423,
+      "mondrian_covers_nonpspl": 0.0179,
+      "mahalanobis_gt95_frac": 0.0358,
+      "mahalanobis_gt99_frac": 0.0072,
+      "mean_ensemble_jsd": 0.06269
+    },
+    "RMDC26_1S1L_ML_dense_tE_ge_1p5": {
+      "n_dense": 243,
+      "argmax_distribution": {
+        "Flat": 0.0,
+        "PSPL": 0.7613,
+        "FFP": 0.1152,
+        "NonPSPL": 0.0782,
+        "Transit": 0.0,
+        "EclipsingBinary": 0.0,
+        "Pulsator": 0.0,
+        "LongPeriodVar": 0.0165,
+        "Eruptive": 0.0288,
+        "StellarFlare": 0.0
+      },
+      "ulens_superclass_frac": 0.9547,
+      "p_nonpspl_over_thr": {
+        "p>=0.5": 0.0782,
+        "p>=0.8": 0.0247,
+        "p>=0.9": 0.0165,
+        "p>=0.9042": 0.0165,
+        "p>=0.95": 0.0123,
+        "p>=0.99": 0.0
+      },
+      "median_p_nonpspl": 0.0022,
+      "mondrian_mean_set_size": 0.93,
+      "mondrian_covers_pspl_or_ffp": 0.8642,
+      "mondrian_covers_nonpspl": 0.0206,
+      "mahalanobis_gt95_frac": 0.0412,
+      "mahalanobis_gt99_frac": 0.0082,
+      "mean_ensemble_jsd": 0.06784
+    },
+    "RMDC26_1S1L_SUBDAY_dense": {
+      "n_dense": 363,
+      "argmax_distribution": {
+        "Flat": 0.0,
+        "PSPL": 0.0,
+        "FFP": 0.9504,
+        "NonPSPL": 0.0028,
+        "Transit": 0.0,
+        "EclipsingBinary": 0.0,
+        "Pulsator": 0.0,
+        "LongPeriodVar": 0.0,
+        "Eruptive": 0.0028,
+        "StellarFlare": 0.0441
+      },
+      "ulens_superclass_frac": 0.9532,
+      "p_nonpspl_over_thr": {
+        "p>=0.5": 0.0028,
+        "p>=0.8": 0.0,
+        "p>=0.9": 0.0,
+        "p>=0.9042": 0.0,
+        "p>=0.95": 0.0,
+        "p>=0.99": 0.0
+      },
+      "median_p_nonpspl": 0.0,
+      "mondrian_mean_set_size": 0.906,
+      "mondrian_covers_pspl_or_ffp": 0.8871,
+      "mondrian_covers_nonpspl": 0.0,
+      "mahalanobis_gt95_frac": 0.0248,
+      "mahalanobis_gt99_frac": 0.0,
+      "mean_ensemble_jsd": 0.01083
+    },
+    "RMDC26_1S2L_ML_dense": {
+      "n_dense": 527,
+      "argmax_distribution": {
+        "Flat": 0.0,
+        "PSPL": 0.2486,
+        "FFP": 0.0076,
+        "NonPSPL": 0.7192,
+        "Transit": 0.0,
+        "EclipsingBinary": 0.0,
+        "Pulsator": 0.0,
+        "LongPeriodVar": 0.0152,
+        "Eruptive": 0.0095,
+        "StellarFlare": 0.0
+      },
+      "ulens_superclass_frac": 0.9753,
+      "p_nonpspl_over_thr": {
+        "p>=0.5": 0.7116,
+        "p>=0.8": 0.5806,
+        "p>=0.9": 0.5085,
+        "p>=0.9042": 0.5009,
+        "p>=0.95": 0.4535,
+        "p>=0.99": 0.3738
+      },
+      "median_p_nonpspl": 0.9059,
+      "mondrian_mean_set_size": 0.945,
+      "mondrian_covers_pspl_or_ffp": 0.3548,
+      "mondrian_covers_nonpspl": 0.5655,
+      "mahalanobis_gt95_frac": 0.0247,
+      "mahalanobis_gt99_frac": 0.0038,
+      "mean_ensemble_jsd": 0.04817
+    },
+    "RMDC26_2S2L_ML_dense": {
+      "n_dense": 480,
+      "argmax_distribution": {
+        "Flat": 0.0,
+        "PSPL": 0.3,
+        "FFP": 0.0063,
+        "NonPSPL": 0.6687,
+        "Transit": 0.0,
+        "EclipsingBinary": 0.0,
+        "Pulsator": 0.0,
+        "LongPeriodVar": 0.0063,
+        "Eruptive": 0.0187,
+        "StellarFlare": 0.0
+      },
+      "ulens_superclass_frac": 0.975,
+      "p_nonpspl_over_thr": {
+        "p>=0.5": 0.6667,
+        "p>=0.8": 0.5312,
+        "p>=0.9": 0.4917,
+        "p>=0.9042": 0.4896,
+        "p>=0.95": 0.4562,
+        "p>=0.99": 0.4104
+      },
+      "median_p_nonpspl": 0.8811,
+      "mondrian_mean_set_size": 0.958,
+      "mondrian_covers_pspl_or_ffp": 0.4208,
+      "mondrian_covers_nonpspl": 0.5146,
+      "mahalanobis_gt95_frac": 0.0271,
+      "mahalanobis_gt99_frac": 0.0,
+      "mean_ensemble_jsd": 0.06038
+    }
+  },
+  "discrimination": {
+    "1S2L_vs_1S1L": {
+      "n_pos": 527,
+      "n_neg": 279,
+      "raw_p_nonpspl": {
+        "roc_auc": 0.9071,
+        "pr_auc": 0.9538,
+        "recall_at_1s1l_fpr": {
+          "fpr<=0.01": 0.4535,
+          "fpr<=0.05": 0.685,
+          "fpr<=0.1": 0.778
+        }
+      },
+      "cond_p_nonpspl": {
+        "roc_auc": 0.915,
+        "pr_auc": 0.9569,
+        "recall_at_1s1l_fpr": {
+          "fpr<=0.01": 0.4706,
+          "fpr<=0.05": 0.6888,
+          "fpr<=0.1": 0.7875
+        }
+      }
+    },
+    "2S2L_vs_1S1L": {
+      "n_pos": 480,
+      "n_neg": 279,
+      "raw_p_nonpspl": {
+        "roc_auc": 0.9056,
+        "pr_auc": 0.9467,
+        "recall_at_1s1l_fpr": {
+          "fpr<=0.01": 0.4542,
+          "fpr<=0.05": 0.6083,
+          "fpr<=0.1": 0.7208
+        }
+      },
+      "cond_p_nonpspl": {
+        "roc_auc": 0.909,
+        "pr_auc": 0.9492,
+        "recall_at_1s1l_fpr": {
+          "fpr<=0.01": 0.4771,
+          "fpr<=0.05": 0.625,
+          "fpr<=0.1": 0.7396
+        }
+      }
+    }
+  }
+}

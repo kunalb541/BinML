@@ -490,3 +490,51 @@ def test_breaker3_statistical_edge_cases_aurc_ties_sky_shift_and_saturation():
         assert abs(sky_pc[cname]["support"] - expected_sup) <= 0.11, f"Sky prior mismatch on {cname}: {sky_pc[cname]['support']} vs {expected_sup}"
 
 
+def test_ensemble_stress_test_m1_parity_and_m2_epistemic_jsd(tmp_path):
+    """Verify M=1 ensemble equals single-model scoring bit-for-bit, and M=2 produces exact additive JSD."""
+    from scripts.stress_test_v2 import (
+        empty_accumulator,
+        load_v2_checkpoint,
+        merge_accumulators,
+        score_shard_ensemble_into_acc,
+        score_shard_into_acc,
+        summarize_accumulator,
+    )
+
+    shard_p = str(tmp_path / "ens_shard.npz")
+    generate_shard_v2(shard_id=12, n_events=30, out_path=shard_p, workers=1, base_seed=654)
+    ck1, ck2 = str(tmp_path / "m1.pt"), str(tmp_path / "m2.pt")
+    cfg = ModelConfigV6(d_model=16, n_layers=1, n_heads=4, dim_ff=32, stem_channels=16)
+    train_binml_v2([shard_p], out_path=ck1, epochs=1, batch_size=10, device_str="cpu", cfg=cfg, seed=1)
+    train_binml_v2([shard_p], out_path=ck2, epochs=1, batch_size=10, device_str="cpu", cfg=cfg, seed=2)
+
+    m1, c1, mh1, q1, _ = load_v2_checkpoint(ck1, torch.device("cpu"))
+    m2, c2, mh2, q2, _ = load_v2_checkpoint(ck2, torch.device("cpu"))
+    with np.load(shard_p) as d:
+        full = {k: d[k] for k in ("F146", "F087", "F213", "present", "label", "true_class", "m_base", "f_s_ref", "t_cut", "keep_prob")}
+
+    # M=1 ensemble MUST match single-model score_shard_into_acc identically!
+    a_single, a_ens1, a_dup = empty_accumulator(), empty_accumulator(), empty_accumulator()
+    score_shard_into_acc(a_single, m1, c1, mh1, q1, full, torch.device("cpu"), batch_size=16)
+    score_shard_ensemble_into_acc(a_ens1, [(m1, c1, mh1)], q1, full, torch.device("cpu"), batch_size=16)
+    assert summarize_accumulator(a_single) == summarize_accumulator(a_ens1)
+    # Identical 2-member ensemble MUST have exact JSD == 0.0!
+    score_shard_ensemble_into_acc(a_dup, [(m1, c1, mh1), (m1, c1, mh1)], q1, full, torch.device("cpu"), batch_size=16)
+    assert summarize_accumulator(a_dup)["probability_and_uncertainty"]["epistemic_jsd_mean"] == 0.0
+
+    # M=2 ensemble MUST be strictly additive under shard split/merge & yield positive epistemic JSD!
+    p1 = {k: v[:13] for k, v in full.items()}
+    p2 = {k: v[13:] for k, v in full.items()}
+    q_avg = 0.5 * (q1 + q2)
+    a_e2, a_p1, a_p2 = empty_accumulator(), empty_accumulator(), empty_accumulator()
+    score_shard_ensemble_into_acc(a_e2, [(m1, c1, mh1), (m2, c2, mh2)], q_avg, full, torch.device("cpu"), batch_size=16)
+    score_shard_ensemble_into_acc(a_p1, [(m1, c1, mh1), (m2, c2, mh2)], q_avg, p1, torch.device("cpu"), batch_size=16)
+    score_shard_ensemble_into_acc(a_p2, [(m1, c1, mh1), (m2, c2, mh2)], q_avg, p2, torch.device("cpu"), batch_size=16)
+    s_e2 = summarize_accumulator(a_e2)
+    s_mg = summarize_accumulator(merge_accumulators([a_p1, a_p2]))
+    s_e2["n_shards"] = s_mg["n_shards"] = 0
+    assert s_e2 == s_mg
+    assert s_e2["probability_and_uncertainty"]["epistemic_jsd_mean"] > 0.0
+
+
+
