@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Roman·BinML — Galactic Bulge Time-Domain Broker</title>
+  <title>BinML Observatory — Roman GBTDS &amp; Live Rubin/LSST Broker</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
@@ -37,11 +37,11 @@
         <div class="brand-title">
           <span class="display-font">ROMAN·BINML</span>
           <span class="status-pill" id="modeBadge"><span class="pulse-dot"></span> REPLAY</span>
-          <span class="domain-chip mono" id="domainBadge">roman.bramhaand.com</span>
+          <span class="domain-chip mono" id="domainBadge">www.bramhaand.com</span>
           <span class="latency-chip mono" id="kpiLatencyInline">—</span>
         </div>
         <div class="brand-caption">
-          Nancy Grace Roman GBTDS · 6-Class Galactic Bulge Stellar Broker &amp; OOD Monitor
+          Multi-Survey Time-Domain Broker · Roman GBTDS (6-Class NIR) &amp; Live Rubin/LSST (14-Class + OOD ugrizy)
         </div>
       </div>
     </div>
@@ -78,7 +78,8 @@
   <!-- Navigation & Filter Bar (Promoted directly under header for crisp laptop ergonomics) -->
   <section class="toolbar">
     <div class="nav-tabs">
-      <button class="tab active" data-view="stream">Live Stellar Stream</button>
+      <button class="tab active" data-view="stream">Roman GBTDS Stream</button>
+      <button class="tab tab-lsst" data-view="lsst">✦ Rubin / LSST Live <span class="live-dot-sm hidden" id="lsstOnlineDot"></span></button>
       <button class="tab" data-view="skymap">Galactic Bulge Sky Map</button>
       <button class="tab" data-view="simulator">✦ Simulator &amp; CSV Upload</button>
       <button class="tab" data-view="api">API &amp; Provenance</button>
@@ -378,6 +379,179 @@
     </aside>
   </main>
 
+  <!-- VIEW 1.5: Live Vera C. Rubin Observatory / LSST (6-Band ugrizy 3-Seed ONNX) -->
+  <section class="lsst-view hidden" id="view-lsst">
+    <div class="lsst-kpi-grid">
+      <button class="kpi-tile" id="lsstTileTotal" data-lsst-kpi="all">
+        <div class="kpi-accent" style="background: #10b981"></div>
+        <div class="kpi-top">
+          <span class="kpi-label">Live Rubin Alerts</span>
+          <span class="kpi-tag mono" id="lsstOnlineTag">CHECKING</span>
+        </div>
+        <div class="kpi-value mono" id="lsstKpiTotal">—</div>
+        <div class="kpi-sub">Fink <span class="mono">lsst.v11_2</span> · MJD <span class="mono" id="lsstLatestMjd">—</span></div>
+      </button>
+
+      <button class="kpi-tile" id="lsstTileOod" data-lsst-kpi="ood">
+        <div class="kpi-accent" style="background: var(--c-ood)"></div>
+        <div class="kpi-top">
+          <span class="kpi-label">Class-99 OOD</span>
+          <span class="kpi-tag mono">Maha + JSD</span>
+        </div>
+        <div class="kpi-value mono" style="color: var(--c-ood)" id="lsstKpiOod">—</div>
+        <div class="kpi-sub">128-D Mahalanobis + 3-seed JSD</div>
+      </button>
+
+      <button class="kpi-tile" id="lsstTileTns" data-lsst-kpi="tns">
+        <div class="kpi-accent" style="background: var(--c-warn)"></div>
+        <div class="kpi-top">
+          <span class="kpi-label">TNS Cross-Matched</span>
+          <span class="kpi-tag mono">Spectroscopic</span>
+        </div>
+        <div class="kpi-value mono" style="color: var(--c-warn)" id="lsstKpiTns">—</div>
+        <div class="kpi-sub">Confirmed SNe &amp; ATs from Cerro Pachón</div>
+      </button>
+
+      <div class="kpi-tile kpi-tile-static">
+        <div class="kpi-accent" style="background: var(--c-pspl)"></div>
+        <div class="kpi-top">
+          <span class="kpi-label">BinML-LSST Engine</span>
+          <span class="kpi-tag mono">3× ONNX CPU</span>
+        </div>
+        <div class="kpi-value mono" style="font-size: 16px; color: var(--c-pspl)" id="lsstKpiEngine">94.80% Sky</div>
+        <div class="kpi-sub">WLL 0.1402 · 0-PyTorch · <span class="mono" id="lsstLastPoll">idle</span></div>
+      </div>
+    </div>
+
+    <div class="lsst-toolbar">
+      <div class="lsst-filter-row">
+        <div class="seg-group" id="lsstPriorMode">
+          <button class="seg-btn active" data-prior="sky" title="Realistic Rubin sky prior (94.80% Acc, 0.9148 Macro-F1)">Rubin-Sky Prior</button>
+          <button class="seg-btn" data-prior="plasticc" title="PLAsTiCC balanced-class evaluation prior (WLL 0.1402)">PLAsTiCC Prior</button>
+        </div>
+
+        <div class="pill-group" id="lsstClassPills">
+          <button class="filter-pill active" data-lcls="">All 14</button>
+          <button class="filter-pill pill-ood" data-lcls="__OOD__">Class-99 OOD</button>
+          <button class="filter-pill" data-lcls="__TNS__">TNS Only</button>
+          <button class="filter-pill" data-lcls="SNIa">SNIa</button>
+          <button class="filter-pill" data-lcls="SNII">SNII</button>
+          <button class="filter-pill" data-lcls="TDE">TDE</button>
+          <button class="filter-pill" data-lcls="muLens-Single">μLens</button>
+          <button class="filter-pill" data-lcls="AGN">AGN</button>
+          <button class="filter-pill" data-lcls="EB">EB</button>
+          <button class="filter-pill" data-lcls="RRL">RRL</button>
+        </div>
+      </div>
+
+      <div class="lsst-action-row">
+        <div class="search-wrap">
+          <span class="search-icon">⌕</span>
+          <input type="text" id="lsstSearchInput" placeholder="Filter diaObjectId, TNS, SIMBAD…" />
+        </div>
+        <select id="lsstSortSelect" title="Sort live Rubin alerts">
+          <option value="latest_mjd">Sort: Latest MJD</option>
+          <option value="top_prob">Sort: Top Prob</option>
+          <option value="ood">Sort: Mahalanobis OOD</option>
+          <option value="jsd">Sort: Epistemic JSD</option>
+        </select>
+        <div class="lsst-lookup-group">
+          <input type="text" id="lsstLiveOidInput" class="mono" placeholder="Live Rubin diaObjectId (e.g. 171194008855904310)" />
+          <button class="btn btn-primary btn-sm" id="btnLsstLiveLookup" title="Fetch real-time 6-band photometry from Fink LSST and score with 3-seed ONNX">⚡ Score Live</button>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="btnLsstPoll" title="Poll latest live Rubin Observatory alerts from api.lsst.fink-portal.org (admin-guarded if token set)">⟳ Poll Fink</button>
+        <a class="btn btn-ghost btn-sm" id="btnLsstExportCsv" href="/api/v1/lsst/alerts.csv">CSV ↓</a>
+      </div>
+    </div>
+
+    <div class="workspace lsst-workspace">
+      <section class="panel table-panel">
+        <div class="panel-header">
+          <div class="panel-title-group">
+            <h2>Live Vera C. Rubin / LSST Stream</h2>
+            <span class="count-chip mono" id="lsstTableCount">Loading…</span>
+          </div>
+          <span class="muted">6-band <span class="mono">ugrizy</span> · continuous-time Transformer · 95% Mondrian Conformal</span>
+        </div>
+        <div class="table-wrap">
+          <table class="alert-table">
+            <thead>
+              <tr>
+                <th>diaObjectId · Catalog</th>
+                <th>Predicted Class</th>
+                <th class="num">Prob</th>
+                <th>95% Conformal Set</th>
+                <th class="num">Maha</th>
+                <th class="num">JSD</th>
+                <th class="num">Obs · MJD</th>
+              </tr>
+            </thead>
+            <tbody id="lsstTableBody">
+              <tr><td colspan="7" class="empty-cell">Loading live Vera C. Rubin / LSST alerts…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <aside class="panel inspector-panel" id="lsstInspectorPanel">
+        <div class="inspector-empty" id="lsstInspectorEmpty">
+          <div class="empty-ring">✦</div>
+          <h3>Select or lookup a Rubin / LSST object</h3>
+          <p>Click any live alert on the left, or paste any Vera C. Rubin <span class="mono">diaObjectId</span> in the <b>Score Live</b> bar above to fetch real-time 6-band <span class="mono">ugrizy</span> signed DIA photometry from Cerro Pachón and classify it in ~4 ms with the 3-seed zero-PyTorch ONNX ensemble.</p>
+        </div>
+
+        <div class="inspector-content hidden" id="lsstInspectorContent">
+          <div class="inspector-head">
+            <div class="inspector-identity">
+              <div class="inspector-title-row">
+                <h2 class="mono" id="lsstInspOid">—</h2>
+                <span class="class-badge" id="lsstInspClass">—</span>
+                <span class="ood-badge mono hidden" id="lsstInspOodBadge">CLASS-99 OOD</span>
+                <span class="truth-pill mono hidden" id="lsstInspTnsBadge"></span>
+              </div>
+              <div class="inspector-coords mono" id="lsstInspCoords">—</div>
+              <div class="inspector-metrics-row" id="lsstInspMetaChips"></div>
+            </div>
+            <div class="inspector-actions">
+              <a class="btn btn-ghost btn-sm" id="lsstBtnFinkPortal" href="#" target="_blank" rel="noopener">Fink Portal ↗</a>
+            </div>
+          </div>
+
+          <div class="workbench-card">
+            <div class="card-head card-head-wrap">
+              <div class="card-title-row">
+                <h3>6-Band <span class="mono">ugrizy</span> Signed DIA Photometry</h3>
+                <span class="muted">● diaSource · ○ forced-phot baseline</span>
+              </div>
+              <div class="plot-tools">
+                <button class="chip-toggle active" id="btnLsstErrBars" title="Toggle ±1σ flux error bars">±1σ</button>
+              </div>
+            </div>
+            <div id="lsstLcPlot" class="plot-box"></div>
+          </div>
+
+          <div class="vetting-grid">
+            <div class="workbench-card">
+              <div class="card-head">
+                <h3>14-Class Calibrated Posterior</h3>
+                <span class="muted mono" id="lsstInspPriorLabel">Rubin-Sky</span>
+              </div>
+              <div class="prob-bars" id="lsstInspProbBars"></div>
+            </div>
+
+            <div class="workbench-card">
+              <div class="card-head">
+                <h3>Conformal Set &amp; OOD Diagnostics</h3>
+                <span class="muted mono" id="lsstInspLatency">—</span>
+              </div>
+              <div class="lsst-diag-block" id="lsstInspDiagnostics"></div>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </section>
+
   <!-- VIEW 2: Galactic Bulge Sky Map -->
   <section class="panel skymap-view hidden" id="view-skymap">
     <div class="panel-header">
@@ -532,7 +706,10 @@
         <div class="api-links">
           <a class="btn btn-ghost btn-sm" href="/api/v1/alerts?tier=ALERTS" target="_blank" rel="noopener">GET /api/v1/alerts ↗</a>
           <a class="btn btn-ghost btn-sm" href="/api/v1/feeds/alerts.atom?tier=ALERTS" target="_blank" rel="noopener">Atom/RSS Feed ↗</a>
-          <a class="btn btn-ghost btn-sm" href="/api/v1/snapshot/tonight-roman.json" target="_blank" rel="noopener">Brahmaand Snapshot ↗</a>
+          <a class="btn btn-ghost btn-sm" href="/api/v1/snapshot/tonight-roman.json" target="_blank" rel="noopener">Roman Snapshot ↗</a>
+          <a class="btn btn-ghost btn-sm" href="/api/v1/lsst/status" target="_blank" rel="noopener">LSST Status ↗</a>
+          <a class="btn btn-ghost btn-sm" href="/api/v1/lsst/alerts" target="_blank" rel="noopener">LSST Live Alerts ↗</a>
+          <a class="btn btn-ghost btn-sm" href="/api/v1/lsst/snapshot/tonight-lsst.json" target="_blank" rel="noopener">LSST Snapshot ↗</a>
           <a class="btn btn-ghost btn-sm" href="/api/v1/ready" target="_blank" rel="noopener">GET /api/v1/ready ↗</a>
           <a class="btn btn-ghost btn-sm" href="/api/v1/vetting/export.csv">Vetting Log CSV ↓</a>
         </div>

@@ -54,9 +54,13 @@ class BrokerConfig:
     trusted_proxy_ips: str = "127.0.0.1,::1,testclient"  # comma-separated reverse-proxy peer IPs allowed to forward client IP
     host: str = "0.0.0.0"
     port: int = 8080
-    public_url: str = "https://roman.bramhaand.com"
+    public_url: str = "https://www.bramhaand.com"
     brahmaand_url: str = "https://kunalb541.github.io/Brahmaand/"
     max_lc_points_per_band: int = 1200             # global per-star compressed lc_blob cap
+    # Live Vera C. Rubin / LSST co-hosted ONNX broker settings (zero PyTorch!)
+    lsst_db_path: str = "data/lsst_broker.db"
+    lsst_onnx_dir: Optional[str] = None            # optional BINML_LSST_ONNX_DIR override
+    lsst_auto_poll_minutes: int = 0                # 0 = manual/API poll only; set 15 in production compose
     # Live Roman ingestion settings (for Jan-Feb 2027 operations)
     live_source: str = "none"                      # "none" | "rapid_kafka" | "mast_s3"
     kafka_bootstrap: str = ""
@@ -134,6 +138,9 @@ class BrokerConfig:
             public_url=os.environ.get("BINML_BROKER_PUBLIC_URL", cls.public_url),
             brahmaand_url=os.environ.get("BINML_BROKER_BRAHMAAND_URL", cls.brahmaand_url),
             max_lc_points_per_band=_env_int("BINML_BROKER_MAX_LC_POINTS", cls.max_lc_points_per_band),
+            lsst_db_path=os.environ.get("BINML_LSST_DB", cls.lsst_db_path),
+            lsst_onnx_dir=os.environ.get("BINML_LSST_ONNX_DIR") or None,
+            lsst_auto_poll_minutes=_env_int("BINML_LSST_AUTO_POLL_MINUTES", cls.lsst_auto_poll_minutes),
             live_source=os.environ.get("BINML_BROKER_LIVE_SOURCE", cls.live_source),
             kafka_bootstrap=os.environ.get("BINML_KAFKA_BOOTSTRAP", cls.kafka_bootstrap),
             kafka_topics=os.environ.get("BINML_KAFKA_TOPICS", cls.kafka_topics),

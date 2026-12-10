@@ -15,7 +15,6 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
-from scipy.optimize import minimize
 
 
 def _softmax_np(logits: np.ndarray) -> np.ndarray:
@@ -112,6 +111,7 @@ def fit_temperature_and_bias(
     cleanly over ``T in [exp(-6), exp(3)] = [0.00248, 20.09]`` via true box bounds.
     """
     import math
+    from scipy.optimize import minimize
 
     z = _prep_logits(logits, normalize_logits)
     y = np.asarray(labels, dtype=np.int64)

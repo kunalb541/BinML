@@ -690,3 +690,490 @@ def test_breaker7_regressions_causality_vectorized_gpu_stitching_and_dual_mode_p
     assert res_ens["ood_class99_summary"]["pooled_class99"]["mahalanobis"]["roc_auc"] > 0.99
 
 
+def _build_dummy_lsst_onnx_bundle(tmp_path):
+    """Export a tiny 2-member `BinMLv6LSST` ONNX bundle for zero-PyTorch runtime & API tests."""
+    import json
+    from pipeline.lsst.metrics_lsst import fit_lsst_base_calibration, mix_ensemble_uniform_log_likelihoods
+    from pipeline.lsst.onnx_export import export_lsst_model_to_onnx
+    from pipeline.v2.calibrate import fit_mahalanobis_ood, fit_mondrian_conformal
+
+    rng = np.random.default_rng(2026)
+    bundle_dir = tmp_path / "lsst_v1_ens3_onnx"
+    bundle_dir.mkdir(parents=True, exist_ok=True)
+
+    y_cal = np.repeat(np.arange(N_CLASSES_LSST), 25)
+    p_eff = np.full(N_CLASSES_LSST, 1.0 / N_CLASSES_LSST, dtype=np.float64)
+    sky_prior = np.linspace(1.0, 4.0, N_CLASSES_LSST)
+    sky_prior = sky_prior / sky_prior.sum()
+    pl_prior = PLASTICC_WEIGHTS / PLASTICC_WEIGHTS.sum()
+
+    models = []
+    cals = []
+    mahas = []
+    zs = []
+    members_meta = []
+    for i in range(2):
+        torch.manual_seed(10 + i)
+        m = BinMLv6LSST(d_model=32, n_heads=4, n_layers=1, embed_dim=32)
+        m.eval()
+        ox = bundle_dir / f"lsst_s{i + 1}.onnx"
+        exp = export_lsst_model_to_onnx(m, ox, opset=17, verify=True)
+        assert exp["max_logit_diff"] < 1e-3
+        assert exp["max_embed_diff"] < 1e-3
+
+        z_i = rng.normal(0.0, 0.8, size=(y_cal.size, N_CLASSES_LSST))
+        z_i[np.arange(y_cal.size), y_cal] += 2.5
+        e_i = rng.normal(0.0, 0.6, size=(y_cal.size, 32))
+        e_i[:, :N_CLASSES_LSST] += np.eye(N_CLASSES_LSST)[y_cal] * 2.0
+        cal_i = fit_lsst_base_calibration(z_i, y_cal, p_eff, normalize_logits=True)
+        maha_i = fit_mahalanobis_ood(e_i, y_cal, n_classes=N_CLASSES_LSST)
+        models.append(m)
+        cals.append(cal_i)
+        mahas.append(maha_i)
+        zs.append(z_i)
+        members_meta.append({
+            "seed": i + 1,
+            "onnx_file": ox.name,
+            "calibration": cal_i.to_dict(),
+            "train_effective_prior": p_eff.tolist(),
+            "mahalanobis": {
+                "class_means": maha_i.class_means.tolist(),
+                "precision": maha_i.precision.tolist(),
+                "threshold_95": float(maha_i.threshold_95),
+                "threshold_99": float(maha_i.threshold_99),
+            },
+        })
+
+    lp_cal, _ = mix_ensemble_uniform_log_likelihoods(zs, cals, [p_eff, p_eff])
+    ens_cal = fit_lsst_base_calibration(lp_cal, y_cal, p_eff, normalize_logits=False, fit_bias=True)
+    q95 = fit_mondrian_conformal(ens_cal.apply(lp_cal), y_cal, n_classes=N_CLASSES_LSST, alpha=0.05)
+
+    bundle = {
+        "bundle_version": "test-lsst-onnx-v1",
+        "ens_calibration": ens_cal.to_dict(),
+        "plasticc_prior": pl_prior.tolist(),
+        "sky_prior": sky_prior.tolist(),
+        "conformal_q95_plasticc": q95.tolist(),
+        "conformal_q95_sky": q95.tolist(),
+        "ens_maha_thresholds": [1.05, 1.45],
+        "benchmark_summary": {"sky_accuracy": 0.948},
+        "members": members_meta,
+    }
+    (bundle_dir / "lsst_ens3_bundle.json").write_text(json.dumps(bundle))
+    return bundle_dir, models, cals, mahas, ens_cal, p_eff, sky_prior, q95
+
+
+def test_lsst_onnx_scorer_parity_and_zero_pytorch_runtime(tmp_path):
+    """Verify ONNX scorer matches PyTorch bit-close AND runtime imports zero torch/scipy!"""
+    import subprocess
+    import sys
+
+    pytest.importorskip("onnx")
+    onnxruntime = pytest.importorskip("onnxruntime")
+    assert onnxruntime is not None
+
+    from broker.lsst_scorer import OnnxLSSTEnsembleScorer
+
+    bundle_dir, models, cals, mahas, ens_cal, p_eff, sky_prior, q95 = _build_dummy_lsst_onnx_bundle(tmp_path)
+    scorer = OnnxLSSTEnsembleScorer(bundle_dir, intra_op_threads=1, max_batch_size=4)
+    assert scorer.n_members == 2
+
+    tok = tokenize_lsst_lightcurve(
+        mjd=np.linspace(61300.0, 61340.0, 18),
+        bands=["g", "r", "i", "z", "r", "g"] * 3,
+        flux=np.linspace(2.0, 220.0, 18),
+        flux_err=np.full(18, 4.0),
+        detected=np.array([False] * 4 + [True] * 14),
+    )
+    ox_out = scorer.score_one(tok)
+    pt_out = score_lsst_tokenized_ensemble(
+        tok,
+        [(models[0], cals[0], mahas[0]), (models[1], cals[1], mahas[1])],
+        ens_calibrator=ens_cal,
+        member_source_priors=[p_eff, p_eff],
+        target_prior=sky_prior,
+        conformal_q95=q95,
+        ens_maha_thresholds=(1.05, 1.45),
+    )
+    for c in CLASS_NAMES_LSST:
+        assert abs(ox_out["probabilities"][c] - pt_out["probabilities"][c]) < 2e-4
+    assert abs(ox_out["epistemic_jsd"] - pt_out["epistemic_jsd"]) < 2e-4
+    assert abs(ox_out["mahalanobis_norm_score"] - pt_out["mahalanobis_norm_score"]) < 2e-3
+
+    # Batch scoring across > max_batch_size=4 with varying lengths (sequence trimming!)
+    tok_short = tokenize_lsst_lightcurve(
+        mjd=np.array([61300.0, 61301.0]), bands=["r", "g"],
+        flux=np.array([50.0, 60.0]), flux_err=np.array([3.0, 3.0]), detected=np.array([True, True]),
+    )
+    batch_out = scorer.score_batch([tok, tok_short, tok, tok_short, tok])
+    assert len(batch_out) == 5
+    assert batch_out[0]["top_class"] == ox_out["top_class"]
+
+    # Strict subprocess verification: importing runtime LSST broker stack imports ZERO torch and ZERO scipy!
+    code = (
+        "import sys; "
+        "import pipeline.lsst.broker_adapter, broker.lsst_scorer, broker.lsst_db, broker.lsst_api; "
+        "assert 'torch' not in sys.modules, 'torch leaked into runtime!'; "
+        "assert 'scipy' not in sys.modules, 'scipy leaked into runtime!'; "
+        "print('ZERO_TORCH_SCIPY_OK')"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert "ZERO_TORCH_SCIPY_OK" in proc.stdout
+
+
+def test_lsst_fink_api_adapter_and_alert_store(tmp_path):
+    """Verify Fink LSST REST API adapter deduplication, signed negative FP, Gaia/DR8 photo-z, and WAL store."""
+    from broker.lsst_db import LSSTAlertStore
+    from pipeline.lsst.broker_adapter import from_fink_lsst_api
+
+    src_rows = [
+        {
+            "r:diaObjectId": 171194008855904310,
+            "r:midpointMjdTai": 61375.20,
+            "r:band": "r",
+            "r:psfFlux": 15000.0,
+            "r:psfFluxErr": 420.0,
+            "r:ra": 150.12,
+            "r:dec": -12.34,
+            "f:xm_tns_fullname": "SN 2026ajpf",
+            "f:xm_tns_type": "SN Ia",
+        },
+        {
+            "r:diaObjectId": 171194008855904310,
+            "r:midpointMjdTai": 61377.25,
+            "r:band": "g",
+            "r:psfFlux": 18200.0,
+            "r:psfFluxErr": 510.0,
+            "r:ra": 150.12,
+            "r:dec": -12.34,
+        },
+    ]
+    fp_rows = [
+        # Pre-trigger signed NEGATIVE forced-photometry baseline (MUST be preserved!)
+        {"r:midpointMjdTai": 61360.10, "r:band": "r", "r:psfFlux": -220.0, "r:psfFluxErr": 350.0},
+        # Duplicate timestamp/band of diaSource #0 (MUST be deduplicated!)
+        {"r:midpointMjdTai": 61375.20001, "r:band": "r", "r:psfFlux": 14950.0, "r:psfFluxErr": 430.0},
+    ]
+    tok = from_fink_lsst_api(src_rows, fp_rows=fp_rows, include_metadata=True)
+    assert tok["n_valid"] == 3  # 2 sources + 1 non-duplicate negative FP!
+    assert tok["live_meta"]["tns_name"] == "SN 2026ajpf"
+    assert tok["live_meta"]["tns_type"] == "SN Ia"
+    assert tok["live_meta"]["hostgal_photoz"] is None  # hostless -> NaN/missing encoded safely!
+    assert any(fl < 0.0 for fl in tok["raw_photometry"]["flux_fluxcal"])
+
+    # Confirmed Gaia star (Plx/e_Plx >= 5) -> photo-z forced to 0.0; low-SNR Gaia QSO stays None!
+    gaia_tok = from_fink_lsst_api(
+        [{"r:midpointMjdTai": 61375.0, "r:band": "r", "r:psfFlux": 4000.0, "r:psfFluxErr": 100.0,
+          "f:xm_gaiadr3_DR3Name": "Gaia DR3 123", "f:xm_gaiadr3_Plx": 2.5, "f:xm_gaiadr3_e_Plx": 0.2}],
+        include_metadata=True,
+    )
+    assert gaia_tok["live_meta"]["hostgal_photoz"] == 0.0
+    qso_tok = from_fink_lsst_api(
+        [{"r:midpointMjdTai": 61375.0, "r:band": "r", "r:psfFlux": 4000.0, "r:psfFluxErr": 100.0,
+          "f:xm_gaiadr3_DR3Name": "Gaia DR3 456", "f:xm_gaiadr3_Plx": 0.1, "f:xm_gaiadr3_e_Plx": 0.4}],
+        include_metadata=True,
+    )
+    assert qso_tok["live_meta"]["hostgal_photoz"] is None
+
+    # Isolated SQLite WAL store round-trip + filtering + total count + no lc_blob leakage
+    store = LSSTAlertStore(tmp_path / "lsst_test.db")
+    dummy_score = {
+        "top_class": "SNIa", "top_prob": 0.92,
+        "top_class_plasticc": "SNIa", "top_prob_plasticc": 0.53,
+        "n_valid_obs": 3,
+        "probabilities": {c: (0.92 if c == "SNIa" else 0.08 / 13) for c in CLASS_NAMES_LSST},
+        "probabilities_plasticc": {c: (0.53 if c == "SNIa" else 0.47 / 13) for c in CLASS_NAMES_LSST},
+        "superclass_probabilities": {"SN": 0.96, "Exotic": 0.02, "AGN": 0.01, "Galactic": 0.01},
+        "conformal_set_95": ["SNIa"], "conformal_set_size": 1,
+        "conformal_set_95_plasticc": ["SNIa", "SNIbc"],
+        "mahalanobis_norm_score": 0.85, "is_ood_95": False, "is_ood_99": False,
+        "epistemic_jsd": 0.011, "is_class99_anomaly_candidate": False,
+    }
+    store.upsert_alert("171194008855904310", dummy_score, tok["live_meta"], tok["raw_photometry"], fink_tag="in_tns")
+    assert store.count_alerts(tns_only=True) == 1
+    assert store.count_alerts(ood_only=True) == 0
+    rows = store.list_alerts(search="2026ajpf")
+    assert len(rows) == 1 and rows[0]["top_class"] == "SNIa" and "lc_blob" not in rows[0]
+    lc = store.get_lightcurve("171194008855904310")
+    assert lc is not None and len(lc["mjd"]) == 3
+    store.close()
+
+
+def test_lsst_cohosted_broker_fastapi_endpoints(tmp_path):
+    """End-to-end integration test of co-hosted Roman + Live Rubin/LSST FastAPI routes & admin guards."""
+    pytest.importorskip("onnx")
+    pytest.importorskip("onnxruntime")
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from broker.api import create_app
+    from broker.config import BrokerConfig
+    from broker.engine import BrokerEngine
+
+    bundle_dir, *_ = _build_dummy_lsst_onnx_bundle(tmp_path)
+    cfg = BrokerConfig(
+        db_path=str(tmp_path / "roman.db"),
+        lsst_onnx_dir=str(bundle_dir),
+        lsst_auto_poll_minutes=0,
+        replay_n_events=8,
+        admin_token="lsst-test-admin-secret",
+        rate_limit_rpm=0,
+    )
+    engine = BrokerEngine(cfg)
+    app = create_app(engine)
+
+    with TestClient(app) as client:
+        # 1. Both Roman & LSST report healthy & online
+        r_st = client.get("/api/v1/status")
+        assert r_st.status_code == 200 and r_st.json()["lsst_online"] is True
+
+        l_st = client.get("/api/v1/lsst/status")
+        assert l_st.status_code == 200
+        lj = l_st.json()
+        assert lj["online"] is True and lj["model"]["n_members"] == 2
+
+        # 2. Stateless 6-band CSV upload classification returns score + photometry
+        csv_body = (
+            "mjd,band,flux,flux_err,detected_bool\n"
+            "61350.0,r,-3.2,4.1,0\n"
+            "61360.0,g,120.5,6.0,1\n"
+            "61362.0,r,185.0,5.2,1\n"
+            "61365.0,i,160.2,5.8,1\n"
+        )
+        r_up = client.post("/api/v1/lsst/classify/upload", json={"text": csv_body, "hostgal_photoz": 0.14})
+        assert r_up.status_code == 200
+        uj = r_up.json()
+        assert uj["top_class"] in CLASS_NAMES_LSST
+        assert abs(sum(uj["probabilities"].values()) - 1.0) < 1e-3
+        assert len(uj["photometry"]["mjd"]) == 4
+
+        # 3. Fink API JSON classification endpoint
+        r_fa = client.post(
+            "/api/v1/lsst/classify/fink-api",
+            json={
+                "sources": [
+                    {"r:midpointMjdTai": 61375.0, "r:band": "r", "r:psfFlux": 12000.0, "r:psfFluxErr": 400.0, "r:ra": 120.0, "r:dec": -20.0},
+                    {"r:midpointMjdTai": 61378.0, "r:band": "g", "r:psfFlux": 15000.0, "r:psfFluxErr": 450.0, "r:ra": 120.0, "r:dec": -20.0},
+                ],
+                "forced_sources": [
+                    {"r:midpointMjdTai": 61360.0, "r:band": "r", "r:psfFlux": -100.0, "r:psfFluxErr": 300.0},
+                ],
+            },
+        )
+        assert r_fa.status_code == 200 and r_fa.json()["score"]["top_class"] in CLASS_NAMES_LSST
+
+        # 4. Security guards: admin token required for /ingest/poll & ?save=true, bad OID/tag rejected
+        assert client.post("/api/v1/lsst/ingest/poll").status_code == 401
+        assert client.post("/api/v1/lsst/ingest/poll", headers={"Authorization": "Bearer wrong"}).status_code == 403
+        assert client.post(
+            "/api/v1/lsst/ingest/poll",
+            json={"tags": ["../../evil"]},
+            headers={"Authorization": "Bearer lsst-test-admin-secret"},
+        ).status_code == 400
+        assert client.post("/api/v1/lsst/classify/fink-live/bad$oid!").status_code == 400
+        assert client.post("/api/v1/lsst/classify/fink-live/171194008855904310?save=true").status_code == 401
+
+        # 5. Snapshot, list & CSV endpoints
+        assert client.get("/api/v1/lsst/alerts").status_code == 200
+        assert client.get("/api/v1/lsst/snapshot/tonight-lsst.json").json()["schema"] == "brahmaand-lsst-v1"
+        r_csv = client.get("/api/v1/lsst/alerts.csv")
+        assert r_csv.status_code == 200 and "dia_object_id" in r_csv.text
+
+
+def test_lsst_cohosted_broker_routes_without_onnx_weights(tmp_path):
+    """Always-on CI test (no onnx/onnxruntime required): graceful degradation & admin guards."""
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from broker.api import create_app
+    from broker.config import BrokerConfig
+    from broker.engine import BrokerEngine
+
+    cfg = BrokerConfig(
+        db_path=str(tmp_path / "roman.db"),
+        lsst_onnx_dir=str(tmp_path / "nonexistent_bundle"),
+        lsst_auto_poll_minutes=0,
+        replay_n_events=6,
+        admin_token="ci-guard-token",
+        rate_limit_rpm=0,
+    )
+    app = create_app(BrokerEngine(cfg))
+    with TestClient(app) as client:
+        st = client.get("/api/v1/lsst/status")
+        assert st.status_code == 200
+        assert st.json()["online"] is False
+        assert client.get("/api/v1/lsst/alerts").status_code == 200
+        assert client.get("/api/v1/lsst/snapshot/tonight-lsst.json").status_code == 200
+        assert client.get("/api/v1/lsst/alerts.csv").status_code == 200
+        # Missing weights returns clean 503 on classify, while admin guard still enforces 401/403 first!
+        assert client.post("/api/v1/lsst/classify/upload", json={"text": "mjd,band,flux,flux_err\n61350,r,10,1"}).status_code == 503
+        assert client.post("/api/v1/lsst/ingest/poll").status_code == 401
+        assert client.post("/api/v1/lsst/classify/fink-live/bad$oid!").status_code == 400
+
+
+def test_breaker9_regressions_dia_memory_concurrency_fid_cidr_and_malformed(tmp_path):
+    """Regression suite covering every CRITICAL, HIGH, MEDIUM, and LOW finding from Breaker #9."""
+    import threading
+    from broker.lsst_api import _parse_lsst_csv, _sanitize_csv_cell
+    from broker.lsst_db import LSSTAlertStore
+    from pipeline.lsst.broker_adapter import from_fink_lsst_api
+
+    # C2: Multi-threaded concurrent read + write on `:memory:` store (zero SIGSEGV / sqlite error!)
+    mem_store = LSSTAlertStore(":memory:")
+    dummy_score = {
+        "top_class": "SNIa", "top_prob": 0.9,
+        "top_class_plasticc": "SNIa", "top_prob_plasticc": 0.7,
+        "n_valid_obs": 2,
+        "probabilities": {c: (0.9 if c == "SNIa" else 0.1 / 13) for c in CLASS_NAMES_LSST},
+        "probabilities_plasticc": {c: (0.7 if c == "SNIa" else 0.3 / 13) for c in CLASS_NAMES_LSST},
+        "superclass_probabilities": {"SN": 0.95, "Exotic": 0.02, "AGN": 0.01, "Galactic": 0.02},
+        "conformal_set_95": ["SNIa"], "conformal_set_size": 1,
+        "conformal_set_95_plasticc": ["SNIa"],
+        "mahalanobis_norm_score": 0.9, "is_ood_95": False, "is_ood_99": False,
+        "epistemic_jsd": 0.01, "is_class99_anomaly_candidate": False,
+    }
+    errs = []
+
+    def _writer():
+        try:
+            for k in range(30):
+                mem_store.upsert_alert(
+                    f"oid-{k % 5}", dummy_score,
+                    {"ra": 10.0, "dec": -5.0, "latest_mjd": 61380.0 + k * 0.1, "first_mjd": 61370.0},
+                    {"mjd": [61370.0, 61380.0], "band": ["r", "g"], "flux_fluxcal": [10.0, 20.0], "flux_err_fluxcal": [1.0, 1.0], "detected": [True, True]},
+                )
+        except Exception as exc:
+            errs.append(exc)
+
+    def _reader():
+        try:
+            for _ in range(40):
+                mem_store.list_alerts(limit=10)
+                mem_store.summary_stats()
+                mem_store.get_lightcurve("oid-0")
+        except Exception as exc:
+            errs.append(exc)
+
+    threads = [threading.Thread(target=_writer), threading.Thread(target=_reader), threading.Thread(target=_reader)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    mem_store.close()
+    assert not errs, f"Concurrent :memory: errors: {errs}"
+
+    # M2: Oversized raw_photometry (30,000 points) capped cleanly on write -> never trips 1 MB read 500!
+    disk_store = LSSTAlertStore(tmp_path / "cap_test.db")
+    big_phot = {
+        "mjd": [61300.0 + 0.01 * i for i in range(30_000)],
+        "band": ["r"] * 30_000,
+        "flux_fluxcal": [12.3] * 30_000,
+        "flux_err_fluxcal": [1.1] * 30_000,
+        "detected": [i % 100 == 0 for i in range(30_000)],
+    }
+    disk_store.upsert_alert("big-oid", dummy_score, {"ra": 1.0, "dec": 2.0, "latest_mjd": 61600.0}, big_phot)
+    lc_loaded = disk_store.get_lightcurve("big-oid")
+    assert lc_loaded is not None and len(lc_loaded["mjd"]) <= 2000
+    disk_store.close()
+
+    # H6 & L1: 1-indexed fid=1..6 -> u..y (NOT shifted +1!) + multi-space table + \n CSV injection guard
+    parsed_fid = _parse_lsst_csv("mjd,fid,flux,flux_err\n61350.0,1,20.0,2.0\n61351.0,6,30.0,2.0\n")
+    assert parsed_fid["bands"] == ["u", "y"]
+    tok_fid = tokenize_lsst_lightcurve(
+        parsed_fid["mjd"], parsed_fid["bands"], parsed_fid["flux"], parsed_fid["flux_err"], parsed_fid["detected"]
+    )
+    assert tok_fid["n_valid"] == 2 and tok_fid["bands"][:2].tolist() == [0, 5]
+
+    parsed_ws = _parse_lsst_csv("mjd   band   flux   flux_err\n61350.0   g   15.0   1.0\n61352.0   r   45.0   1.5\n")
+    assert len(parsed_ws["mjd"]) == 2 and parsed_ws["bands"] == ["g", "r"]
+    assert _sanitize_csv_cell("\n=CMD|' /C calc'!A0").startswith("'")
+
+    # M4: Extreme finite flux (1e308 / 1e-5) -> strictly finite features (ZERO Inf/NaN!)
+    tok_ext = tokenize_lsst_lightcurve(
+        np.array([61300.0, 61301.0]), ["r", "r"],
+        np.array([1e308, -1e308]), np.array([1e-5, 1e-5]), np.array([True, True]),
+    )
+    assert np.all(np.isfinite(tok_ext["obs_feats"])) and np.all(np.isfinite(tok_ext["band_stats"]))
+
+    # M3 & M5: Ascending sources pick max-MJD metadata, non-finite ra/dec sanitized, causal ddf_flag, 0.0 score preserved
+    asc_rows = [
+        {"r:midpointMjdTai": 61300.0 + i * 0.5, "r:band": "r", "r:psfFlux": 5000.0, "r:psfFluxErr": 200.0,
+         "r:ra": "NaN", "r:dec": 10.0, "f:clf_snnSnVsOthers_score": 0.0}
+        for i in range(300)
+    ]
+    asc_rows[-1]["f:xm_tns_fullname"] = "SN 2026latest"
+    tok_asc = from_fink_lsst_api(asc_rows, horizon_days=10.0, include_metadata=True)
+    assert tok_asc["live_meta"]["ra"] is None
+    assert tok_asc["live_meta"]["tns_name"] == "SN 2026latest"
+    assert tok_asc["live_meta"]["fink_snn_score"] == 0.0
+    assert float(tok_asc["meta"][5]) == 0.0  # causal ddf_flag (only ~21 visible within +10d, NOT 300!)
+
+    # C1 & M4 & H4: Real ONNX scorer heterogeneous batch + FastAPI /classify/dia + CIDR proxy check
+    pytest.importorskip("onnx")
+    pytest.importorskip("onnxruntime")
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+    from broker.api import create_app
+    from broker.config import BrokerConfig
+    from broker.engine import BrokerEngine
+    from broker.lsst_scorer import OnnxLSSTEnsembleScorer
+
+    bundle_dir, *_ = _build_dummy_lsst_onnx_bundle(tmp_path)
+    sc = OnnxLSSTEnsembleScorer(bundle_dir)
+    # Heterogeneous seq buffer lengths (384 vs 32) AND non-left-aligned valid mask [False, True, True]
+    tok32 = tokenize_lsst_lightcurve(
+        np.array([61300.0, 61301.0]), ["r", "g"], np.array([50.0, 60.0]), np.array([2.0, 2.0]), np.array([True, True]), max_len=32
+    )
+    tok_shifted = dict(tok32)
+    tok_shifted["valid"] = np.array([False, True, True] + [False] * 29, dtype=np.bool_)
+    out_het = sc.score_batch([tok_fid, tok32, tok_shifted])
+    assert len(out_het) == 3 and all(o["top_class"] in CLASS_NAMES_LSST for o in out_het)
+
+    cfg = BrokerConfig(
+        db_path=str(tmp_path / "roman_b9.db"),
+        lsst_onnx_dir=str(bundle_dir),
+        lsst_auto_poll_minutes=0,
+        replay_n_events=6,
+        trusted_proxy_ips="127.0.0.1,::1,testclient,172.16.0.0/12",
+        rate_limit_rpm=6,
+    )
+    with TestClient(create_app(BrokerEngine(cfg))) as client:
+        # C1: /classify/dia works with standard Rubin DIA packet & rejects missing diaSources with 422
+        r_dia = client.post(
+            "/api/v1/lsst/classify/dia",
+            json={
+                "packet": {
+                    "diaSources": [
+                        {"midpointMjdTai": 61375.0, "band": "r", "psfFlux": 15000.0, "psfFluxErr": 400.0},
+                        {"midpointMjdTai": 61377.0, "band": "g", "psfFlux": 18000.0, "psfFluxErr": 450.0},
+                    ],
+                    "forcedSources": [
+                        {"midpointMjdTai": 61360.0, "band": "r", "psfFlux": -120.0, "psfFluxErr": 300.0},
+                    ],
+                    "diaObject": {"ra": 150.0, "decl": -12.0, "hostgal_photoz": 0.12},
+                }
+            },
+        )
+        assert r_dia.status_code == 200, r_dia.text
+        assert r_dia.json()["top_class"] in CLASS_NAMES_LSST
+        assert client.post("/api/v1/lsst/classify/dia", json={"packet": {"bad": 1}}).status_code == 422
+
+        # L1: Upload with unrecognized bands returns 400 (NOT bogus 200!)
+        assert client.post(
+            "/api/v1/lsst/classify/upload",
+            json={"text": "mjd,band,flux,flux_err\n61350,X,100,5\n61351,Q,200,5\n"},
+        ).status_code == 400
+
+        # H4: Distinct X-Real-IP visitors behind trusted proxy get independent rate-limit buckets
+        for ip_idx in range(1, 9):
+            resp = client.post(
+                "/api/v1/lsst/classify/fink-api",
+                headers={"X-Real-IP": f"203.0.113.{ip_idx}"},
+                json={"sources": [{"r:midpointMjdTai": 61375.0, "r:band": "r", "r:psfFlux": 5000.0, "r:psfFluxErr": 200.0}]},
+            )
+            assert resp.status_code == 200, f"IP {ip_idx} hit unexpected {resp.status_code}"
+
+
+
+
+

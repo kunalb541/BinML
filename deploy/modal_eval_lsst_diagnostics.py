@@ -428,13 +428,17 @@ def run_lsst_diagnostics_on_vol(
 
     id_m = np.concatenate(el_id_maha, axis=0)
     id_j = np.concatenate(el_id_jsd, axis=0)
-    m_mu, m_sd = float(id_m.mean()), max(float(id_m.std()), 1e-12)
-    j_mu, j_sd = float(id_j.mean()), max(float(id_j.std()), 1e-12)
+    m_mu, m_sd = float(id_m.mean()), float(id_m.std())
+    j_mu, j_sd = float(id_j.mean()), float(id_j.std())
+    id_zm = (id_m - m_mu) / m_sd if m_sd > 1e-12 else np.zeros_like(id_m)
+    id_zj = (id_j - j_mu) / j_sd if j_sd > 1e-12 else np.zeros_like(id_j)
     for ood_name, (om, oj) in el_ood_scores.items():
         y_bin = np.concatenate([np.zeros(id_m.size, dtype=np.int64), np.ones(om.size, dtype=np.int64)])
         roc_m, pr_m = binary_roc_pr_auc(np.concatenate([id_m, om]), y_bin)
         roc_j, pr_j = binary_roc_pr_auc(np.concatenate([id_j, oj]), y_bin)
-        comb = np.concatenate([(id_m - m_mu) / m_sd + (id_j - j_mu) / j_sd, (om - m_mu) / m_sd + (oj - j_mu) / j_sd])
+        o_zm = (om - m_mu) / m_sd if m_sd > 1e-12 else np.zeros_like(om)
+        o_zj = (oj - j_mu) / j_sd if j_sd > 1e-12 else np.zeros_like(oj)
+        comb = np.concatenate([id_zm + id_zj, o_zm + o_zj])
         roc_c, pr_c = binary_roc_pr_auc(comb, y_bin)
         el_results["ood_vs_in_tax"][ood_name] = {
             "maha_roc_auc": round(roc_m, 4),
@@ -509,13 +513,17 @@ def run_lsst_diagnostics_on_vol(
 
     if z_ml_scores is not None:
         zm, zj = z_ml_scores
-        zm_mu, zm_sd = float(zm.mean()), max(float(zm.std()), 1e-12)
-        zj_mu, zj_sd = float(zj.mean()), max(float(zj.std()), 1e-12)
+        zm_mu, zm_sd = float(zm.mean()), float(zm.std())
+        zj_mu, zj_sd = float(zj.mean()), float(zj.std())
+        z_im = (zm - zm_mu) / zm_sd if zm_sd > 1e-12 else np.zeros_like(zm)
+        z_ij = (zj - zj_mu) / zj_sd if zj_sd > 1e-12 else np.zeros_like(zj)
         for ood_name, (om, oj) in z_ood_scores.items():
             y_bin = np.concatenate([np.zeros(zm.size, dtype=np.int64), np.ones(om.size, dtype=np.int64)])
             rm, pm = binary_roc_pr_auc(np.concatenate([zm, om]), y_bin)
             rj, pj = binary_roc_pr_auc(np.concatenate([zj, oj]), y_bin)
-            zc = np.concatenate([(zm - zm_mu) / zm_sd + (zj - zj_mu) / zj_sd, (om - zm_mu) / zm_sd + (oj - zj_mu) / zj_sd])
+            o_zm = (om - zm_mu) / zm_sd if zm_sd > 1e-12 else np.zeros_like(om)
+            o_zj = (oj - zj_mu) / zj_sd if zj_sd > 1e-12 else np.zeros_like(oj)
+            zc = np.concatenate([z_im + z_ij, o_zm + o_zj])
             rc, pc = binary_roc_pr_auc(zc, y_bin)
             zen_results["ood_vs_single_ml"][ood_name] = {
                 "maha_roc_auc": round(rm, 4),
@@ -534,7 +542,8 @@ def run_lsst_diagnostics_on_vol(
         "zero_shot_elasticc2": el_results,
         "zero_shot_zenodo_ml": zen_results,
     }
-    out_vol = Path("/vol/checkpoints/lsst_ens_cal/lsst_v1_ens_diagnostics.json")
+    cal_stem = Path(cal_json_path).stem.removesuffix("_cal")
+    out_vol = Path("/vol/checkpoints/lsst_ens_cal") / f"{cal_stem}_diagnostics.json"
     if only_external and out_vol.is_file():
         prev = json.loads(out_vol.read_text())
         out["early_alert_horizons"] = prev.get("early_alert_horizons", {})

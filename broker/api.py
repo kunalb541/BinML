@@ -20,11 +20,14 @@ from contextlib import asynccontextmanager
 import csv
 import hmac
 import io
+import ipaddress
+import logging
 import math
 import os
 from pathlib import Path
 import re
 import shutil
+import threading
 import time
 from typing import Any, Dict, Iterator, List, Optional
 from urllib.parse import quote
@@ -42,7 +45,9 @@ from . import __version__ as BROKER_VERSION
 from .config import BrokerConfig
 from .db import utc_now_iso
 from .engine import BrokerEngine
+from .ingest.fink_lsst import poll_live_fink_lsst
 from .ingest.roman_live import normalize_roman_band
+from .lsst_api import build_lsst_router
 from .periodogram import generalized_lomb_scargle
 from .simulator import EVENT_PRESETS, simulate_event
 
@@ -136,13 +141,15 @@ def _clean_xml_text(val: Any) -> str:
 
 
 def _sanitize_csv_cell(val: Any) -> Any:
-    """Prevent CSV formula/DDE injection (`=`, `+`, `-`, `@`, `\\t`, `\\r`) while preserving real numbers."""
+    """Prevent CSV formula/DDE injection (`=`, `+`, `-`, `@`, `\\t`, `\\r`, `\\n`) while preserving real numbers."""
     if not isinstance(val, str):
         return val
-    s = val.lstrip(" ")
+    if val and val[0] in ("\t", "\r", "\n"):
+        return "'" + val
+    s = val.lstrip(" \t\r\n")
     if not s:
         return val
-    if s[0] in ("=", "+", "-", "@", "\t", "\r") and not _NUMERIC_STR_RE.match(s):
+    if s[0] in ("=", "+", "-", "@") and not _NUMERIC_STR_RE.match(s):
         return "'" + val
     return val
 
@@ -396,25 +403,97 @@ def create_app(engine: BrokerEngine) -> FastAPI:
         if not hmac.compare_digest(provided, cfg.admin_token):
             raise HTTPException(status_code=403, detail="Invalid admin bearer token")
 
+    # Resolve co-hosted Rubin/LSST SQLite store beside Roman DB when using temp/in-memory DBs
+    if cfg.lsst_db_path == BrokerConfig.lsst_db_path and cfg.db_path != BrokerConfig.db_path:
+        resolved_lsst_db = ":memory:" if cfg.db_path == ":memory:" else str(Path(cfg.db_path).parent / "lsst_broker.db")
+    else:
+        resolved_lsst_db = cfg.lsst_db_path
+
+    lsst_poll_lock_holder: Dict[str, Any] = {"loop": None, "lock": None}
+    lsst_stop_event = threading.Event()
+
+    def _lsst_poll_lock() -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        if lsst_poll_lock_holder["lock"] is None or lsst_poll_lock_holder["loop"] is not loop:
+            lsst_poll_lock_holder["lock"] = asyncio.Lock()
+            lsst_poll_lock_holder["loop"] = loop
+        return lsst_poll_lock_holder["lock"]
+
+    lsst_router, lsst_scorer, lsst_store = build_lsst_router(
+        db_path=resolved_lsst_db,
+        bundle_dir=cfg.lsst_onnx_dir,
+        intra_op_threads=int(cfg.intra_op_threads or 1),
+        require_admin=_require_admin,
+        compute_sem_getter=_compute_sem,
+        poll_lock_getter=_lsst_poll_lock,
+        stop_event=lsst_stop_event,
+        public_url=cfg.public_url,
+    )
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        lsst_stop_event.clear()
+        poll_task: Optional[asyncio.Task] = None
+        if int(cfg.lsst_auto_poll_minutes or 0) > 0 and lsst_scorer is not None:
+            interval_s = max(60, int(cfg.lsst_auto_poll_minutes) * 60)
+
+            async def _lsst_poll_loop() -> None:
+                log = logging.getLogger("binml.lsst_poller")
+                await asyncio.sleep(5.0)
+                while not lsst_stop_event.is_set():
+                    try:
+                        # Runs under dedicated poll lock (NEVER holds `_compute_sem()` across network I/O!)
+                        async with _lsst_poll_lock():
+                            res = await asyncio.to_thread(
+                                poll_live_fink_lsst,
+                                lsst_store,
+                                lsst_scorer,
+                                per_tag=6,
+                                max_total=36,
+                                stop_event=lsst_stop_event,
+                            )
+                        log.info("LSST live poll finished: scored=%s errors=%s", res.get("scored"), res.get("errors"))
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        log.warning("LSST live background poll failed: %s", exc)
+                    await asyncio.sleep(interval_s)
+
+            poll_task = asyncio.create_task(_lsst_poll_loop())
         try:
             yield
         finally:
+            lsst_stop_event.set()
+            if poll_task is not None:
+                poll_task.cancel()
+                try:
+                    await poll_task
+                except asyncio.CancelledError:
+                    pass
+            # Wait briefly if a poll thread was wrapping up before closing SQLite handles
+            async with _lsst_poll_lock():
+                pass
+            try:
+                lsst_store.close()
+            except Exception:
+                pass
             try:
                 engine.db.close()
             except Exception:
                 pass
 
     app = FastAPI(
-        title="Roman·BinML Galactic Bulge Time-Domain Broker",
+        title="BinML Multi-Survey Time-Domain Broker (Roman GBTDS + Vera C. Rubin / LSST)",
         description=(
-            "Low-cost, gap-aware 6-class Galactic Bulge stellar time-domain broker for the "
-            "Nancy Grace Roman Space Telescope (GBTDS). Powered by BinML."
+            "Low-cost, zero-PyTorch ONNX multi-survey stellar & extragalactic time-domain broker "
+            "co-hosting Nancy Grace Roman GBTDS (6-class NIR) and live Vera C. Rubin Observatory / LSST "
+            "(14-class + Class-99 OOD 6-band ugrizy). Powered by BinML."
         ),
         version=BROKER_VERSION,
         lifespan=lifespan,
     )
+
+    app.include_router(lsst_router)
 
     origins = [o.strip() for o in cfg.cors_origins.split(",") if o.strip()] or ["*"]
     app.add_middleware(
@@ -428,20 +507,47 @@ def create_app(engine: BrokerEngine) -> FastAPI:
     # Bounded per-IP token-bucket rate limiter (max 4,096 IPs in memory -> OOM-safe on 2 GB Lightsail)
     _rate_buckets: "OrderedDict[str, List[float]]" = OrderedDict()
     _RATE_MAX_IPS = 4096
-    _trusted_proxies = {p.strip() for p in str(cfg.trusted_proxy_ips or "").split(",") if p.strip()}
+    _trusted_proxy_exact: set[str] = set()
+    _trusted_proxy_nets: List[Any] = []
+    for entry in str(cfg.trusted_proxy_ips or "").split(","):
+        tok = entry.strip()
+        if not tok:
+            continue
+        if "/" in tok:
+            try:
+                _trusted_proxy_nets.append(ipaddress.ip_network(tok, strict=False))
+                continue
+            except ValueError:
+                pass
+        _trusted_proxy_exact.add(tok)
+
+    def _is_trusted_proxy(addr: str) -> bool:
+        if addr in _trusted_proxy_exact:
+            return True
+        if _trusted_proxy_nets:
+            try:
+                ip_obj = ipaddress.ip_address(addr)
+                return any(ip_obj in net for net in _trusted_proxy_nets)
+            except ValueError:
+                return False
+        return False
+
     _EXPENSIVE_POST_PREFIXES = (
         "/api/v1/classify/upload",
         "/api/v1/simulate/",
         "/api/v1/replay/",
+        "/api/v1/lsst/classify/",
+        "/api/v1/lsst/ingest/",
     )
     _EXPENSIVE_POST_SUFFIXES = ("/xmatch", "/vetting")
-    _EXPENSIVE_GET_EXACT = {"/api/v1/alerts.csv", "/api/v1/vetting/export.csv"}
+    _EXPENSIVE_GET_EXACT = {"/api/v1/alerts.csv", "/api/v1/vetting/export.csv", "/api/v1/lsst/alerts.csv"}
     _EXPENSIVE_GET_SUFFIXES = ("/periodogram",)
     _CACHEABLE_READ_PATHS = {
         "/api/v1/skymap",
         "/api/v1/feeds/alerts.atom",
         "/api/v1/snapshot/tonight-roman.json",
         "/api/v1/simulate/presets",
+        "/api/v1/lsst/snapshot/tonight-lsst.json",
     }
     _CSP_HTML = (
         "default-src 'self'; "
@@ -456,7 +562,7 @@ def create_app(engine: BrokerEngine) -> FastAPI:
 
     def _client_ip(request: Request) -> str:
         peer = request.client.host if request.client else "unknown"
-        if cfg.trust_proxy_headers and peer in _trusted_proxies:
+        if cfg.trust_proxy_headers and _is_trusted_proxy(peer):
             x_real = request.headers.get("x-real-ip")
             if x_real and x_real.strip():
                 return x_real.strip()
@@ -465,7 +571,7 @@ def create_app(engine: BrokerEngine) -> FastAPI:
                 # Take rightmost hop not in trusted proxies (prevents client-controlled leftmost spoofing)
                 hops = [h.strip() for h in xff.split(",") if h.strip()]
                 for hop in reversed(hops):
-                    if hop not in _trusted_proxies:
+                    if not _is_trusted_proxy(hop):
                         return hop
                 if hops:
                     return hops[-1]
@@ -589,6 +695,7 @@ def create_app(engine: BrokerEngine) -> FastAPI:
             "season_id": cfg.season_id,
             "replay_enabled": cfg.mode == "replay" and engine.ingestor is not None,
             "admin_protected": bool(cfg.admin_token),
+            "lsst_online": lsst_scorer is not None,
             "current_day": float(meta.get("current_day", 0.0)),
             "window_days": 72.0,
             "step_days": cfg.step_days,

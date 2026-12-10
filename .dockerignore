@@ -19,3 +19,6 @@ venv
 *.npz
 *.h5
 *.parquet
+*.onnx
+models/lsst_v1_onnx
+checkpoints

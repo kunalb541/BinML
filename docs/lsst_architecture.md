@@ -59,8 +59,8 @@ All numbers below are strictly reproducible from [`results/lsst_v1/lsst_s{1,2,3}
 | Model | PLAsTiCC WLL (all 14) | PLAsTiCC WLL (pure `lincc`) | Rubin-Sky Acc (`72,086`) | Rubin-Sky Macro-F1 | Gal / ExGal F1 | Sky ECE | Mondrian 95% (`size`) | Maha ID FPR95 / 99 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | Seed 1 (`L40S`) | `0.15240` | `0.17055` | `94.55%` | `0.9101` | `0.9878 / 0.8616` | `0.00191` | `0.9499` (`1.172`) | `0.0498 / 0.0096` |
-| Seed 2 (`A100`) | `0.15027` | `0.17385` | `94.48%` | `0.9081` | `0.9885 / 0.8579` | `0.00221` | `0.9502` (`1.177`) | `0.0504 / 0.0102` |
-| Seed 3 (`A100`) | `0.15018` | `0.16374` | `94.62%` | `0.9117` | `0.9883 / 0.8639` | `0.00139` | `0.9498` (`1.174`) | `0.0493 / 0.0100` |
+| Seed 2 (`A100`) | `0.15027` | `0.17385` | `94.48%` | `0.9081` | `0.9917 / 0.8559` | `0.00221` | `0.9495` (`1.178`) | `0.0483 / 0.0099` |
+| Seed 3 (`A100`) | `0.15018` | `0.16374` | `94.62%` | `0.9117` | `0.9914 / 0.8619` | `0.00139` | `0.9495` (`1.173`) | `0.0491 / 0.0098` |
 | **3-Seed Ensemble** | **`0.14016`** | **`0.15632`** | **`94.80%`** (`DDF 96.10%`) | **`0.9148`** | **`0.9914 / 0.8669`** | **`0.00306`** | **`0.9503`** (`1.157`) | **`0.0487 / 0.0101`** |
 
 - **Epistemic JSD separation on untouched `Test`:** `0.01384` (correct) vs `0.04164` (error, **`3.01×`** higher on errors).
@@ -78,6 +78,8 @@ All numbers below are strictly reproducible from [`results/lsst_v1/lsst_s{1,2,3}
 | **`Full` (1,092 d)** | `130` | **`0.15632`** | **`94.80%`** | **`0.9148`** | **`0.9914 / 0.8669`** | **`0.00306`** | **`100.0%`** (`P=0.966`) |
 | **`No-Photo-z`** (`meta[:,:4]=0`) | `130` | `0.31248` | **`91.97%`** | `0.8440` | `0.9394 / 0.7844` | `0.00513` | — |
 | **`Pure Photometry`** (`meta[:]=0`) | `130` | `0.30958` | **`92.00%`** | **`0.8474`** | **`0.9455 / 0.7860`** | **`0.00417`** | — |
+
+> **Causal Baseline Note:** `Median Vis Obs = 53` at `+3 d` reflects strictly causal pre-trigger forced-photometry baseline observations (`t <= 0`) accumulated over the preceding ~1–1.5 yr of the 3-year PLAsTiCC survey plus `~1–3` post-trigger detections in `(0, +3 d]` (zero future observations after `t_trigger + H`). Live Rubin DPDD alert packets (`prvDiaForcedSources`) carry up to 12 months of pre-trigger forced photometry (and shorter baselines in Year 1 of LSST), so future `v2` training will include random pre-trigger baseline windowing (`t_min ~ Uniform(-365, 0) d`).
 
 ### 4.3 Zero-Shot Unseen Class-99 OOD (`2,712` Strictly Held-Out Objects vs `72,086` ID)
 
@@ -101,3 +103,90 @@ All numbers below are strictly reproducible from [`results/lsst_v1/lsst_s{1,2,3}
 2. **`Zenodo-ML/LSST-Light-Curves-Microlensing` (`30,000` single-band `r`-only `rubin-sim` Galactic curves):**
    - **Zero-Shot Unseen `Binary_ML` vs `MicroLIA_ML` (`5,000` vs `5,000`):** **Mahalanobis AUROC = `0.8322`** (`PR 0.8253`), **3-Seed Epistemic JSD AUROC = `0.7461`** (`PR 0.7988`), **Combined `Maha + JSD` AUROC = `0.8695` (`PR-AUC = 0.8745`!!)** — both signals combine additively for a `+3.7 pp` ROC / `+4.9 pp` PR gain!
    - **Honest Domain-Shift Diagnosis:** Because training saw 5–6 bands (`band_drop_prob=0.12` drops at most 1 band), pure 1-band `r`-only inputs sit outside the 6-band training manifold (`Maha > 95% = 98.2%–99.9%` across all classes), while `MicroLIA_RRLyrae` still scores `66.2%` `RRL` (`0.0%` `muLens`), `Constant` scores `0.02%` `muLens`, and smooth dark-matter lenses (`Boson_Stars`, `NFW`) remain physically indistinguishable from single-lens `MicroLIA_ML` (`AUROC = 0.493 / 0.503`) at sparse WFD `r`-only cadence. Adding variable `1..5`-band dropout in future training (`v2`) will calibrate single-band Mahalanobis directly.
+
+### 4.5 Zero-PyTorch ONNX Export & Live Vera C. Rubin Observatory (`lsst.v11_2`) First-Light Verification
+All three trained `BinMLv6LSST` seeds were exported cleanly to opset-17 ONNX via the explicit Pre-LN attention wrapper `OnnxBinMLv6LSST` (`pipeline/lsst/onnx_export.py`, `deploy/modal_export_lsst_onnx.py`) with dynamic axes `{0: "batch", 1: "seq"}` and verified bit-close against PyTorch across variable sequence lengths (`L = 1..384`):
+
+| Ensemble Member | Exported Size | Max Logit Diff vs PyTorch | Max 128-D Embed Diff | Runtime Dependencies |
+|---|---:|---:|---:|---|
+| `lsst_s1.onnx` | `4.53 MB` | `2.57e-5` | `3.0e-6` | `numpy` + `onnxruntime` (0 PyTorch, 0 SciPy) |
+| `lsst_s2.onnx` | `4.53 MB` | `8.6e-6` | `1.9e-6` | `numpy` + `onnxruntime` (0 PyTorch, 0 SciPy) |
+| `lsst_s3.onnx` | `4.53 MB` | `5.7e-6` | `1.2e-6` | `numpy` + `onnxruntime` (0 PyTorch, 0 SciPy) |
+| `lsst_ens3_bundle.json` | `1.69 MB` | — | — | Calibrators, 128-D Mahalanobis, 95% Conformal |
+
+**Live Zero-Shot Verification on Real Vera C. Rubin Alerts (`https://api.lsst.fink-portal.org`, schema `lsst.v11_2`, MJD 61383.33, ZERO login required):**
+- **`171194008855904310` (spectroscopically confirmed `SN 2026ajpf`, `SN Ia`, hostless `z_ph = None`, 24 obs):** `Rubin-Sky = SNIa (92%)`, `PLAsTiCC = SNIa (53%)`, `95% Conformal Set = ['SNIa']`, **`3.2 ms`** on 1 CPU thread (`"torch" not in sys.modules`).
+- **`171141218172928005` (`AT 2026alpx`, 32 obs):** `Rubin-Sky = SNIa (98%)`, `95% Conformal Set = ['SNIa']`, **`3.8 ms`** on 1 CPU thread.
+- **`313871013097505003` (`VSX = EW` eclipsing binary, longer multi-month baseline):** `Mahalanobis = 0.79` (in-distribution!), `Epistemic JSD = 0.000`, `Class-99 = False`.
+- **Honest Year-1 Commissioning Cadence Finding:** Many early Rubin commissioning/DDF streams currently span only `~3 days` with `100–130` rapid 30-second exposures (no `y` band, `0` pre-trigger baseline months) vs 3-year PLAsTiCC (`1,092 d`). On those rapid 3-day bursts, 128-D Mahalanobis honestly elevates (`2.7–4.4`) to flag the cadence domain shift while the classifier still accurately recovers hostless Type Ia supernovae. The live web inspector surfaces this Year-1 cadence notice automatically whenever `span < 14 d`.
+
+---
+
+## 5. Co-Hosted Online Production Deployment (`www.bramhaand.com`, `$0` Extra Cost)
+
+`BinML-LSST` runs co-hosted alongside Roman GBTDS inside the **same single `$12/mo` AWS Lightsail (`small_3_0`, 2 vCPU, 2 GB RAM, 1500 MB Docker limit)** container with **zero PyTorch and zero SciPy** at runtime:
+
+- **Combined Runtime Footprint:** Roman ONNX + 3× LSST ONNX (`13.6 MB` weights) with `intra_op_num_threads=1`, `enable_cpu_mem_arena=False`, dynamic sequence trimming `L_eff = max(1, n_valid)`, and `max_batch_size=4` consumes **`~210–225 MB` total RSS** (`> 1.2 GB` free headroom inside the 1500 MB Docker limit) at **`2.7–5.4 ms/alert`** on 1 CPU thread.
+- **Database Isolation:** Live Rubin/LSST alerts live in `/data/lsst_broker.db` (`broker/lsst_db.py`, SQLite WAL, 1 MB zip-bomb cap on `lc_blob`), completely isolated from `/data/roman_broker.db`.
+- **Live Public Stream Endpoints (`/api/v1/lsst/*`):**
+  - `GET /api/v1/lsst/status` — ONNX provenance, benchmark summary, live object counts
+  - `GET /api/v1/lsst/alerts` & `/alerts.csv` — Dual-prior (`sky` | `plasticc`), Class-99 OOD, TNS & search filters
+  - `GET /api/v1/lsst/alerts/{dia_object_id}` & `/lightcurve` — Full 14-class posteriors, 95% conformal set, 6-band `ugrizy` signed DIA photometry
+  - `GET /api/v1/lsst/snapshot/tonight-lsst.json` — `Brahmaand`-compatible live sky feed
+  - `POST /api/v1/lsst/classify/{fink,fink-api,antares,dia,upload}` — Stateless real-time classification (rate-limited by Nginx + FastAPI token bucket)
+  - `POST /api/v1/lsst/classify/fink-live/{dia_object_id}` — Fetch & classify ANY live Vera C. Rubin object on demand (`save=true` admin-guarded)
+  - `POST /api/v1/lsst/ingest/poll` — Admin-guarded live Fink LSST poll (plus optional background auto-poll via `BINML_LSST_AUTO_POLL_MINUTES=15`)
+- **Verified Live Fink LSST Tags (`api.lsst.fink-portal.org`):** `in_tns`, `extragalactic_lt20mag_candidate`, `extragalactic_new_candidate`, `most_likely_sn`, `hostless_candidate`, `mdwarf_flare`.
+
+### Updating an Existing Lightsail Instance for `www.bramhaand.com` + Live Rubin/LSST
+Binary `.onnx` weights are intentionally excluded from git (`.gitignore`). Upload the 15 MB exported ONNX bundle once to the Lightsail host's persistent `/srv/roman-binml/data/lsst_v1_onnx/` directory:
+
+```bash
+# 1. From your local machine: bundle the exported 3-seed LSST ONNX weights (15 MB) and copy to Lightsail
+tar -czf /tmp/lsst_v1_ens3_onnx.tgz -C models/lsst_v1_onnx lsst_v1_ens3_onnx
+scp /tmp/lsst_v1_ens3_onnx.tgz ubuntu@www.bramhaand.com:/tmp/
+
+# 2. On Lightsail: unpack into persistent /data volume, rebuild 2-stage zero-PyTorch container, reload Nginx + TLS
+ssh ubuntu@www.bramhaand.com <<'EOF'
+set -euo pipefail
+sudo mkdir -p /srv/roman-binml/data/lsst_v1_onnx
+sudo tar -xzf /tmp/lsst_v1_ens3_onnx.tgz -C /srv/roman-binml/data/lsst_v1_onnx
+sudo chown -R 10001:10001 /srv/roman-binml/data
+rm -f /tmp/lsst_v1_ens3_onnx.tgz
+
+cd /opt/roman-binml && git fetch origin && git checkout feat/lsst-extension && git pull --ff-only
+sudo docker build -f deploy/Dockerfile -t roman-binml:v2.0 .
+
+# Preserve existing admin token (from running container or /srv/roman-binml/broker.env) BEFORE stopping container!
+if [ ! -f /srv/roman-binml/broker.env ]; then
+  EXISTING_TOK="$(sudo docker inspect roman-binml --format '{{range .Config.Env}}{{println .}}{{end}}' 2>/dev/null | grep '^BINML_ADMIN_TOKEN=' | head -n1 || true)"
+  if [ -z "$EXISTING_TOK" ]; then
+    EXISTING_TOK="BINML_ADMIN_TOKEN=$(openssl rand -hex 32)"
+  fi
+  printf '%s\n' "$EXISTING_TOK" | sudo tee /srv/roman-binml/broker.env >/dev/null
+  sudo chmod 600 /srv/roman-binml/broker.env
+fi
+
+sudo docker rm -f roman-binml || true
+sudo docker run -d --name roman-binml --restart unless-stopped --memory 1500m \
+  -p 127.0.0.1:8080:8080 \
+  -v /srv/roman-binml/data:/data \
+  --env-file /srv/roman-binml/broker.env \
+  -e BINML_BROKER_MODE=replay \
+  -e BINML_BROKER_REPLAY_SOURCE=synthetic \
+  -e BINML_BROKER_REPLAY_N=120 \
+  -e BINML_BROKER_PUBLIC_URL=https://www.bramhaand.com \
+  -e BINML_BROKER_CORS="https://www.bramhaand.com,https://bramhaand.com,https://roman.bramhaand.com,https://kunalb541.github.io" \
+  -e BINML_TRUSTED_PROXY_IPS="127.0.0.1,::1,172.16.0.0/12" \
+  -e BINML_LSST_DB=/data/lsst_broker.db \
+  -e BINML_LSST_ONNX_DIR=/data/lsst_v1_onnx/lsst_v1_ens3_onnx \
+  -e BINML_LSST_AUTO_POLL_MINUTES=15 \
+  roman-binml:v2.0
+
+sudo cp deploy/nginx-roman.bramhaand.com.conf /etc/nginx/sites-available/bramhaand.com
+sudo ln -sf /etc/nginx/sites-available/bramhaand.com /etc/nginx/sites-enabled/bramhaand.com
+sudo rm -f /etc/nginx/sites-enabled/roman-binml /etc/nginx/sites-enabled/default
+sudo nginx -t && sudo systemctl reload nginx
+sudo certbot --nginx -d www.bramhaand.com -d bramhaand.com
+EOF
+```

@@ -15,7 +15,6 @@ import math
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
-import torch
 
 from pipeline.lsst.classes_lsst import (
     CLASS_NAMES_LSST,
@@ -70,26 +69,34 @@ def from_lsst_dia_packet(
     dets: List[bool] = []
 
     def _ingest(rows: Sequence[Dict[str, Any]], is_det: bool) -> None:
-        for row in rows:
+        for row in rows or ():
+            if not isinstance(row, dict):
+                continue
             t = _first_not_none(row, "midpointMjdTai", "midPointMjdTai", "mjd")
             b = _first_not_none(row, "band", "filterName", "passband")
             psf_fl = row.get("psfFlux")
             psf_fe = row.get("psfFluxErr")
-            if psf_fl is not None and psf_fe is not None:
-                fl_val = float(psf_fl) * (NJY_TO_FLUXCAL if flux_in_nJy else 1.0)
-                fe_val = float(psf_fe) * (NJY_TO_FLUXCAL if flux_in_nJy else 1.0)
-            else:
-                fl_raw = row.get("flux")
-                fe_raw = row.get("flux_err")
-                if fl_raw is None or fe_raw is None:
+            try:
+                if psf_fl is not None and psf_fe is not None:
+                    fl_val = float(psf_fl) * (NJY_TO_FLUXCAL if flux_in_nJy else 1.0)
+                    fe_val = float(psf_fe) * (NJY_TO_FLUXCAL if flux_in_nJy else 1.0)
+                else:
+                    fl_raw = row.get("flux")
+                    fe_raw = row.get("flux_err")
+                    if fl_raw is None or fe_raw is None:
+                        continue
+                    fl_val = float(fl_raw) * (NJY_TO_FLUXCAL if flux_in_nJy else 1.0)
+                    fe_val = float(fe_raw) * (NJY_TO_FLUXCAL if flux_in_nJy else 1.0)
+                if t is None or b is None:
                     continue
-                fl_val = float(fl_raw) * (NJY_TO_FLUXCAL if flux_in_nJy else 1.0)
-                fe_val = float(fe_raw) * (NJY_TO_FLUXCAL if flux_in_nJy else 1.0)
-            if t is None or b is None:
+                tv = float(t)
+            except (TypeError, ValueError):
+                continue
+            if not (math.isfinite(tv) and math.isfinite(fl_val) and math.isfinite(fe_val) and fe_val > 0.0):
                 continue
             raw_det = row.get("detected_bool")
             det_val = is_det if raw_det is None else bool(raw_det)
-            mjds.append(float(t))
+            mjds.append(tv)
             bands.append(b)
             fluxes.append(fl_val)
             errs.append(fe_val)
@@ -310,7 +317,227 @@ def from_antares_locus(
     )
 
 
-@torch.no_grad()
+def _safe_finite_float(val: Any) -> Optional[float]:
+    if val is None:
+        return None
+    try:
+        fv = float(val)
+        return fv if math.isfinite(fv) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _safe_nonneg_float(val: Any) -> Optional[float]:
+    fv = _safe_finite_float(val)
+    return fv if (fv is not None and fv >= 0.0) else None
+
+
+def _safe_pos_float(val: Any) -> Optional[float]:
+    fv = _safe_finite_float(val)
+    return fv if (fv is not None and fv > 0.0) else None
+
+
+def _clean_xm_str(val: Any) -> Optional[str]:
+    if val is None:
+        return None
+    s = str(val).strip()
+    if not s or s.lower() in ("fail", "none", "null", "unknown", "nan", "0", "-1"):
+        return None
+    return s
+
+
+def from_fink_lsst_api(
+    sources_rows: Sequence[Dict[str, Any]],
+    fp_rows: Optional[Sequence[Dict[str, Any]]] = None,
+    object_row: Optional[Dict[str, Any]] = None,
+    *,
+    horizon_days: Optional[float] = None,
+    max_len: int = MAX_SEQ_LEN_LSST,
+    include_metadata: bool = False,
+) -> Dict[str, Any]:
+    """Translate live `https://api.lsst.fink-portal.org` (`lsst.v11_2`) `/sources` + `/fp` JSON into `BinMLv6LSST` tensors.
+
+    Handles live Vera C. Rubin Observatory DIA alerts:
+      - Merges `diaSource` detections (`detected=True`) with `diaForcedSource` forced photometry
+        (`detected=False`, deduplicated by `(band, round(mjd, 4))` so detections are never doubled
+        while preserving signed negative baseline flux!).
+      - Converts Rubin `r:psfFlux` / `r:psfFluxErr` from `nJy` (AB ZP=31.4) to FLUXCAL (ZP=27.5).
+      - Infers contextual `hostgal_photoz` cleanly without falsely forcing Galactic on uncatalogued SNe:
+          1. Confirmed Gaia DR3 star (`Plx / e_Plx > 5`) or VSX/GCVS star or `pstar >= 0.95` -> `hostgal_photoz = 0.0`
+          2. Legacy Survey DR8 host galaxy (`zphot > 0`) -> `hostgal_photoz = zphot, err = e_zphot`
+          3. Otherwise (hostless / uncatalogued) -> `hostgal_photoz = None` (`has_photoz = 0.0`)
+    """
+    src_list = [r for r in (sources_rows or ()) if isinstance(r, dict)]
+    fp_list = [r for r in (fp_rows or ()) if isinstance(r, dict)]
+
+    mjds: List[float] = []
+    bands: List[Any] = []
+    fluxes_njy: List[float] = []
+    errs_njy: List[float] = []
+    dets: List[bool] = []
+    seen_det_keys = set()
+    src_with_mjd: List[Tuple[float, Dict[str, Any]]] = []
+
+    for r in src_list:
+        t = _first_not_none(r, "r:midpointMjdTai", "midpointMjdTai", "midPointMjdTai", "mjd")
+        b = _first_not_none(r, "r:band", "band", "filterName")
+        fl = _first_not_none(r, "r:psfFlux", "psfFlux")
+        fe = _first_not_none(r, "r:psfFluxErr", "psfFluxErr")
+        if t is None or b is None or fl is None or fe is None:
+            continue
+        try:
+            tf, flf, fef = float(t), float(fl), float(fe)
+        except (TypeError, ValueError):
+            continue
+        if not (math.isfinite(tf) and math.isfinite(flf) and math.isfinite(fef) and fef > 0.0):
+            continue
+        src_with_mjd.append((tf, r))
+        key = (str(b).strip().lower(), round(tf, 4))
+        if key in seen_det_keys:
+            continue
+        seen_det_keys.add(key)
+        mjds.append(tf)
+        bands.append(b)
+        fluxes_njy.append(flf)
+        errs_njy.append(fef)
+        dets.append(True)
+
+    seen_fp_keys = set()
+    for r in fp_list:
+        t = _first_not_none(r, "r:midpointMjdTai", "midpointMjdTai", "midPointMjdTai", "mjd")
+        b = _first_not_none(r, "r:band", "band", "filterName")
+        fl = _first_not_none(r, "r:psfFlux", "psfFlux")
+        fe = _first_not_none(r, "r:psfFluxErr", "psfFluxErr")
+        if t is None or b is None or fl is None or fe is None:
+            continue
+        try:
+            tf, flf, fef = float(t), float(fl), float(fe)
+        except (TypeError, ValueError):
+            continue
+        if not (math.isfinite(tf) and math.isfinite(flf) and math.isfinite(fef) and fef > 0.0):
+            continue
+        key = (str(b).strip().lower(), round(tf, 4))
+        if key in seen_det_keys or key in seen_fp_keys:
+            continue
+        seen_fp_keys.add(key)
+        mjds.append(tf)
+        bands.append(b)
+        fluxes_njy.append(flf)
+        errs_njy.append(fef)
+        dets.append(False)
+
+    fl_cal, fe_cal = nJy_to_fluxcal(
+        np.asarray(fluxes_njy, dtype=np.float64),
+        np.asarray(errs_njy, dtype=np.float64),
+    )
+
+    # Sort diaSource rows newest-first by midpointMjdTai so chronological ordering never alters metadata!
+    src_newest_first = [r for _t, r in sorted(src_with_mjd, key=lambda pair: pair[0], reverse=True)]
+    if not src_newest_first:
+        src_newest_first = src_list
+    obj = object_row if isinstance(object_row, dict) else {}
+    latest = src_newest_first[0] if src_newest_first else (obj or (fp_list[0] if fp_list else {}))
+
+    def _scan_src(key: str) -> Any:
+        for row in src_newest_first:
+            if row.get(key) is not None:
+                return row.get(key)
+        return obj.get(key)
+
+    ra_f = _safe_finite_float(_first_not_none(obj, "r:ra", "ra"))
+    if ra_f is None:
+        ra_f = _safe_finite_float(_first_not_none(latest, "r:ra", "ra"))
+    dec_f = _safe_finite_float(_first_not_none(obj, "r:dec", "dec"))
+    if dec_f is None:
+        dec_f = _safe_finite_float(_first_not_none(latest, "r:dec", "dec"))
+
+    # Galactic vs Extragalactic photo-z resolution (strictly observation-time cross-matches!)
+    plx = _safe_pos_float(_scan_src("f:xm_gaiadr3_Plx"))
+    e_plx = _safe_pos_float(_scan_src("f:xm_gaiadr3_e_Plx"))
+    pstar = _safe_pos_float(_scan_src("f:xm_legacydr8_pstar"))
+    vsx_type = _clean_xm_str(_scan_src("f:xm_vsx_Type"))
+    gcvs_type = _clean_xm_str(_scan_src("f:xm_gcvs_type"))
+    zphot = _safe_pos_float(_scan_src("f:xm_legacydr8_zphot"))
+    e_zphot = _safe_pos_float(_scan_src("f:xm_legacydr8_e_zphot"))
+
+    is_confirmed_star = bool(
+        (plx is not None and e_plx is not None and (plx / e_plx) >= 5.0)
+        or (vsx_type is not None)
+        or (gcvs_type is not None)
+        or (pstar is not None and pstar >= 0.95)
+    )
+    if is_confirmed_star:
+        host_pz: Optional[float] = 0.0
+        host_pze: Optional[float] = 0.0
+    elif zphot is not None:
+        host_pz = zphot
+        host_pze = e_zphot if e_zphot is not None else 0.05
+    else:
+        host_pz = None
+        host_pze = None
+
+    mjd_arr = np.asarray(mjds, dtype=np.float64)
+    det_arr = np.asarray(dets, dtype=np.bool_)
+    # Compute DDF flag causally from visible (post-horizon) observation count (zero future leak!)
+    n_visible = int(mjd_arr.size)
+    if horizon_days is not None and mjd_arr.size > 0:
+        t_trig_est = float(mjd_arr[det_arr].min()) if np.any(det_arr) else float(mjd_arr.min())
+        n_visible = int(np.sum(mjd_arr <= (t_trig_est + float(horizon_days))))
+    ddf_flag = 1 if n_visible >= 250 else 0
+
+    meta_vec = encode_lsst_metadata(
+        hostgal_photoz=host_pz,
+        hostgal_photoz_err=host_pze,
+        mwebv=None,
+        ddf_bool=ddf_flag,
+        ra_deg=ra_f,
+        dec_deg=dec_f,
+    )
+    tok = tokenize_lsst_lightcurve(
+        mjd=mjd_arr,
+        bands=bands,
+        flux=fl_cal,
+        flux_err=fe_cal,
+        detected=det_arr,
+        meta_vec=meta_vec,
+        horizon_days=horizon_days,
+        max_len=max_len,
+    )
+    if not include_metadata:
+        return tok
+
+    dia_oid = str(_first_not_none(obj, "r:diaObjectId", "diaObjectId") or _first_not_none(latest, "r:diaObjectId", "diaObjectId") or "")
+    tok["live_meta"] = {
+        "dia_object_id": dia_oid,
+        "ra": ra_f,
+        "dec": dec_f,
+        "latest_mjd": max(mjds) if mjds else None,
+        "first_mjd": min(mjds) if mjds else None,
+        "n_dia_sources": len(seen_det_keys),
+        "n_forced_sources": len(seen_fp_keys),
+        "hostgal_photoz": host_pz,
+        "hostgal_photoz_err": host_pze,
+        "is_confirmed_star": is_confirmed_star,
+        "tns_name": _clean_xm_str(_scan_src("f:xm_tns_fullname")),
+        "tns_type": _clean_xm_str(_scan_src("f:xm_tns_type")),
+        "simbad_otype": _clean_xm_str(_scan_src("f:xm_simbad_otype")),
+        "vsx_type": vsx_type or gcvs_type,
+        "gaia_name": _clean_xm_str(_scan_src("f:xm_gaiadr3_DR3Name")),
+        "fink_snn_score": _safe_nonneg_float(_scan_src("f:clf_snnSnVsOthers_score")),
+        "fink_cats_class": _scan_src("f:clf_cats_class"),
+        "fink_cats_score": _safe_nonneg_float(_scan_src("f:clf_cats_score")),
+        "fink_main_label": _clean_xm_str(obj.get("f:main_label_classifier")),
+    }
+    tok["raw_photometry"] = {
+        "mjd": mjds,
+        "band": [str(b).strip().lower() for b in bands],
+        "flux_fluxcal": [round(float(x), 4) for x in fl_cal.tolist()],
+        "flux_err_fluxcal": [round(float(x), 4) for x in fe_cal.tolist()],
+        "detected": dets,
+    }
+    return tok
+
+
 def score_lsst_tokenized_ensemble(
     tok: Dict[str, np.ndarray],
     members: Sequence[Tuple[Any, Any, Any]],
@@ -324,32 +551,36 @@ def score_lsst_tokenized_ensemble(
     conformal_q95: Optional[np.ndarray] = None,
     ens_maha_thresholds: Optional[Sequence[float]] = None,
     jsd_ood_threshold: float = 0.08,
-    device: Optional[torch.device] = None,
+    device: Optional[Any] = None,
 ) -> Dict[str, Any]:
-    """Score a single tokenized LSST alert with a calibrated (1..M)-seed `BinMLv6LSST` ensemble.
+    """Score a single tokenized LSST alert with a calibrated (1..M)-seed PyTorch `BinMLv6LSST` ensemble.
 
+    Lazy-imports `torch` so tokenizers & broker adapters remain 100% zero-PyTorch at runtime!
     Uses the exact same uniform-likelihood mixture -> ensemble `(T_ens, b_ens)` -> analytical Bayes
     prior shift (`PLAsTiCC` or `Rubin-Sky`) formula as `deploy/modal_train_lsst.py` (never distorting
     `target_prior` by `1 / T_ens`), full-ensemble Mahalanobis OOD, valid Mondrian conformal sets
     (including `+inf` uncalibrated quantiles for coverage safety), and Class-99 triage.
     """
-    dev = device or next(members[0][0].parameters()).device
-    obs_t = torch.from_numpy(tok["obs_feats"][None]).float().to(dev)
-    time_t = torch.from_numpy(tok["times"][None]).float().to(dev)
-    band_t = torch.from_numpy(tok["bands"][None]).long().to(dev)
-    val_t = torch.from_numpy(tok["valid"][None]).bool().to(dev)
-    meta_t = torch.from_numpy(tok["meta"][None]).float().to(dev)
-    bstat_t = torch.from_numpy(tok["band_stats"][None]).float().to(dev)
+    import torch
 
-    raw_logits_list, cal_list, md_norm95_list, md_norm99_list = [], [], [], []
-    for model, cal, maha in members:
-        model.eval()
-        logits, embed = model(obs_t, time_t, band_t, val_t, meta_t, bstat_t, return_embed=True)
-        raw_logits_list.append(logits.float().cpu().numpy())
-        cal_list.append(cal)
-        md = float(maha.score(embed.float().cpu().numpy())[0])
-        md_norm95_list.append(md / max(float(maha.threshold_95), 1e-12))
-        md_norm99_list.append(md / max(float(maha.threshold_99), 1e-12))
+    with torch.no_grad():
+        dev = device or next(members[0][0].parameters()).device
+        obs_t = torch.from_numpy(tok["obs_feats"][None]).float().to(dev)
+        time_t = torch.from_numpy(tok["times"][None]).float().to(dev)
+        band_t = torch.from_numpy(tok["bands"][None]).long().to(dev)
+        val_t = torch.from_numpy(tok["valid"][None]).bool().to(dev)
+        meta_t = torch.from_numpy(tok["meta"][None]).float().to(dev)
+        bstat_t = torch.from_numpy(tok["band_stats"][None]).float().to(dev)
+
+        raw_logits_list, cal_list, md_norm95_list, md_norm99_list = [], [], [], []
+        for model, cal, maha in members:
+            model.eval()
+            logits, embed = model(obs_t, time_t, band_t, val_t, meta_t, bstat_t, return_embed=True)
+            raw_logits_list.append(logits.float().cpu().numpy())
+            cal_list.append(cal)
+            md = float(maha.score(embed.float().cpu().numpy())[0])
+            md_norm95_list.append(md / max(float(maha.threshold_95), 1e-12))
+            md_norm99_list.append(md / max(float(maha.threshold_99), 1e-12))
 
     if member_source_priors is not None:
         src_priors = member_source_priors

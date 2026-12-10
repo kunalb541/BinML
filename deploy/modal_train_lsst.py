@@ -846,19 +846,35 @@ def train_lsst_on_gpu(
     ckpt_dir = Path(f"/vol/checkpoints/lsst_{ckpt_tag}_s{seed}")
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     resume_path = ckpt_dir / f"latest_resume_s{seed}.pt"
+    run_cfg_fp = {
+        "seed": seed,
+        "epochs": epochs,
+        "d_model": d_model,
+        "n_layers": n_layers,
+        "shard_subdir": shard_subdir,
+    }
 
     start_ep = 1
     best_loss = float("inf")
     best_state = None
     if resume_path.is_file():
         rck = torch.load(resume_path, map_location="cpu", weights_only=False)
-        model.load_state_dict(rck["model_state"])
-        opt.load_state_dict(rck["opt_state"])
-        sched.load_state_dict(rck["sched_state"])
-        best_state = rck["best_state"]
-        best_loss = float(rck["best_loss"])
-        start_ep = int(rck["epoch"]) + 1
-        print(f"[LSST s{seed}] RESUMED from {resume_path} at epoch {start_ep}/{epochs} (best_wll={best_loss:.5f})", flush=True)
+        if rck.get("config_fp") == run_cfg_fp:
+            model.load_state_dict(rck["model_state"])
+            opt.load_state_dict(rck["opt_state"])
+            sched.load_state_dict(rck["sched_state"])
+            best_state = rck["best_state"]
+            best_loss = float(rck["best_loss"])
+            start_ep = int(rck["epoch"]) + 1
+            if "torch_rng" in rck:
+                torch.set_rng_state(rck["torch_rng"])
+            if "cuda_rng" in rck and torch.cuda.is_available():
+                torch.cuda.set_rng_state(rck["cuda_rng"])
+            if "numpy_rng" in rck:
+                np.random.set_state(rck["numpy_rng"])
+            print(f"[LSST s{seed}] RESUMED from {resume_path} at epoch {start_ep}/{epochs} (best_wll={best_loss:.5f})", flush=True)
+        else:
+            print(f"[LSST s{seed}] Ignoring stale resume checkpoint with mismatched config fingerprint", flush=True)
 
     for ep in range(start_ep, epochs + 1):
         model.train()
@@ -891,14 +907,20 @@ def train_lsst_on_gpu(
             best_loss = vs_wll
             best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
         if (ep % 3 == 0) or (ep == epochs):
+            tmp_res = resume_path.with_suffix(".pt.tmp")
             torch.save({
+                "config_fp": run_cfg_fp,
                 "epoch": ep,
                 "model_state": {k: v.detach().cpu().clone() for k, v in model.state_dict().items()},
                 "opt_state": opt.state_dict(),
                 "sched_state": sched.state_dict(),
                 "best_state": best_state,
                 "best_loss": best_loss,
-            }, resume_path)
+                "torch_rng": torch.get_rng_state(),
+                "cuda_rng": torch.cuda.get_rng_state() if torch.cuda.is_available() else None,
+                "numpy_rng": np.random.get_state(),
+            }, tmp_res)
+            tmp_res.replace(resume_path)
             vol.commit()
 
     assert best_state is not None

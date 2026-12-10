@@ -18,8 +18,6 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from pipeline.lsst.classes_lsst import CLASS_NAMES_LSST
-
 ROOT = Path(__file__).resolve().parents[1]
 ENS_JSON = ROOT / "results/lsst_v1/lsst_ens3_eval.json"
 DIAG_JSON = ROOT / "results/lsst_v1/lsst_ens3_diagnostics.json"
@@ -54,7 +52,7 @@ def plot_overview(ens: dict, diag: dict, out_path: Path) -> None:
 
     h = 0.36
     ax.barh(y_pos - h / 2, f1_sky, height=h, color="#1f77b4", label="Rubin-Sky Prior (Acc {:.2%})".format(ens["test_summary_sky_mode"]["accuracy"]))
-    ax.barh(y_pos + h / 2, f1_pl, height=h, color="#ff7f0e", alpha=0.88, label="PLAsTiCC Prior (WLL {:.4f})".format(ens["test_summary_plasticc_mode_all"]["plasticc_weighted_logloss"]))
+    ax.barh(y_pos + h / 2, f1_pl, height=h, color="#ff7f0e", alpha=0.88, label="PLAsTiCC Prior (WLL all-14 {:.4f})".format(ens["test_summary_plasticc_mode_all"]["plasticc_weighted_logloss"]))
     ax.axhline(4.5, color="#555555", ls="--", lw=1.0, alpha=0.7)
     ax.text(1.11, 4.25, "Galactic ↑", fontsize=8, color="#222222", va="bottom", ha="left", fontweight="bold",
             bbox=dict(boxstyle="round,pad=0.2", facecolor="white", edgecolor="#cccccc", alpha=0.9))

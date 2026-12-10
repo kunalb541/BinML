@@ -414,8 +414,8 @@ def tokenize_lsst_lightcurve(
             "n_valid": 0,
         }
 
-    snr_all = f / fe
-    asinh_glob_all = np.arcsinh(f / GLOBAL_FLUX_SCALE)
+    snr_all = np.clip(np.divide(f, np.maximum(fe, 1e-12), out=np.zeros_like(f), where=np.isfinite(f) & np.isfinite(fe)), -1e12, 1e12)
+    asinh_glob_all = np.arcsinh(np.clip(f / GLOBAL_FLUX_SCALE, -1e12, 1e12))
     for bi in range(N_BANDS_LSST):
         mb = b == bi
         cnt = int(mb.sum())
@@ -434,6 +434,8 @@ def tokenize_lsst_lightcurve(
     med_err = float(np.median(fe))
     p95_abs = float(np.percentile(np.abs(f), 95.0))
     obj_scale = max(p95_abs, med_err, 1.0)
+    if not math.isfinite(obj_scale):
+        obj_scale = 1e12
 
     t_rel = t - t_trig
     dt_any = np.empty(n, dtype=np.float64)
@@ -451,22 +453,28 @@ def tokenize_lsst_lightcurve(
         if math.isfinite(last_t[bi]):
             dt_b = max(float(t[i] - last_t[bi]), 0.0)
             dt_same[i] = dt_b
-            df_b = float(f[i] - last_f[bi])
-            fe_pair = math.hypot(float(fe[i]), float(last_fe[bi]))
-            slope_same[i] = math.asinh(df_b / (max(fe_pair, 1e-6) * max(dt_b, 0.05)))
+            df_raw = float(f[i]) - float(last_f[bi])
+            df_b = max(-1e12, min(1e12, df_raw)) if math.isfinite(df_raw) else (1e12 if df_raw > 0 else -1e12)
+            fe_pair = math.hypot(min(float(fe[i]), 1e12), min(float(last_fe[bi]), 1e12))
+            denom = max(fe_pair, 1e-6) * max(dt_b, 0.05)
+            ratio = max(-1e12, min(1e12, df_b / denom)) if denom > 0.0 else 0.0
+            slope_same[i] = math.asinh(ratio)
         last_t[bi] = float(t[i])
         last_f[bi] = float(f[i])
         last_fe[bi] = float(fe[i])
 
-    obs_feats[:n, 0] = np.arcsinh(f / GLOBAL_FLUX_SCALE).astype(np.float32)
-    obs_feats[:n, 1] = np.arcsinh(f / obj_scale).astype(np.float32)
-    obs_feats[:n, 2] = np.arcsinh((f / fe) / 3.0).astype(np.float32)
-    obs_feats[:n, 3] = (np.log1p(fe) / 5.0).astype(np.float32)
+    snr_kept = np.clip(np.divide(f, np.maximum(fe, 1e-12)), -1e12, 1e12)
+    obs_feats[:n, 0] = np.arcsinh(np.clip(f / GLOBAL_FLUX_SCALE, -1e12, 1e12)).astype(np.float32)
+    obs_feats[:n, 1] = np.arcsinh(np.clip(f / obj_scale, -1e12, 1e12)).astype(np.float32)
+    obs_feats[:n, 2] = np.arcsinh(snr_kept / 3.0).astype(np.float32)
+    obs_feats[:n, 3] = (np.log1p(np.clip(fe, 0.0, 1e12)) / 5.0).astype(np.float32)
     obs_feats[:n, 4] = det.astype(np.float32)
-    obs_feats[:n, 5] = (np.log1p(dt_any) / 5.0).astype(np.float32)
-    obs_feats[:n, 6] = (np.log1p(dt_same) / 5.0).astype(np.float32)
+    obs_feats[:n, 5] = (np.log1p(np.clip(dt_any, 0.0, 1e6)) / 5.0).astype(np.float32)
+    obs_feats[:n, 6] = (np.log1p(np.clip(dt_same, 0.0, 1e6)) / 5.0).astype(np.float32)
     obs_feats[:n, 7] = slope_same.astype(np.float32)
     obs_feats[:n, 8] = np.clip(t_rel / 365.25, -3.0, 3.0).astype(np.float32)
+    obs_feats = np.nan_to_num(obs_feats, nan=0.0, posinf=30.0, neginf=-30.0)
+    band_stats = np.nan_to_num(band_stats, nan=0.0, posinf=30.0, neginf=-30.0)
 
     times_out[:n] = np.clip(t_rel, -1500.0, 1500.0).astype(np.float32)
     bands_out[:n] = b.astype(np.int8)

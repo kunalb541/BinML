@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Deploy live Roman·BinML v1.5 Observatory Broker to AWS Lightsail (us-east-1, $12/mo small_3_0).
+# Deploy live BinML Multi-Survey Observatory Broker (Roman GBTDS + Rubin/LSST) to AWS Lightsail (us-east-1, $12/mo small_3_0).
 #
 # - Same region (us-east-1) as MAST Roman S3 (zero egress fees)
 # - Allocates & attaches Static IP (`roman-binml-ip`) + opens ports 80 & 443
-# - Downloads code via short-lived 30-min S3 presigned URL (ZERO AWS credentials on Lightsail!)
-# - Builds 2-stage Auto-ONNX Docker container (~180 MB RSS, zero PyTorch at runtime)
-# - Configures Nginx reverse proxy on port 80 (ready for 1-command `certbot --nginx -d roman.bramhaand.com`)
+# - Downloads code (& optional LSST 3-seed ONNX bundle) via short-lived 30-min S3 presigned URLs (ZERO AWS creds on Lightsail!)
+# - Builds 2-stage Auto-ONNX Docker container (~215 MB combined RSS, zero PyTorch at runtime)
+# - Configures Nginx reverse proxy on port 80 (ready for 1-command `certbot --nginx -d www.bramhaand.com -d bramhaand.com`)
 set -euo pipefail
 export AWS_PAGER=""
 
@@ -16,13 +16,22 @@ IP_NAME="${LIGHTSAIL_IP_NAME:-roman-binml-ip}"
 BUNDLE="${LIGHTSAIL_BUNDLE:-small_3_0}"
 BUCKET="${BINML_V2_BUCKET:?Set BINML_V2_BUCKET to your private S3 bucket name}"
 ADMIN_TOKEN="${BINML_ADMIN_TOKEN:-$(openssl rand -hex 32)}"
-CORS_ORIGINS="${BINML_BROKER_CORS:-https://roman.bramhaand.com,https://kunalb541.github.io}"
+PUBLIC_URL="${BINML_BROKER_PUBLIC_URL:-https://www.bramhaand.com}"
+CORS_ORIGINS="${BINML_BROKER_CORS:-https://www.bramhaand.com,https://bramhaand.com,https://roman.bramhaand.com,https://kunalb541.github.io}"
+LSST_ONNX_KEY="${BINML_LSST_ONNX_KEY:-models/lsst_v1_ens3_onnx.tgz}"
 
 PRESIGNED_URL=$(aws s3 presign "s3://$BUCKET/code/binml_v2_bundle.tgz" --region us-east-1 --expires-in 1800)
+LSST_PRESIGNED_URL=""
+if aws s3 ls "s3://$BUCKET/$LSST_ONNX_KEY" --region us-east-1 >/dev/null 2>&1; then
+  LSST_PRESIGNED_URL=$(aws s3 presign "s3://$BUCKET/$LSST_ONNX_KEY" --region us-east-1 --expires-in 1800)
+fi
 
 USER_DATA=$(cat <<EOF
+umask 077
+touch /var/log/roman_binml_bootstrap.log
+chmod 600 /var/log/roman_binml_bootstrap.log
 exec > /var/log/roman_binml_bootstrap.log 2>&1
-set -eux
+set -euo pipefail
 
 # Add 2 GB swap so Stage-1 PyTorch->ONNX export runs comfortably on 2 GB RAM
 fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
@@ -33,27 +42,42 @@ apt-get update -y
 apt-get install -y docker.io nginx certbot python3-certbot-nginx curl ca-certificates
 systemctl enable --now docker nginx
 
-mkdir -p /opt/roman-binml /srv/roman-binml/data
+mkdir -p /opt/roman-binml /srv/roman-binml/data /srv/roman-binml/data/lsst_v1_onnx
+if [ -n "$LSST_PRESIGNED_URL" ]; then
+  curl -fsSL "$LSST_PRESIGNED_URL" -o /tmp/lsst_onnx.tgz
+  tar xzf /tmp/lsst_onnx.tgz -C /srv/roman-binml/data/lsst_v1_onnx
+  rm -f /tmp/lsst_onnx.tgz
+fi
 chown -R 10001:10001 /srv/roman-binml/data
 cd /opt/roman-binml
 curl -fsSL "$PRESIGNED_URL" -o binml_v2_bundle.tgz
 tar xzf binml_v2_bundle.tgz
 rm -f binml_v2_bundle.tgz
 
+# Store admin secret in a 0600 env file (never traced to logs or visible in docker ps argv!)
+cat > /srv/roman-binml/broker.env <<'ENVEOF'
+BINML_ADMIN_TOKEN=__ADMIN_TOKEN_PLACEHOLDER__
+ENVEOF
+chmod 600 /srv/roman-binml/broker.env
+
 # Build 2-stage Auto-ONNX image (exports & verifies binml-gapaware.onnx; zero PyTorch in runtime!)
-docker build -f deploy/Dockerfile -t roman-binml:v1.5 .
+docker build -f deploy/Dockerfile -t roman-binml:v2.0 .
 
 docker rm -f roman-binml 2>/dev/null || true
-docker run -d --name roman-binml --restart unless-stopped \
+docker run -d --name roman-binml --restart unless-stopped --memory 1500m \
   -p 127.0.0.1:8080:8080 \
   -v /srv/roman-binml/data:/data \
+  --env-file /srv/roman-binml/broker.env \
   -e BINML_BROKER_MODE=replay \
   -e BINML_BROKER_REPLAY_SOURCE=synthetic \
   -e BINML_BROKER_REPLAY_N=120 \
-  -e BINML_BROKER_PUBLIC_URL=https://roman.bramhaand.com \
+  -e BINML_BROKER_PUBLIC_URL="$PUBLIC_URL" \
   -e BINML_BROKER_CORS="$CORS_ORIGINS" \
-  -e BINML_ADMIN_TOKEN="$ADMIN_TOKEN" \
-  roman-binml:v1.5
+  -e BINML_TRUSTED_PROXY_IPS="127.0.0.1,::1,172.16.0.0/12" \
+  -e BINML_LSST_DB=/data/lsst_broker.db \
+  -e BINML_LSST_ONNX_DIR=/data/lsst_v1_onnx \
+  -e BINML_LSST_AUTO_POLL_MINUTES=15 \
+  roman-binml:v2.0
 
 # Deploy the single canonical hardened Nginx config from the repo bundle
 cp /opt/roman-binml/deploy/nginx-roman.bramhaand.com.conf /etc/nginx/sites-available/roman-binml
@@ -63,6 +87,8 @@ nginx -t && systemctl reload nginx
 echo "ROMAN-BINML LIGHTSAIL BOOTSTRAP COMPLETE at \$(date -u)"
 EOF
 )
+# Inject ADMIN_TOKEN safely without shell metacharacter expansion in the remote heredoc
+USER_DATA="${USER_DATA/__ADMIN_TOKEN_PLACEHOLDER__/$ADMIN_TOKEN}"
 
 if aws lightsail get-instance --region "$REGION" --instance-name "$NAME" >/dev/null 2>&1; then
   echo "Lightsail instance $NAME already exists in $REGION"
@@ -100,5 +126,5 @@ echo "=== LIGHTSAIL READY ==="
 echo "Instance  : $NAME ($BUNDLE, $REGION)"
 echo "Static IP : $STATIC_IP"
 echo "HTTP URL  : http://$STATIC_IP/  (Docker ONNX build completes in ~3-4 min)"
-echo "DNS Step  : Add A record roman.bramhaand.com -> $STATIC_IP"
-echo "HTTPS Step: SSH into $NAME and run: sudo certbot --nginx -d roman.bramhaand.com"
+echo "DNS Step  : Point A record www.bramhaand.com (and bramhaand.com) -> $STATIC_IP"
+echo "HTTPS Step: SSH into $NAME and run: sudo certbot --nginx -d www.bramhaand.com -d bramhaand.com"
