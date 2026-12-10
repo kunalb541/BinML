@@ -434,7 +434,7 @@ def simulate_event_v2(
             label = "Flat"
 
     if label == "NonPSPL" and ref_truth is not None and ref_truth[0].size >= 10:
-        dchi2_anom, anom_amp = _pspl_refit_dchi2(*ref_truth, params)
+        dchi2_anom, anom_amp = _pspl_refit_dchi2(*ref_truth, params, multistart=True)
         if dchi2_anom < rules.dchi2_anomaly or anom_amp < rules.min_amp_anomaly:
             label = "FFP" if params.get("tE", 10.0) < 1.5 else "PSPL"
 

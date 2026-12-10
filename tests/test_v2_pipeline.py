@@ -42,10 +42,12 @@ def test_assemble_v1_fixes_audited_bands_and_multistart_pspl_refit():
     mag_true = m_base - 2.5 * np.log10(amp)
     sigma = np.full_like(t, 0.01)
 
-    # Misleading CM seed at t0=24.0, tE=12.0 -> multi-start peak seed finds exact PSPL at t=48.0!
+    # Misleading CM seed at t0=24.0, tE=12.0 -> multi-start peak seed (used by v2) finds exact PSPL at t=48.0,
+    # while default multistart=False keeps v1 paper (ASCOM-D-26-00349) behaviour bit-for-bit reproducible.
     dchi2, max_dev = assemble._pspl_refit_dchi2(
         t, mag_true, sigma, m_base=m_base, f_s=1.0,
         params={"t0": 24.0, "tE": 12.0, "u0": 0.5},
+        multistart=True,
     )
     assert max_dev < 0.015, f"Multi-start PSPL refit failed to absorb off-center peak: max_dev={max_dev}"
     assert dchi2 < 50.0

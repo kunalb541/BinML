@@ -169,7 +169,7 @@ def _ref_bin(t, nb: int, window_days: float) -> np.ndarray:
 
 def _pspl_refit_dchi2(t: np.ndarray, mag_true: np.ndarray, sigma: np.ndarray,
                       m_base: float, f_s: float, params: Dict[str, float],
-                      return_resid: bool = False):
+                      return_resid: bool = False, multistart: bool = False):
     """Anomaly statistics from the best-fitting PSPL, against a noise-free curve.
 
     Returns ``(dchi2, peak_deviation_mag)``: the chi^2 the best PSPL cannot absorb, and the
@@ -203,21 +203,21 @@ def _pspl_refit_dchi2(t: np.ndarray, mag_true: np.ndarray, sigma: np.ndarray,
     tE0 = max(params["tE"], 1e-3)
     p0 = np.array([params["t0"], math.log(tE0), max(abs(params["u0"]), 1e-4), logit_fs0, m_base])
 
-    # Multi-start seeds: (1) center-of-mass truth seed, plus (2) in-window peak seed for wide
-    # binaries (s > 2.9, q >= 0.1) where the primary/secondary lens peaks far from the CM t0
-    # and a single CM-seeded LM gets trapped in a false basin (~71% of wide-binary misses).
+    # Default `multistart=False` preserves exact bit-for-bit reproducibility of the v1 paper
+    # (ASCOM-D-26-00349 / commit 5af0d2a). Pass `multistart=True` (used by pipeline/v2/) to add
+    # an in-window peak-seeded LM start that fixes ~71% of wide-binary (s>2.9, q>=0.1) false basins.
     seeds = [p0]
-    i_peak = int(np.argmin(mag_fit))
-    t_peak = float(t_fit[i_peak])
-    if abs(t_peak - params["t0"]) > 0.05 * tE0:
-        dm_peak = max(float(m_base - mag_fit[i_peak]), 0.02)
-        amp_peak = 10.0 ** (0.4 * dm_peak)
-        u0_peak = max(min(1.0 / max(amp_peak, 1.05), 1.5), 1e-4)
-        # Estimate half-maximum width for local lens tE
-        half_m = m_base - 0.5 * dm_peak
-        above = t_fit[mag_fit <= half_m]
-        tE_peak = max(float(above[-1] - above[0]) if above.size >= 2 else 0.5 * tE0, 0.05)
-        seeds.append(np.array([t_peak, math.log(tE_peak), u0_peak, logit_fs0, m_base]))
+    if multistart:
+        i_peak = int(np.argmin(mag_fit))
+        t_peak = float(t_fit[i_peak])
+        if abs(t_peak - params["t0"]) > 0.05 * tE0:
+            dm_peak = max(float(m_base - mag_fit[i_peak]), 0.02)
+            amp_peak = 10.0 ** (0.4 * dm_peak)
+            u0_peak = max(min(1.0 / max(amp_peak, 1.05), 1.5), 1e-4)
+            half_m = m_base - 0.5 * dm_peak
+            above = t_fit[mag_fit <= half_m]
+            tE_peak = max(float(above[-1] - above[0]) if above.size >= 2 else 0.5 * tE0, 0.05)
+            seeds.append(np.array([t_peak, math.log(tE_peak), u0_peak, logit_fs0, m_base]))
 
     best = p0
     best_cost = float(np.sum(((mag_fit - model_mag(p0, t_fit)) / sig_fit) ** 2))

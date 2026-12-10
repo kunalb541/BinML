@@ -1,5 +1,10 @@
 # Scientific Design, Literature Benchmarks & Verification Log (`Roman·BinML v1.5` & `BinML v2.1`)
 
+> **Provenance & Paper-Reproducibility Separation Policy:**
+> - **Frozen Paper Artifacts (`main` / `ASCOM-D-26-00349`):** `binml/weights/binml.pt`, `binml/weights/binml-gapaware.pt`, `GAPAWARE_THRESHOLD = 0.9563422799110413`, `paper/results/`, `paper/canonical_numbers.json`, and default `pipeline/assemble.py` (`multistart=False`, `ROMAN_BANDS` trained calibration) remain **completely unmodified and bit-exact reproducible** (pinned by `tests/test_gapaware_weights.py` and `tests/test_validation_and_invariants.py`).
+> - **Operational Broker Wrapper (`broker/`, branch `feat/roman-broker`):** Consumes the frozen v1 checkpoints unchanged, stamping every API response, CSV export, and collaborator vetting record with exact model `weights_sha256` and policy thresholds.
+> - **Next-Generation 10-Class Pipeline (`pipeline/v2/`, opt-in `multistart=True`):** Strictly isolated from v1 paper scripts; every design choice is anchored to the peer-reviewed literature and verified by unit tests below.
+
 This document records the exact astrophysical literature, mathematical definitions, empirical audit findings, quantitative fixes, and reproducible local verification commands behind **Roman·BinML v1.5** (the production 6-class + OOD Galactic Bulge broker) and **BinML v2.1** (the 10-class uncertainty-aware Roman GBTDS simulator & `BinMLv6` architecture).
 
 Every claim below is verifiable locally with `pytest` and deterministic seeds — nothing is opaque or unverified.
