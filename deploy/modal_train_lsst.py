@@ -317,14 +317,19 @@ def calibrate_and_evaluate_lsst_ensemble_arrays(
     }
 
 
-def _download_with_retry(url: str, dest: Path, max_attempts: int = 4) -> None:
-    """Stream-download a file atomically with retry backoff."""
+def _download_with_retry(url: str, dest: Path, max_attempts: int = 6) -> None:
+    """Stream-download a file atomically with exponential backoff and HTTP 429 Retry-After handling."""
+    import random
     import httpx
 
     tmp = dest.with_suffix(dest.suffix + ".part")
     for attempt in range(max_attempts):
         try:
             with httpx.stream("GET", url, timeout=300.0, follow_redirects=True) as r:
+                if r.status_code == 429 and attempt < max_attempts - 1:
+                    ra = float(r.headers.get("Retry-After", 5 * (2 ** attempt)))
+                    time.sleep(min(ra, 60.0) + random.uniform(0.5, 2.5))
+                    continue
                 r.raise_for_status()
                 with open(tmp, "wb") as f:
                     for ch in r.iter_bytes(2 * 1024 * 1024):
@@ -335,7 +340,7 @@ def _download_with_retry(url: str, dest: Path, max_attempts: int = 4) -> None:
             tmp.unlink(missing_ok=True)
             if attempt == max_attempts - 1:
                 raise
-            time.sleep(3 * (attempt + 1))
+            time.sleep(min(4 * (2 ** attempt), 60.0) + random.uniform(0.5, 2.0))
 
 
 @app.function(image=lsst_image, cpu=4, memory=16384, volumes={"/vol": vol}, timeout=1800)
@@ -453,7 +458,7 @@ def build_plasticc_train_supplement_shard(shard_subdir: str = "lsst_plasticc/sha
     return written
 
 
-@app.function(image=lsst_image, cpu=4, memory=16384, volumes={"/vol": vol}, timeout=1800)
+@app.function(image=lsst_image, cpu=4, memory=16384, volumes={"/vol": vol}, timeout=1800, max_containers=8)
 def build_plasticc_source_part(
     part_idx: int,
     shard_subdir: str = "lsst_plasticc/shards_v1",
@@ -729,7 +734,7 @@ def _load_split_streaming(
 
 @app.function(
     image=lsst_image,
-    gpu="A100",
+    gpu=["L40S", "A100-40GB", "A100-80GB", "A10G"],
     cpu=8,
     memory=49152,
     volumes={"/vol": vol},
@@ -838,9 +843,24 @@ def train_lsst_on_gpu(
             embeds_l.append(em.float().cpu().numpy())
         return np.concatenate(logits_l, axis=0), np.concatenate(embeds_l, axis=0)
 
+    ckpt_dir = Path(f"/vol/checkpoints/lsst_{ckpt_tag}_s{seed}")
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+    resume_path = ckpt_dir / f"latest_resume_s{seed}.pt"
+
+    start_ep = 1
     best_loss = float("inf")
     best_state = None
-    for ep in range(1, epochs + 1):
+    if resume_path.is_file():
+        rck = torch.load(resume_path, map_location="cpu", weights_only=False)
+        model.load_state_dict(rck["model_state"])
+        opt.load_state_dict(rck["opt_state"])
+        sched.load_state_dict(rck["sched_state"])
+        best_state = rck["best_state"]
+        best_loss = float(rck["best_loss"])
+        start_ep = int(rck["epoch"]) + 1
+        print(f"[LSST s{seed}] RESUMED from {resume_path} at epoch {start_ep}/{epochs} (best_wll={best_loss:.5f})", flush=True)
+
+    for ep in range(start_ep, epochs + 1):
         model.train()
         for obs_h, tm, bd, vl, mt, bstat, yb in tr_loader:
             obs = obs_h.to(device, dtype=torch.float32, non_blocking=True)
@@ -870,6 +890,16 @@ def train_lsst_on_gpu(
         if vs_wll < best_loss:
             best_loss = vs_wll
             best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        if (ep % 3 == 0) or (ep == epochs):
+            torch.save({
+                "epoch": ep,
+                "model_state": {k: v.detach().cpu().clone() for k, v in model.state_dict().items()},
+                "opt_state": opt.state_dict(),
+                "sched_state": sched.state_dict(),
+                "best_state": best_state,
+                "best_loss": best_loss,
+            }, resume_path)
+            vol.commit()
 
     assert best_state is not None
     model.load_state_dict(best_state)
@@ -980,22 +1010,28 @@ def train_lsst_on_gpu(
         "test_summary_sky_mode_all": te_sum_sky_all,
         "ood_class99_summary": ood_summary,
     }, ckpt_path)
-    vol.commit()
-
-    return {
+    summary_out = {
         "ckpt_vol_path": str(ckpt_path),
+        "gpu_name": torch.cuda.get_device_name(0),
         "temperature_base": float(cal.temperature),
         "conformal_fallback_classes_plasticc": fallback_pl,
         "conformal_fallback_classes_sky": fallback_sky,
         "test_summary_plasticc_mode": te_sum_pl,
+        "test_summary_plasticc_mode_all": te_sum_pl_all,
         "test_summary_sky_mode": te_sum_sky,
+        "test_summary_sky_mode_all": te_sum_sky_all,
         "ood_class99_summary": ood_summary,
     }
+    (ckpt_dir / f"lsst_s{seed}_summary.json").write_text(json.dumps(summary_out, indent=2))
+    resume_path.unlink(missing_ok=True)
+    vol.commit()
+    print(f"[LSST s{seed}] SAVED {ckpt_path} | PLAsTiCC WLL={te_sum_pl['plasticc_weighted_logloss']:.5f} | Sky Acc={te_sum_sky['accuracy']:.4f} | Class99 OOD AUROC={ood_summary['pooled_class99']['mahalanobis']['roc_auc']:.4f}", flush=True)
+    return summary_out
 
 
 @app.function(
     image=lsst_image,
-    gpu="A100",
+    gpu=["L40S", "A100-40GB", "A100-80GB", "A10G"],
     cpu=8,
     memory=49152,
     volumes={"/vol": vol},

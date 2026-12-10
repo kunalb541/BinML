@@ -1,0 +1,463 @@
+{
+  "zenodo_train": {
+    "train": 5085,
+    "val_select": 780,
+    "val_cal": 1233,
+    "test": 750,
+    "ood_class99": 0
+  },
+  "part_ids": [
+    0,
+    4,
+    9,
+    14,
+    19,
+    24,
+    29,
+    34,
+    39,
+    44,
+    49,
+    53,
+    58,
+    63,
+    68,
+    73,
+    78,
+    83,
+    88,
+    93,
+    98,
+    103,
+    108,
+    113,
+    118,
+    123,
+    128,
+    133,
+    138,
+    143,
+    147,
+    152,
+    157,
+    162,
+    167,
+    172,
+    177,
+    182,
+    187,
+    192
+  ],
+  "parts": [
+    {
+      "part_idx": 0,
+      "counts": {
+        "train": 5378,
+        "val_select": 893,
+        "val_cal": 1205,
+        "test": 846,
+        "ood_class99": 58
+      }
+    },
+    {
+      "part_idx": 4,
+      "counts": {
+        "train": 12619,
+        "val_select": 1911,
+        "val_cal": 2871,
+        "test": 1889,
+        "ood_class99": 72
+      }
+    },
+    {
+      "part_idx": 9,
+      "counts": {
+        "train": 12558,
+        "val_select": 1898,
+        "val_cal": 2935,
+        "test": 1899,
+        "ood_class99": 73
+      }
+    },
+    {
+      "part_idx": 14,
+      "counts": {
+        "train": 12530,
+        "val_select": 1914,
+        "val_cal": 2913,
+        "test": 1950,
+        "ood_class99": 72
+      }
+    },
+    {
+      "part_idx": 19,
+      "counts": {
+        "train": 12220,
+        "val_select": 1879,
+        "val_cal": 2837,
+        "test": 1926,
+        "ood_class99": 68
+      }
+    },
+    {
+      "part_idx": 24,
+      "counts": {
+        "train": 11787,
+        "val_select": 1795,
+        "val_cal": 2757,
+        "test": 1815,
+        "ood_class99": 57
+      }
+    },
+    {
+      "part_idx": 29,
+      "counts": {
+        "train": 11679,
+        "val_select": 1856,
+        "val_cal": 2713,
+        "test": 1880,
+        "ood_class99": 83
+      }
+    },
+    {
+      "part_idx": 34,
+      "counts": {
+        "train": 11888,
+        "val_select": 1759,
+        "val_cal": 2694,
+        "test": 1798,
+        "ood_class99": 72
+      }
+    },
+    {
+      "part_idx": 39,
+      "counts": {
+        "train": 11856,
+        "val_select": 1820,
+        "val_cal": 2650,
+        "test": 1804,
+        "ood_class99": 77
+      }
+    },
+    {
+      "part_idx": 44,
+      "counts": {
+        "train": 11901,
+        "val_select": 1828,
+        "val_cal": 2653,
+        "test": 1796,
+        "ood_class99": 65
+      }
+    },
+    {
+      "part_idx": 49,
+      "counts": {
+        "train": 11716,
+        "val_select": 1776,
+        "val_cal": 2808,
+        "test": 1833,
+        "ood_class99": 61
+      }
+    },
+    {
+      "part_idx": 53,
+      "counts": {
+        "train": 11841,
+        "val_select": 1827,
+        "val_cal": 2653,
+        "test": 1773,
+        "ood_class99": 87
+      }
+    },
+    {
+      "part_idx": 58,
+      "counts": {
+        "train": 11660,
+        "val_select": 1813,
+        "val_cal": 2793,
+        "test": 1883,
+        "ood_class99": 69
+      }
+    },
+    {
+      "part_idx": 63,
+      "counts": {
+        "train": 11786,
+        "val_select": 1716,
+        "val_cal": 2776,
+        "test": 1862,
+        "ood_class99": 67
+      }
+    },
+    {
+      "part_idx": 68,
+      "counts": {
+        "train": 11816,
+        "val_select": 1806,
+        "val_cal": 2769,
+        "test": 1771,
+        "ood_class99": 75
+      }
+    },
+    {
+      "part_idx": 73,
+      "counts": {
+        "train": 11799,
+        "val_select": 1809,
+        "val_cal": 2740,
+        "test": 1828,
+        "ood_class99": 58
+      }
+    },
+    {
+      "part_idx": 78,
+      "counts": {
+        "train": 11688,
+        "val_select": 1860,
+        "val_cal": 2744,
+        "test": 1871,
+        "ood_class99": 62
+      }
+    },
+    {
+      "part_idx": 83,
+      "counts": {
+        "train": 11819,
+        "val_select": 1817,
+        "val_cal": 2693,
+        "test": 1806,
+        "ood_class99": 74
+      }
+    },
+    {
+      "part_idx": 88,
+      "counts": {
+        "train": 11846,
+        "val_select": 1796,
+        "val_cal": 2646,
+        "test": 1850,
+        "ood_class99": 59
+      }
+    },
+    {
+      "part_idx": 93,
+      "counts": {
+        "train": 11739,
+        "val_select": 1837,
+        "val_cal": 2757,
+        "test": 1808,
+        "ood_class99": 74
+      }
+    },
+    {
+      "part_idx": 98,
+      "counts": {
+        "train": 11875,
+        "val_select": 1842,
+        "val_cal": 2657,
+        "test": 1765,
+        "ood_class99": 64
+      }
+    },
+    {
+      "part_idx": 103,
+      "counts": {
+        "train": 11890,
+        "val_select": 1769,
+        "val_cal": 2706,
+        "test": 1805,
+        "ood_class99": 58
+      }
+    },
+    {
+      "part_idx": 108,
+      "counts": {
+        "train": 11849,
+        "val_select": 1787,
+        "val_cal": 2640,
+        "test": 1845,
+        "ood_class99": 75
+      }
+    },
+    {
+      "part_idx": 113,
+      "counts": {
+        "train": 11831,
+        "val_select": 1769,
+        "val_cal": 2713,
+        "test": 1781,
+        "ood_class99": 81
+      }
+    },
+    {
+      "part_idx": 118,
+      "counts": {
+        "train": 11830,
+        "val_select": 1807,
+        "val_cal": 2727,
+        "test": 1795,
+        "ood_class99": 49
+      }
+    },
+    {
+      "part_idx": 123,
+      "counts": {
+        "train": 11824,
+        "val_select": 1818,
+        "val_cal": 2648,
+        "test": 1843,
+        "ood_class99": 73
+      }
+    },
+    {
+      "part_idx": 128,
+      "counts": {
+        "train": 11711,
+        "val_select": 1891,
+        "val_cal": 2732,
+        "test": 1806,
+        "ood_class99": 73
+      }
+    },
+    {
+      "part_idx": 133,
+      "counts": {
+        "train": 11843,
+        "val_select": 1800,
+        "val_cal": 2778,
+        "test": 1735,
+        "ood_class99": 53
+      }
+    },
+    {
+      "part_idx": 138,
+      "counts": {
+        "train": 11834,
+        "val_select": 1808,
+        "val_cal": 2840,
+        "test": 1848,
+        "ood_class99": 60
+      }
+    },
+    {
+      "part_idx": 143,
+      "counts": {
+        "train": 11886,
+        "val_select": 1828,
+        "val_cal": 2740,
+        "test": 1849,
+        "ood_class99": 70
+      }
+    },
+    {
+      "part_idx": 147,
+      "counts": {
+        "train": 11743,
+        "val_select": 1879,
+        "val_cal": 2812,
+        "test": 1759,
+        "ood_class99": 73
+      }
+    },
+    {
+      "part_idx": 152,
+      "counts": {
+        "train": 11562,
+        "val_select": 1841,
+        "val_cal": 2679,
+        "test": 1804,
+        "ood_class99": 77
+      }
+    },
+    {
+      "part_idx": 157,
+      "counts": {
+        "train": 11755,
+        "val_select": 1807,
+        "val_cal": 2741,
+        "test": 1835,
+        "ood_class99": 71
+      }
+    },
+    {
+      "part_idx": 162,
+      "counts": {
+        "train": 11841,
+        "val_select": 1849,
+        "val_cal": 2685,
+        "test": 1783,
+        "ood_class99": 62
+      }
+    },
+    {
+      "part_idx": 167,
+      "counts": {
+        "train": 11742,
+        "val_select": 1774,
+        "val_cal": 2754,
+        "test": 1892,
+        "ood_class99": 64
+      }
+    },
+    {
+      "part_idx": 172,
+      "counts": {
+        "train": 11783,
+        "val_select": 1851,
+        "val_cal": 2712,
+        "test": 1808,
+        "ood_class99": 73
+      }
+    },
+    {
+      "part_idx": 177,
+      "counts": {
+        "train": 11717,
+        "val_select": 1822,
+        "val_cal": 2759,
+        "test": 1873,
+        "ood_class99": 56
+      }
+    },
+    {
+      "part_idx": 182,
+      "counts": {
+        "train": 11818,
+        "val_select": 1808,
+        "val_cal": 2640,
+        "test": 1877,
+        "ood_class99": 70
+      }
+    },
+    {
+      "part_idx": 187,
+      "counts": {
+        "train": 11898,
+        "val_select": 1845,
+        "val_cal": 2711,
+        "test": 1715,
+        "ood_class99": 61
+      }
+    },
+    {
+      "part_idx": 192,
+      "counts": {
+        "train": 11709,
+        "val_select": 1868,
+        "val_cal": 2787,
+        "test": 1780,
+        "ood_class99": 66
+      }
+    }
+  ],
+  "stitched_boundary": {
+    "written": {
+      "train": 0,
+      "val_select": 0,
+      "val_cal": 0,
+      "test": 0,
+      "ood_class99": 0
+    },
+    "orphans_dropped": 77
+  }
+}

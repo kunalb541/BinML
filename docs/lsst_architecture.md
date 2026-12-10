@@ -38,9 +38,66 @@ Direct inspection of `lincc-frameworks/plasticc` (`rev 3b5229ee`, `3.49M` unblin
 
 ---
 
-## 3. Ready-to-Run Modal Training Pipeline (Held Until Review & "Go")
+## 3. Modal Training & Diagnostic Pipeline
 
-[`deploy/modal_train_lsst.py`](../deploy/modal_train_lsst.py) is audited by Breakers #6 & #7, syntax-verified, CPU-tested end-to-end, and memory-bounded for up to all 193 source parts (`3.49M` objects; zero cloud GPUs launched yet):
-1. `modal run deploy/modal_train_lsst.py --build-shards --n-source-files 40` — streams official Zenodo `2539456` training release + `40` DDF/WFD-stratified `lincc-frameworks/plasticc` parts + orphan-safe boundary stitching onto `/vol/lsst_plasticc/shards_v1/` (~5 min CPU, ~\$0.20; or `--n-source-files 193` for all `3.49M` objects, ~15–20 min CPU, ~\$0.80).
-2. `modal run deploy/modal_train_lsst.py --train --seed 1 --epochs 24` — single-weighted tempered sampling, zero-sync vectorized GPU causal prefix/band/obs/meta augmentations, `(T_base, b_base)` dual-mode Bayes prior shift (`PLAsTiCC` & pure-`lincc` `Rubin-Sky`), disjoint Mahalanobis (`Val-Select` geometry → `Val-Cal` thresholds), exact-order-statistic finite 95% Mondrian (both modes), untouched `Test` (pure-`lincc` & pooled) + zero-shot unseen Class-99 OOD (`991..994`) (~10–15 min A100, ~\$0.70–\$1.00 per seed).
-3. `modal run deploy/modal_train_lsst.py --eval-ensemble ckpt1,ckpt2,ckpt3` — 3-stage dual-mode post-calibrated deep ensemble (`(T_ens, b_ens)` in uniform likelihood space → `PLAsTiCC` & `Rubin-Sky`, `q95_plasticc`, `q95_sky`, continuous standardized Mahalanobis, prior-invariant epistemic JSD) + Class-99 OOD benchmark (~2–3 min A100, ~\$0.15).
+[`deploy/modal_train_lsst.py`](../deploy/modal_train_lsst.py) and [`deploy/modal_eval_lsst_diagnostics.py`](../deploy/modal_eval_lsst_diagnostics.py) are permanently deployed (`rubin-binml-lsst-v1`, `rubin-binml-lsst-diag-v1`), memory-bounded for up to all 193 source parts (`3.49M` objects), and hardened with 3-epoch auto-resume checkpointing + HTTP 429 `Retry-After` backoff:
+1. `modal run deploy/modal_train_lsst.py --build-shards --n-source-files 40` — streams official Zenodo `2539456` training release + `40` DDF/WFD-stratified `lincc-frameworks/plasticc` parts + orphan-safe boundary stitching onto `/vol/lsst_plasticc/shards_v1/`.
+2. `modal run deploy/modal_train_lsst.py --train --seed {1,2,3} --epochs 24` (or `modal deploy` + server-side `.spawn()`) — single-weighted tempered sampling, zero-sync vectorized GPU causal augmentations, `(T_base, b_base)` dual-mode Bayes shift, disjoint Mahalanobis, exact-order-statistic finite 95% Mondrian.
+3. `modal run deploy/modal_train_lsst.py --eval-ensemble ckpt1,ckpt2,ckpt3` — 3-stage dual-mode post-calibrated deep ensemble (`(T_ens, b_ens)` in uniform likelihood space → `PLAsTiCC` & pure-`lincc` `Rubin-Sky`, `q95_plasticc`, `q95_sky`, continuous standardized Mahalanobis, prior-invariant epistemic JSD).
+4. `modal run deploy/modal_eval_lsst_diagnostics.py` — causal early-alert horizon sweep, metadata ablations, and strictly zero-shot external transfer on **ELAsTiCC v2** & **`Zenodo-ML`** (`rubin-sim`).
+
+---
+
+## 4. Verified 3-Seed Ensemble Benchmark & External Zero-Shot Results (`730,854`-Object 40-Part Pilot)
+
+All numbers below are strictly reproducible from [`results/lsst_v1/lsst_s{1,2,3}_summary.json`](../results/lsst_v1/), [`results/lsst_v1/lsst_ens3_eval.json`](../results/lsst_v1/lsst_ens3_eval.json), and [`results/lsst_v1/lsst_ens3_diagnostics.json`](../results/lsst_v1/lsst_ens3_diagnostics.json), with zero data leakage (`verify_disjoint_splits`, `77` single-side boundary orphans dropped, `0` infinite conformal quantiles across all 14 classes):
+
+![BinML-LSST 3-Seed Overview](figures/lsst_v1_ens3_overview.png)
+
+### 4.1 Seed-to-Seed Consistency & 3-Seed Post-Calibrated Ensemble (Untouched Test)
+
+| Model | PLAsTiCC WLL (all 14) | PLAsTiCC WLL (pure `lincc`) | Rubin-Sky Acc (`72,086`) | Rubin-Sky Macro-F1 | Gal / ExGal F1 | Sky ECE | Mondrian 95% (`size`) | Maha ID FPR95 / 99 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Seed 1 (`L40S`) | `0.15240` | `0.17055` | `94.55%` | `0.9101` | `0.9878 / 0.8616` | `0.00191` | `0.9499` (`1.172`) | `0.0498 / 0.0096` |
+| Seed 2 (`A100`) | `0.15027` | `0.17385` | `94.48%` | `0.9081` | `0.9885 / 0.8579` | `0.00221` | `0.9502` (`1.177`) | `0.0504 / 0.0102` |
+| Seed 3 (`A100`) | `0.15018` | `0.16374` | `94.62%` | `0.9117` | `0.9883 / 0.8639` | `0.00139` | `0.9498` (`1.174`) | `0.0493 / 0.0100` |
+| **3-Seed Ensemble** | **`0.14016`** | **`0.15632`** | **`94.80%`** (`DDF 96.10%`) | **`0.9148`** | **`0.9914 / 0.8669`** | **`0.00306`** | **`0.9503`** (`1.157`) | **`0.0487 / 0.0101`** |
+
+- **Epistemic JSD separation on untouched `Test`:** `0.01384` (correct) vs `0.04164` (error, **`3.01×`** higher on errors).
+- **Kilonovae (`KN`, `n=7` untouched pooled test):** `100.0%` (`7/7`) recall in `PLAsTiCC` mode (already `100.0%` at `+3 d` causal horizon, `mean P(KN) = 0.932`!), `80.0%` precision / `57.1%` recall (`F1 = 0.667`) in `Rubin-Sky` mode, `100.0%` Mondrian 95% coverage. *(In the 40-part draw, `0` pure-`lincc` KN landed in the 10% test split vs `~2.7` expected; scaling to all 193 parts yields `~13` pure-`lincc` + `7` Zenodo = `~20` test KNe.)*
+
+### 4.2 Causal Early-Alert Horizon Sweep & Metadata Ablations (`72,086` Pure-`lincc` Untouched Test)
+
+| Setting | Median Vis Obs | PLAsTiCC WLL | Rubin-Sky Acc | Rubin-Sky Macro-F1 | Gal / ExGal F1 | Sky ECE | Pooled `KN` (`n=7`) Recall (`PL`) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **`+3 d`** causal | `53` | `0.81929` | `78.77%` | `0.5709` | `0.7100 / 0.4839` | `0.01121` | **`100.0%`** (`P=0.932`) |
+| **`+7 d`** causal | `54` | `0.69105` | `81.75%` | `0.6252` | `0.7616 / 0.5400` | `0.00967` | **`100.0%`** (`P=0.921`) |
+| **`+14 d`** causal | `55` | `0.54234` | `85.36%` | `0.7002` | `0.8375 / 0.6143` | `0.00723` | **`100.0%`** (`P=0.914`) |
+| **`+30 d`** causal | `59` | `0.35788` | `89.83%` | `0.8019` | `0.8871 / 0.7486` | `0.00485` | **`100.0%`** (`P=0.979`) |
+| **`+60 d`** causal | `64` | `0.24740` | `92.82%` | `0.8621` | `0.9182 / 0.8270` | `0.00304` | **`100.0%`** (`P=0.980`) |
+| **`Full` (1,092 d)** | `130` | **`0.15632`** | **`94.80%`** | **`0.9148`** | **`0.9914 / 0.8669`** | **`0.00306`** | **`100.0%`** (`P=0.966`) |
+| **`No-Photo-z`** (`meta[:,:4]=0`) | `130` | `0.31248` | **`91.97%`** | `0.8440` | `0.9394 / 0.7844` | `0.00513` | — |
+| **`Pure Photometry`** (`meta[:]=0`) | `130` | `0.30958` | **`92.00%`** | **`0.8474`** | **`0.9455 / 0.7860`** | **`0.00417`** | — |
+
+### 4.3 Zero-Shot Unseen Class-99 OOD (`2,712` Strictly Held-Out Objects vs `72,086` ID)
+
+| Unseen Class-99 Family | `n_ood` | **128-D Mahalanobis AUROC** | 3-Seed Epistemic JSD AUROC | **Combined `Maha+JSD` AUROC** | Softmax Entropy AUROC | **Maha Rec @ 1% / 5% / 10% FPR** |
+|---|---:|---:|---:|---:|---:|---:|
+| **Pooled (`991..994`)** | `2,712` | **`0.7988`** | `0.6974` | `0.7900` | `0.6643` | `5.8% / 21.2% / 35.1%` |
+| **`991 muLens-Binary`** | `108` | **`0.8674`** | `0.1246` | `0.7962` | `0.1019` | **`24.1% / 41.7% / 56.5%`** |
+| **`992 ILOT`** | `355` | **`0.9204`** | `0.7320` | `0.8836` | `0.5699` | **`19.2% / 51.0% / 72.1%`** |
+| **`993 CaRT`** | `2,003` | `0.7832` | `0.7637` | **`0.7905`** (`PR 0.075`) | `0.7607` | `2.9% / 16.2% / 29.5%` *(Comb `33.2%`)* |
+| **`994 PISN`** | `246` | **`0.7199`** | `0.3594` | `0.6482` | `0.2620` | `2.4% / 9.8% / 18.3%` |
+
+### 4.4 Strictly Zero-Shot External Survey Transfer (`50,000` Curves Across Two Independent Simulators)
+
+![BinML-LSST Zero-Shot External Transfer](figures/lsst_v1_external_transfer.png)
+
+1. **ELAsTiCC v2 (`ErneVizcaino/elasticc2-periodic-variables`, `20,000` 6-band `ugrizy` SNANA stars):**
+   - **In-Taxonomy `EB` (`5,000` stars):** **`99.66%`** zero-shot true-class recall (**`99.62%`** with `No-Photo-z`!), `Maha > 95% = 5.30%`, `JSD = 0.00202`.
+   - **In-Taxonomy `RRL` (`5,000` stars):** **`98.72%`** zero-shot true-class recall (**`98.64%`** with `No-Photo-z`!), `Maha > 95% = 9.00%`, `JSD = 0.01631`.
+   - **Unseen OOD `Cepheid` (`5,000` stars, not in PLAsTiCC):** **`65.1%`** flagged `> 95%` (`43.2%` `> 99%`), **Mahalanobis AUROC = `0.8991` (`PR-AUC = 0.7642`)**, `JSD AUROC = 0.7334`, `Combined AUROC = 0.8975`.
+   - **Unseen OOD `Delta Scuti` (`5,000` stars, not in PLAsTiCC):** **Mahalanobis AUROC = `0.7463` (`PR-AUC = 0.5252`)**, `Combined AUROC = 0.7463` (`PR-AUC = 0.5324`).
+2. **`Zenodo-ML/LSST-Light-Curves-Microlensing` (`30,000` single-band `r`-only `rubin-sim` Galactic curves):**
+   - **Zero-Shot Unseen `Binary_ML` vs `MicroLIA_ML` (`5,000` vs `5,000`):** **Mahalanobis AUROC = `0.8322`** (`PR 0.8253`), **3-Seed Epistemic JSD AUROC = `0.7461`** (`PR 0.7988`), **Combined `Maha + JSD` AUROC = `0.8695` (`PR-AUC = 0.8745`!!)** — both signals combine additively for a `+3.7 pp` ROC / `+4.9 pp` PR gain!
+   - **Honest Domain-Shift Diagnosis:** Because training saw 5–6 bands (`band_drop_prob=0.12` drops at most 1 band), pure 1-band `r`-only inputs sit outside the 6-band training manifold (`Maha > 95% = 98.2%–99.9%` across all classes), while `MicroLIA_RRLyrae` still scores `66.2%` `RRL` (`0.0%` `muLens`), `Constant` scores `0.02%` `muLens`, and smooth dark-matter lenses (`Boson_Stars`, `NFW`) remain physically indistinguishable from single-lens `MicroLIA_ML` (`AUROC = 0.493 / 0.503`) at sparse WFD `r`-only cadence. Adding variable `1..5`-band dropout in future training (`v2`) will calibrate single-band Mahalanobis directly.
