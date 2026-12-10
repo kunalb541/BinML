@@ -318,7 +318,7 @@ examples/, tests/  usage examples, notebooks, and 172+ automated unit & invarian
 ## Documentation
 
 - [Usage](docs/usage.md) · [Pipeline](docs/pipeline.md) · [Architecture](docs/architecture.md) · [Changelog](CHANGELOG.md) · [Releasing & PyPI](docs/releasing.md)
-- **[Live Roman Broker & Observatory Guide (`v1.5`)](docs/broker.md)** · **[BinML v2.1 Scientific Verification & Literature Audit](docs/scientific_verification_v2.md)** · [System Proposal](docs/proposal.md)
+- **[Live Roman Broker & Observatory Guide (`v1.5`)](docs/broker.md)** · **[Operations, Security, Cost & Scaling](docs/operations_security_scaling.md)** · **[BinML v2.1 Scientific Verification & Literature Audit](docs/scientific_verification_v2.md)** · [System Proposal](docs/proposal.md)
 - [Evaluation](docs/evaluation.md) · [Data format](docs/data_format.md) · [Model card](docs/model_card.md) · [AWS & Training Plan](docs/aws_v2_credits_plan.md)
 - [Glossary](docs/glossary.md) · [Leakage audit](docs/leakage_audit.md) · [Legacy 3-class model](docs/legacy_3class.md)
 - Runnable example: [`examples/quickstart.py`](examples/quickstart.py)

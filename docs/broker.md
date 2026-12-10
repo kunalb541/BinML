@@ -133,6 +133,7 @@ See [`deploy/brahmaand-integration.md`](../deploy/brahmaand-integration.md) for 
    ```
 4. Enable HTTPS using your existing Nginx stack (`deploy/nginx-roman.bramhaand.com.conf` + `certbot --nginx -d roman.bramhaand.com`) or `deploy/Caddyfile`.
 5. For scheduled 48-hour batch updates in bare-metal/systemd deployments, enable `deploy/roman-broker-ingest.timer`.
+6. For full production security hardening, Cloudflare WAF/caching, exact Lightsail/S3 cost breakdown (`\$12.43/mo` in `us-east-1`), 4-tier scaling (`1k → 200M` stars), and the 30-day public launch checklist, see [`docs/operations_security_scaling.md`](operations_security_scaling.md).
 
 ---
 

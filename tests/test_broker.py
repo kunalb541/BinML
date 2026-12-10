@@ -575,5 +575,35 @@ def test_v15_api_ready_atom_periodogram_upload_vetting_and_admin_auth(tmp_path):
     assert r_vcsv.status_code == 200
     assert "Sharp caustic ingress" in r_vcsv.text
 
+    # 7. Defense-in-depth security headers, CDN Cache-Control, 413 body cap & 429 per-IP rate limit
+    r_hdr = client.get("/api/v1/skymap")
+    assert r_hdr.status_code == 200
+    assert r_hdr.headers.get("x-content-type-options") == "nosniff"
+    assert r_hdr.headers.get("x-frame-options") == "DENY"
+    assert r_hdr.headers.get("referrer-policy") == "strict-origin-when-cross-origin"
+    assert "max-age=" in (r_hdr.headers.get("cache-control") or "")
+
+    r_big = client.post(
+        "/api/v1/classify/upload",
+        content=b"{}",
+        headers={"Content-Type": "application/json", "Content-Length": str(cfg.max_request_bytes + 1024)},
+    )
+    assert r_big.status_code == 413
+
+    # Trigger per-IP rate limiter cleanly using a dedicated low-RPM config
+    cfg_rl = BrokerConfig(db_path=str(tmp_path / "rl.db"), mode="replay", replay_n_events=4, rate_limit_rpm=6)
+    eng_rl = BrokerEngine(config=cfg_rl, classifier=engine.clf)
+    client_rl = TestClient(create_app(eng_rl))
+    statuses = [
+        client_rl.post(
+            "/api/v1/simulate/periodogram",
+            json={"time_days": [0.0, 1.0], "mag": [20.0, 20.1]},
+            headers={"X-Forwarded-For": "203.0.113.42"},
+        ).status_code
+        for _ in range(8)
+    ]
+    assert 429 in statuses
+    eng_rl.db.close()
+
     engine.db.close()
 

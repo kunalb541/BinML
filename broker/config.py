@@ -48,6 +48,9 @@ class BrokerConfig:
     replay_seed: int = 20261210
     cors_origins: str = "*"
     admin_token: Optional[str] = None              # optional BINML_ADMIN_TOKEN guarding mutation/vetting/live-xmatch POSTs
+    rate_limit_rpm: int = 30                       # per-IP requests/min on expensive POST compute/xmatch routes (0 = off)
+    max_request_bytes: int = 3_145_728             # 3 MB hard request body cap (413 Payload Too Large)
+    trust_proxy_headers: bool = True               # read X-Forwarded-For / CF-Connecting-IP behind Nginx/Cloudflare
     host: str = "0.0.0.0"
     port: int = 8080
     public_url: str = "https://roman.bramhaand.com"
@@ -121,6 +124,9 @@ class BrokerConfig:
             replay_seed=_env_int("BINML_BROKER_REPLAY_SEED", cls.replay_seed),
             cors_origins=os.environ.get("BINML_BROKER_CORS", cls.cors_origins),
             admin_token=admin_tok.strip() if admin_tok else None,
+            rate_limit_rpm=_env_int("BINML_RATE_LIMIT_RPM", cls.rate_limit_rpm),
+            max_request_bytes=_env_int("BINML_MAX_REQUEST_BYTES", cls.max_request_bytes),
+            trust_proxy_headers=os.environ.get("BINML_TRUST_PROXY", "1").strip().lower() not in ("0", "false", "no"),
             host=os.environ.get("BINML_BROKER_HOST", cls.host),
             port=_env_int("BINML_BROKER_PORT", cls.port),
             public_url=os.environ.get("BINML_BROKER_PUBLIC_URL", cls.public_url),

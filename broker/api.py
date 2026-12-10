@@ -15,6 +15,7 @@ Endpoints:
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 from contextlib import asynccontextmanager
 import csv
 import hmac
@@ -23,13 +24,14 @@ import math
 import os
 from pathlib import Path
 import shutil
+import time
 from typing import Any, Dict, Iterator, List, Optional
 import xml.etree.ElementTree as ET
 
 import numpy as np
-from fastapi import FastAPI, Header, HTTPException, Query
+from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, PlainTextResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -395,6 +397,86 @@ def create_app(engine: BrokerEngine) -> FastAPI:
         allow_methods=["GET", "POST", "OPTIONS"],
         allow_headers=["*"],
     )
+
+    # Bounded per-IP token-bucket rate limiter (max 4,096 IPs in memory -> OOM-safe on 2 GB Lightsail)
+    _rate_buckets: "OrderedDict[str, List[float]]" = OrderedDict()
+    _RATE_MAX_IPS = 4096
+    _EXPENSIVE_POST_PREFIXES = (
+        "/api/v1/classify/upload",
+        "/api/v1/simulate/",
+        "/api/v1/replay/",
+    )
+    _EXPENSIVE_POST_SUFFIXES = ("/xmatch", "/vetting")
+    _CACHEABLE_READ_PATHS = {
+        "/api/v1/skymap",
+        "/api/v1/feeds/alerts.atom",
+        "/api/v1/snapshot/tonight-roman.json",
+        "/api/v1/simulate/presets",
+    }
+
+    def _client_ip(request: Request) -> str:
+        if cfg.trust_proxy_headers:
+            cf_ip = request.headers.get("cf-connecting-ip")
+            if cf_ip:
+                return cf_ip.strip()
+            xff = request.headers.get("x-forwarded-for")
+            if xff:
+                return xff.split(",")[0].strip()
+        return request.client.host if request.client else "unknown"
+
+    def _is_rate_limited(ip: str) -> Optional[int]:
+        rpm = int(cfg.rate_limit_rpm or 0)
+        if rpm <= 0:
+            return None
+        now = time.monotonic()
+        rate = rpm / 60.0
+        burst = float(max(6, min(rpm, 20)))
+        entry = _rate_buckets.get(ip)
+        if entry is None:
+            tokens, last = burst, now
+        else:
+            tokens = min(burst, entry[0] + (now - entry[1]) * rate)
+            last = now
+            _rate_buckets.move_to_end(ip)
+        if tokens < 1.0:
+            _rate_buckets[ip] = [tokens, last]
+            return max(1, int(math.ceil((1.0 - tokens) / max(rate, 1e-6))))
+        _rate_buckets[ip] = [tokens - 1.0, last]
+        while len(_rate_buckets) > _RATE_MAX_IPS:
+            _rate_buckets.popitem(last=False)
+        return None
+
+    @app.middleware("http")
+    async def security_and_rate_limit_middleware(request: Request, call_next):
+        path = request.url.path
+        if request.method == "POST":
+            cl = request.headers.get("content-length")
+            if cl is not None and cfg.max_request_bytes > 0:
+                try:
+                    if int(cl) > cfg.max_request_bytes:
+                        return JSONResponse(
+                            status_code=413,
+                            content={"detail": f"Request payload exceeds {cfg.max_request_bytes} byte limit"},
+                        )
+                except ValueError:
+                    pass
+            if path.startswith(_EXPENSIVE_POST_PREFIXES) or path.endswith(_EXPENSIVE_POST_SUFFIXES):
+                retry_after = _is_rate_limited(_client_ip(request))
+                if retry_after is not None:
+                    return JSONResponse(
+                        status_code=429,
+                        content={"detail": "Rate limit exceeded; please retry shortly."},
+                        headers={"Retry-After": str(retry_after)},
+                    )
+
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        if request.method == "GET" and path in _CACHEABLE_READ_PATHS and response.status_code == 200:
+            response.headers.setdefault("Cache-Control", "public, max-age=30")
+        return response
 
     if WEB_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
