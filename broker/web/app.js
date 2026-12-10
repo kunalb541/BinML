@@ -115,6 +115,7 @@ function makeObsidianAxis(titleText, extra = {}) {
 
 function presetAccentFor(key, category) {
   const s = `${key || ''} ${category || ''}`.toLowerCase();
+  if (s.includes('multi-season') || s.includes('agn') || s.includes('slsn') || s.includes('pisn') || s.includes('tde')) return '#C084FC';
   if (s.includes('ood') || s.includes('novel') || s.includes('exotic') || s.includes('supernova') || s.includes('kilonova')) return '#F472B6';
   if (s.includes('nonpspl') || s.includes('binary') || s.includes('planet') || s.includes('caustic') || s.includes('anom')) return '#FF6B4A';
   if (s.includes('pspl') || s.includes('single') || s.includes('paczy') || s.includes('micro')) return '#38BDF8';
@@ -165,10 +166,11 @@ const state = {
   selectedDisp: 'FOLLOW_UP',
   simMode: 'upload',
   simSurvey: 'lsst',
+  simSeasonFilter: 'all',
   simPresets: null,
   simLsstPresets: null,
   simType: 'transit',
-  simLsstType: 'snia',
+  simLsstType: 'agn',
   simSeed: 20261210,
   lastSimResult: null,
   lastSimSurvey: 'roman',
@@ -201,11 +203,8 @@ const state = {
     sort: 'n_obs',
     search: '',
     showErr: false,
-    showForced: true,
-    clipOutliers: true,
     rangeMode: 'full',
-    graphSource: 'binml',
-    antaresView: 'mag',
+    graphSource: 'antares',
     antaresShowErr: true,
     antaresCache: {},
     cutoutMode: 'sky',
@@ -1558,6 +1557,10 @@ function syncSimSurveyTabs() {
   document.querySelectorAll('#simSurveyTabs .seg-btn').forEach((b) => {
     b.classList.toggle('active', b.dataset.simSurvey === state.simSurvey);
   });
+  document.getElementById('simSeasonFilterRow')?.classList.toggle('hidden', state.simSurvey !== 'lsst');
+  document.querySelectorAll('#simSeasonFilterTabs .seg-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.seasonFilter === (state.simSeasonFilter || 'all'));
+  });
   const injBtn = document.getElementById('btnSimInject');
   if (injBtn) {
     const showInj = state.simSurvey === 'roman' && Boolean(state.status?.replay_enabled);
@@ -1578,11 +1581,26 @@ function renderSimPresetCards() {
   if (!el) return;
   const presets = activeSimPresetsMap();
   const curKey = activeSimPresetKey();
-  el.innerHTML = Object.entries(presets).map(([key, info]) => `
-    <button class="preset-card ${key === curKey ? 'active' : ''}" data-sim-type="${esc(key)}" style="--preset-accent:${presetAccentFor(key, info.category)}">
-      <div class="preset-cat">${esc(info.category)}</div>
-      <div class="preset-title">${esc(info.title)}</div>
-    </button>`).join('');
+  const sFilt = state.simSurvey === 'lsst' ? (state.simSeasonFilter || 'all') : 'all';
+  const entries = Object.entries(presets).filter(([, info]) => {
+    if (state.simSurvey !== 'lsst' || sFilt === 'all') return true;
+    const isMulti = Boolean(info.multi_season || Number(info.defaults?.n_seasons || 1) >= 2);
+    return sFilt === 'multi' ? isMulti : !isMulti;
+  });
+  el.innerHTML = entries.map(([key, info]) => {
+    const nSeas = Number(info.defaults?.n_seasons || 1);
+    const seasTag = state.simSurvey === 'lsst'
+      ? `<span class="preset-season-tag mono ${nSeas >= 2 ? 'multi' : ''}">${nSeas >= 2 ? `${nSeas} yr` : '1 yr'}</span>`
+      : '';
+    return `
+      <button class="preset-card ${key === curKey ? 'active' : ''}" data-sim-type="${esc(key)}" style="--preset-accent:${presetAccentFor(key, info.category)}">
+        <div class="preset-head-row">
+          <div class="preset-cat">${esc(info.category)}</div>
+          ${seasTag}
+        </div>
+        <div class="preset-title">${esc(info.title)}</div>
+      </button>`;
+  }).join('');
   el.querySelectorAll('.preset-card').forEach((btn) => {
     btn.addEventListener('click', () => {
       selectSimPreset(btn.dataset.simType);
@@ -1664,7 +1682,62 @@ function renderSimLsstResults(res) {
   document.getElementById('simOodBadge')?.classList.toggle('hidden', !sc.is_class99_anomaly_candidate);
 
   const hint = res.label_hint || res.title || 'Rubin / LSST 6-band ugrizy';
-  setText('simVerdictMeta', `${hint} · ${sc.n_valid_obs ?? 0} obs · ${Number(sc.latency_ms ?? 0).toFixed(1)} ms`);
+  const seasInfo = res.seasons || null;
+  const nSeas = Number(seasInfo?.n_seasons || 1);
+  const spanD = Number(seasInfo?.span_days || 0);
+  setText('simVerdictMeta', `${hint} · ${sc.n_valid_obs ?? 0} obs${nSeas >= 2 ? ` · ${nSeas} seasons (${Math.round(spanD)} d)` : ''} · ${Number(sc.latency_ms ?? 0).toFixed(1)} ms`);
+
+  const simDom = document.getElementById('simDomainBadge');
+  if (simDom) {
+    const isGal = LSST_GALACTIC_CLASSES.has(topCls);
+    simDom.textContent = isGal ? 'Galactic' : 'Extragalactic';
+    simDom.className = `domain-pill ${isGal ? 'domain-galactic' : 'domain-extragalactic'}`;
+  }
+  const simSeasEl = document.getElementById('simSeasonBadge');
+  if (simSeasEl) {
+    if (seasInfo) {
+      simSeasEl.textContent = nSeas >= 2 ? `${nSeas} seasons · ${Math.round(spanD)} d` : `1 season · ${Math.round(spanD)} d`;
+      simSeasEl.classList.remove('hidden');
+    } else {
+      simSeasEl.classList.add('hidden');
+    }
+  }
+  setText(
+    'simEvoSubtitle',
+    nSeas >= 2
+      ? `How predictions evolve across ${nSeas} Rubin observing seasons (${Math.round(spanD)} d)`
+      : (spanD > 0 ? `How predictions evolve across the ${Math.round(spanD)}-day Rubin baseline` : 'How predictions evolve across the observing baseline'),
+  );
+
+  // Build subtle Season / Solar-Gap overlays for multi-season simulated events
+  const seasonShapes = [];
+  const seasonAnnotations = [];
+  if (nSeas >= 2 && Array.isArray(seasInfo?.solar_gaps_mjd)) {
+    seasInfo.solar_gaps_mjd.forEach(([g0, g1]) => {
+      seasonShapes.push({
+        type: 'rect', xref: 'x', yref: 'paper',
+        x0: mjdToIso(g0), x1: mjdToIso(g1), y0: 0, y1: 1,
+        fillcolor: 'rgba(148, 163, 184, 0.075)',
+        line: { width: 1, color: 'rgba(148, 163, 184, 0.16)', dash: 'dot' },
+        layer: 'below',
+      });
+      seasonAnnotations.push({
+        x: mjdToIso(0.5 * (g0 + g1)), y: 0.05, xref: 'x', yref: 'paper',
+        text: 'Solar gap', showarrow: false,
+        font: { size: 9.5, color: 'rgba(156, 163, 178, 0.65)', family: 'JetBrains Mono, monospace' },
+      });
+    });
+    if (Array.isArray(seasInfo.season_windows_mjd)) {
+      seasInfo.season_windows_mjd.forEach(([s0, s1], idx) => {
+        seasonAnnotations.push({
+          x: mjdToIso(0.5 * (s0 + s1)), y: 0.98, xref: 'x', yref: 'paper', yanchor: 'top',
+          text: `Season ${idx + 1}`, showarrow: false,
+          font: { size: 10, color: 'rgba(226, 232, 240, 0.72)', family: 'JetBrains Mono, monospace' },
+          bgcolor: 'rgba(13, 15, 19, 0.72)', borderpad: 3,
+        });
+      });
+    }
+  }
 
   const cset = sc.conformal_set_95 || [];
   setText(
@@ -1736,8 +1809,10 @@ function renderSimLsstResults(res) {
       paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)',
       font: PLOTLY_FONT, hoverlabel: PLOTLY_HOVERLABEL,
       margin: { l: 58, r: 16, t: 24, b: 40 },
-      xaxis: makeObsidianAxis(`Rubin / LSST 6-Band Photometry · ${mjds.length} obs (UTC)`, { type: 'date' }),
+      xaxis: makeObsidianAxis(`Rubin / LSST 6-Band Photometry · ${mjds.length} obs${nSeas >= 2 ? ` · ${nSeas} seasons` : ''} (UTC)`, { type: 'date' }),
       yaxis: makeObsidianAxis('Signed DIA Flux (FLUXCAL)', { zeroline: true, zerolinecolor: 'rgba(255,255,255,0.16)' }),
+      shapes: seasonShapes,
+      annotations: seasonAnnotations,
       legend: { orientation: 'h', y: 1.16, x: 0, bgcolor: 'rgba(0,0,0,0)', font: { size: 10.5, color: '#9CA3B2', family: 'JetBrains Mono, monospace' } },
       hovermode: 'closest',
     }, { responsive: true, displayModeBar: false });
@@ -1762,6 +1837,7 @@ function renderSimLsstResults(res) {
         margin: { l: 54, r: 14, t: 18, b: 36 },
         xaxis: makeObsidianAxis('Causal Post-Trigger Timeline (UTC)', { type: 'date' }),
         yaxis: makeObsidianAxis('Class Probability', { range: [0, 1.04] }),
+        shapes: seasonShapes,
         legend: { orientation: 'h', y: 1.18, x: 0, bgcolor: 'rgba(0,0,0,0)', font: { size: 10.5, color: '#9CA3B2', family: 'JetBrains Mono, monospace' } },
         hovermode: 'x unified',
       }, { responsive: true, displayModeBar: false });
@@ -1792,6 +1868,9 @@ function renderSimResults(res) {
   state.lastSimResult = res;
   state.lastSimSurvey = 'roman';
   setSimPlotChromeForSurvey('roman');
+  document.getElementById('simDomainBadge')?.classList.add('hidden');
+  document.getElementById('simSeasonBadge')?.classList.add('hidden');
+  setText('simEvoSubtitle', 'How predictions evolve across the 72-day window');
   state.simPeriodogram = null;
   document.getElementById('simResultsEmpty')?.classList.add('hidden');
   document.getElementById('simResultsContent')?.classList.remove('hidden');
@@ -2488,13 +2567,13 @@ function resetLsstFilters() {
   state.lsst.tnsOnly = false;
   state.lsst.search = '';
   state.lsst.limit = 200;
-  const sInp = document.getElementById('lsstSearchInput');
+  const sInp = document.getElementById('globalLookupInput');
   if (sInp) sInp.value = '';
   const clsSel = document.getElementById('lsstClassSelect');
   if (clsSel) { clsSel.value = ''; clsSel.classList.remove('active'); }
   document.getElementById('lsstLiveLookupBanner')?.classList.add('hidden');
   document.querySelectorAll('#lsstClassPills .queue-pill').forEach((p) => {
-    p.classList.toggle('active', p.dataset.lcls === '');
+    p.classList.remove('active');
   });
   document.querySelectorAll('#lsstDomainGroup .seg-btn').forEach((b) => {
     b.classList.toggle('active', b.dataset.domain === '');
@@ -2744,14 +2823,14 @@ function renderLsstInspector(item, phot) {
   if (finkBtn) {
     if (antMatch) {
       finkBtn.href = `https://antares.noirlab.edu/loci/${encodeURIComponent(antMatch)}`;
-      if (portalTxt) portalTxt.textContent = 'ANTARES';
+    } else if (ra != null && dec != null) {
+      finkBtn.href = `https://antares.noirlab.edu/loci?cone=${Number(ra).toFixed(5)},${Number(dec).toFixed(5)},5`;
     } else {
-      finkBtn.href = `https://lsst.fink-portal.org/${encodeURIComponent(item.dia_object_id)}`;
-      if (portalTxt) portalTxt.textContent = 'Fink Portal';
+      finkBtn.href = 'https://antares.noirlab.edu/loci';
     }
+    if (portalTxt) portalTxt.textContent = 'ANTARES';
   }
   setText('lsstInspPriorLabel', usePl ? (isV2 ? 'Balanced ELAsTiCC prior' : 'Balanced PLAsTiCC prior') : 'Rubin sky-rate prior');
-  setText('lsstInspLatency', item.latency_ms != null ? `${Number(item.latency_ms).toFixed(1)} ms · 3×ONNX` : '3×ONNX CPU');
 
   const csetChips = cset.length
     ? cset.map((c) => `<span class="conformal-chip">${esc(c)}</span>`).join('')
@@ -2873,35 +2952,26 @@ function renderLsstCutout(item) {
   applyStep(queue[0]);
 }
 
-function renderLsstActiveGraph() {
-  const src = state.lsst.graphSource || 'binml';
-  document.querySelectorAll('#lsstGraphSourceTabs .seg-btn').forEach((b) => {
-    b.classList.toggle('active', b.dataset.graphSource === src);
-  });
-  const isAntares = src === 'antares';
-  document.getElementById('lsstRangeTabs')?.classList.toggle('hidden', isAntares);
-  document.getElementById('lsstBinmlPlotTools')?.classList.toggle('hidden', isAntares);
-  document.getElementById('lsstAntaresPlotTools')?.classList.toggle('hidden', !isAntares);
-  if (isAntares) {
-    document.getElementById('lsstOutlierNotice')?.classList.add('hidden');
-    renderLsstAntaresGraph(state.lsst.currentItem);
-  } else {
-    document.getElementById('lsstAntaresNotice')?.classList.add('hidden');
-    document.getElementById('lsstAntaresEmbedWrap')?.classList.add('hidden');
-    document.getElementById('lsstLcPlot')?.classList.remove('hidden');
-    renderLsstLightcurve(state.lsst.currentPhot || {});
-  }
+function renderLsstActiveGraph(opts = {}) {
+  renderLsstAntaresGraph(state.lsst.currentItem, opts);
 }
 
-async function renderLsstAntaresGraph(item) {
+async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
   const plotEl = document.getElementById('lsstLcPlot');
   if (!item || !plotEl) return;
 
   const oid = String(item.dia_object_id || '');
+  const refBtn = document.getElementById('btnLsstGraphRefresh');
 
   if (state.lsst.antaresAbort) state.lsst.antaresAbort.abort();
   const ctrl = new AbortController();
   state.lsst.antaresAbort = ctrl;
+
+  if (forceRefresh) {
+    delete state.lsst.antaresCache[oid];
+    refBtn?.classList.add('is-spinning');
+    if (refBtn) refBtn.disabled = true;
+  }
 
   let data = state.lsst.antaresCache[oid];
   if (!data) {
@@ -2909,11 +2979,12 @@ async function renderLsstAntaresGraph(item) {
     if (window.Plotly) {
       Plotly.react(plotEl, [], {
         paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)', font: PLOTLY_FONT,
-        annotations: [{ text: 'Loading NOIRLab ANTARES v2 light curve…', showarrow: false, font: { color: '#9CA3B2', size: 12.5 } }],
+        annotations: [{ text: forceRefresh ? 'Refreshing live NOIRLab ANTARES v2 light curve…' : 'Loading NOIRLab ANTARES v2 light curve…', showarrow: false, font: { color: '#9CA3B2', size: 12.5 } }],
       }, { displayModeBar: false, responsive: true });
     }
     try {
-      data = await apiJson(`/api/v1/lsst/alerts/${encodeURIComponent(oid)}/antares-lightcurve`, { signal: ctrl.signal });
+      const qs = forceRefresh ? '?refresh=1' : '';
+      data = await apiJson(`/api/v1/lsst/alerts/${encodeURIComponent(oid)}/antares-lightcurve${qs}`, { signal: ctrl.signal });
       if (ctrl.signal.aborted || state.lsst.selectedOid !== oid) return;
       state.lsst.antaresCache[oid] = data;
     } catch (err) {
@@ -2925,12 +2996,21 @@ async function renderLsstAntaresGraph(item) {
         }, { displayModeBar: false, responsive: true });
       }
       return;
+    } finally {
+      refBtn?.classList.remove('is-spinning');
+      if (refBtn) refBtn.disabled = false;
     }
   }
 
-  if (state.lsst.graphSource !== 'antares' || state.lsst.selectedOid !== oid) return;
+  if (state.lsst.selectedOid !== oid) return;
 
-  const nPts = Number(data.n_points || (data.mjd || []).length || 0);
+  // Upgrade the ANTARES Portal link directly to the exact ANTARES locus URL once resolved
+  if (data.antares_locus_id) {
+    item.antares_locus_id = data.antares_locus_id;
+    const finkBtn = document.getElementById('lsstBtnFinkPortal');
+    if (finkBtn) finkBtn.href = `https://antares.noirlab.edu/loci/${encodeURIComponent(data.antares_locus_id)}`;
+  }
+
   plotEl.classList.remove('hidden');
   if (typeof Plotly === 'undefined') return;
 
@@ -2941,11 +3021,20 @@ async function renderLsstAntaresGraph(item) {
   const lims = data.mag_lim || [];
   const isUls = data.is_upper_limit || [];
 
-  const byBand = {};
-  let minMjd = Infinity, maxMjd = -Infinity;
+  // Apply range window (Full history vs Last 30d) cleanly
+  let maxAllMjd = -Infinity;
   for (let i = 0; i < mjds.length; i++) {
     const m = Number(mjds[i]);
-    if (!Number.isFinite(m)) continue;
+    if (Number.isFinite(m) && m > maxAllMjd) maxAllMjd = m;
+  }
+  const rangeMode = state.lsst.rangeMode || 'full';
+  const minWindowMjd = (rangeMode === '30d' && Number.isFinite(maxAllMjd)) ? (maxAllMjd - 30.0) : -Infinity;
+
+  const byBand = {};
+  let minMjd = Infinity, maxMjd = -Infinity, visPts = 0;
+  for (let i = 0; i < mjds.length; i++) {
+    const m = Number(mjds[i]);
+    if (!Number.isFinite(m) || m < minWindowMjd) continue;
     const b = String(bands[i] || '').toLowerCase();
     if (!byBand[b]) byBand[b] = { dx: [], dy: [], de: [], dm: [], ux: [], uy: [], um: [] };
     const iso = mjdToIso(m);
@@ -2956,10 +3045,12 @@ async function renderLsstAntaresGraph(item) {
       byBand[b].dy.push(Number(mags[i]));
       byBand[b].de.push(Number(errs[i] ?? 0));
       byBand[b].dm.push(m.toFixed(2));
+      visPts += 1;
     } else if (lims[i] != null && Number.isFinite(Number(lims[i]))) {
       byBand[b].ux.push(iso);
       byBand[b].uy.push(Number(lims[i]));
       byBand[b].um.push(m.toFixed(2));
+      visPts += 1;
     }
   }
 
@@ -2992,11 +3083,11 @@ async function renderLsstAntaresGraph(item) {
     }
   }
 
-  setText('lsstObsCountBadge', `${nPts.toLocaleString()} obs · ${sortedBands.length} band${sortedBands.length === 1 ? '' : 's'}`);
+  setText('lsstObsCountBadge', `${visPts.toLocaleString()} obs · ${sortedBands.length} band${sortedBands.length === 1 ? '' : 's'}`);
   if (!traces.length) {
     Plotly.react(plotEl, [], {
       paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)', font: PLOTLY_FONT,
-      annotations: [{ text: 'No positive AB magnitude detections available in ANTARES for this object', showarrow: false, font: { color: '#9CA3B2', size: 12 } }],
+      annotations: [{ text: rangeMode === '30d' ? 'No observations in the last 30 days — switch to Full history' : 'No positive AB magnitude detections available in ANTARES for this object', showarrow: false, font: { color: '#9CA3B2', size: 12 } }],
     }, { displayModeBar: false, responsive: true });
     return;
   }
@@ -3007,7 +3098,7 @@ async function renderLsstAntaresGraph(item) {
     margin: { l: 58, r: 16, t: 24, b: 42 },
     font: PLOTLY_FONT,
     hoverlabel: PLOTLY_HOVERLABEL,
-    xaxis: makeObsidianAxis(`${formatUtcDate(minMjd)} → ${formatUtcDate(maxMjd)} · ${nPts.toLocaleString()} ANTARES obs (UTC)`, { type: 'date' }),
+    xaxis: makeObsidianAxis(`${formatUtcDate(minMjd)} → ${formatUtcDate(maxMjd)} · ${visPts.toLocaleString()} ANTARES obs (UTC)`, { type: 'date' }),
     yaxis: makeObsidianAxis('ANTARES AB Magnitude (bright ↑)', { autorange: 'reversed' }),
     legend: {
       orientation: 'h', y: 1.15, x: 0, bgcolor: 'rgba(0,0,0,0)',
@@ -3221,7 +3312,7 @@ function renderLsstLightcurve(phot) {
 }
 
 async function runLsstLiveLookup(explicitOid = null) {
-  const inp = document.getElementById('lsstSearchInput');
+  const inp = document.getElementById('globalLookupInput');
   const oid = (explicitOid || inp?.value || '').trim();
   const isAntares = /^ANT[A-Za-z0-9]{4,32}$/i.test(oid);
   if (!isAntares && !/^\d{6,24}$/.test(oid)) {
@@ -3562,6 +3653,19 @@ function wireEvents() {
       runSimPreview();
     });
   });
+  document.querySelectorAll('#simSeasonFilterTabs .seg-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.simSeasonFilter = b.dataset.seasonFilter || 'all';
+      syncSimSurveyTabs();
+      renderSimPresetCards();
+      const firstCard = document.querySelector('#simPresetCards .preset-card');
+      const curStillVisible = Boolean(document.querySelector(`#simPresetCards .preset-card[data-sim-type="${CSS.escape(activeSimPresetKey())}"]`));
+      if (!curStillVisible && firstCard) {
+        selectSimPreset(firstCard.dataset.simType);
+        runSimPreview();
+      }
+    });
+  });
   document.querySelectorAll('#simLcModeTabs .seg-btn').forEach((b) => {
     b.addEventListener('click', () => setSimLcMode(b.dataset.simLcMode));
   });
@@ -3709,12 +3813,20 @@ function wireEvents() {
   document.querySelectorAll('#lsstClassPills .queue-pill').forEach((p) => {
     p.addEventListener('click', () => {
       const v = p.dataset.lcls;
-      document.querySelectorAll('#lsstClassPills .queue-pill').forEach((x) => x.classList.toggle('active', x === p));
-      const clsSel = document.getElementById('lsstClassSelect');
-      if (clsSel) { clsSel.value = ''; clsSel.classList.remove('active'); }
-      state.lsst.oodOnly = (v === '__OOD__');
-      state.lsst.tnsOnly = (v === '__TNS__');
-      state.lsst.classFilter = (v && !v.startsWith('__')) ? v : '';
+      if (v === '__OOD__') {
+        state.lsst.oodOnly = !state.lsst.oodOnly;
+        state.lsst.tnsOnly = false;
+        p.classList.toggle('active', state.lsst.oodOnly);
+        if (state.lsst.oodOnly) {
+          state.lsst.classFilter = '';
+          const clsSel = document.getElementById('lsstClassSelect');
+          if (clsSel) { clsSel.value = ''; clsSel.classList.remove('active'); }
+        }
+      } else {
+        state.lsst.oodOnly = false;
+        state.lsst.tnsOnly = false;
+        state.lsst.classFilter = (v && !v.startsWith('__')) ? v : '';
+      }
       state.lsst.limit = 200;
       refreshLsstAlerts({ forceSelectFirst: true });
     });
@@ -3746,14 +3858,24 @@ function wireEvents() {
       x.classList.toggle('active', (x.dataset.domain || '') === '');
     });
     document.querySelectorAll('#lsstClassPills .queue-pill').forEach((x) => {
-      x.classList.toggle('active', !val && x.dataset.lcls === '');
+      x.classList.remove('active');
     });
     refreshLsstAlerts({ forceSelectFirst: true });
   });
 
+  document.getElementById('lsstSortSelect').addEventListener('change', (e) => {
+    state.lsst.sort = e.target.value;
+    state.lsst.limit = 200;
+    refreshLsstAlerts({ forceSelectFirst: true });
+  });
+
+  document.getElementById('btnLsstLiveLookup')?.addEventListener('click', () => runLsstLiveLookup());
+  document.getElementById('btnLsstPoll')?.addEventListener('click', pollLsstFink);
+
+  // Unified global search pill: live filter + ID lookup + TNS + RA, Dec coordinate search
   let lsstSearchTimer = null;
-  const lsstSearchInp = document.getElementById('lsstSearchInput');
-  lsstSearchInp.addEventListener('input', (e) => {
+  const globalLookupInp = document.getElementById('globalLookupInput');
+  globalLookupInp?.addEventListener('input', (e) => {
     const val = e.target.value;
     state.lsst.search = val;
     state.lsst.limit = 200;
@@ -3763,41 +3885,27 @@ function wireEvents() {
     const banner = document.getElementById('lsstLiveLookupBanner');
     if (banner) {
       banner.classList.toggle('hidden', !isId);
-      if (isId) setText('lsstLiveLookupHint', `Fetch real-time 6-band photometry for ${trimmed} from ${isAnt ? 'NOIRLab ANTARES v2' : 'Fink LSST'}:`);
+      if (isId) setText('lsstLiveLookupHint', `Fetch real-time 6-band photometry for ${trimmed} from NOIRLab ANTARES v2:`);
     }
-    clearTimeout(lsstSearchTimer);
-    lsstSearchTimer = setTimeout(() => refreshLsstAlerts({ skipAutoSelect: true }), 200);
-  });
-  lsstSearchInp.addEventListener('keydown', (e) => {
-    const tv = e.currentTarget.value.trim();
-    if (e.key === 'Enter' && (/^\d{6,24}$/.test(tv) || /^ANT[A-Za-z0-9]{6,32}$/i.test(tv))) {
-      e.preventDefault();
-      runLsstLiveLookup(tv);
+    if (state.activeView === 'lsst') {
+      clearTimeout(lsstSearchTimer);
+      lsstSearchTimer = setTimeout(() => refreshLsstAlerts({ skipAutoSelect: true }), 200);
     }
   });
-
-  document.getElementById('lsstSortSelect').addEventListener('change', (e) => {
-    state.lsst.sort = e.target.value;
-    state.lsst.limit = 200;
-    refreshLsstAlerts({ forceSelectFirst: true });
-  });
-
-  document.getElementById('btnLsstLiveLookup').addEventListener('click', () => runLsstLiveLookup());
-  document.getElementById('btnLsstPoll').addEventListener('click', pollLsstFink);
-
-  // Global topbar "Lookup Object by ID" pill (ANTARES ID, Rubin diaObjectId, TNS name, or RA, Dec)
   document.getElementById('globalLookupForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const inp = document.getElementById('globalLookupInput');
-    const q = (inp?.value || '').trim();
-    if (!q) return;
+    const q = (globalLookupInp?.value || '').trim();
+    if (!q) {
+      state.lsst.search = '';
+      if (state.activeView === 'lsst') await refreshLsstAlerts({ forceSelectFirst: true });
+      return;
+    }
     if (state.activeView !== 'lsst') {
       await switchView('lsst', { skipLsstAutoSelect: true });
     }
     const isAnt = /^ANT[A-Za-z0-9]{4,32}$/i.test(q);
     const isNumId = /^\d{6,24}$/.test(q);
     if (isAnt || isNumId) {
-      // Try local stored Rubin DB first; if missing, fetch & classify live from ANTARES v2 / Fink!
       try {
         if (isNumId) {
           await selectLsstObject(q, { throwOnError: true });
@@ -3814,11 +3922,8 @@ function wireEvents() {
       await runLsstLiveLookup(q);
       return;
     }
-    // Otherwise apply as TNS / coordinate / text filter in the Rubin queue & auto-select top match
     state.lsst.search = q;
     state.lsst.limit = 200;
-    const lsstInp = document.getElementById('lsstSearchInput');
-    if (lsstInp) lsstInp.value = q;
     await refreshLsstAlerts({ forceSelectFirst: true });
   });
 
@@ -3830,61 +3935,23 @@ function wireEvents() {
     });
   });
 
-  // BinML Graph <-> ANTARES Graph Toggle
-  document.querySelectorAll('#lsstGraphSourceTabs .seg-btn').forEach((b) => {
+  // ANTARES Light Curve controls (Full history / Last 30d, ±1σ, Refresh)
+  document.querySelectorAll('#lsstRangeTabs .seg-btn').forEach((b) => {
     b.addEventListener('click', () => {
-      state.lsst.graphSource = b.dataset.graphSource || 'binml';
-      renderLsstActiveGraph();
-    });
-  });
-  document.querySelectorAll('#lsstAntaresViewTabs .seg-btn').forEach((b) => {
-    b.addEventListener('click', () => {
-      state.lsst.antaresView = b.dataset.antaresView || 'mag';
+      state.lsst.rangeMode = b.dataset.lsstRange || 'full';
+      document.querySelectorAll('#lsstRangeTabs .seg-btn').forEach((x) => {
+        x.classList.toggle('active', x.dataset.lsstRange === state.lsst.rangeMode);
+      });
       if (state.lsst.currentItem) renderLsstAntaresGraph(state.lsst.currentItem);
     });
   });
   document.getElementById('btnLsstAntaresErrBars')?.addEventListener('click', (e) => {
     state.lsst.antaresShowErr = !state.lsst.antaresShowErr;
     e.currentTarget.classList.toggle('active', state.lsst.antaresShowErr);
-    if (state.lsst.currentItem && state.lsst.graphSource === 'antares') {
-      renderLsstAntaresGraph(state.lsst.currentItem);
-    }
+    if (state.lsst.currentItem) renderLsstAntaresGraph(state.lsst.currentItem);
   });
-
-  document.querySelectorAll('#lsstRangeTabs .seg-btn').forEach((b) => {
-    b.addEventListener('click', () => {
-      state.lsst.rangeMode = b.dataset.lsstRange;
-      document.querySelectorAll('#lsstRangeTabs .seg-btn').forEach((x) => x.classList.toggle('active', x.dataset.lsstRange === state.lsst.rangeMode));
-      const fpBtn = document.getElementById('btnLsstForcedPhot');
-      if (fpBtn) fpBtn.classList.toggle('active', state.lsst.showForced && state.lsst.rangeMode !== 'det');
-      if (state.lsst.currentPhot) renderLsstLightcurve(state.lsst.currentPhot);
-    });
-  });
-  document.getElementById('btnLsstForcedPhot').addEventListener('click', (e) => {
-    if (state.lsst.rangeMode === 'det') {
-      state.lsst.rangeMode = 'full';
-      state.lsst.showForced = true;
-      document.querySelectorAll('#lsstRangeTabs .seg-btn').forEach((x) => x.classList.toggle('active', x.dataset.lsstRange === 'full'));
-    } else {
-      state.lsst.showForced = !state.lsst.showForced;
-    }
-    e.currentTarget.classList.toggle('active', state.lsst.showForced);
-    if (state.lsst.currentPhot) renderLsstLightcurve(state.lsst.currentPhot);
-  });
-  document.getElementById('btnLsstErrBars').addEventListener('click', (e) => {
-    state.lsst.showErr = !state.lsst.showErr;
-    e.currentTarget.classList.toggle('active', state.lsst.showErr);
-    if (state.lsst.currentPhot) renderLsstLightcurve(state.lsst.currentPhot);
-  });
-  document.getElementById('btnLsstClipOutliers').addEventListener('click', (e) => {
-    state.lsst.clipOutliers = !state.lsst.clipOutliers;
-    e.currentTarget.classList.toggle('active', state.lsst.clipOutliers);
-    if (state.lsst.currentPhot) renderLsstLightcurve(state.lsst.currentPhot);
-  });
-  document.getElementById('btnLsstShowFullY').addEventListener('click', () => {
-    state.lsst.clipOutliers = false;
-    document.getElementById('btnLsstClipOutliers')?.classList.remove('active');
-    if (state.lsst.currentPhot) renderLsstLightcurve(state.lsst.currentPhot);
+  document.getElementById('btnLsstGraphRefresh')?.addEventListener('click', () => {
+    if (state.lsst.currentItem) renderLsstAntaresGraph(state.lsst.currentItem, { forceRefresh: true });
   });
   document.getElementById('btnLsstToggleAllProbs').addEventListener('click', () => {
     state.lsst.showAllProbs = !state.lsst.showAllProbs;
@@ -3925,7 +3992,7 @@ function wireEvents() {
     if (state.activeView === 'lsst') {
       if (e.key === '/') {
         e.preventDefault();
-        document.getElementById('lsstSearchInput')?.focus();
+        document.getElementById('globalLookupInput')?.focus();
       } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         if (!state.lsst.alerts.length) return;
         e.preventDefault();

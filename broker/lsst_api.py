@@ -108,10 +108,10 @@ class LSSTUploadCsvRequest(BaseModel):
 
 
 class LSSTSimulateRequest(BaseModel):
-    event_type: str = Field(..., description="One of LSST_SIM_PRESETS keys (snia, snii, kn, tde, ulens_single, ulens_binary, mdwarf_flare, rrl)")
+    event_type: str = Field(..., description="One of LSST_SIM_PRESETS keys (multi-season & single-season Rubin/LSST presets)")
     params: Dict[str, Any] = Field(default_factory=dict)
     seed: int = Field(default=20261210)
-    n_steps: int = Field(default=12, ge=4, le=18)
+    n_steps: int = Field(default=14, ge=4, le=24)
 
 
 class LSSTPollRequest(BaseModel):
@@ -521,16 +521,20 @@ def build_lsst_router(
         }
 
     @router.get("/alerts/{dia_object_id}/antares-lightcurve")
-    async def lsst_get_antares_lightcurve(dia_object_id: str):
-        """Return live NOIRLab ANTARES v2 apparent-magnitude light curve for toggling with BinML's DIA flux plot."""
+    async def lsst_get_antares_lightcurve(
+        dia_object_id: str,
+        refresh: bool = Query(default=False, description="Bypass server cache and re-fetch live photometry from ANTARES v2"),
+    ):
+        """Return live NOIRLab ANTARES v2 apparent-magnitude light curve (+ 5σ upper limits)."""
         if not _is_safe_oid(dia_object_id):
             raise HTTPException(status_code=400, detail="Invalid dia_object_id format")
         now_m = time.monotonic()
-        with _aux_cache_lock:
-            hit = _antares_lc_cache.get(dia_object_id)
-            if hit is not None and (now_m - hit[0]) < _AUX_CACHE_TTL_S:
-                _antares_lc_cache.move_to_end(dia_object_id)
-                return hit[1]
+        if not refresh:
+            with _aux_cache_lock:
+                hit = _antares_lc_cache.get(dia_object_id)
+                if hit is not None and (now_m - hit[0]) < _AUX_CACHE_TTL_S:
+                    _antares_lc_cache.move_to_end(dia_object_id)
+                    return hit[1]
 
         ev = store.get_alert(dia_object_id)
         if ev is None:
@@ -562,6 +566,10 @@ def build_lsst_router(
             if lid:
                 fallback["antares_locus_id"] = lid
                 fallback["portal_url"] = f"https://antares.noirlab.edu/loci/{quote(lid, safe='')}"
+            elif ev.get("ra_deg") is not None and ev.get("dec_deg") is not None:
+                fallback["portal_url"] = f"https://antares.noirlab.edu/loci?cone={float(ev['ra_deg']):.5f},{float(ev['dec_deg']):.5f},5"
+            else:
+                fallback["portal_url"] = "https://antares.noirlab.edu/loci"
             return fallback
 
         payload = await asyncio.to_thread(_fetch_antares)
@@ -658,14 +666,17 @@ def build_lsst_router(
 
             def _run_quick():
                 res_a = poll_live_antares_lsst(
-                    store, sc, per_tag=25, max_total=25, max_scan=250,
-                    stop_event=stop_event, skip_existing=True, max_workers=4,
+                    store,
+                    sc,
+                    tags=("young_rubin_transients", "rubin_galactic_vsx", "rubin_dwarf_novae"),
+                    per_tag=15,
+                    max_total=35,
+                    max_scan=250,
+                    stop_event=stop_event,
+                    skip_existing=True,
+                    max_workers=4,
                 )
-                res_f = poll_live_fink_lsst(
-                    store, sc, per_tag=8, max_total=20, include_fp=True,
-                    stop_event=stop_event, skip_existing=True, max_workers=3,
-                )
-                return int(res_a.get("scored", 0)) + int(res_f.get("scored", 0))
+                return int(res_a.get("scored", 0))
 
             scored_now = await asyncio.to_thread(_run_quick)
         return {
@@ -850,12 +861,17 @@ def build_lsst_router(
                 )
                 score_full = sc.score_one(tok_full)
 
-                # Causal probability evolution across post-trigger horizons (top 4 final classes)
+                # Causal probability evolution across observed post-trigger epochs (quantile-spaced so multi-season curves skip empty solar gaps)
                 top4 = [k for k, _ in sorted(score_full["probabilities"].items(), key=lambda kv: -kv[1])[:4]]
                 det_mjds = sim["mjd"][sim["detected"]]
                 t0 = float(det_mjds[0]) if det_mjds.size > 0 else float(sim["mjd"][0])
-                max_h = max(6.0, float(sim["mjd"][-1] - t0))
-                horizons = np.linspace(1.0, max_h, int(req.n_steps)).tolist()
+                post_mjds = sim["mjd"][sim["mjd"] >= t0]
+                if post_mjds.size >= 2:
+                    q_idx = np.unique(np.linspace(0, post_mjds.size - 1, int(req.n_steps)).round().astype(int))
+                    horizons = [max(0.5, float(post_mjds[i] - t0)) for i in q_idx]
+                else:
+                    max_h = max(6.0, float(sim["mjd"][-1] - t0))
+                    horizons = np.linspace(1.0, max_h, int(req.n_steps)).tolist()
                 evolution: List[Dict[str, Any]] = []
                 for h_d in horizons:
                     tok_h = tok_fn(
@@ -888,6 +904,8 @@ def build_lsst_router(
                     "survey": "lsst",
                     "event_type": sim["event_type"],
                     "title": sim["title"],
+                    "multi_season": bool(sim.get("multi_season", False)),
+                    "seasons": sim.get("seasons"),
                     "label_hint": f"Simulated Rubin/LSST {sim['expected_class']}",
                     "expected_class": sim["expected_class"],
                     "params": sim["params"],

@@ -465,14 +465,14 @@ def create_app(engine: BrokerEngine) -> FastAPI:
                     try:
                         # Runs under dedicated poll lock (NEVER holds `_compute_sem()` across network I/O!)
                         async with _lsst_poll_lock():
-                            n_stored = await asyncio.to_thread(lsst_store.count_alerts)
-                            # 1. Live head check (always grabs brand-new/updated Cerro Pachon Rubin events!)
+                            # 1. Live head check directly from NOIRLab ANTARES v2 (both Extragalactic & Galactic Rubin streams!)
                             res_head_a = await asyncio.to_thread(
                                 poll_live_antares_lsst,
                                 lsst_store,
                                 lsst_scorer,
-                                per_tag=35,
-                                max_total=35,
+                                tags=("young_rubin_transients", "rubin_galactic_vsx", "rubin_dwarf_novae"),
+                                per_tag=18,
+                                max_total=45,
                                 start_offset=0,
                                 max_scan=250,
                                 sort_field="-properties.newest_alert_observation_time",
@@ -480,19 +480,10 @@ def create_app(engine: BrokerEngine) -> FastAPI:
                                 skip_existing=True,
                                 max_workers=4,
                             )
-                            res_f = await asyncio.to_thread(
-                                poll_live_fink_lsst,
-                                lsst_store,
-                                lsst_scorer,
-                                per_tag=25 if n_stored < 600 else 12,
-                                max_total=60 if n_stored < 600 else 30,
-                                stop_event=lsst_stop_event,
-                                skip_existing=True,
-                                max_workers=4,
-                            )
 
-                            # 2. Continuous cursor-tracked ANTARES v2 backfill (richest curves first, then full 10k catalog!)
+                            # 2. Continuous cursor-tracked ANTARES v2 backfill (both Extragalactic & Galactic Rubin catalogs!)
                             bf_scored = 0
+                            gal_bf_scored = 0
                             n_stored_now = await asyncio.to_thread(lsst_store.count_alerts)
                             if n_stored_now < max_stored_objects and not lsst_stop_event.is_set():
                                 phase = str(await asyncio.to_thread(lsst_store.get_state, "antares_backfill_phase", "rich") or "rich")
@@ -500,19 +491,20 @@ def create_app(engine: BrokerEngine) -> FastAPI:
                                 if phase == "rich":
                                     sort_f = "-properties.num_alerts"
                                     phase_cap = 1500
-                                    batch_sz = 60
+                                    batch_sz = 50
                                 else:
                                     sort_f = "-properties.newest_alert_observation_time"
                                     phase_cap = 9900
-                                    batch_sz = 80
+                                    batch_sz = 60
                                 res_bf = await asyncio.to_thread(
                                     poll_live_antares_lsst,
                                     lsst_store,
                                     lsst_scorer,
+                                    tags=("young_rubin_transients",),
                                     per_tag=batch_sz,
                                     max_total=batch_sz,
                                     start_offset=bf_off,
-                                    max_scan=min(600, max(100, phase_cap - bf_off)),
+                                    max_scan=min(500, max(100, phase_cap - bf_off)),
                                     sort_field=sort_f,
                                     stop_event=lsst_stop_event,
                                     skip_existing=True,
@@ -531,13 +523,41 @@ def create_app(engine: BrokerEngine) -> FastAPI:
                                             await asyncio.to_thread(lsst_store.set_state, "antares_backfill_offset", 0)
                                     else:
                                         await asyncio.to_thread(lsst_store.set_state, "antares_backfill_offset", next_off)
-                                        # Actively backfilling: run polite 25s micro-batches (~150-200 live Rubin alerts/min!)
                                         if phase in ("rich", "chron") and (bf_scored > 0 or next_off > bf_off):
                                             next_sleep_s = 25
 
+                                # Dedicated Galactic Rubin backfill cursor on ANTARES v2 (VSX + Dwarf Novae)
+                                gal_off = int(await asyncio.to_thread(lsst_store.get_state, "antares_gal_backfill_offset", 0) or 0)
+                                if gal_off < 7200 and not lsst_stop_event.is_set():
+                                    res_gal_bf = await asyncio.to_thread(
+                                        poll_live_antares_lsst,
+                                        lsst_store,
+                                        lsst_scorer,
+                                        tags=("rubin_galactic_vsx",),
+                                        per_tag=25,
+                                        max_total=25,
+                                        start_offset=gal_off,
+                                        max_scan=250,
+                                        sort_field="-properties.newest_alert_observation_time",
+                                        stop_event=lsst_stop_event,
+                                        skip_existing=True,
+                                        max_workers=4,
+                                    )
+                                    gal_bf_scored = int(res_gal_bf.get("scored", 0))
+                                    next_gal_off = int(res_gal_bf.get("next_offset", gal_off))
+                                    gal_end = bool(res_gal_bf.get("reached_end", False)) or next_gal_off >= 7200
+                                    if not lsst_stop_event.is_set():
+                                        await asyncio.to_thread(
+                                            lsst_store.set_state,
+                                            "antares_gal_backfill_offset",
+                                            0 if gal_end else next_gal_off,
+                                        )
+                                        if gal_bf_scored > 0 or next_gal_off > gal_off:
+                                            next_sleep_s = 25
+
                         log.info(
-                            "LSST continuous sync finished: head_antares=%s backfill=%s fink=%s total=%s (next=%ss)",
-                            res_head_a.get("scored"), bf_scored, res_f.get("scored"),
+                            "LSST ANTARES v2 sync finished: head=%s backfill=%s gal_backfill=%s total=%s (next=%ss)",
+                            res_head_a.get("scored"), bf_scored, gal_bf_scored,
                             await asyncio.to_thread(lsst_store.count_alerts), next_sleep_s,
                         )
                     except asyncio.CancelledError:

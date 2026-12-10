@@ -48,10 +48,51 @@ from ..lsst_scorer import OnnxLSSTEnsembleScorer
 log = logging.getLogger(__name__)
 
 ANTARES_V2_API_BASE = "https://api.antares.noirlab.edu/v2"
-MAX_ANTARES_RESPONSE_BYTES = 10_485_760  # 10 MB safety cap
+MAX_ANTARES_RESPONSE_BYTES = 25_165_824  # 24 MB safety cap (accommodates rich multi-year Galactic VSX loci)
 ANTARES_MAX_ES_OFFSET = 9950  # ANTARES Elasticsearch index.max_result_window is 10,000
-DEFAULT_ANTARES_LSST_TAGS: Tuple[str, ...] = ("young_rubin_transients",)
+DEFAULT_ANTARES_LSST_TAGS: Tuple[str, ...] = (
+    "young_rubin_transients",
+    "rubin_galactic_vsx",
+    "rubin_dwarf_novae",
+)
 _SAFE_LOCUS_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+
+# Named Elasticsearch queries for Vera C. Rubin / LSST streams on NOIRLab ANTARES v2
+_ANTARES_LSST_QUERY_SPECS: Dict[str, Dict[str, Any]] = {
+    "young_rubin_transients": {"query": {"term": {"tags": "young_rubin_transients"}}},
+    "rubin_galactic_vsx": {
+        "query": {
+            "bool": {
+                "must": [
+                    {"exists": {"field": "properties.survey.lsst"}},
+                    {"term": {"catalogs": "vsx"}},
+                ],
+                "must_not": [{"term": {"tags": "extragalactic"}}],
+            }
+        }
+    },
+    "rubin_dwarf_novae": {
+        "query": {
+            "bool": {
+                "must": [
+                    {"exists": {"field": "properties.survey.lsst"}},
+                    {"term": {"tags": "dwarf_nova_outburst"}},
+                ]
+            }
+        }
+    },
+    "rubin_quality": {
+        "query": {
+            "bool": {
+                "must": [
+                    {"exists": {"field": "properties.survey.lsst"}},
+                    {"term": {"tags": "lsst_scimma_quality_transient"}},
+                ]
+            }
+        }
+    },
+    "rubin_all": {"query": {"exists": {"field": "properties.survey.lsst"}}},
+}
 
 # Schlafly & Finkbeiner (2011) A_r / E(B-V) conversion for SDSS extinction_r -> Milky Way E(B-V)
 _SDSS_AR_PER_EBV = 2.285
@@ -81,7 +122,7 @@ def fetch_antares_lsst_loci(
     own = client is None
     cli = client or httpx.Client(timeout=20.0, follow_redirects=True)
     base = api_base.rstrip("/")
-    es_q = {"query": {"term": {"tags": tag}}}
+    es_q = _ANTARES_LSST_QUERY_SPECS.get(tag) or {"query": {"term": {"tags": tag}}}
     out: List[Dict[str, Any]] = []
     seen = set()
     reached_end = False
@@ -127,8 +168,15 @@ def fetch_antares_lsst_loci(
                     continue
                 props = loc.get("properties") or {}
                 newest_id = str(props.get("newest_alert_id") or "")
-                # Keep strictly Vera C. Rubin / LSST loci (never mix historical ZTF-only loci!)
-                if not newest_id.startswith("lsst:"):
+                survey_map = props.get("survey") if isinstance(props.get("survey"), dict) else {}
+                lsst_survey = survey_map.get("lsst")
+                has_lsst_survey = bool(lsst_survey) and (
+                    not isinstance(lsst_survey, dict)
+                    or bool(lsst_survey.get("dia_object_id"))
+                    or bool(lsst_survey.get("ss_object_id"))
+                )
+                # Keep strictly loci with genuine Vera C. Rubin / LSST photometry (supports both LSST-only and multi-survey Galactic VSX loci)
+                if not newest_id.startswith("lsst:") and not has_lsst_survey:
                     continue
                 seen.add(lid)
                 if skip_known and lid in skip_known:
@@ -579,6 +627,11 @@ def fetch_antares_magnitude_lightcurve(
                 else:
                     continue
             rows.append((mjd, band_raw, mag, mag_err, mag_lim, is_ul, survey_lbl))
+        # When a locus contains genuine Vera C. Rubin / LSST alerts alongside historical ZTF data,
+        # keep strictly the Rubin / LSST 6-band ugrizy points so multi-year ZTF history does not clutter the curve.
+        lsst_rows = [r for r in rows if r[6] == "LSST"]
+        if lsst_rows:
+            rows = lsst_rows
         rows.sort(key=lambda x: x[0])
         return {
             "source": "antares_v2",

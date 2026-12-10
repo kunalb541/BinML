@@ -1834,6 +1834,33 @@ input[type="range"]::-webkit-slider-thumb {
 .preset-card.active { border-color: var(--border-hi); background: var(--surface-3); }
 .preset-card.active::before { top: 0; bottom: 0; opacity: 1; }
 .preset-cat { font-family: 'JetBrains Mono', monospace; font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--preset-accent, var(--text-dim)); }
+.preset-head-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.preset-season-tag {
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.preset-season-tag.multi {
+  border-color: rgba(192, 132, 252, 0.36);
+  background: rgba(192, 132, 252, 0.12);
+  color: #D8B4FE;
+}
+.sim-season-filter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.sim-season-filter > .muted { font-size: 12px; }
+@keyframes spin360 { to { transform: rotate(360deg); } }
+.is-spinning svg { animation: spin360 0.8s linear infinite; }
 .preset-title { font-size: 13px; font-weight: 600; color: var(--text-bright); margin-top: 3px; }
 
 .sim-params-head { padding-top: 16px; margin-bottom: 14px; border-top: 1px solid var(--border); }

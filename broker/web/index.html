@@ -9,7 +9,7 @@
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" defer></script>
   <script src="https://aladin.cds.unistra.fr/AladinLite/api/v3/latest/aladin.js" defer></script>
-  <link rel="stylesheet" href="/static/styles.css?v=3.9" />
+  <link rel="stylesheet" href="/static/styles.css?v=4.0" />
 </head>
 <body>
   <div class="sky-backdrop" aria-hidden="true"></div>
@@ -52,13 +52,13 @@
             <circle cx="7.25" cy="7.25" r="4.5"/>
             <path d="M10.7 10.7L13.5 13.5"/>
           </svg>
-          <input type="text" id="globalLookupInput" placeholder="Lookup Object by ID" aria-label="Lookup Object by ID" autocomplete="off" spellcheck="false" />
+          <input type="text" id="globalLookupInput" placeholder="Lookup ID, TNS, or RA, Dec" aria-label="Lookup Object by ID, TNS name, or RA, Dec" autocomplete="off" spellcheck="false" />
         </form>
 
         <!-- Contextual LSST Live Sync Readout (shown only in Rubin/LSST view) -->
         <div class="ctx-cluster" id="lsstHeaderStatus" aria-live="polite">
           <span class="ctx-status mono" id="lsstHeaderSync">Loading Rubin alerts…</span>
-          <button class="btn btn-nav btn-sm" id="btnLsstPoll" title="Fetch latest live Rubin alerts from NOIRLab ANTARES v2 + Fink">
+          <button class="btn btn-nav btn-sm" id="btnLsstPoll" title="Fetch latest live Rubin alerts from NOIRLab ANTARES v2">
             <svg class="ico ico-xs" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M13 8a5 5 0 1 1-1.35-3.42"/>
               <path d="M13 2.75v2.8h-2.8"/>
@@ -115,14 +115,12 @@
     <!-- Minimalist Single-Row Triage Bar -->
     <div class="triage-bar">
       <div class="queue-tabs" id="lsstClassPills" role="tablist" aria-label="Rubin alert queues">
-        <button class="queue-pill active" data-lcls="">All <span class="q-count mono" id="lsstKpiTotal">—</span></button>
         <div class="seg-group" id="lsstDomainGroup" role="group" aria-label="Galactic vs Extragalactic filter">
-          <button class="seg-btn active" data-domain="">All Sky</button>
+          <button class="seg-btn active" data-domain="">All Sky <span class="q-count mono" id="lsstKpiTotal">—</span></button>
           <button class="seg-btn" data-domain="galactic">Galactic <span class="q-count mono" id="lsstKpiGal">—</span></button>
           <button class="seg-btn" data-domain="extragalactic">Extragalactic <span class="q-count mono" id="lsstKpiExgal">—</span></button>
         </div>
-        <button class="queue-pill" data-lcls="__TNS__">In TNS <span class="q-count mono" id="lsstKpiTns">—</span></button>
-        <button class="queue-pill pill-ood" data-lcls="__OOD__">Unusual <span class="q-count mono" id="lsstKpiOod">—</span></button>
+        <button class="queue-pill pill-ood" data-lcls="__OOD__" title="Toggle unusual (out-of-distribution) alerts">Unusual <span class="q-count mono" id="lsstKpiOod">—</span></button>
         <select id="lsstClassSelect" class="queue-select" aria-label="Filter by transient class">
           <option value="">All 20 classes</option>
           <option value="SNIa">SNIa</option>
@@ -149,15 +147,6 @@
       </div>
 
       <div class="triage-tools">
-        <div class="search-wrap">
-          <svg class="search-icon ico ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="7.25" cy="7.25" r="4.5"/>
-            <path d="M10.7 10.7L13.5 13.5"/>
-          </svg>
-          <input type="text" id="lsstSearchInput" placeholder="Search ID, TNS, or RA, Dec" />
-          <kbd class="search-kbd" aria-hidden="true">/</kbd>
-        </div>
-
         <select id="lsstSortSelect" aria-label="Sort Rubin alerts">
           <option value="n_obs" selected>Most observations</option>
           <option value="latest_mjd">Newest first</option>
@@ -177,7 +166,7 @@
 
     <!-- Contextual Live Lookup Prompt (appears automatically when user pastes an 18-digit Rubin ID) -->
     <div class="live-lookup-banner hidden" id="lsstLiveLookupBanner">
-      <span id="lsstLiveLookupHint">Fetch real-time 6-band photometry directly from NOIRLab ANTARES v2 / Fink:</span>
+      <span id="lsstLiveLookupHint">Fetch real-time 6-band photometry directly from NOIRLab ANTARES v2:</span>
       <button class="btn btn-primary btn-sm" id="btnLsstLiveLookup">Fetch &amp; classify live</button>
     </div>
 
@@ -261,45 +250,35 @@
               <div class="obs-cutout-bar">
                 <div class="obs-cutout-tabs" id="lsstCutoutModeTabs" role="group" aria-label="Observation picture source">
                   <button type="button" class="obs-mini-btn active" data-cutout-mode="sky" title="DESI Legacy DR10 / DSS2 sky cutout">Sky</button>
-                  <button type="button" class="obs-mini-btn" data-cutout-mode="science" title="Rubin Science stamp (via Fink)">Sci</button>
-                  <button type="button" class="obs-mini-btn" data-cutout-mode="difference" title="Rubin Difference stamp (via Fink)">Diff</button>
+                  <button type="button" class="obs-mini-btn" data-cutout-mode="science" title="Rubin Science stamp">Sci</button>
+                  <button type="button" class="obs-mini-btn" data-cutout-mode="difference" title="Rubin Difference stamp">Diff</button>
                 </div>
                 <span class="obs-cutout-meta mono" id="lsstCutoutCaption">DESI DR10</span>
               </div>
             </div>
           </div>
 
-          <!-- Step 3: Full-Width Light Curve with BinML Graph <-> ANTARES Graph Toggle -->
+          <!-- Step 3: Full-Width ANTARES Light Curve (AB Magnitude + 5σ Upper Limits) -->
           <div class="dossier-section">
             <div class="section-head">
               <div class="section-title-group">
                 <h2>Light Curve</h2>
                 <span class="domain-pill hidden" id="lsstGraphDomainBadge">—</span>
                 <span class="obs-count-pill mono" id="lsstObsCountBadge">—</span>
-                <div class="seg-group" id="lsstGraphSourceTabs" role="tablist" aria-label="Graph source toggle">
-                  <button class="seg-btn active" data-graph-source="binml">BinML Graph</button>
-                  <button class="seg-btn" data-graph-source="antares">ANTARES Graph</button>
-                </div>
                 <div class="seg-group" id="lsstRangeTabs">
                   <button class="seg-btn active" data-lsst-range="full">Full history</button>
                   <button class="seg-btn" data-lsst-range="30d">Last 30d</button>
-                  <button class="seg-btn" data-lsst-range="det">Detections only</button>
                 </div>
               </div>
-              <div class="plot-tools" id="lsstBinmlPlotTools">
-                <button class="chip-toggle active" id="btnLsstForcedPhot" title="Show or hide forced-photometry baseline points">Forced phot</button>
-                <button class="chip-toggle" id="btnLsstErrBars" title="Toggle ±1σ flux error bars">±1σ</button>
-                <button class="chip-toggle active" id="btnLsstClipOutliers" title="Prevent single extreme outliers from flattening the light curve">Auto-scale Y</button>
-              </div>
-              <div class="plot-tools hidden" id="lsstAntaresPlotTools">
+              <div class="plot-tools" id="lsstAntaresPlotTools">
                 <button class="chip-toggle active" id="btnLsstAntaresErrBars" title="Toggle ±1σ magnitude error bars">±1σ</button>
+                <button class="chip-toggle" id="btnLsstGraphRefresh" title="Refresh live ANTARES light curve">
+                  <svg class="ico ico-xs" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7M13.5 2.5v2.6h-2.6"/>
+                  </svg>
+                  <span>Refresh</span>
+                </button>
               </div>
-            </div>
-
-            <!-- Quiet Inline Caption (Outlier clipping in BinML mode) -->
-            <div class="plot-notice hidden" id="lsstOutlierNotice">
-              <span id="lsstOutlierText"></span>
-              <button class="inline-action-btn" id="btnLsstShowFullY">Show full scale</button>
             </div>
 
             <div id="lsstLcPlot" class="plot-box plot-box-lg"></div>
@@ -321,7 +300,6 @@
           <details class="dossier-drawer" id="lsstDetailsDrawer">
             <summary class="drawer-summary">
               <span>Model Diagnostics, Priors &amp; Metadata</span>
-              <span class="muted mono" id="lsstInspLatency">—</span>
             </summary>
             <div class="drawer-body">
               <div class="drawer-prior-row">
@@ -738,6 +716,14 @@
               <button class="seg-btn" data-sim-survey="roman">Roman (WFI · 6-class)</button>
             </div>
           </div>
+          <div class="sim-season-filter" id="simSeasonFilterRow">
+            <span class="muted">Baseline</span>
+            <div class="seg-group" id="simSeasonFilterTabs" role="tablist" aria-label="Filter LSST presets by season length">
+              <button class="seg-btn active" data-season-filter="all">All</button>
+              <button class="seg-btn" data-season-filter="multi">Multi-Season (2–3 yr)</button>
+              <button class="seg-btn" data-season-filter="single">Single-Season (1 yr)</button>
+            </div>
+          </div>
           <div class="sim-presets" id="simPresetCards"></div>
           <div class="sim-params-head">
             <h3 id="simSelectedTitle">Select a template</h3>
@@ -770,7 +756,7 @@
             </svg>
           </div>
           <h3>No light curve classified yet</h3>
-          <p>Drop a Roman or Rubin / LSST CSV on the left, try <strong>Sample LSST CSV</strong>, or switch to <strong>Simulate Event</strong> to inspect the light curve and 6-class probabilities.</p>
+          <p>Drop a Roman or Rubin / LSST CSV on the left, try <strong>Sample LSST CSV</strong>, or switch to <strong>Simulate Event</strong> to inspect single-season &amp; multi-season light curves and 20-class probabilities.</p>
         </div>
 
         <div class="sim-results-body hidden" id="simResultsContent">
@@ -778,6 +764,8 @@
             <div class="section-head">
               <div class="section-title-group">
                 <h2>Light Curve</h2>
+                <span class="domain-pill hidden" id="simDomainBadge">—</span>
+                <span class="obs-count-pill mono hidden" id="simSeasonBadge">—</span>
                 <div class="seg-group" id="simLcModeTabs">
                   <button class="seg-btn active" data-sim-lc-mode="time">Time Series</button>
                   <button class="seg-btn" data-sim-lc-mode="phase">Phase Fold</button>
@@ -811,7 +799,7 @@
           <div class="dossier-section">
             <div class="section-head">
               <h2>Probability Over Time</h2>
-              <span class="muted">How predictions evolve across the 72-day window</span>
+              <span class="muted" id="simEvoSubtitle">How predictions evolve across the observing baseline</span>
             </div>
             <div id="simEvoPlot" class="plot-box plot-box-sm"></div>
           </div>
@@ -891,6 +879,6 @@
   </div>
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=3.9" defer></script>
+  <script src="/static/app.js?v=4.0" defer></script>
 </body>
 </html>

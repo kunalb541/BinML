@@ -799,15 +799,22 @@ def test_breaker12_all_regressions(tmp_path):
         assert r_gal.status_code == 200 and r_exg.status_code == 200
         assert client.get("/api/v1/lsst/alerts?domain=invalid").status_code == 422
 
-        # Rubin/LSST 6-band simulator presets & live preview (both Galactic & Extragalactic)
+        # Rubin/LSST 6-band simulator presets & live preview (Single-Season + Multi-Season Galactic & Extragalactic)
         rp = client.get("/api/v1/lsst/simulate/presets")
-        assert rp.status_code == 200 and "snia" in rp.json()["presets"] and "ulens_binary" in rp.json()["presets"]
-        for etype in ("snia", "ulens_binary"):
-            rsim = client.post("/api/v1/lsst/simulate/preview", json={"event_type": etype, "seed": 42, "n_steps": 5})
+        presets = rp.json()["presets"]
+        assert rp.status_code == 200 and "snia" in presets and "ulens_binary" in presets
+        assert "agn" in presets and "slsn" in presets and "ulens_long" in presets and "eb" in presets
+        for etype in ("snia", "ulens_binary", "agn", "ulens_long"):
+            rsim = client.post("/api/v1/lsst/simulate/preview", json={"event_type": etype, "seed": 42, "n_steps": 6})
             assert rsim.status_code == 200
             js = rsim.json()
             assert js["survey"] == "lsst" and len(js["score"]["probabilities"]) == N_CLASSES_LSST_V2
             assert len(js["photometry"]["mjd"]) >= 30 and len(js["evolution"]) >= 1
+            if etype in ("agn", "ulens_long"):
+                assert js["multi_season"] is True
+                assert js["seasons"]["n_seasons"] >= 2
+                assert len(js["seasons"]["solar_gaps_mjd"]) >= 1
+                assert js["seasons"]["span_days"] > 450.0
 
         # LSST CSV upload supports BOTH mag/mag_err AND flux/flux_err natively!
         mag_csv = "band,mjd,mag,mag_err\n" + "\n".join(
@@ -837,9 +844,18 @@ def test_breaker12_all_regressions(tmp_path):
         assert 'id="btnTimeline"' not in html and 'id="runsTableBody"' not in html
         assert 'value="ood">Color by: Anomaly / OOD' not in html
         assert "COMING SOON" in html and "coming-soon-stage" in html
-        assert 'id="lsstDomainGroup"' in html and 'id="lsstGraphSourceTabs"' in html
+        assert 'id="lsstDomainGroup"' in html and 'id="lsstGraphDomainBadge"' in html
+        assert 'id="btnLsstGraphRefresh"' in html and 'id="simSeasonFilterTabs"' in html
+        assert 'id="lsstGraphSourceTabs"' not in html and 'id="btnLsstForcedPhot"' not in html
+        assert 'id="lsstSearchInput"' not in html and 'id="lsstInspLatency"' not in html
+        assert 'data-lcls="__TNS__"' not in html and 'data-lcls=""' not in html
         assert 'id="lsstCutoutImg"' in html and 'id="simSurveyTabs"' in html
         assert '<option value="n_obs" selected>Most observations</option>' in html
+        # Verify ANTARES v2 includes both Extragalactic and Galactic Rubin streams
+        from broker.ingest.antares_lsst import DEFAULT_ANTARES_LSST_TAGS, _ANTARES_LSST_QUERY_SPECS
+        assert "young_rubin_transients" in DEFAULT_ANTARES_LSST_TAGS
+        assert "rubin_galactic_vsx" in DEFAULT_ANTARES_LSST_TAGS
+        assert "rubin_galactic_vsx" in _ANTARES_LSST_QUERY_SPECS
         # CSP allows inline ANTARES embed while blocking framing of Bramhaand itself
         csp = client.get("/").headers.get("content-security-policy", "")
         assert "frame-src 'self' https://antares.noirlab.edu" in csp and "frame-ancestors 'none'" in csp
