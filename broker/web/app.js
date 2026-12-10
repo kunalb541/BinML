@@ -2680,7 +2680,7 @@ async function pollLsstFink() {
     const res = await apiJson('/api/v1/lsst/ingest/poll', {
       method: 'POST',
       headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ source: 'both', per_tag: 40, max_total: 60, include_fp: true }),
+      body: JSON.stringify({ source: 'both', per_tag: 150, max_total: 150, include_fp: true }),
     });
     showToast(`Synced ${res.scored} new Rubin alerts from ANTARES v2 + Fink`);
     state.skymapLsstCache = null;

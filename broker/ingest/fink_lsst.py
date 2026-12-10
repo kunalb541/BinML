@@ -11,6 +11,7 @@ Streams REAL post-exposure Rubin Observatory (`lsst.v11_2`) alerts from
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import logging
 import threading
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -180,53 +181,75 @@ def poll_live_fink_lsst(
     scorer: OnnxLSSTEnsembleScorer,
     *,
     tags: Sequence[str] = DEFAULT_FINK_LSST_TAGS,
-    per_tag: int = 8,
-    max_total: int = 40,
+    per_tag: int = 25,
+    max_total: int = 80,
     include_fp: bool = True,
     api_base: str = FINK_LSST_API_BASE,
     stop_event: Optional[threading.Event] = None,
+    skip_existing: bool = True,
+    max_workers: int = 4,
 ) -> Dict[str, Any]:
-    """Poll live public Rubin Observatory alerts from Fink LSST, score with ONNX ensemble, and store."""
+    """Poll live public Rubin Observatory alerts from Fink LSST concurrently, skipping unchanged stored objects."""
     scored = 0
     errors = 0
     seen_oids = set()
     by_tag: Dict[str, int] = {}
+    known_oids = store.get_known_fink_objects() if skip_existing else set()
+    n_workers = max(1, min(int(max_workers), 6))
 
-    with httpx.Client(timeout=25.0, follow_redirects=True) as cli:
+    limits = httpx.Limits(max_connections=n_workers * 2, max_keepalive_connections=n_workers * 2)
+    with httpx.Client(timeout=25.0, follow_redirects=True, limits=limits) as cli:
         for tag in tags:
             if scored >= max_total or (stop_event is not None and stop_event.is_set()):
                 break
             try:
-                oids = fetch_fink_tag_oids(tag, n=per_tag, api_base=api_base, client=cli)
+                # Over-fetch tag list slightly so skipping already-stored objects still yields fresh alerts
+                fetch_n = min(1000, max(int(per_tag), int(per_tag) * 3 if known_oids else int(per_tag)))
+                oids = fetch_fink_tag_oids(tag, n=fetch_n, api_base=api_base, client=cli)
             except Exception as exc:
                 log.warning("Fink LSST tag poll failed for %s: %s", tag, exc)
                 errors += 1
                 continue
-            tag_cnt = 0
+            rem = max_total - scored
+            todo: List[str] = []
             for oid in oids:
-                if scored >= max_total or (stop_event is not None and stop_event.is_set()):
-                    break
-                if oid in seen_oids:
+                if oid in seen_oids or (skip_existing and oid in known_oids):
                     continue
                 seen_oids.add(oid)
-                try:
-                    res = fetch_and_score_live_fink_object(
-                        oid, scorer, include_fp=include_fp, api_base=api_base, client=cli
-                    )
-                    if stop_event is not None and stop_event.is_set():
+                todo.append(oid)
+                if len(todo) >= min(int(per_tag), rem):
+                    break
+
+            tag_cnt = 0
+
+            def _fetch_fink(oid_i: str):
+                return oid_i, fetch_fink_object_lightcurve(
+                    oid_i, include_fp=include_fp, api_base=api_base, client=cli
+                )
+
+            with ThreadPoolExecutor(max_workers=n_workers) as pool:
+                futs = {pool.submit(_fetch_fink, o): o for o in todo}
+                for fut in as_completed(futs):
+                    if scored >= max_total or (stop_event is not None and stop_event.is_set()):
                         break
-                    store.upsert_alert(
-                        dia_object_id=oid,
-                        score=res["score"],
-                        live_meta=res["live_meta"],
-                        raw_photometry=res["raw_photometry"],
-                        fink_tag=tag,
-                    )
-                    scored += 1
-                    tag_cnt += 1
-                except Exception as exc:
-                    log.warning("Fink LSST object score failed for %s (%s): %s", oid, tag, exc)
-                    errors += 1
+                    oid_cur = futs[fut]
+                    try:
+                        oid_i, (src_rows, fp_rows, obj_row) = fut.result()
+                        res = score_fink_object_payload(oid_i, src_rows, fp_rows, obj_row, scorer)
+                        if stop_event is not None and stop_event.is_set():
+                            break
+                        store.upsert_alert(
+                            dia_object_id=oid_i,
+                            score=res["score"],
+                            live_meta=res["live_meta"],
+                            raw_photometry=res["raw_photometry"],
+                            fink_tag=tag,
+                        )
+                        scored += 1
+                        tag_cnt += 1
+                    except Exception as exc:
+                        log.warning("Fink LSST object score failed for %s (%s): %s", oid_cur, tag, exc)
+                        errors += 1
             by_tag[tag] = tag_cnt
 
     now = utc_now_iso()

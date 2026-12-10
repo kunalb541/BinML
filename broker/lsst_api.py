@@ -100,9 +100,10 @@ class LSSTUploadCsvRequest(BaseModel):
 class LSSTPollRequest(BaseModel):
     source: str = Field(default="antares", pattern="^(antares|fink|both)$")
     tags: Optional[List[str]] = Field(default=None, max_length=16)
-    per_tag: int = Field(default=25, ge=1, le=50)
-    max_total: int = Field(default=40, ge=1, le=120)
+    per_tag: int = Field(default=150, ge=1, le=1000)
+    max_total: int = Field(default=200, ge=1, le=1000)
     include_fp: bool = Field(default=True)
+    skip_existing: bool = Field(default=True)
 
 
 _SAFE_OID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
@@ -321,7 +322,7 @@ def build_lsst_router(
         tns_only: bool = Query(False),
         tag: Optional[str] = Query(None),
         search: Optional[str] = Query(None, max_length=64),
-        sort: str = Query("latest_mjd", pattern="^(latest_mjd|top_prob|ood|jsd)$"),
+        sort: str = Query("latest_mjd", pattern="^(latest_mjd|n_obs|top_prob|ood|jsd)$"),
         limit: int = Query(100, ge=1, le=500),
         offset: int = Query(0, ge=0),
     ):
@@ -354,7 +355,7 @@ def build_lsst_router(
         tns_only: bool = Query(False),
         tag: Optional[str] = Query(None),
         search: Optional[str] = Query(None, max_length=64),
-        sort: str = Query("latest_mjd", pattern="^(latest_mjd|top_prob|ood|jsd)$"),
+        sort: str = Query("latest_mjd", pattern="^(latest_mjd|n_obs|top_prob|ood|jsd)$"),
         limit: int = Query(500, ge=1, le=500),
     ):
         items = store.list_alerts(
@@ -718,6 +719,7 @@ def build_lsst_router(
                         max_total=cfg_req.max_total,
                         include_fp=cfg_req.include_fp,
                         stop_event=stop_event,
+                        skip_existing=cfg_req.skip_existing,
                     )
                 if cfg_req.source == "antares":
                     return poll_live_antares_lsst(
@@ -727,6 +729,7 @@ def build_lsst_router(
                         per_tag=cfg_req.per_tag,
                         max_total=cfg_req.max_total,
                         stop_event=stop_event,
+                        skip_existing=cfg_req.skip_existing,
                     )
                 res_a = poll_live_antares_lsst(
                     store,
@@ -735,15 +738,17 @@ def build_lsst_router(
                     per_tag=cfg_req.per_tag,
                     max_total=cfg_req.max_total,
                     stop_event=stop_event,
+                    skip_existing=cfg_req.skip_existing,
                 )
                 res_f = poll_live_fink_lsst(
                     store,
                     sc,
-                    tags=("in_tns",),
-                    per_tag=10,
-                    max_total=12,
+                    tags=DEFAULT_FINK_LSST_TAGS,
+                    per_tag=min(40, cfg_req.per_tag),
+                    max_total=min(80, cfg_req.max_total),
                     include_fp=cfg_req.include_fp,
                     stop_event=stop_event,
+                    skip_existing=cfg_req.skip_existing,
                 )
                 return {
                     "source": "antares+fink",

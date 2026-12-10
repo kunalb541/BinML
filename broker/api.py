@@ -463,25 +463,31 @@ def create_app(engine: BrokerEngine) -> FastAPI:
                     try:
                         # Runs under dedicated poll lock (NEVER holds `_compute_sem()` across network I/O!)
                         async with _lsst_poll_lock():
+                            n_stored = await asyncio.to_thread(lsst_store.count_alerts)
+                            # Fast initial backfill (500+ live Rubin alerts), then +150 new/updated alerts every cycle!
+                            ant_batch = 400 if n_stored < 500 else 150
+                            fink_per_tag = 35 if n_stored < 500 else 15
+                            fink_max = 120 if n_stored < 500 else 40
                             res_a = await asyncio.to_thread(
                                 poll_live_antares_lsst,
                                 lsst_store,
                                 lsst_scorer,
-                                per_tag=40,
-                                max_total=50,
+                                per_tag=ant_batch,
+                                max_total=ant_batch,
                                 stop_event=lsst_stop_event,
+                                skip_existing=True,
                             )
                             res_f = await asyncio.to_thread(
                                 poll_live_fink_lsst,
                                 lsst_store,
                                 lsst_scorer,
-                                tags=("in_tns",),
-                                per_tag=10,
-                                max_total=12,
+                                per_tag=fink_per_tag,
+                                max_total=fink_max,
                                 stop_event=lsst_stop_event,
+                                skip_existing=True,
                             )
                         log.info(
-                            "LSST live poll finished: antares=%s (err=%s) fink_tns=%s (err=%s)",
+                            "LSST live poll finished: antares=%s (err=%s) fink=%s (err=%s)",
                             res_a.get("scored"), res_a.get("errors"), res_f.get("scored"), res_f.get("errors"),
                         )
                     except asyncio.CancelledError:

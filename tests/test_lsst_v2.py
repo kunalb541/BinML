@@ -705,6 +705,19 @@ def test_breaker12_all_regressions(tmp_path):
     assert row["n_valid_obs"] == 120 and row["n_forced_sources"] == 110 and len(lc["mjd"]) == 120
     assert row["top_class"] == "SNIa" and row["hostgal_photoz"] == pytest.approx(0.19)
     assert row["fink_main_label"] == "ANTARES:ANT2026xyz"
+    # Sort by number of observations (`n_obs`) + incremental known-set dedup helpers!
+    st.upsert_alert(
+        "171300002", {**sc_120, "n_valid_obs": 350},
+        {"ra": 150.2, "dec": 1.2, "latest_mjd": 61380.0, "first_mjd": 61340.0,
+         "n_dia_sources": 350, "n_forced_sources": 0, "fink_main_label": "ANTARES:ANT2026dense"},
+        fink_tag="antares:young_rubin_transients",
+    )
+    by_obs = st.list_alerts(sort="n_obs")
+    assert [r["dia_object_id"] for r in by_obs] == ["171300002", "171300001"]
+    known_ant = st.get_known_antares_loci()
+    assert "ANT2026dense" in known_ant and "ANT2026xyz" in known_ant
+    known_fink = st.get_known_fink_objects()
+    assert "171300002" not in known_fink  # ANTARES-only row still eligible for Fink forced-phot/TNS enrichment!
     st.close()
 
     # 5. API tests: malformed prv_candidates->422, Roman routing (R/Z/Y, fid, GAS, Roman-GBTDS), 0-obs->422, save clock, false saved
@@ -774,6 +787,11 @@ def test_breaker12_all_regressions(tmp_path):
             "packet": {"sources": [{"r:midpointMjdTai": 61390.0, "r:band": "g", "r:psfFlux": 2000.0, "r:psfFluxErr": 50.0, "r:ra": 150.0, "r:dec": 1.0}]},
         })
         assert rl.status_code == 200 and rl.json()["saved"] is False
+
+        # Sort by number of observations (`sort=n_obs`) accepted on BOTH Rubin/LSST & Roman endpoints!
+        assert client.get("/api/v1/lsst/alerts?sort=n_obs").status_code == 200
+        assert client.get("/api/v1/lsst/alerts.csv?sort=n_obs").status_code == 200
+        assert client.get("/api/v1/alerts?sort=n_obs").status_code == 200
 
 
 

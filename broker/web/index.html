@@ -165,6 +165,7 @@
 
         <select id="lsstSortSelect" aria-label="Sort Rubin alerts">
           <option value="latest_mjd">Newest first</option>
+          <option value="n_obs">Most observations</option>
           <option value="top_prob">Highest confidence</option>
           <option value="ood">Most unusual (OOD)</option>
           <option value="jsd">Most model disagreement</option>
@@ -342,6 +343,7 @@
 
         <select id="sortSelect" aria-label="Sort Roman objects">
           <option value="priority">Priority</option>
+          <option value="n_obs">Most observations</option>
           <option value="p_nonpspl">P(Anomaly)</option>
           <option value="p_micro">P(Microlensing)</option>
           <option value="delta_p">Rising ΔP</option>
@@ -845,6 +847,6 @@
   </div>
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=3.4" defer></script>
+  <script src="/static/app.js?v=3.5" defer></script>
 </body>
 </html>

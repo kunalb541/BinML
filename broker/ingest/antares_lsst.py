@@ -17,6 +17,7 @@ live Rubin transients alongside Fink LSST:
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import logging
 import math
@@ -65,11 +66,14 @@ def _safe_json_obj(resp: httpx.Response) -> Dict[str, Any]:
 def fetch_antares_lsst_loci(
     tag: str = "young_rubin_transients",
     *,
-    limit: int = 20,
+    limit: int = 100,
     api_base: str = ANTARES_V2_API_BASE,
     client: Optional[httpx.Client] = None,
+    skip_known: Optional[Dict[str, float]] = None,
+    max_scan: int = 5000,
+    stop_event: Optional[threading.Event] = None,
 ) -> List[Dict[str, Any]]:
-    """Fetch latest live Rubin/LSST loci (`lsst:*`) matching an ANTARES v2 tag."""
+    """Fetch latest live Rubin/LSST loci (`lsst:*`) matching an ANTARES v2 tag, skipping unchanged stored loci."""
     own = client is None
     cli = client or httpx.Client(timeout=20.0, follow_redirects=True)
     base = api_base.rstrip("/")
@@ -77,14 +81,14 @@ def fetch_antares_lsst_loci(
     out: List[Dict[str, Any]] = []
     seen = set()
     try:
-        # ANTARES v2 paginates via `offset` & `limit` (ignoring JSON:API `page[number]`/`page[size]`)
+        # ANTARES v2 paginates via `offset` & `limit` up to 100 loci/page (`10,000+` Rubin transients)
         target = max(1, int(limit))
         offset = 0
-        max_pages = max(1, min(8, (target + 24) // 25 + 2))
-        for _ in range(max_pages):
-            if len(out) >= target:
+        scan_cap = max(target, int(max_scan))
+        while len(out) < target and offset < scan_cap:
+            if stop_event is not None and stop_event.is_set():
                 break
-            page_lim = min(50, max(10, target - len(out) + 10))
+            page_lim = min(100, max(25, min(scan_cap - offset, (target - len(out)) + (100 if skip_known else 10))))
             r = cli.get(
                 f"{base}/loci",
                 params={
@@ -112,12 +116,48 @@ def fetch_antares_lsst_loci(
                 if not newest_id.startswith("lsst:"):
                     continue
                 seen.add(lid)
+                if skip_known and lid in skip_known:
+                    newest_mjd = _valid_float(props.get("newest_alert_observation_time"), 40000.0, 90000.0)
+                    if newest_mjd is None or newest_mjd <= skip_known[lid] + 1e-4:
+                        continue
                 out.append(loc)
                 if len(out) >= target:
                     break
             if len(rows) < page_lim:
                 break
         return out
+    finally:
+        if own:
+            cli.close()
+
+
+def fetch_antares_locus_alerts_and_cats(
+    locus_id: str,
+    *,
+    api_base: str = ANTARES_V2_API_BASE,
+    client: Optional[httpx.Client] = None,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Fetch alert history and catalog cross-matches for one ANTARES v2 locus (skips redundant `/loci/{id}` GET)."""
+    own = client is None
+    cli = client or httpx.Client(timeout=25.0, follow_redirects=True)
+    base = api_base.rstrip("/")
+    lid = str(locus_id).strip()
+    if not _SAFE_LOCUS_ID_RE.match(lid) or ".." in lid or lid.startswith("."):
+        raise ValueError(f"Invalid ANTARES locus_id: {locus_id!r}")
+    lid_q = quote(lid, safe="")
+    try:
+        r_al = cli.get(f"{base}/loci/{lid_q}/alerts")
+        r_al.raise_for_status()
+        alerts = [a for a in (_safe_json_obj(r_al).get("data") or []) if isinstance(a, dict)]
+
+        cat_matches: List[Dict[str, Any]] = []
+        try:
+            r_cat = cli.get(f"{base}/loci/{lid_q}/catalog-matches")
+            if r_cat.status_code == 200:
+                cat_matches = [c for c in (_safe_json_obj(r_cat).get("data") or []) if isinstance(c, dict)]
+        except Exception as exc:
+            log.debug("ANTARES catalog-matches skipped for %s: %s", lid, exc)
+        return alerts, cat_matches
     finally:
         if own:
             cli.close()
@@ -413,51 +453,88 @@ def poll_live_antares_lsst(
     scorer: OnnxLSSTEnsembleScorer,
     *,
     tags: Sequence[str] = DEFAULT_ANTARES_LSST_TAGS,
-    per_tag: int = 20,
-    max_total: int = 40,
+    per_tag: int = 150,
+    max_total: int = 200,
     api_base: str = ANTARES_V2_API_BASE,
     stop_event: Optional[threading.Event] = None,
+    skip_existing: bool = True,
+    max_workers: int = 6,
 ) -> Dict[str, Any]:
-    """Poll live public Rubin/LSST alerts from NOIRLab ANTARES v2, score with ONNX ensemble, and store."""
+    """Poll live public Rubin/LSST alerts from NOIRLab ANTARES v2 concurrently, skipping unchanged stored loci."""
     scored = 0
     errors = 0
     seen_lids = set()
     by_tag: Dict[str, int] = {}
+    known_loci = store.get_known_antares_loci() if skip_existing else {}
+    use_v2_meta = bool(getattr(scorer, "is_v2", False))
+    n_workers = max(1, min(int(max_workers), 8))
 
-    with httpx.Client(timeout=25.0, follow_redirects=True) as cli:
+    limits = httpx.Limits(max_connections=n_workers * 2, max_keepalive_connections=n_workers * 2)
+    with httpx.Client(timeout=25.0, follow_redirects=True, limits=limits) as cli:
         for tag in tags:
             if scored >= max_total or (stop_event is not None and stop_event.is_set()):
                 break
+            rem = max_total - scored
+            want = min(int(per_tag), rem)
             try:
-                loci = fetch_antares_lsst_loci(tag, limit=per_tag, api_base=api_base, client=cli)
+                loci = fetch_antares_lsst_loci(
+                    tag, limit=want, api_base=api_base, client=cli, skip_known=known_loci, stop_event=stop_event
+                )
             except Exception as exc:
                 log.warning("ANTARES LSST tag poll failed for %s: %s", tag, exc)
                 errors += 1
                 continue
-            tag_cnt = 0
+
+            todo: List[Tuple[str, Dict[str, Any]]] = []
             for loc in loci:
-                if scored >= max_total or (stop_event is not None and stop_event.is_set()):
-                    break
                 lid = str(loc.get("locus_id") or loc.get("id") or "").strip()
                 if not lid or lid in seen_lids:
                     continue
                 seen_lids.add(lid)
-                try:
-                    res = fetch_and_score_live_antares_locus(lid, scorer, api_base=api_base, client=cli)
-                    if stop_event is not None and stop_event.is_set():
+                todo.append((lid, loc))
+                if len(todo) >= rem:
+                    break
+
+            tag_cnt = 0
+
+            def _fetch_one(pair: Tuple[str, Dict[str, Any]]) -> Tuple[str, Dict[str, Any], List[Dict[str, Any]], List[Dict[str, Any]]]:
+                lid_i, loc_i = pair
+                al_i, cats_i = fetch_antares_locus_alerts_and_cats(lid_i, api_base=api_base, client=cli)
+                return lid_i, loc_i, al_i, cats_i
+
+            # Process in modest chunks so RAM stays tiny (<2 MB) and stop_event responds rapidly
+            chunk_sz = max(n_workers * 4, 24)
+            with ThreadPoolExecutor(max_workers=n_workers) as pool:
+                for c_start in range(0, len(todo), chunk_sz):
+                    if scored >= max_total or (stop_event is not None and stop_event.is_set()):
                         break
-                    store.upsert_alert(
-                        dia_object_id=res["dia_object_id"],
-                        score=res["score"],
-                        live_meta=res["live_meta"],
-                        raw_photometry=res["raw_photometry"],
-                        fink_tag=f"antares:{tag}",
-                    )
-                    scored += 1
-                    tag_cnt += 1
-                except Exception as exc:
-                    log.warning("ANTARES LSST locus score failed for %s (%s): %s", lid, tag, exc)
-                    errors += 1
+                    batch = todo[c_start : c_start + chunk_sz]
+                    futs = {pool.submit(_fetch_one, item): item[0] for item in batch}
+                    for fut in as_completed(futs):
+                        if scored >= max_total or (stop_event is not None and stop_event.is_set()):
+                            break
+                        lid_cur = futs[fut]
+                        try:
+                            lid_i, loc_i, al_i, cats_i = fut.result()
+                            tok = tokenize_antares_v2_lsst_locus(loc_i, al_i, cats_i, use_v2_meta=use_v2_meta)
+                            if int(tok.get("n_valid", 0)) == 0:
+                                errors += 1
+                                continue
+                            score = scorer.score_one(tok)
+                            if stop_event is not None and stop_event.is_set():
+                                break
+                            store.upsert_alert(
+                                dia_object_id=tok["live_meta"]["dia_object_id"],
+                                score=score,
+                                live_meta=tok["live_meta"],
+                                raw_photometry=tok["raw_photometry"],
+                                fink_tag=f"antares:{tag}",
+                            )
+                            scored += 1
+                            tag_cnt += 1
+                        except Exception as exc:
+                            log.warning("ANTARES LSST locus score failed for %s (%s): %s", lid_cur, tag, exc)
+                            errors += 1
             by_tag[tag] = tag_cnt
 
     now = utc_now_iso()

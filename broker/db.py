@@ -658,6 +658,7 @@ class BrokerDB:
 
         order_map = {
             "priority": "tier_rank DESC, p_nonpspl DESC, p_micro DESC",
+            "n_obs": "ndet DESC, p_nonpspl DESC",
             "p_nonpspl": "p_nonpspl DESC, p_micro DESC",
             "p_micro": "p_micro DESC, p_nonpspl DESC",
             "delta_p": "delta_p_nonpspl DESC, p_nonpspl DESC",

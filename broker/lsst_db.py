@@ -188,6 +188,7 @@ class LSSTAlertStore:
                     CREATE INDEX IF NOT EXISTS idx_lsst_latest_mjd ON lsst_alerts(latest_mjd DESC);
                     CREATE INDEX IF NOT EXISTS idx_lsst_top_sky ON lsst_alerts(top_class_sky);
                     CREATE INDEX IF NOT EXISTS idx_lsst_ood ON lsst_alerts(is_class99_anomaly, mahalanobis_norm DESC);
+                    CREATE INDEX IF NOT EXISTS idx_lsst_n_obs ON lsst_alerts(n_valid_obs DESC, latest_mjd DESC);
 
                     CREATE TABLE IF NOT EXISTS lsst_state (
                         key TEXT PRIMARY KEY,
@@ -479,6 +480,7 @@ class LSSTAlertStore:
 
         sort_map = {
             "latest_mjd": "latest_mjd DESC",
+            "n_obs": "n_valid_obs DESC, latest_mjd DESC",
             "top_prob": f"{prob_col} DESC",
             "ood": "mahalanobis_norm DESC, epistemic_jsd DESC",
             "jsd": "epistemic_jsd DESC",
@@ -619,6 +621,29 @@ class LSSTAlertStore:
             "conformal95_match_rate": round(n_c95 / n_eval, 4) if n_eval > 0 else None,
             "recent": items[:20],
         }
+
+    def get_known_antares_loci(self) -> Dict[str, float]:
+        """Return `{antares_locus_id: latest_mjd}` for fast incremental deduplication during ANTARES polling."""
+        def _q(con: sqlite3.Connection) -> Dict[str, float]:
+            rows = con.execute(
+                "SELECT fink_main_label, latest_mjd FROM lsst_alerts WHERE fink_main_label LIKE 'ANTARES:%'"
+            ).fetchall()
+            out: Dict[str, float] = {}
+            for lbl, mjd in rows:
+                lid = str(lbl or "")[8:].strip()
+                if lid:
+                    out[lid] = float(mjd) if mjd is not None else 0.0
+            return out
+        return self._exec_read(_q)
+
+    def get_known_fink_objects(self) -> set[str]:
+        """Return `dia_object_id`s already fetched from Fink (still allows Fink to enrich ANTARES-only rows)."""
+        def _q(con: sqlite3.Connection) -> set[str]:
+            rows = con.execute(
+                "SELECT dia_object_id FROM lsst_alerts WHERE COALESCE(fink_tag, '') NOT LIKE 'antares:%'"
+            ).fetchall()
+            return {str(r[0]) for r in rows}
+        return self._exec_read(_q)
 
     def summary_stats(self) -> Dict[str, Any]:
         def _q(con: sqlite3.Connection) -> Dict[str, Any]:
