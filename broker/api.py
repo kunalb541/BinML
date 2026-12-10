@@ -454,47 +454,97 @@ def create_app(engine: BrokerEngine) -> FastAPI:
         lsst_stop_event.clear()
         poll_task: Optional[asyncio.Task] = None
         if int(cfg.lsst_auto_poll_minutes or 0) > 0 and lsst_scorer is not None:
-            interval_s = max(60, int(cfg.lsst_auto_poll_minutes) * 60)
+            live_interval_s = max(60, min(int(cfg.lsst_auto_poll_minutes) * 60, 180))
+            max_stored_objects = max(500, int(os.environ.get("BINML_LSST_MAX_OBJECTS", "20000")))
 
             async def _lsst_poll_loop() -> None:
                 log = logging.getLogger("binml.lsst_poller")
                 await asyncio.sleep(5.0)
                 while not lsst_stop_event.is_set():
+                    next_sleep_s = live_interval_s
                     try:
                         # Runs under dedicated poll lock (NEVER holds `_compute_sem()` across network I/O!)
                         async with _lsst_poll_lock():
                             n_stored = await asyncio.to_thread(lsst_store.count_alerts)
-                            # Fast initial backfill (500+ live Rubin alerts), then +150 new/updated alerts every cycle!
-                            ant_batch = 400 if n_stored < 500 else 150
-                            fink_per_tag = 35 if n_stored < 500 else 15
-                            fink_max = 120 if n_stored < 500 else 40
-                            res_a = await asyncio.to_thread(
+                            # 1. Live head check (always grabs brand-new/updated Cerro Pachon Rubin events!)
+                            res_head_a = await asyncio.to_thread(
                                 poll_live_antares_lsst,
                                 lsst_store,
                                 lsst_scorer,
-                                per_tag=ant_batch,
-                                max_total=ant_batch,
+                                per_tag=35,
+                                max_total=35,
+                                start_offset=0,
+                                max_scan=250,
+                                sort_field="-properties.newest_alert_observation_time",
                                 stop_event=lsst_stop_event,
                                 skip_existing=True,
+                                max_workers=4,
                             )
                             res_f = await asyncio.to_thread(
                                 poll_live_fink_lsst,
                                 lsst_store,
                                 lsst_scorer,
-                                per_tag=fink_per_tag,
-                                max_total=fink_max,
+                                per_tag=25 if n_stored < 600 else 12,
+                                max_total=60 if n_stored < 600 else 30,
                                 stop_event=lsst_stop_event,
                                 skip_existing=True,
+                                max_workers=4,
                             )
+
+                            # 2. Continuous cursor-tracked ANTARES v2 backfill (richest curves first, then full 10k catalog!)
+                            bf_scored = 0
+                            n_stored_now = await asyncio.to_thread(lsst_store.count_alerts)
+                            if n_stored_now < max_stored_objects and not lsst_stop_event.is_set():
+                                phase = str(await asyncio.to_thread(lsst_store.get_state, "antares_backfill_phase", "rich") or "rich")
+                                bf_off = int(await asyncio.to_thread(lsst_store.get_state, "antares_backfill_offset", 0) or 0)
+                                if phase == "rich":
+                                    sort_f = "-properties.num_alerts"
+                                    phase_cap = 1500
+                                    batch_sz = 60
+                                else:
+                                    sort_f = "-properties.newest_alert_observation_time"
+                                    phase_cap = 9900
+                                    batch_sz = 80
+                                res_bf = await asyncio.to_thread(
+                                    poll_live_antares_lsst,
+                                    lsst_store,
+                                    lsst_scorer,
+                                    per_tag=batch_sz,
+                                    max_total=batch_sz,
+                                    start_offset=bf_off,
+                                    max_scan=min(600, max(100, phase_cap - bf_off)),
+                                    sort_field=sort_f,
+                                    stop_event=lsst_stop_event,
+                                    skip_existing=True,
+                                    max_workers=5,
+                                )
+                                bf_scored = int(res_bf.get("scored", 0))
+                                next_off = int(res_bf.get("next_offset", bf_off))
+                                reached_end = bool(res_bf.get("reached_end", False)) or next_off >= phase_cap
+                                if not lsst_stop_event.is_set():
+                                    if reached_end:
+                                        if phase == "rich":
+                                            await asyncio.to_thread(lsst_store.set_state, "antares_backfill_phase", "chron")
+                                            await asyncio.to_thread(lsst_store.set_state, "antares_backfill_offset", 0)
+                                        else:
+                                            await asyncio.to_thread(lsst_store.set_state, "antares_backfill_phase", "live")
+                                            await asyncio.to_thread(lsst_store.set_state, "antares_backfill_offset", 0)
+                                    else:
+                                        await asyncio.to_thread(lsst_store.set_state, "antares_backfill_offset", next_off)
+                                        # Actively backfilling: run polite 25s micro-batches (~150-200 live Rubin alerts/min!)
+                                        if phase in ("rich", "chron") and (bf_scored > 0 or next_off > bf_off):
+                                            next_sleep_s = 25
+
                         log.info(
-                            "LSST live poll finished: antares=%s (err=%s) fink=%s (err=%s)",
-                            res_a.get("scored"), res_a.get("errors"), res_f.get("scored"), res_f.get("errors"),
+                            "LSST continuous sync finished: head_antares=%s backfill=%s fink=%s total=%s (next=%ss)",
+                            res_head_a.get("scored"), bf_scored, res_f.get("scored"),
+                            await asyncio.to_thread(lsst_store.count_alerts), next_sleep_s,
                         )
                     except asyncio.CancelledError:
                         raise
                     except Exception as exc:
                         log.warning("LSST live background poll failed: %s", exc)
-                    await asyncio.sleep(interval_s)
+                    await asyncio.sleep(next_sleep_s)
 
             poll_task = asyncio.create_task(_lsst_poll_loop())
         try:
@@ -574,7 +624,9 @@ def create_app(engine: BrokerEngine) -> FastAPI:
         "/api/v1/simulate/",
         "/api/v1/replay/",
         "/api/v1/lsst/classify/",
+        "/api/v1/lsst/simulate/",
         "/api/v1/lsst/ingest/",
+        "/api/v1/lsst/refresh",
     )
     _EXPENSIVE_POST_SUFFIXES = ("/xmatch", "/vetting")
     _EXPENSIVE_GET_EXACT = {"/api/v1/alerts.csv", "/api/v1/vetting/export.csv", "/api/v1/lsst/alerts.csv"}
@@ -593,6 +645,7 @@ def create_app(engine: BrokerEngine) -> FastAPI:
         "font-src 'self' https://fonts.gstatic.com data:; "
         "img-src 'self' data: blob: https:; "
         "connect-src 'self' https://aladin.cds.unistra.fr https://alasky.cds.unistra.fr https://alaskybis.cds.unistra.fr https:; "
+        "frame-src 'self' https://antares.noirlab.edu; "
         "worker-src 'self' blob:; "
         "object-src 'none'; frame-ancestors 'none'; base-uri 'self'"
     )

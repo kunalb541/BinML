@@ -6,10 +6,10 @@
   <title>Bramhaand — Classified Rubin &amp; Roman Streams · Powered by BinML</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" defer></script>
   <script src="https://aladin.cds.unistra.fr/AladinLite/api/v3/latest/aladin.js" defer></script>
-  <link rel="stylesheet" href="/static/styles.css?v=3.4" />
+  <link rel="stylesheet" href="/static/styles.css?v=3.6" />
 </head>
 <body>
   <div class="sky-backdrop" aria-hidden="true"></div>
@@ -20,25 +20,7 @@
       <div class="topbar-left">
         <div class="brand-lockup">
           <a class="brand" href="/" aria-label="Bramhaand Observatory Home">
-            <div class="brand-crest" aria-hidden="true">
-              <svg viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <defs>
-                  <linearGradient id="gRing" x1="4" y1="4" x2="32" y2="32" gradientUnits="userSpaceOnUse">
-                    <stop stop-color="#F4F5F7" stop-opacity="0.85"/>
-                    <stop offset="1" stop-color="#9CA3B2" stop-opacity="0.3"/>
-                  </linearGradient>
-                  <linearGradient id="gCore" x1="8" y1="8" x2="28" y2="28" gradientUnits="userSpaceOnUse">
-                    <stop stop-color="#38BDF8"/>
-                    <stop offset="1" stop-color="#FF6B4A"/>
-                  </linearGradient>
-                </defs>
-                <circle cx="18" cy="18" r="14.5" stroke="url(#gRing)" stroke-width="1.2" stroke-dasharray="2.2 2.8"/>
-                <circle cx="18" cy="18" r="8.2" stroke="url(#gCore)" stroke-width="1.5"/>
-                <circle cx="18" cy="18" r="2.2" fill="#F4F5F7"/>
-                <circle cx="25.6" cy="11.4" r="2.0" fill="#FF6B4A"/>
-              </svg>
-            </div>
-            <span class="display-font">BRAMHAAND</span>
+            <span class="display-font brand-wordmark">BRAMHAAND</span>
           </a>
           <span class="brand-byline hide-sm">Powered by <strong>BinML</strong> · <a href="https://arxiv.org/abs/2612.04300" target="_blank" rel="noopener">See Paper ↗</a> · <a href="https://github.com/kunalb541/BinML" target="_blank" rel="noopener">See GitHub ↗</a></span>
         </div>
@@ -51,9 +33,9 @@
               <span class="live-dot-sm hidden" id="lsstOnlineDot" aria-hidden="true"></span>
               <span>Rubin / LSST</span>
             </button>
-            <button class="tab" data-view="stream">
+            <button class="tab tab-coming-soon" data-view="stream" title="Roman GBTDS Season 1 launches Feb 12, 2027 — live stream coming soon">
               <span>Roman</span>
-              <span class="nav-tag" id="romanNavTag">Replay</span>
+              <span class="nav-tag nav-tag-soon" id="romanNavTag">Coming Soon</span>
             </button>
           </div>
           <span class="nav-sep" aria-hidden="true"></span>
@@ -64,6 +46,15 @@
       </div>
 
       <div class="topbar-right">
+        <!-- Global Pill Lookup Object by ID (ANTARES / Rubin diaObjectId / TNS / RA, Dec) -->
+        <form class="topbar-lookup" id="globalLookupForm" role="search" aria-label="Lookup object by ID">
+          <svg class="topbar-lookup-ico ico ico-xs" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="7.25" cy="7.25" r="4.5"/>
+            <path d="M10.7 10.7L13.5 13.5"/>
+          </svg>
+          <input type="text" id="globalLookupInput" placeholder="Lookup Object by ID" aria-label="Lookup Object by ID" autocomplete="off" spellcheck="false" />
+        </form>
+
         <!-- Contextual LSST Live Sync Readout (shown only in Rubin/LSST view) -->
         <div class="ctx-cluster" id="lsstHeaderStatus" aria-live="polite">
           <span class="ctx-status mono" id="lsstHeaderSync">Loading Rubin alerts…</span>
@@ -112,7 +103,6 @@
 
         <div class="header-actions hide-sm">
           <button class="btn btn-nav btn-sm" id="btnSubscribe" title="Subscribe via Atom/RSS or Python">Alerts Feed</button>
-          <button class="btn btn-nav btn-sm" id="btnTimeline" title="Rubin &amp; Roman mission dates">Schedule</button>
         </div>
       </div>
     </div>
@@ -126,6 +116,11 @@
     <div class="triage-bar">
       <div class="queue-tabs" id="lsstClassPills" role="tablist" aria-label="Rubin alert queues">
         <button class="queue-pill active" data-lcls="">All <span class="q-count mono" id="lsstKpiTotal">—</span></button>
+        <div class="seg-group" id="lsstDomainGroup" role="group" aria-label="Galactic vs Extragalactic filter">
+          <button class="seg-btn active" data-domain="">All Sky</button>
+          <button class="seg-btn" data-domain="galactic">Galactic <span class="q-count mono" id="lsstKpiGal">—</span></button>
+          <button class="seg-btn" data-domain="extragalactic">Extragalactic <span class="q-count mono" id="lsstKpiExgal">—</span></button>
+        </div>
         <button class="queue-pill" data-lcls="__TNS__">In TNS <span class="q-count mono" id="lsstKpiTns">—</span></button>
         <button class="queue-pill pill-ood" data-lcls="__OOD__">Unusual <span class="q-count mono" id="lsstKpiOod">—</span></button>
         <select id="lsstClassSelect" class="queue-select" aria-label="Filter by transient class">
@@ -159,13 +154,13 @@
             <circle cx="7.25" cy="7.25" r="4.5"/>
             <path d="M10.7 10.7L13.5 13.5"/>
           </svg>
-          <input type="text" id="lsstSearchInput" placeholder="Search TNS, class, or paste ANT… / Rubin ID" />
+          <input type="text" id="lsstSearchInput" placeholder="Search ID, TNS, or RA, Dec" />
           <kbd class="search-kbd" aria-hidden="true">/</kbd>
         </div>
 
         <select id="lsstSortSelect" aria-label="Sort Rubin alerts">
+          <option value="n_obs" selected>Most observations</option>
           <option value="latest_mjd">Newest first</option>
-          <option value="n_obs">Most observations</option>
           <option value="top_prob">Highest confidence</option>
           <option value="ood">Most unusual (OOD)</option>
           <option value="jsd">Most model disagreement</option>
@@ -186,15 +181,17 @@
       <button class="btn btn-primary btn-sm" id="btnLsstLiveLookup">Fetch &amp; classify live</button>
     </div>
 
-    <!-- Master-Detail Split: 34% Scannable Queue | 66% Focused Observatory Dossier -->
+    <!-- Master-Detail Split: Equal-Height Side-by-Side Select Queue & Observation Dossier -->
     <div class="master-detail">
       <section class="panel queue-panel" aria-label="Rubin alert queue">
         <div class="queue-header">
           <span class="queue-title">Classified Rubin Stream</span>
           <span class="queue-meta mono" id="lsstTableCount">Loading…</span>
         </div>
-        <div class="queue-list" id="lsstTableBody" role="listbox" aria-label="Rubin objects">
-          <div class="empty-state">Loading live Vera C. Rubin / LSST alerts…</div>
+        <div class="queue-list-wrap">
+          <div class="queue-list" id="lsstTableBody" role="listbox" aria-label="Rubin objects">
+            <div class="empty-state">Loading live Vera C. Rubin / LSST alerts…</div>
+          </div>
         </div>
       </section>
 
@@ -213,63 +210,109 @@
         </div>
 
         <div class="inspector-content hidden" id="lsstInspectorContent">
-          <!-- Step 1: Identity & Actions -->
-          <div class="dossier-head">
-            <div class="dossier-head-main">
-              <div class="dossier-title-row">
-                <h1 class="mono" id="lsstInspOid">—</h1>
-                <span class="badge badge-tns hidden" id="lsstInspTnsBadge"></span>
-                <span class="badge badge-neutral hidden" id="lsstInspOodBadge">Unusual</span>
+          <!-- Step 1 & 2: Identity + Verdict alongside In-Flow Observation Sky Picture (Zero Floating) -->
+          <div class="dossier-hero">
+            <div class="dossier-hero-main">
+              <div class="dossier-head">
+                <div class="dossier-head-main">
+                  <div class="dossier-title-row">
+                    <h1 class="mono" id="lsstInspOid">—</h1>
+                    <span class="badge badge-tns hidden" id="lsstInspTnsBadge"></span>
+                    <span class="badge badge-neutral hidden" id="lsstInspOodBadge">Unusual</span>
+                  </div>
+                  <div class="dossier-sub-row">
+                    <span class="mono" id="lsstInspCoords">—</span>
+                    <button class="inline-copy-btn" id="btnLsstCopyCoords" title="Copy RA/Dec coordinates">Copy</button>
+                  </div>
+                </div>
+                <div class="dossier-actions">
+                  <button class="btn btn-ghost btn-sm" id="btnLsstShareLink" title="Copy direct link to this object">Share</button>
+                  <a class="btn btn-primary btn-sm" id="lsstBtnFinkPortal" href="#" target="_blank" rel="noopener">
+                    <span id="lsstBtnPortalText">ANTARES</span>
+                    <svg class="ico ico-xs" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 11L11 5M6.5 5H11v4.5"/></svg>
+                  </a>
+                </div>
               </div>
-              <div class="dossier-sub-row">
-                <span class="mono" id="lsstInspCoords">—</span>
-                <button class="inline-copy-btn" id="btnLsstCopyCoords" title="Copy RA/Dec coordinates">Copy</button>
+
+              <!-- Plain-English Verdict Summary -->
+              <div class="verdict-card" id="lsstVerdictCard">
+                <div class="verdict-top">
+                  <span class="verdict-dot" id="lsstVerdictDot" aria-hidden="true"></span>
+                  <span class="verdict-headline" id="lsstVerdictHeadline">—</span>
+                  <span class="class-badge hidden" id="lsstInspClass">—</span>
+                </div>
+                <p class="verdict-detail" id="lsstVerdictDetail">—</p>
               </div>
             </div>
-            <div class="dossier-actions">
-              <button class="btn btn-ghost btn-sm" id="btnLsstShareLink" title="Copy direct link to this object">Share</button>
-              <a class="btn btn-primary btn-sm" id="lsstBtnFinkPortal" href="#" target="_blank" rel="noopener">
-                <span id="lsstBtnPortalText">ANTARES</span>
-                <svg class="ico ico-xs" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 11L11 5M6.5 5H11v4.5"/></svg>
+
+            <!-- In-Flow Sky / Rubin Cutout Picture Inside Observation Box -->
+            <div class="obs-cutout-card" id="lsstCutoutCard">
+              <a class="obs-cutout-frame" id="lsstCutoutLink" href="#" target="_blank" rel="noopener" title="Open full sky viewer in new tab">
+                <img id="lsstCutoutImg" alt="Sky image at Rubin alert coordinates" loading="lazy" />
+                <div class="obs-cutout-fallback hidden" id="lsstCutoutFallback">Sky cutout unavailable</div>
+                <svg class="obs-reticle" viewBox="0 0 100 100" aria-hidden="true">
+                  <line x1="50" y1="30" x2="50" y2="43" />
+                  <line x1="50" y1="57" x2="50" y2="70" />
+                  <line x1="30" y1="50" x2="43" y2="50" />
+                  <line x1="57" y1="50" x2="70" y2="50" />
+                  <circle cx="50" cy="50" r="10" fill="none" />
+                </svg>
               </a>
+              <div class="obs-cutout-bar">
+                <div class="obs-cutout-tabs" id="lsstCutoutModeTabs" role="group" aria-label="Observation picture source">
+                  <button type="button" class="obs-mini-btn active" data-cutout-mode="sky" title="DESI Legacy DR10 / DSS2 sky cutout">Sky</button>
+                  <button type="button" class="obs-mini-btn" data-cutout-mode="science" title="Rubin Science stamp (via Fink)">Sci</button>
+                  <button type="button" class="obs-mini-btn" data-cutout-mode="difference" title="Rubin Difference stamp (via Fink)">Diff</button>
+                </div>
+                <span class="obs-cutout-meta mono" id="lsstCutoutCaption">DESI DR10</span>
+              </div>
             </div>
           </div>
 
-          <!-- Step 2: Plain-English Verdict Summary (Whisper-Minimal, No Duplicate Pill) -->
-          <div class="verdict-card" id="lsstVerdictCard">
-            <div class="verdict-top">
-              <span class="verdict-dot" id="lsstVerdictDot" aria-hidden="true"></span>
-              <span class="verdict-headline" id="lsstVerdictHeadline">—</span>
-              <span class="class-badge hidden" id="lsstInspClass">—</span>
-            </div>
-            <p class="verdict-detail" id="lsstVerdictDetail">—</p>
-          </div>
-
-          <!-- Step 3: Full-Width Light Curve (Primary Visual Focus) -->
+          <!-- Step 3: Full-Width Light Curve with BinML Graph <-> ANTARES Graph Toggle -->
           <div class="dossier-section">
             <div class="section-head">
               <div class="section-title-group">
                 <h2>Light Curve</h2>
+                <span class="obs-count-pill mono" id="lsstObsCountBadge">—</span>
+                <div class="seg-group" id="lsstGraphSourceTabs" role="tablist" aria-label="Graph source toggle">
+                  <button class="seg-btn active" data-graph-source="binml">BinML Graph</button>
+                  <button class="seg-btn" data-graph-source="antares">ANTARES Graph</button>
+                </div>
                 <div class="seg-group" id="lsstRangeTabs">
                   <button class="seg-btn active" data-lsst-range="full">Full history</button>
                   <button class="seg-btn" data-lsst-range="30d">Last 30d</button>
                   <button class="seg-btn" data-lsst-range="det">Detections only</button>
                 </div>
               </div>
-              <div class="plot-tools">
+              <div class="plot-tools" id="lsstBinmlPlotTools">
                 <button class="chip-toggle active" id="btnLsstForcedPhot" title="Show or hide forced-photometry baseline points">Forced phot</button>
                 <button class="chip-toggle" id="btnLsstErrBars" title="Toggle ±1σ flux error bars">±1σ</button>
                 <button class="chip-toggle active" id="btnLsstClipOutliers" title="Prevent single extreme outliers from flattening the light curve">Auto-scale Y</button>
               </div>
+              <div class="plot-tools hidden" id="lsstAntaresPlotTools">
+                <div class="seg-group" id="lsstAntaresViewTabs">
+                  <button class="seg-btn active" data-antares-view="mag">Magnitude</button>
+                  <button class="seg-btn" data-antares-view="embed">ANTARES Page</button>
+                </div>
+                <button class="chip-toggle active" id="btnLsstAntaresErrBars" title="Toggle ±1σ magnitude error bars">±1σ</button>
+              </div>
             </div>
 
-            <!-- Quiet Inline Outlier Caption (only visible when spikes were actually clipped) -->
+            <!-- Quiet Inline Caption (Outlier clipping in BinML mode OR ANTARES source info in ANTARES mode) -->
             <div class="plot-notice hidden" id="lsstOutlierNotice">
               <span id="lsstOutlierText"></span>
               <button class="inline-action-btn" id="btnLsstShowFullY">Show full scale</button>
             </div>
+            <div class="plot-notice hidden" id="lsstAntaresNotice">
+              <span id="lsstAntaresNoticeText"></span>
+              <a class="inline-action-btn" id="lsstAntaresExtLink" href="#" target="_blank" rel="noopener">Open in ANTARES ↗</a>
+            </div>
 
             <div id="lsstLcPlot" class="plot-box plot-box-lg"></div>
+            <div id="lsstAntaresEmbedWrap" class="antares-embed-wrap hidden">
+              <iframe id="lsstAntaresFrame" title="NOIRLab ANTARES Locus Light Curve" loading="lazy" referrerpolicy="no-referrer"></iframe>
+            </div>
           </div>
 
           <!-- Step 4: Top Class Probabilities (Clean, Uncrowded) -->
@@ -312,9 +355,19 @@
   </section>
 
   <!-- ======================================================================
-       VIEW 2: Classified Roman Stream (Pre-Launch Replay / Live Broker)
+       VIEW 2: Classified Roman Stream (Coming Soon — Pre-Launch Preview)
        ====================================================================== -->
-  <section class="page-shell hidden" id="view-stream">
+  <section class="page-shell roman-coming-soon hidden" id="view-stream">
+    <div class="coming-soon-banner" role="status">
+      <div class="coming-soon-left">
+        <span class="coming-soon-pill mono">COMING SOON</span>
+        <strong>Nancy Grace Roman Space Telescope Live Stream</strong>
+        <span class="muted">GBTDS Season 1 begins Feb 12, 2027 · Showing pre-launch simulated replay preview below.</span>
+      </div>
+      <button type="button" class="btn btn-ghost btn-sm" id="btnBackToLiveLsst">Switch to Live Rubin / LSST →</button>
+    </div>
+
+    <div class="roman-preview-dim">
     <!-- Minimalist Single-Row Triage Bar (Matches Rubin / LSST Architecture) -->
     <div class="triage-bar" id="streamFilters">
       <div class="queue-tabs" id="tierPills" role="tablist" aria-label="Roman classified queues">
@@ -387,8 +440,10 @@
             </label>
           </div>
         </div>
-        <div class="queue-list" id="alertTableBody" role="listbox" aria-label="Roman objects">
-          <div class="empty-state">Loading classified Roman stream…</div>
+        <div class="queue-list-wrap">
+          <div class="queue-list" id="alertTableBody" role="listbox" aria-label="Roman objects">
+            <div class="empty-state">Loading classified Roman stream…</div>
+          </div>
         </div>
       </section>
 
@@ -407,31 +462,53 @@
         </div>
 
         <div class="inspector-content hidden" id="inspectorContent">
-          <div class="dossier-head">
-            <div class="dossier-head-main">
-              <div class="dossier-title-row">
-                <h1 class="mono" id="inspOid">—</h1>
-                <span class="tier-badge" id="inspTier">—</span>
-                <span class="class-badge" id="inspLabel">—</span>
-                <span class="ood-badge mono hidden" id="inspOodBadge">OOD</span>
-                <span class="truth-pill mono hidden" id="inspTruthBadge"></span>
+          <div class="dossier-hero">
+            <div class="dossier-hero-main">
+              <div class="dossier-head">
+                <div class="dossier-head-main">
+                  <div class="dossier-title-row">
+                    <h1 class="mono" id="inspOid">—</h1>
+                    <span class="tier-badge" id="inspTier">—</span>
+                    <span class="class-badge" id="inspLabel">—</span>
+                    <span class="ood-badge mono hidden" id="inspOodBadge">OOD</span>
+                    <span class="truth-pill mono hidden" id="inspTruthBadge"></span>
+                  </div>
+                  <div class="dossier-sub-row">
+                    <span class="mono" id="inspCoords">—</span>
+                    <button class="inline-copy-btn" id="btnRomanCopyCoords" title="Copy RA/Dec coordinates">Copy</button>
+                  </div>
+                </div>
+                <div class="dossier-actions">
+                  <button class="btn btn-ghost btn-sm" id="btnShareLink" title="Copy direct link to this object">Share</button>
+                  <a class="btn btn-ghost btn-sm" id="btnEventCsv" href="#">CSV</a>
+                </div>
               </div>
-              <div class="dossier-sub-row">
-                <span class="mono" id="inspCoords">—</span>
-                <button class="inline-copy-btn" id="btnRomanCopyCoords" title="Copy RA/Dec coordinates">Copy</button>
-              </div>
-            </div>
-            <div class="dossier-actions">
-              <button class="btn btn-ghost btn-sm" id="btnShareLink" title="Copy direct link to this object">Share</button>
-              <a class="btn btn-ghost btn-sm" id="btnEventCsv" href="#">CSV</a>
-            </div>
-          </div>
 
-          <div class="inspector-metrics-row">
-            <span class="meta-chip" id="inspBaseline">—</span>
-            <span class="meta-chip meta-chip-accent mono" id="inspPeakDelta">Δm —</span>
-            <span class="meta-chip mono" id="inspNdet">—</span>
-            <span class="meta-chip mono" id="inspEnergy" title="Logit Energy E(x): higher values indicate out-of-distribution morphology">E —</span>
+              <div class="inspector-metrics-row">
+                <span class="meta-chip" id="inspBaseline">—</span>
+                <span class="meta-chip meta-chip-accent mono" id="inspPeakDelta">Δm —</span>
+                <span class="meta-chip mono" id="inspNdet">—</span>
+                <span class="meta-chip mono" id="inspEnergy" title="Logit Energy E(x): higher values indicate out-of-distribution morphology">E —</span>
+              </div>
+            </div>
+
+            <!-- In-Flow Sky Picture Inside Roman Observation Box -->
+            <div class="obs-cutout-card" id="romanCutoutCard">
+              <a class="obs-cutout-frame" id="romanCutoutLink" href="#" target="_blank" rel="noopener" title="Open Aladin sky viewer in new tab">
+                <img id="romanCutoutImg" alt="Galactic Bulge sky image at Roman target coordinates" loading="lazy" />
+                <div class="obs-cutout-fallback hidden" id="romanCutoutFallback">Sky cutout unavailable</div>
+                <svg class="obs-reticle" viewBox="0 0 100 100" aria-hidden="true">
+                  <line x1="50" y1="30" x2="50" y2="43" />
+                  <line x1="50" y1="57" x2="50" y2="70" />
+                  <line x1="30" y1="50" x2="43" y2="50" />
+                  <line x1="57" y1="50" x2="70" y2="50" />
+                  <circle cx="50" cy="50" r="10" fill="none" />
+                </svg>
+              </a>
+              <div class="obs-cutout-bar">
+                <span class="obs-cutout-meta mono" id="romanCutoutCaption">DECaPS2 · 1.5′</span>
+              </div>
+            </div>
           </div>
 
           <!-- Primary Focus: Multi-Band Photometry -->
@@ -559,6 +636,7 @@
         </div>
       </aside>
     </div>
+    </div>
   </section>
 
   <!-- ======================================================================
@@ -588,7 +666,6 @@
             <option value="label">Color by: Classified Type</option>
             <option value="survey">Color by: Survey (Rubin vs Roman)</option>
             <option value="confidence">Color by: Confidence</option>
-            <option value="ood">Color by: Anomaly / OOD</option>
           </select>
         </div>
       </div>
@@ -655,8 +732,15 @@
           </div>
         </div>
 
-        <!-- Mode B: 10-Family Parametric Simulator -->
+        <!-- Mode B: Dual-Survey Parametric Simulator (Rubin / LSST 6-Band 20-Class + Roman WFI 6-Class) -->
         <div class="sim-body hidden" id="simPresetsPane">
+          <div class="sim-survey-row">
+            <span class="muted">Survey Simulator</span>
+            <div class="seg-group" id="simSurveyTabs" role="tablist" aria-label="Simulator survey">
+              <button class="seg-btn active" data-sim-survey="lsst">Rubin / LSST (ugrizy · 20-class)</button>
+              <button class="seg-btn" data-sim-survey="roman">Roman (WFI · 6-class)</button>
+            </div>
+          </div>
           <div class="sim-presets" id="simPresetCards"></div>
           <div class="sim-params-head">
             <h3 id="simSelectedTitle">Select a template</h3>
@@ -665,7 +749,7 @@
           <div class="sim-params-grid" id="simParamInputs"></div>
           <div class="sim-actions">
             <button class="btn btn-primary" id="btnSimPreview">Run Simulation</button>
-            <button class="btn btn-ghost" id="btnSimInject">Inject into Roman Stream</button>
+            <button class="btn btn-ghost hidden" id="btnSimInject">Inject into Roman Stream</button>
             <button class="btn btn-ghost btn-sm" id="btnSimRandomSeed">New Seed</button>
           </div>
         </div>
@@ -775,45 +859,8 @@
         <div id="provenanceDetails" class="prov-list"></div>
         <div class="notice-box" id="scientificNotice"></div>
       </div>
-
-      <div class="panel api-card api-wide">
-        <div class="api-card-head">
-          <h2>Recent Roman Ingest Runs</h2>
-        </div>
-        <div class="table-wrap">
-          <table class="alert-table">
-            <thead>
-              <tr>
-                <th>Run</th>
-                <th>UTC</th>
-                <th>Source</th>
-                <th>Window</th>
-                <th class="num">Stars</th>
-                <th class="num">New Epochs</th>
-                <th class="num">Confirmed</th>
-                <th class="num">Latency</th>
-                <th>Backend</th>
-              </tr>
-            </thead>
-            <tbody id="runsTableBody"></tbody>
-          </table>
-        </div>
-      </div>
     </div>
   </section>
-
-  <!-- Schedule Modal -->
-  <div class="modal-backdrop hidden" id="timelineModal">
-    <div class="modal-card">
-      <div class="modal-head">
-        <h2>Rubin / LSST &amp; Roman Schedule</h2>
-        <button class="btn btn-ghost btn-sm btn-icon" id="btnCloseModal" aria-label="Close modal">
-          <svg class="ico ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-        </button>
-      </div>
-      <div class="timeline-list" id="timelineBody"></div>
-    </div>
-  </div>
 
   <!-- Alerts Feed Subscribe Modal -->
   <div class="modal-backdrop hidden" id="subscribeModal">
@@ -847,6 +894,6 @@
   </div>
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=3.5" defer></script>
+  <script src="/static/app.js?v=3.6" defer></script>
 </body>
 </html>

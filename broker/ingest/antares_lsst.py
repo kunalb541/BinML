@@ -49,6 +49,7 @@ log = logging.getLogger(__name__)
 
 ANTARES_V2_API_BASE = "https://api.antares.noirlab.edu/v2"
 MAX_ANTARES_RESPONSE_BYTES = 10_485_760  # 10 MB safety cap
+ANTARES_MAX_ES_OFFSET = 9950  # ANTARES Elasticsearch index.max_result_window is 10,000
 DEFAULT_ANTARES_LSST_TAGS: Tuple[str, ...] = ("young_rubin_transients",)
 _SAFE_LOCUS_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 
@@ -70,30 +71,43 @@ def fetch_antares_lsst_loci(
     api_base: str = ANTARES_V2_API_BASE,
     client: Optional[httpx.Client] = None,
     skip_known: Optional[Dict[str, float]] = None,
-    max_scan: int = 5000,
+    start_offset: int = 0,
+    max_scan: int = 9900,
+    sort_field: str = "-properties.newest_alert_observation_time",
     stop_event: Optional[threading.Event] = None,
+    out_meta: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
-    """Fetch latest live Rubin/LSST loci (`lsst:*`) matching an ANTARES v2 tag, skipping unchanged stored loci."""
+    """Fetch live Rubin/LSST loci (`lsst:*`) matching an ANTARES v2 tag, supporting cursor offsets & skipping unchanged loci."""
     own = client is None
     cli = client or httpx.Client(timeout=20.0, follow_redirects=True)
     base = api_base.rstrip("/")
     es_q = {"query": {"term": {"tags": tag}}}
     out: List[Dict[str, Any]] = []
     seen = set()
+    reached_end = False
     try:
-        # ANTARES v2 paginates via `offset` & `limit` up to 100 loci/page (`10,000+` Rubin transients)
+        # ANTARES v2 paginates via `offset` & `limit` up to 100 loci/page (Elasticsearch max window 10,000)
         target = max(1, int(limit))
-        offset = 0
-        scan_cap = max(target, int(max_scan))
-        while len(out) < target and offset < scan_cap:
+        offset = max(0, min(int(start_offset), ANTARES_MAX_ES_OFFSET))
+        scan_end = min(ANTARES_MAX_ES_OFFSET, offset + max(target, int(max_scan)))
+        while len(out) < target and offset < scan_end:
             if stop_event is not None and stop_event.is_set():
                 break
-            page_lim = min(100, max(25, min(scan_cap - offset, (target - len(out)) + (100 if skip_known else 10))))
+            rem_window = scan_end - offset
+            if rem_window <= 0:
+                reached_end = True
+                break
+            page_lim = min(100, rem_window, max(25, (target - len(out)) + (100 if skip_known else 10)))
+            if offset + page_lim > ANTARES_MAX_ES_OFFSET:
+                page_lim = ANTARES_MAX_ES_OFFSET - offset
+            if page_lim <= 0:
+                reached_end = True
+                break
             r = cli.get(
                 f"{base}/loci",
                 params={
                     "elasticsearch_query": json.dumps(es_q),
-                    "sort": "-properties.newest_alert_observation_time",
+                    "sort": sort_field,
                     "offset": offset,
                     "limit": page_lim,
                 },
@@ -101,6 +115,7 @@ def fetch_antares_lsst_loci(
             r.raise_for_status()
             rows = _safe_json_obj(r).get("data") or []
             if not rows:
+                reached_end = True
                 break
             offset += len(rows)
             for item in rows:
@@ -123,8 +138,12 @@ def fetch_antares_lsst_loci(
                 out.append(loc)
                 if len(out) >= target:
                     break
-            if len(rows) < page_lim:
+            if len(rows) < page_lim or offset >= ANTARES_MAX_ES_OFFSET:
+                reached_end = True
                 break
+        if out_meta is not None:
+            out_meta["next_offset"] = offset
+            out_meta["reached_end"] = reached_end
         return out
     finally:
         if own:
@@ -448,6 +467,137 @@ def fetch_and_score_live_antares_locus(
     }
 
 
+def find_antares_locus_by_coords(
+    ra_deg: float,
+    dec_deg: float,
+    *,
+    radius_deg: float = 0.0015,
+    api_base: str = ANTARES_V2_API_BASE,
+    client: Optional[httpx.Client] = None,
+) -> Optional[str]:
+    """Resolve the nearest NOIRLab ANTARES v2 locus ID at `(ra_deg, dec_deg)` within `radius_deg`."""
+    if not (math.isfinite(ra_deg) and math.isfinite(dec_deg)):
+        return None
+    own = client is None
+    cli = client or httpx.Client(timeout=12.0, follow_redirects=True)
+    base = api_base.rstrip("/")
+    cos_dec = max(0.05, math.cos(math.radians(dec_deg)))
+    d_ra = radius_deg / cos_dec
+    cone_q = {
+        "query": {
+            "bool": {
+                "filter": [
+                    {"range": {"ra": {"gte": ra_deg - d_ra, "lte": ra_deg + d_ra}}},
+                    {"range": {"dec": {"gte": dec_deg - radius_deg, "lte": dec_deg + radius_deg}}},
+                ]
+            }
+        }
+    }
+    try:
+        r = cli.get(
+            f"{base}/loci",
+            params={"elasticsearch_query": json.dumps(cone_q), "limit": 5},
+        )
+        if r.status_code != 200:
+            return None
+        rows = _safe_json_obj(r).get("data") or []
+        best_lid: Optional[str] = None
+        best_key: Tuple[int, float] = (2, 1e9)
+        for item in rows:
+            loc = item.get("locus") if isinstance(item, dict) and isinstance(item.get("locus"), dict) else item
+            if not isinstance(loc, dict):
+                continue
+            lid = str(loc.get("locus_id") or loc.get("id") or "").strip()
+            l_ra = _valid_float(loc.get("ra"), -360.0, 360.0)
+            l_dec = _valid_float(loc.get("dec"), -90.0, 90.0)
+            if not lid or l_ra is None or l_dec is None:
+                continue
+            sep = angular_sep_deg(ra_deg, dec_deg, l_ra, l_dec)
+            if sep > radius_deg:
+                continue
+            newest = str((loc.get("properties") or {}).get("newest_alert_id") or "")
+            # Prefer Rubin/LSST loci (`lsst:*`), then smallest angular separation
+            rank = (0 if newest.startswith("lsst:") else 1, sep)
+            if rank < best_key:
+                best_key = rank
+                best_lid = lid
+        return best_lid
+    except Exception as exc:
+        log.debug("ANTARES cone lookup failed at (%.4f, %.4f): %s", ra_deg, dec_deg, exc)
+        return None
+    finally:
+        if own:
+            cli.close()
+
+
+def fetch_antares_magnitude_lightcurve(
+    locus_id: str,
+    *,
+    api_base: str = ANTARES_V2_API_BASE,
+    client: Optional[httpx.Client] = None,
+) -> Dict[str, Any]:
+    """Fetch native NOIRLab ANTARES v2 apparent-magnitude light curve (`ant_mag`, `ant_magerr`, `ant_maglim`) for a locus."""
+    lid = str(locus_id).strip()
+    if not _SAFE_LOCUS_ID_RE.match(lid) or ".." in lid or lid.startswith("."):
+        raise ValueError(f"Invalid ANTARES locus_id: {locus_id!r}")
+    own = client is None
+    cli = client or httpx.Client(timeout=18.0, follow_redirects=True)
+    base = api_base.rstrip("/")
+    lid_q = quote(lid, safe="")
+    try:
+        r = cli.get(f"{base}/loci/{lid_q}/alerts")
+        r.raise_for_status()
+        alerts = [a for a in (_safe_json_obj(r).get("data") or []) if isinstance(a, dict)]
+        rows: List[Tuple[float, str, Optional[float], Optional[float], Optional[float], bool, str]] = []
+        for al in alerts:
+            props = al.get("properties") or {}
+            mjd = _valid_float(props.get("ant_mjd") or al.get("mjd"), 40000.0, 90000.0)
+            if mjd is None:
+                continue
+            band_raw = str(props.get("lsst_diaSource_band") or props.get("ant_passband") or "").strip().lower()
+            if not band_raw:
+                continue
+            survey_id = props.get("ant_survey")
+            survey_lbl = "LSST" if str(survey_id) == "4" or str(al.get("id") or "").startswith("lsst:") else str(al.get("survey") or survey_id or "ANTARES")
+            mag = _valid_float(props.get("ant_mag"), 5.0, 35.0)
+            mag_err = _valid_float(props.get("ant_magerr"), 0.0, 10.0)
+            mag_lim = _valid_float(props.get("ant_maglim"), 5.0, 35.0)
+            is_ul = False
+            if mag is None:
+                # Try converting positive Rubin psfFlux (nJy) -> AB mag (`31.4 - 2.5*log10(f_nJy)`)
+                f_njy = _valid_float(props.get("lsst_diaSource_psfFlux"), -1e12, 1e12)
+                fe_njy = _valid_float(props.get("lsst_diaSource_psfFluxErr"), 1e-6, 1e12)
+                if f_njy is not None and f_njy > 0.0:
+                    mag = 31.4 - 2.5 * math.log10(f_njy)
+                    if fe_njy is not None:
+                        mag_err = min(5.0, 1.0857362047581294 * fe_njy / f_njy)
+                elif mag_lim is not None:
+                    is_ul = True
+                elif fe_njy is not None:
+                    mag_lim = 31.4 - 2.5 * math.log10(5.0 * fe_njy)
+                    is_ul = True
+                else:
+                    continue
+            rows.append((mjd, band_raw, mag, mag_err, mag_lim, is_ul, survey_lbl))
+        rows.sort(key=lambda x: x[0])
+        return {
+            "source": "antares_v2",
+            "antares_locus_id": lid,
+            "portal_url": f"https://antares.noirlab.edu/loci/{lid_q}",
+            "n_points": len(rows),
+            "mjd": [round(r[0], 6) for r in rows],
+            "band": [r[1] for r in rows],
+            "mag": [round(r[2], 4) if r[2] is not None else None for r in rows],
+            "mag_err": [round(r[3], 4) if r[3] is not None else None for r in rows],
+            "mag_lim": [round(r[4], 4) if r[4] is not None else None for r in rows],
+            "is_upper_limit": [r[5] for r in rows],
+            "survey": [r[6] for r in rows],
+        }
+    finally:
+        if own:
+            cli.close()
+
+
 def poll_live_antares_lsst(
     store: LSSTAlertStore,
     scorer: OnnxLSSTEnsembleScorer,
@@ -459,6 +609,9 @@ def poll_live_antares_lsst(
     stop_event: Optional[threading.Event] = None,
     skip_existing: bool = True,
     max_workers: int = 6,
+    start_offset: int = 0,
+    max_scan: int = 9900,
+    sort_field: str = "-properties.newest_alert_observation_time",
 ) -> Dict[str, Any]:
     """Poll live public Rubin/LSST alerts from NOIRLab ANTARES v2 concurrently, skipping unchanged stored loci."""
     scored = 0
@@ -468,6 +621,8 @@ def poll_live_antares_lsst(
     known_loci = store.get_known_antares_loci() if skip_existing else {}
     use_v2_meta = bool(getattr(scorer, "is_v2", False))
     n_workers = max(1, min(int(max_workers), 8))
+    last_next_offset = int(start_offset)
+    any_reached_end = False
 
     limits = httpx.Limits(max_connections=n_workers * 2, max_keepalive_connections=n_workers * 2)
     with httpx.Client(timeout=25.0, follow_redirects=True, limits=limits) as cli:
@@ -476,10 +631,22 @@ def poll_live_antares_lsst(
                 break
             rem = max_total - scored
             want = min(int(per_tag), rem)
+            meta_out: Dict[str, Any] = {}
             try:
                 loci = fetch_antares_lsst_loci(
-                    tag, limit=want, api_base=api_base, client=cli, skip_known=known_loci, stop_event=stop_event
+                    tag,
+                    limit=want,
+                    api_base=api_base,
+                    client=cli,
+                    skip_known=known_loci,
+                    start_offset=start_offset,
+                    max_scan=max_scan,
+                    sort_field=sort_field,
+                    stop_event=stop_event,
+                    out_meta=meta_out,
                 )
+                last_next_offset = int(meta_out.get("next_offset", start_offset))
+                any_reached_end = any_reached_end or bool(meta_out.get("reached_end", False))
             except Exception as exc:
                 log.warning("ANTARES LSST tag poll failed for %s: %s", tag, exc)
                 errors += 1
@@ -542,4 +709,12 @@ def poll_live_antares_lsst(
         store.set_state("last_antares_poll_utc", now)
         store.set_state("last_poll_utc", now)
         store.set_state("last_antares_poll_summary", {"scored": scored, "errors": errors, "by_tag": by_tag})
-    return {"source": "antares_v2", "scored": scored, "errors": errors, "by_tag": by_tag, "polled_at": now}
+    return {
+        "source": "antares_v2",
+        "scored": scored,
+        "errors": errors,
+        "by_tag": by_tag,
+        "next_offset": last_next_offset,
+        "reached_end": any_reached_end,
+        "polled_at": now,
+    }

@@ -8,18 +8,97 @@ zip-bomb cap on `lc_blob` decompression.
 from __future__ import annotations
 
 import json
+import math
 import os
 from pathlib import Path
 import re
 import sqlite3
 import threading
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 import zlib
 
-from .db import utc_now_iso
+from .db import angular_sep_deg, utc_now_iso
+
+
+_DEC_COORD_RE = re.compile(
+    r"^\s*([+-]?\d+(?:\.\d+)?)\s*(?:[,\s]+)\s*([+-]?\d+(?:\.\d+)?)(?:\s*(?:[,\s]+)\s*(\d+(?:\.\d+)?)\s*(deg|d|arcmin|m|'|arcsec|s|\")?)?\s*$",
+    re.IGNORECASE,
+)
+_SEXAG_COORD_RE = re.compile(
+    r"^\s*(\d{1,2})\s*[:h\s]\s*(\d{1,2})\s*[:m\s]\s*(\d{1,2}(?:\.\d+)?)s?\s*[,;\s]+\s*([+-]?\d{1,2})\s*[:d°\s]\s*(\d{1,2})\s*[:m′'\s]\s*(\d{1,2}(?:\.\d+)?)[s″\"]?(?:\s*[,;\s]+\s*(\d+(?:\.\d+)?)\s*(deg|d|arcmin|m|'|arcsec|s|\")?)?\s*$",
+    re.IGNORECASE,
+)
+
+
+def parse_coordinate_query(text: Optional[str]) -> Optional[Tuple[float, float, float]]:
+    """Parse decimal (`150.1, +2.3[, 0.5]`) or sexagesimal (`10:00:29 +02:20:42`) sky coordinates -> `(ra_deg, dec_deg, radius_deg)`."""
+    if not text:
+        return None
+    s = str(text).strip()
+    if not s:
+        return None
+
+    def _to_radius_deg(val_s: Optional[str], unit_s: Optional[str]) -> float:
+        if not val_s:
+            return 0.5
+        r = float(val_s)
+        u = (unit_s or "deg").lower()
+        if u in ("arcmin", "m", "'"):
+            r /= 60.0
+        elif u in ("arcsec", "s", '"'):
+            r /= 3600.0
+        return max(1e-4, min(r, 45.0))
+
+    m_sex = _SEXAG_COORD_RE.match(s)
+    if m_sex:
+        rh, rm, rs = float(m_sex.group(1)), float(m_sex.group(2)), float(m_sex.group(3))
+        dd_raw = m_sex.group(4)
+        sign = -1.0 if dd_raw.startswith("-") else 1.0
+        dd, dm, ds = abs(float(dd_raw)), float(m_sex.group(5)), float(m_sex.group(6))
+        if rh <= 24 and rm < 60 and rs < 60 and dd <= 90 and dm < 60 and ds < 60:
+            ra_d = (rh + rm / 60.0 + rs / 3600.0) * 15.0
+            dec_d = sign * (dd + dm / 60.0 + ds / 3600.0)
+            if 0.0 <= ra_d <= 360.0 and -90.0 <= dec_d <= 90.0:
+                return (ra_d % 360.0, dec_d, _to_radius_deg(m_sex.group(7), m_sex.group(8)))
+
+    m_dec = _DEC_COORD_RE.match(s)
+    if m_dec:
+        ra_d = float(m_dec.group(1))
+        dec_d = float(m_dec.group(2))
+        if -360.0 <= ra_d <= 360.0 and -90.0 <= dec_d <= 90.0:
+            return (ra_d % 360.0, dec_d, _to_radius_deg(m_dec.group(3), m_dec.group(4)))
+    return None
 
 MAX_LC_BLOB_DECOMPRESSED = 1_048_576  # 1 MB zip-bomb cap
 MAX_STORED_PHOTOMETRY_POINTS = 2000   # guarantees compressed lc_blob << 1 MB on every write!
+
+# Canonical Galactic vs Extragalactic split (covers both BinML-LSST v2 20-class and v1 14-class)
+LSST_GALACTIC_CLASSES: tuple[str, ...] = (
+    "M-dwarf",
+    "Dwarf-Nova",
+    "uLens-Single",
+    "uLens-Binary",
+    "muLens-Single",
+    "Cepheid",
+    "RRL",
+    "Delta-Scuti",
+    "EB",
+    "Mira",
+)
+LSST_EXTRAGALACTIC_CLASSES: tuple[str, ...] = (
+    "SNIa",
+    "SNIa-91bg",
+    "SNIax",
+    "SNIbc",
+    "SNII",
+    "KN",
+    "SLSN-I",
+    "TDE",
+    "ILOT",
+    "CART",
+    "PISN",
+    "AGN",
+)
 
 
 def _cap_photometry(phot: Dict[str, Any], max_points: int = MAX_STORED_PHOTOMETRY_POINTS) -> Dict[str, Any]:
@@ -446,26 +525,44 @@ class LSSTAlertStore:
             "updated_at": row["updated_at"],
         }
 
-    def list_alerts(
+    def _build_filter_sql(
         self,
         *,
         prior_mode: str = "sky",
         top_class: Optional[str] = None,
+        domain: Optional[str] = None,
         ood_only: bool = False,
         tns_only: bool = False,
         tag: Optional[str] = None,
         search: Optional[str] = None,
-        sort: str = "latest_mjd",
-        limit: int = 100,
-        offset: int = 0,
-    ) -> List[Dict[str, Any]]:
+        ra: Optional[float] = None,
+        dec: Optional[float] = None,
+        radius: Optional[float] = None,
+    ) -> Tuple[str, List[Any], Optional[Tuple[float, float, float]]]:
         cls_col = "top_class_pl" if prior_mode in ("plasticc", "balanced") else "top_class_sky"
-        prob_col = "top_prob_pl" if prior_mode in ("plasticc", "balanced") else "top_prob_sky"
         clauses = ["1=1"]
         params: List[Any] = []
+        cone: Optional[Tuple[float, float, float]] = None
+
+        if ra is not None and dec is not None:
+            r_deg = max(1e-4, min(float(radius if radius is not None else 0.5), 45.0))
+            cone = (float(ra) % 360.0, max(-90.0, min(90.0, float(dec))), r_deg)
+        elif search:
+            parsed_cone = parse_coordinate_query(search)
+            if parsed_cone is not None:
+                cone = parsed_cone
+
         if top_class:
             clauses.append(f"{cls_col} = ?")
             params.append(top_class)
+        if domain == "galactic":
+            ph = ",".join("?" for _ in LSST_GALACTIC_CLASSES)
+            clauses.append(f"{cls_col} IN ({ph})")
+            params.extend(LSST_GALACTIC_CLASSES)
+        elif domain == "extragalactic":
+            ph = ",".join("?" for _ in LSST_EXTRAGALACTIC_CLASSES)
+            clauses.append(f"{cls_col} IN ({ph})")
+            params.extend(LSST_EXTRAGALACTIC_CLASSES)
         if ood_only:
             clauses.append("is_class99_anomaly = 1")
         if tns_only:
@@ -473,11 +570,53 @@ class LSSTAlertStore:
         if tag:
             clauses.append("fink_tag = ?")
             params.append(tag)
-        if search:
+        if cone is not None:
+            c_ra, c_dec, c_rad = cone
+            dec_lo = max(-90.0, c_dec - c_rad)
+            dec_hi = min(90.0, c_dec + c_rad)
+            clauses.append("ra_deg IS NOT NULL AND dec_deg IS NOT NULL AND dec_deg BETWEEN ? AND ?")
+            params.extend([dec_lo, dec_hi])
+            cos_dec = math.cos(math.radians(c_dec))
+            if cos_dec > 0.05 and (c_rad / cos_dec) < 179.0:
+                dra = c_rad / cos_dec
+                ra_lo = (c_ra - dra) % 360.0
+                ra_hi = (c_ra + dra) % 360.0
+                if ra_lo <= ra_hi:
+                    clauses.append("ra_deg BETWEEN ? AND ?")
+                    params.extend([ra_lo, ra_hi])
+                else:
+                    clauses.append("(ra_deg >= ? OR ra_deg <= ?)")
+                    params.extend([ra_lo, ra_hi])
+        elif search:
             like = f"%{search.strip()}%"
-            clauses.append("(dia_object_id LIKE ? OR COALESCE(tns_name, '') LIKE ? OR COALESCE(tns_type, '') LIKE ? OR COALESCE(simbad_otype, '') LIKE ?)")
-            params.extend([like, like, like, like])
+            clauses.append("(dia_object_id LIKE ? OR COALESCE(tns_name, '') LIKE ? OR COALESCE(tns_type, '') LIKE ? OR COALESCE(simbad_otype, '') LIKE ? OR COALESCE(fink_main_label, '') LIKE ?)")
+            params.extend([like, like, like, like, like])
 
+        return " AND ".join(clauses), params, cone
+
+    def list_alerts(
+        self,
+        *,
+        prior_mode: str = "sky",
+        top_class: Optional[str] = None,
+        domain: Optional[str] = None,
+        ood_only: bool = False,
+        tns_only: bool = False,
+        tag: Optional[str] = None,
+        search: Optional[str] = None,
+        ra: Optional[float] = None,
+        dec: Optional[float] = None,
+        radius: Optional[float] = None,
+        sort: str = "latest_mjd",
+        limit: int = 100,
+        offset: int = 0,
+    ) -> List[Dict[str, Any]]:
+        prob_col = "top_prob_pl" if prior_mode in ("plasticc", "balanced") else "top_prob_sky"
+        where_sql, params, cone = self._build_filter_sql(
+            prior_mode=prior_mode, top_class=top_class, domain=domain,
+            ood_only=ood_only, tns_only=tns_only, tag=tag, search=search,
+            ra=ra, dec=dec, radius=radius,
+        )
         sort_map = {
             "latest_mjd": "latest_mjd DESC",
             "n_obs": "n_valid_obs DESC, latest_mjd DESC",
@@ -486,9 +625,22 @@ class LSSTAlertStore:
             "jsd": "epistemic_jsd DESC",
         }
         order_sql = sort_map.get(sort, "latest_mjd DESC")
-        where_sql = " AND ".join(clauses)
+        lim = max(1, min(int(limit), 500))
+        off = max(0, int(offset))
+        if cone is not None:
+            c_ra, c_dec, c_rad = cone
+            sql = f"SELECT {_ALERT_META_COLS} FROM lsst_alerts WHERE {where_sql} ORDER BY {order_sql}"
+            rows = self._exec_read(lambda con: con.execute(sql, params).fetchall())
+            matched = []
+            for r in rows:
+                sep = angular_sep_deg(c_ra, c_dec, float(r["ra_deg"]), float(r["dec_deg"]))
+                if sep <= c_rad:
+                    d = self._row_to_dict(r)
+                    d["sep_arcsec"] = round(sep * 3600.0, 2)
+                    matched.append(d)
+            return matched[off : off + lim]
         sql = f"SELECT {_ALERT_META_COLS} FROM lsst_alerts WHERE {where_sql} ORDER BY {order_sql} LIMIT ? OFFSET ?"
-        params_q = list(params) + [max(1, min(int(limit), 500)), max(0, int(offset))]
+        params_q = list(params) + [lim, off]
         rows = self._exec_read(lambda con: con.execute(sql, params_q).fetchall())
         return [self._row_to_dict(r) for r in rows]
 
@@ -497,29 +649,29 @@ class LSSTAlertStore:
         *,
         prior_mode: str = "sky",
         top_class: Optional[str] = None,
+        domain: Optional[str] = None,
         ood_only: bool = False,
         tns_only: bool = False,
         tag: Optional[str] = None,
         search: Optional[str] = None,
+        ra: Optional[float] = None,
+        dec: Optional[float] = None,
+        radius: Optional[float] = None,
     ) -> int:
-        cls_col = "top_class_pl" if prior_mode in ("plasticc", "balanced") else "top_class_sky"
-        clauses = ["1=1"]
-        params: List[Any] = []
-        if top_class:
-            clauses.append(f"{cls_col} = ?")
-            params.append(top_class)
-        if ood_only:
-            clauses.append("is_class99_anomaly = 1")
-        if tns_only:
-            clauses.append("tns_name IS NOT NULL AND tns_name != ''")
-        if tag:
-            clauses.append("fink_tag = ?")
-            params.append(tag)
-        if search:
-            like = f"%{search.strip()}%"
-            clauses.append("(dia_object_id LIKE ? OR COALESCE(tns_name, '') LIKE ? OR COALESCE(tns_type, '') LIKE ? OR COALESCE(simbad_otype, '') LIKE ?)")
-            params.extend([like, like, like, like])
-        sql = f"SELECT COUNT(*) FROM lsst_alerts WHERE {' AND '.join(clauses)}"
+        where_sql, params, cone = self._build_filter_sql(
+            prior_mode=prior_mode, top_class=top_class, domain=domain,
+            ood_only=ood_only, tns_only=tns_only, tag=tag, search=search,
+            ra=ra, dec=dec, radius=radius,
+        )
+        if cone is not None:
+            c_ra, c_dec, c_rad = cone
+            sql = f"SELECT ra_deg, dec_deg FROM lsst_alerts WHERE {where_sql}"
+            rows = self._exec_read(lambda con: con.execute(sql, params).fetchall())
+            return sum(
+                1 for r in rows
+                if angular_sep_deg(c_ra, c_dec, float(r["ra_deg"]), float(r["dec_deg"])) <= c_rad
+            )
+        sql = f"SELECT COUNT(*) FROM lsst_alerts WHERE {where_sql}"
         return int(self._exec_read(lambda con: con.execute(sql, params).fetchone()[0]))
 
     def get_alert(self, dia_object_id: str) -> Optional[Dict[str, Any]]:
@@ -645,7 +797,28 @@ class LSSTAlertStore:
             return {str(r[0]) for r in rows}
         return self._exec_read(_q)
 
+    def link_antares_locus(self, dia_object_id: str, locus_id: str) -> None:
+        """Persist a resolved `ANTARES:<locus_id>` portal link on an existing Rubin alert row."""
+        lid = str(locus_id or "").strip()
+        if not lid:
+            return
+        with self._write_lock:
+            con = self._connect_rw()
+            try:
+                con.execute(
+                    "UPDATE lsst_alerts SET fink_main_label = ? "
+                    "WHERE dia_object_id = ? AND COALESCE(fink_main_label, '') NOT LIKE 'ANTARES:%'",
+                    (f"ANTARES:{lid}", str(dia_object_id)),
+                )
+                con.commit()
+            finally:
+                if not self._is_memory:
+                    con.close()
+
     def summary_stats(self) -> Dict[str, Any]:
+        gal_set = set(LSST_GALACTIC_CLASSES)
+        exg_set = set(LSST_EXTRAGALACTIC_CLASSES)
+
         def _q(con: sqlite3.Connection) -> Dict[str, Any]:
             tot = int(con.execute("SELECT COUNT(*) FROM lsst_alerts").fetchone()[0])
             c99 = int(con.execute("SELECT COUNT(*) FROM lsst_alerts WHERE is_class99_anomaly = 1").fetchone()[0])
@@ -655,14 +828,20 @@ class LSSTAlertStore:
                 r[0]: int(r[1])
                 for r in con.execute("SELECT top_class_sky, COUNT(*) FROM lsst_alerts GROUP BY top_class_sky ORDER BY COUNT(*) DESC").fetchall()
             }
+            gal_cnt = sum(v for k, v in by_cls.items() if k in gal_set)
+            exg_cnt = sum(v for k, v in by_cls.items() if k in exg_set)
             return {
                 "total_objects": tot,
                 "class99_ood_candidates": c99,
                 "tns_crossmatched": tns,
+                "galactic_count": gal_cnt,
+                "extragalactic_count": exg_cnt,
                 "latest_mjd": max_mjd,
                 "by_class_sky": by_cls,
             }
 
         res = self._exec_read(_q)
         res["last_poll_utc"] = self.get_state("last_poll_utc")
+        res["backfill_phase"] = self.get_state("antares_backfill_phase", "live")
+        res["backfill_offset"] = self.get_state("antares_backfill_offset", 0)
         return res

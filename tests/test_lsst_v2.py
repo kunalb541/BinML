@@ -793,6 +793,87 @@ def test_breaker12_all_regressions(tmp_path):
         assert client.get("/api/v1/lsst/alerts.csv?sort=n_obs").status_code == 200
         assert client.get("/api/v1/alerts?sort=n_obs").status_code == 200
 
+        # Galactic / Extragalactic domain filter on DB + API
+        r_gal = client.get("/api/v1/lsst/alerts?domain=galactic")
+        r_exg = client.get("/api/v1/lsst/alerts?domain=extragalactic")
+        assert r_gal.status_code == 200 and r_exg.status_code == 200
+        assert client.get("/api/v1/lsst/alerts?domain=invalid").status_code == 422
+
+        # Rubin/LSST 6-band simulator presets & live preview (both Galactic & Extragalactic)
+        rp = client.get("/api/v1/lsst/simulate/presets")
+        assert rp.status_code == 200 and "snia" in rp.json()["presets"] and "ulens_binary" in rp.json()["presets"]
+        for etype in ("snia", "ulens_binary"):
+            rsim = client.post("/api/v1/lsst/simulate/preview", json={"event_type": etype, "seed": 42, "n_steps": 5})
+            assert rsim.status_code == 200
+            js = rsim.json()
+            assert js["survey"] == "lsst" and len(js["score"]["probabilities"]) == N_CLASSES_LSST_V2
+            assert len(js["photometry"]["mjd"]) >= 30 and len(js["evolution"]) >= 1
+
+        # LSST CSV upload supports BOTH mag/mag_err AND flux/flux_err natively!
+        mag_csv = "band,mjd,mag,mag_err\n" + "\n".join(
+            f"{['g','r','i','z'][i%4]},{61000.0 + i*1.5:.2f},{20.5 - 0.8*np.exp(-((i-10)/4.0)**2):.4f},0.02"
+            for i in range(24)
+        )
+        rmag = client.post("/api/v1/lsst/classify/upload", json={"text": mag_csv})
+        assert rmag.status_code == 200 and len(rmag.json()["probabilities"]) == N_CLASSES_LSST_V2
+        assert len(rmag.json()["photometry"]["mjd"]) == 24
+
+        # Public Sync /refresh endpoint does NOT require admin token (never returns 401!)
+        # (Monkeypatch pollers to no-op so unit test stays 100% offline!)
+        import broker.lsst_api as lsst_api_mod
+        orig_a, orig_f = lsst_api_mod.poll_live_antares_lsst, lsst_api_mod.poll_live_fink_lsst
+        try:
+            lsst_api_mod.poll_live_antares_lsst = lambda *a, **k: {"scored": 0, "errors": 0}
+            lsst_api_mod.poll_live_fink_lsst = lambda *a, **k: {"scored": 0, "errors": 0}
+            r_ref = client.post("/api/v1/lsst/refresh")
+            assert r_ref.status_code == 200 and r_ref.json()["status"] in ("synced", "fresh", "polling_in_progress")
+        finally:
+            lsst_api_mod.poll_live_antares_lsst = orig_a
+            lsst_api_mod.poll_live_fink_lsst = orig_f
+
+        # Dashboard HTML invariants (exact user design directives)
+        html = client.get("/").text
+        assert "brand-wordmark" in html and "brand-crest" not in html
+        assert 'id="btnTimeline"' not in html and 'id="runsTableBody"' not in html
+        assert 'value="ood">Color by: Anomaly / OOD' not in html
+        assert "Coming Soon" in html and "roman-preview-dim" in html
+        assert 'id="lsstDomainGroup"' in html and 'id="lsstGraphSourceTabs"' in html
+        assert 'id="lsstCutoutImg"' in html and 'id="simSurveyTabs"' in html
+        assert '<option value="n_obs" selected>Most observations</option>' in html
+        # CSP allows inline ANTARES embed while blocking framing of Bramhaand itself
+        csp = client.get("/").headers.get("content-security-policy", "")
+        assert "frame-src 'self' https://antares.noirlab.edu" in csp and "frame-ancestors 'none'" in csp
+
+
+def test_lsst_db_galactic_extragalactic_counts(tmp_path):
+    """Verify LSSTAlertStore Galactic vs Extragalactic filters & summary counts."""
+    from broker.lsst_db import LSSTAlertStore
+
+    st = LSSTAlertStore(tmp_path / "domain.db")
+    base_sc = {
+        "top_prob": 0.9, "top_prob_plasticc": 0.9,
+        "probabilities": {"SNIa": 0.9}, "probabilities_plasticc": {"SNIa": 0.9},
+        "superclass_probabilities": {}, "conformal_set_95": ["SNIa"], "conformal_set_size": 1,
+        "conformal_set_95_plasticc": ["SNIa"], "mahalanobis_norm_score": 0.5,
+        "is_ood_95": False, "is_ood_99": False, "epistemic_jsd": 0.01,
+        "is_class99_anomaly_candidate": False, "n_valid_obs": 50,
+    }
+    st.upsert_alert("1001", {**base_sc, "top_class": "SNIa", "top_class_plasticc": "SNIa"}, {"ra": 150.0, "dec": 1.0, "latest_mjd": 61380.0})
+    st.upsert_alert("1002", {**base_sc, "top_class": "uLens-Binary", "top_class_plasticc": "uLens-Binary"}, {"ra": 267.0, "dec": -29.0, "latest_mjd": 61381.0})
+    st.upsert_alert("1003", {**base_sc, "top_class": "RRL", "top_class_plasticc": "RRL"}, {"ra": 268.0, "dec": -28.0, "latest_mjd": 61382.0})
+    assert [r["dia_object_id"] for r in st.list_alerts(domain="extragalactic")] == ["1001"]
+    assert {r["dia_object_id"] for r in st.list_alerts(domain="galactic")} == {"1002", "1003"}
+    assert st.count_alerts(domain="galactic") == 2 and st.count_alerts(domain="extragalactic") == 1
+    stats = st.summary_stats()
+    assert stats["galactic_count"] == 2 and stats["extragalactic_count"] == 1
+    # Coordinate search: decimal degrees, space-separated, sexagesimal, and explicit cone params!
+    assert [r["dia_object_id"] for r in st.list_alerts(search="150.0, 1.0")] == ["1001"]
+    assert [r["dia_object_id"] for r in st.list_alerts(search="150.0 1.0 0.2")] == ["1001"]
+    assert [r["dia_object_id"] for r in st.list_alerts(search="10:00:00 +01:00:00")] == ["1001"]
+    assert [r["dia_object_id"] for r in st.list_alerts(ra=267.0, dec=-29.0, radius=0.2)] == ["1002"]
+    assert st.count_alerts(search="267.0, -29.0, 2.0") == 2
+    st.close()
+
 
 
 

@@ -15,6 +15,7 @@ maintainers = [{ name = "Kunal Bhatia" }]
 keywords = [
     "microlensing", "gravitational-microlensing", "astronomy", "astrophysics",
     "exoplanets", "deep-learning", "neural-network", "roman-space-telescope",
+    "vera-rubin-observatory", "lsst", "transients", "alert-broker", "onnx",
     "ogle", "light-curve", "classifier", "time-series",
 ]
 classifiers = [
@@ -51,7 +52,8 @@ binml = "binml.cli:main"
 binml-broker = "broker.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/kunalb541/BinML"
+Homepage = "https://www.bramhaand.com"
+Paper = "https://arxiv.org/abs/2612.04300"
 Repository = "https://github.com/kunalb541/BinML"
 Documentation = "https://github.com/kunalb541/BinML/tree/main/docs"
 Issues = "https://github.com/kunalb541/BinML/issues"

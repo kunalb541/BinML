@@ -159,10 +159,14 @@ const state = {
   inspPeriodogram: null,
   selectedDisp: 'FOLLOW_UP',
   simMode: 'upload',
+  simSurvey: 'lsst',
   simPresets: null,
+  simLsstPresets: null,
   simType: 'transit',
+  simLsstType: 'snia',
   simSeed: 20261210,
   lastSimResult: null,
+  lastSimSurvey: 'roman',
   simLcMode: 'time',
   simMagScale: 'delta',
   simShowErr: false,
@@ -181,21 +185,29 @@ const state = {
     alerts: [],
     selectedOid: null,
     selectAbort: null,
+    antaresAbort: null,
     currentItem: null,
     currentPhot: null,
     priorMode: 'sky',
     classFilter: '',
+    domain: '',
     oodOnly: false,
     tnsOnly: false,
-    sort: 'latest_mjd',
+    sort: 'n_obs',
     search: '',
     showErr: false,
     showForced: true,
     clipOutliers: true,
     rangeMode: 'full',
+    graphSource: 'binml',
+    antaresView: 'mag',
+    antaresShowErr: true,
+    antaresCache: {},
+    cutoutMode: 'sky',
     showAllProbs: false,
     limit: 200,
     total: 0,
+    heartbeatTimer: null,
   },
 };
 
@@ -269,9 +281,32 @@ async function apiJson(url, opts = {}) {
 }
 
 function parseConeSearch(text) {
-  const m = text.trim().match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)(?:\s*,\s*(\d+(?:\.\d+)?))?$/);
+  const s = String(text || '').trim();
+  if (!s) return null;
+  const toDeg = (val, unit) => {
+    if (!val) return 0.5;
+    let r = parseFloat(val);
+    const u = String(unit || 'deg').toLowerCase();
+    if (u === 'arcmin' || u === 'm' || u === "'") r /= 60;
+    else if (u === 'arcsec' || u === 's' || u === '"') r /= 3600;
+    return Math.max(0.0001, Math.min(45, r));
+  };
+  const mSex = s.match(/^(\d{1,2})\s*[:h\s]\s*(\d{1,2})\s*[:m\s]\s*(\d{1,2}(?:\.\d+)?)s?\s*[,;\s]+\s*([+-]?\d{1,2})\s*[:d°\s]\s*(\d{1,2})\s*[:m′'\s]\s*(\d{1,2}(?:\.\d+)?)[s″"]?(?:\s*[,;\s]+\s*(\d+(?:\.\d+)?)\s*(deg|d|arcmin|m|'|arcsec|s|")?)?$/i);
+  if (mSex) {
+    const rh = parseFloat(mSex[1]), rm = parseFloat(mSex[2]), rs = parseFloat(mSex[3]);
+    const sign = mSex[4].startsWith('-') ? -1 : 1;
+    const dd = Math.abs(parseFloat(mSex[4])), dm = parseFloat(mSex[5]), ds = parseFloat(mSex[6]);
+    if (rh <= 24 && rm < 60 && rs < 60 && dd <= 90 && dm < 60 && ds < 60) {
+      const ra = ((rh + rm / 60 + rs / 3600) * 15) % 360;
+      const dec = sign * (dd + dm / 60 + ds / 3600);
+      return { ra, dec, radius: toDeg(mSex[7], mSex[8]) };
+    }
+  }
+  const m = s.match(/^([+-]?\d+(?:\.\d+)?)\s*(?:[,\s]+)\s*([+-]?\d+(?:\.\d+)?)(?:\s*(?:[,\s]+)\s*(\d+(?:\.\d+)?)\s*(deg|d|arcmin|m|'|arcsec|s|")?)?$/i);
   if (!m) return null;
-  return { ra: parseFloat(m[1]), dec: parseFloat(m[2]), radius: m[3] ? parseFloat(m[3]) : 0.25 };
+  const ra = parseFloat(m[1]), dec = parseFloat(m[2]);
+  if (ra < -360 || ra > 360 || dec < -90 || dec > 90) return null;
+  return { ra: ((ra % 360) + 360) % 360, dec, radius: toDeg(m[3], m[4]) };
 }
 
 function buildFilterQueryParams({ includeLimit = false, includeTruth = false } = {}) {
@@ -398,7 +433,7 @@ async function refreshStatus() {
     badge.className = `status-pill ${s.mode === 'live' ? 'is-live' : ''}`;
   }
   const navTag = document.getElementById('romanNavTag');
-  if (navTag) navTag.textContent = s.mode === 'live' ? 'Live' : 'Replay';
+  if (navTag) navTag.textContent = s.mode === 'live' ? 'Live' : 'Coming Soon';
 
   const lsstDot = document.getElementById('lsstOnlineDot');
   if (lsstDot) lsstDot.classList.toggle('hidden', !s.lsst_online);
@@ -460,7 +495,7 @@ async function refreshStatus() {
   renderProvenanceAndApi(s);
 }
 
-async function refreshAlerts() {
+async function refreshAlerts({ forceSelectFirst = false } = {}) {
   const params = buildFilterQueryParams({ includeLimit: true, includeTruth: true });
   const data = await apiJson(`/api/v1/alerts?${params.toString()}`);
   state.alerts = data.alerts || [];
@@ -472,7 +507,9 @@ async function refreshAlerts() {
   renderAlertTable();
 
   if (state.activeView === 'stream') {
-    if (state.selectedOid && state.alerts.some((a) => a.oid === state.selectedOid)) {
+    if (forceSelectFirst && state.alerts.length > 0) {
+      await selectStar(state.alerts[0].oid, { silentMissing: true });
+    } else if (state.selectedOid && state.alerts.some((a) => a.oid === state.selectedOid)) {
       await selectStar(state.selectedOid, { silentMissing: true });
     } else if (state.alerts.length > 0) {
       const urlOid = new URLSearchParams(window.location.search).get('oid');
@@ -660,11 +697,50 @@ function renderInspector(detail, lc) {
 
   renderProbBars(probs);
   renderVettingHistory(detail.vetting || [], ev.human_disposition || '');
+  renderRomanCutout(ev);
   renderInspectorLightcurveView();
   renderXmatchCards(detail.catalogs || []);
   if (document.getElementById('romanSkyDrawer')?.open) {
     renderAladinCutout(ev.ra_deg, ev.dec_deg);
   }
+}
+
+function renderRomanCutout(ev) {
+  const img = document.getElementById('romanCutoutImg');
+  const fb = document.getElementById('romanCutoutFallback');
+  const link = document.getElementById('romanCutoutLink');
+  const cap = document.getElementById('romanCutoutCaption');
+  if (!img) return;
+  const ra = Number(ev?.ra_deg);
+  const dec = Number(ev?.dec_deg);
+  if (!Number.isFinite(ra) || !Number.isFinite(dec)) {
+    img.classList.add('hidden');
+    fb?.classList.remove('hidden');
+    return;
+  }
+  const raS = ra.toFixed(6);
+  const decS = dec.toFixed(6);
+  const urls = [
+    { label: 'DECaPS2 · 1.5′', url: `https://alasky.cds.unistra.fr/hips-image-services/hips2fits?hips=CDS/P/DECaPS/DR2/color&width=220&height=220&fov=0.025&projection=TAN&coordsys=icrs&ra=${raS}&dec=${decS}&format=jpg` },
+    { label: '2MASS IR · 1.5′', url: `https://alasky.cds.unistra.fr/hips-image-services/hips2fits?hips=CDS/P/2MASS/color&width=220&height=220&fov=0.025&projection=TAN&coordsys=icrs&ra=${raS}&dec=${decS}&format=jpg` },
+    { label: 'DSS2 · 1.8′', url: `https://alasky.cds.unistra.fr/hips-image-services/hips2fits?hips=CDS/P/DSS2/color&width=220&height=220&fov=0.03&projection=TAN&coordsys=icrs&ra=${raS}&dec=${decS}&format=jpg` },
+  ];
+  if (link) link.href = `https://aladin.cds.unistra.fr/AladinLite/?target=${raS}%20${decS}&fov=0.04&survey=P%2FDECaPS%2FDR2%2Fcolor`;
+  let idx = 0;
+  img.classList.remove('hidden', 'pixelated-stamp');
+  fb?.classList.add('hidden');
+  img.onerror = () => {
+    idx += 1;
+    if (idx < urls.length) {
+      if (cap) cap.textContent = urls[idx].label;
+      img.src = urls[idx].url;
+    } else {
+      img.classList.add('hidden');
+      fb?.classList.remove('hidden');
+    }
+  };
+  if (cap) cap.textContent = urls[0].label;
+  img.src = urls[0].url;
 }
 
 function renderProbBars(classes) {
@@ -1445,25 +1521,56 @@ async function renderSkymap({ forceReload = false } = {}) {
   });
 }
 
-/* ---------------------------------------------------------------------- Simulator Lab & CSV Upload */
+/* ---------------------------------------------------------------------- Simulator Lab & CSV Upload (Dual Survey: Rubin/LSST + Roman) */
 async function initSimulatorLab() {
-  if (!state.simPresets) {
-    const data = await apiJson('/api/v1/simulate/presets');
-    state.simPresets = data.presets || {};
+  if (!state.simPresets || !state.simLsstPresets) {
+    const [romanRes, lsstRes] = await Promise.allSettled([
+      state.simPresets ? Promise.resolve({ presets: state.simPresets }) : apiJson('/api/v1/simulate/presets'),
+      state.simLsstPresets ? Promise.resolve({ presets: state.simLsstPresets }) : apiJson('/api/v1/lsst/simulate/presets'),
+    ]);
+    if (romanRes.status === 'fulfilled') state.simPresets = romanRes.value.presets || {};
+    if (lsstRes.status === 'fulfilled') state.simLsstPresets = lsstRes.value.presets || {};
+    if (!state.simLsstPresets || !Object.keys(state.simLsstPresets).length) {
+      state.simSurvey = 'roman';
+    }
+    syncSimSurveyTabs();
     renderSimPresetCards();
-    selectSimPreset(state.simType);
+    selectSimPreset(state.simSurvey === 'lsst' ? state.simLsstType : state.simType);
     if (state.simMode === 'presets' && !state.lastSimResult) {
       await runSimPreview();
     }
   } else if (state.lastSimResult) {
-    renderSimLightcurveView();
+    if (state.lastSimSurvey === 'lsst') renderSimLsstResults(state.lastSimResult);
+    else renderSimLightcurveView();
   }
+}
+
+function syncSimSurveyTabs() {
+  document.querySelectorAll('#simSurveyTabs .seg-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.simSurvey === state.simSurvey);
+  });
+  const injBtn = document.getElementById('btnSimInject');
+  if (injBtn) {
+    const showInj = state.simSurvey === 'roman' && Boolean(state.status?.replay_enabled);
+    injBtn.classList.toggle('hidden', !showInj);
+  }
+}
+
+function activeSimPresetsMap() {
+  return state.simSurvey === 'lsst' ? (state.simLsstPresets || {}) : (state.simPresets || {});
+}
+
+function activeSimPresetKey() {
+  return state.simSurvey === 'lsst' ? state.simLsstType : state.simType;
 }
 
 function renderSimPresetCards() {
   const el = document.getElementById('simPresetCards');
-  el.innerHTML = Object.entries(state.simPresets || {}).map(([key, info]) => `
-    <button class="preset-card ${key === state.simType ? 'active' : ''}" data-sim-type="${esc(key)}" style="--preset-accent:${presetAccentFor(key, info.category)}">
+  if (!el) return;
+  const presets = activeSimPresetsMap();
+  const curKey = activeSimPresetKey();
+  el.innerHTML = Object.entries(presets).map(([key, info]) => `
+    <button class="preset-card ${key === curKey ? 'active' : ''}" data-sim-type="${esc(key)}" style="--preset-accent:${presetAccentFor(key, info.category)}">
       <div class="preset-cat">${esc(info.category)}</div>
       <div class="preset-title">${esc(info.title)}</div>
     </button>`).join('');
@@ -1476,32 +1583,187 @@ function renderSimPresetCards() {
 }
 
 function selectSimPreset(key) {
-  state.simType = key;
-  document.querySelectorAll('.preset-card').forEach((c) => c.classList.toggle('active', c.dataset.simType === key));
-  const info = state.simPresets[key];
+  const presets = activeSimPresetsMap();
+  const fallbackKey = Object.keys(presets)[0];
+  const chosen = (key && presets[key]) ? key : fallbackKey;
+  if (!chosen) return;
+  if (state.simSurvey === 'lsst') state.simLsstType = chosen;
+  else state.simType = chosen;
+  document.querySelectorAll('#simPresetCards .preset-card').forEach((c) => c.classList.toggle('active', c.dataset.simType === chosen));
+  const info = presets[chosen];
   if (!info) return;
   document.getElementById('simSelectedTitle').textContent = info.title;
   document.getElementById('simSelectedDesc').textContent = info.description;
 
   const grid = document.getElementById('simParamInputs');
-  grid.innerHTML = Object.entries(info.defaults || {}).map(([k, v]) => {
-    if (typeof v === 'boolean') {
+  if (Array.isArray(info.fields) && info.fields.length) {
+    grid.innerHTML = info.fields.map((f) => {
+      const defVal = info.defaults?.[f.key] ?? '';
+      return `
+        <div class="sim-field">
+          <label>${esc(f.label)}</label>
+          <input type="number" step="${f.step ?? 'any'}" min="${f.min ?? ''}" max="${f.max ?? ''}" value="${esc(defVal)}" data-sim-param="${esc(f.key)}" />
+        </div>`;
+    }).join('');
+  } else {
+    grid.innerHTML = Object.entries(info.defaults || {}).map(([k, v]) => {
+      if (typeof v === 'boolean') {
+        return `
+          <div class="sim-field">
+            <label>${esc(k)}</label>
+            <label class="toggle-chip" style="justify-content:space-between">
+              <span>Enabled</span>
+              <input type="checkbox" data-sim-param="${esc(k)}" ${v ? 'checked' : ''} />
+            </label>
+          </div>`;
+      }
+      const step = Number.isInteger(v) ? '1' : '0.01';
       return `
         <div class="sim-field">
           <label>${esc(k)}</label>
-          <label class="toggle-chip" style="justify-content:space-between">
-            <span>Enabled</span>
-            <input type="checkbox" data-sim-param="${esc(k)}" ${v ? 'checked' : ''} />
-          </label>
+          <input type="number" step="${step}" value="${esc(v)}" data-sim-param="${esc(k)}" />
         </div>`;
+    }).join('');
+  }
+}
+
+function setSimPlotChromeForSurvey(survey) {
+  const isLsst = survey === 'lsst';
+  document.getElementById('simLcModeTabs')?.classList.toggle('hidden', isLsst);
+  document.getElementById('simMagScale')?.classList.toggle('hidden', isLsst);
+  document.getElementById('simBandToggles')?.classList.toggle('hidden', isLsst);
+  if (isLsst) document.getElementById('simPhaseBar')?.classList.add('hidden');
+}
+
+function renderSimLsstResults(res) {
+  state.lastSimResult = res;
+  state.lastSimSurvey = 'lsst';
+  setSimPlotChromeForSurvey('lsst');
+  document.getElementById('simResultsEmpty')?.classList.add('hidden');
+  document.getElementById('simResultsContent')?.classList.remove('hidden');
+
+  const sc = res.score || res;
+  const topCls = sc.top_class || '—';
+  const topProb = Number(sc.top_prob || 0);
+  const col = LSST_CLASS_COLORS[topCls] || '#38BDF8';
+  const lblEl = document.getElementById('simVerdictLabel');
+  if (lblEl) {
+    lblEl.textContent = `BinML-LSST v2: ${topCls} ${(topProb * 100).toFixed(1)}%`;
+    lblEl.style.color = col;
+    lblEl.classList.remove('hidden');
+  }
+  document.getElementById('simOodBadge')?.classList.toggle('hidden', !sc.is_class99_anomaly_candidate);
+
+  const hint = res.label_hint || res.title || 'Rubin / LSST 6-band ugrizy';
+  setText('simVerdictMeta', `${hint} · ${sc.n_valid_obs ?? 0} obs · ${Number(sc.latency_ms ?? 0).toFixed(1)} ms`);
+
+  const cset = sc.conformal_set_95 || [];
+  setText(
+    'simDiagMeta',
+    `95% Conformal: [${cset.join(', ') || 'empty'}] · Maha ${Number(sc.mahalanobis_norm_score ?? 0).toFixed(2)} · JSD ${Number(sc.epistemic_jsd ?? 0).toFixed(4)}`,
+  );
+
+  const pairs = Object.entries(sc.probabilities || {}).sort((a, b) => Number(b[1]) - Number(a[1])).slice(0, 10);
+  const barsEl = document.getElementById('simProbBars');
+  if (barsEl) {
+    barsEl.innerHTML = pairs.map(([cls, p]) => {
+      const pct = Math.max(0, Math.min(100, Number(p) * 100)).toFixed(1);
+      const c = LSST_CLASS_COLORS[cls] || '#38BDF8';
+      return `
+        <div class="pbar-row">
+          <div class="pbar-top"><span style="color:${Number(p) > 0.15 ? '#F3F4F6' : '#7C8494'}">${esc(cls)}</span><strong class="mono" style="color:${c}">${pct}%</strong></div>
+          <div class="pbar-track"><div class="pbar-fill" style="width:${pct}%;background:${c}"></div></div>
+        </div>`;
+    }).join('');
+  }
+
+  // Plot 6-band ugrizy signed DIA flux light curve (bands sorted by observation count)
+  const lcEl = document.getElementById('simLcPlot');
+  const phot = res.photometry || {};
+  const mjds = phot.mjd || [];
+  const bands = phot.band || [];
+  const fluxes = phot.flux_fluxcal || phot.flux || [];
+  const errs = phot.flux_err_fluxcal || phot.flux_err || [];
+  const dets = phot.detected || [];
+  if (lcEl && window.Plotly) {
+    const byBand = {};
+    for (let i = 0; i < mjds.length; i++) {
+      const b = String(bands[i] || '').toLowerCase();
+      if (!byBand[b]) byBand[b] = { dx: [], dy: [], de: [], fx: [], fy: [], fe: [] };
+      const iso = mjdToIso(Number(mjds[i]));
+      const fl = Number(fluxes[i]);
+      const er = Number(errs[i] ?? 0);
+      if (dets[i]) { byBand[b].dx.push(iso); byBand[b].dy.push(fl); byBand[b].de.push(er); }
+      else { byBand[b].fx.push(iso); byBand[b].fy.push(fl); byBand[b].fe.push(er); }
     }
-    const step = Number.isInteger(v) ? '1' : '0.01';
-    return `
-      <div class="sim-field">
-        <label>${esc(k)}</label>
-        <input type="number" step="${step}" value="${esc(v)}" data-sim-param="${esc(k)}" />
-      </div>`;
-  }).join('');
+    const bandOrder = Object.entries(byBand)
+      .sort((a, b) => (b[1].dx.length + b[1].fx.length) - (a[1].dx.length + a[1].fx.length))
+      .map(([b]) => b);
+    const traces = [];
+    for (const b of bandOrder) {
+      const g = byBand[b];
+      const nB = g.dx.length + g.fx.length;
+      const c = LSST_BAND_COLORS[b] || '#38BDF8';
+      if (g.dx.length) {
+        traces.push({
+          type: 'scatter', mode: 'markers', name: `${b} (${nB})`,
+          x: g.dx, y: g.dy,
+          error_y: state.simShowErr ? { type: 'data', array: g.de, visible: true, thickness: 0.9, width: 0, color: `${c}55` } : undefined,
+          marker: { color: c, size: 5.5, opacity: 0.92, line: { color: '#07080A', width: 0.5 } },
+          hovertemplate: `<b>${b}</b> det · %{x|%Y-%m-%d}<br>Flux <b>%{y:.1f}</b> FLUXCAL<extra></extra>`,
+        });
+      }
+      if (g.fx.length) {
+        traces.push({
+          type: 'scatter', mode: 'markers', name: `${b} (${nB})`, showlegend: !g.dx.length,
+          x: g.fx, y: g.fy,
+          error_y: state.simShowErr ? { type: 'data', array: g.fe, visible: true, thickness: 0.75, width: 0, color: `${c}38` } : undefined,
+          marker: { color: 'rgba(0,0,0,0)', size: 4.5, opacity: 0.5, symbol: 'circle-open', line: { color: c, width: 1.1 } },
+          hovertemplate: `<b>${b}</b> baseline · %{x|%Y-%m-%d}<br>Flux <b>%{y:.1f}</b> FLUXCAL<extra></extra>`,
+        });
+      }
+    }
+    Plotly.react(lcEl, traces, {
+      paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)',
+      font: PLOTLY_FONT, hoverlabel: PLOTLY_HOVERLABEL,
+      margin: { l: 58, r: 16, t: 24, b: 40 },
+      xaxis: makeObsidianAxis(`Rubin / LSST 6-Band Photometry · ${mjds.length} obs (UTC)`, { type: 'date' }),
+      yaxis: makeObsidianAxis('Signed DIA Flux (FLUXCAL)', { zeroline: true, zerolinecolor: 'rgba(255,255,255,0.16)' }),
+      legend: { orientation: 'h', y: 1.16, x: 0, bgcolor: 'rgba(0,0,0,0)', font: { size: 10.5, color: '#9CA3B2', family: 'JetBrains Mono, monospace' } },
+      hovermode: 'closest',
+    }, { responsive: true, displayModeBar: false });
+  }
+
+  const evoEl = document.getElementById('simEvoPlot');
+  const evo = res.evolution || [];
+  if (evoEl && window.Plotly) {
+    if (evo.length) {
+      const tracked = res.top_classes_tracked || Object.keys(evo[0].probs || {});
+      const evoTraces = tracked.map((cls) => ({
+        type: 'scatter', mode: 'lines+markers', name: cls,
+        x: evo.map((r) => mjdToIso(r.mjd)),
+        y: evo.map((r) => Number(r.probs?.[cls] ?? 0)),
+        line: { color: LSST_CLASS_COLORS[cls] || '#38BDF8', width: 2 },
+        marker: { size: 4.5 },
+        hovertemplate: `<b>${cls}</b> · %{x|%Y-%m-%d} · P = <b>%{y:.3f}</b><extra></extra>`,
+      }));
+      Plotly.react(evoEl, evoTraces, {
+        paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)',
+        font: PLOTLY_FONT, hoverlabel: PLOTLY_HOVERLABEL,
+        margin: { l: 54, r: 14, t: 18, b: 36 },
+        xaxis: makeObsidianAxis('Causal Post-Trigger Timeline (UTC)', { type: 'date' }),
+        yaxis: makeObsidianAxis('Class Probability', { range: [0, 1.04] }),
+        legend: { orientation: 'h', y: 1.18, x: 0, bgcolor: 'rgba(0,0,0,0)', font: { size: 10.5, color: '#9CA3B2', family: 'JetBrains Mono, monospace' } },
+        hovermode: 'x unified',
+      }, { responsive: true, displayModeBar: false });
+    } else {
+      Plotly.react(evoEl, [], {
+        paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)',
+        font: PLOTLY_FONT,
+        annotations: [{ text: 'Full-light-curve BinML-LSST v2 classification complete', showarrow: false, font: { color: '#9CA3B2', size: 12 } }],
+      }, { responsive: true, displayModeBar: false });
+    }
+  }
 }
 
 function collectSimParams() {
@@ -1519,6 +1781,8 @@ function collectSimParams() {
 
 function renderSimResults(res) {
   state.lastSimResult = res;
+  state.lastSimSurvey = 'roman';
+  setSimPlotChromeForSurvey('roman');
   state.simPeriodogram = null;
   document.getElementById('simResultsEmpty')?.classList.add('hidden');
   document.getElementById('simResultsContent')?.classList.remove('hidden');
@@ -1624,18 +1888,32 @@ async function runSimPreview() {
   const btn = document.getElementById('btnSimPreview');
   btn.disabled = true;
   try {
-    state.simOriginMjd = LSST_START_MJD;
-    const res = await apiJson('/api/v1/simulate/preview', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        event_type: state.simType,
-        params: collectSimParams(),
-        seed: state.simSeed,
-        n_steps: 18,
-      }),
-    });
-    renderSimResults(res);
+    if (state.simSurvey === 'lsst') {
+      const res = await apiJson('/api/v1/lsst/simulate/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          event_type: state.simLsstType,
+          params: collectSimParams(),
+          seed: state.simSeed,
+          n_steps: 10,
+        }),
+      });
+      renderSimLsstResults(res);
+    } else {
+      state.simOriginMjd = LSST_START_MJD;
+      const res = await apiJson('/api/v1/simulate/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          event_type: state.simType,
+          params: collectSimParams(),
+          seed: state.simSeed,
+          n_steps: 18,
+        }),
+      });
+      renderSimResults(res);
+    }
   } catch (err) {
     showToast(`Simulation error: ${err.message}`);
   } finally {
@@ -1709,10 +1987,10 @@ function validateAndPrepareRomanLsstCsv(text, filename = '') {
     for (const c of ['day_since_season_start', 'day', 'time', 'mjd', 'bjd', 'hjd', 'jd', 't']) {
       if (lower.includes(c)) { idxT = lower.indexOf(c); break; }
     }
-    for (const c of ['mag', 'magnitude', 'mag_ab', 'magpsf', 'm']) {
+    for (const c of ['mag', 'magnitude', 'mag_ab', 'magpsf', 'flux', 'fluxcal', 'psfflux', 'ant_flux', 'm']) {
       if (lower.includes(c)) { idxM = lower.indexOf(c); break; }
     }
-    for (const c of ['mag_err', 'err', 'magerr', 'sigma', 'sigmapsf', 'e']) {
+    for (const c of ['mag_err', 'flux_err', 'fluxcalerr', 'psffluxerr', 'fluxerr', 'err', 'magerr', 'sigma', 'sigmapsf', 'e']) {
       if (lower.includes(c)) { idxE = lower.indexOf(c); break; }
     }
     for (const c of ['band', 'filter', 'filt', 'fid', 'passband']) {
@@ -1911,6 +2189,24 @@ async function classifyUploadedCsv() {
   const btn = document.getElementById('btnClassifyUpload');
   btn.disabled = true;
   try {
+    // Pure Rubin / LSST CSV -> classify NATIVELY with BinML-LSST v2 (20-class 6-band ugrizy ONNX ensemble!)
+    if (check.survey === 'LSST') {
+      const res = await apiJson('/api/v1/lsst/classify/upload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text }),
+      });
+      renderSimLsstResults({
+        survey: 'lsst',
+        label_hint: `Uploaded LSST (${check.bands.join('/')}) · ${state.uploadFilename || 'uploaded.csv'}`,
+        score: res,
+        photometry: res.photometry || {},
+        evolution: [],
+      });
+      showToast(`Classified Rubin/LSST ${state.uploadFilename || 'CSV'} → ${res.top_class} (${(Number(res.top_prob) * 100).toFixed(1)}%)`);
+      return;
+    }
+
     const mBaseRaw = parseFloat(document.getElementById('uploadMBase').value);
     const tStartRaw = parseFloat(document.getElementById('uploadTStart').value);
     const payload = { text: check.text, filename: state.uploadFilename || 'uploaded.csv', n_steps: 18 };
@@ -2061,20 +2357,23 @@ pg = requests.get(f"{BASE}/api/v1/alerts/{oid}/periodogram").json()`;
   document.getElementById('scientificNotice').textContent = prov.scientific_notice || '';
 
   const runs = s.recent_runs || [];
-  document.getElementById('runsTableBody').innerHTML = runs.length
-    ? runs.map((r) => `
-        <tr>
-          <td class="mono">#${r.run_id}</td>
-          <td class="mono">${esc(r.started_utc)}</td>
-          <td class="mono">${esc(r.source)}</td>
-          <td class="mono">${Number(r.day_lo).toFixed(1)} → ${Number(r.day_hi).toFixed(1)}</td>
-          <td class="num mono">${r.n_events_updated}</td>
-          <td class="num mono">${r.n_new_points}</td>
-          <td class="num mono" style="color:var(--c-nonpspl)">${r.n_confirmed}</td>
-          <td class="num mono">${Number(r.inference_ms).toFixed(1)} ms</td>
-          <td class="mono">${esc(r.backend)}</td>
-        </tr>`).join('')
-    : `<tr><td colspan="9" class="empty-cell">No ingest runs recorded yet.</td></tr>`;
+  const runsTbody = document.getElementById('runsTableBody');
+  if (runsTbody) {
+    runsTbody.innerHTML = runs.length
+      ? runs.map((r) => `
+          <tr>
+            <td class="mono">#${r.run_id}</td>
+            <td class="mono">${esc(r.started_utc)}</td>
+            <td class="mono">${esc(r.source)}</td>
+            <td class="mono">${Number(r.day_lo).toFixed(1)} → ${Number(r.day_hi).toFixed(1)}</td>
+            <td class="num mono">${r.n_events_updated}</td>
+            <td class="num mono">${r.n_new_points}</td>
+            <td class="num mono" style="color:var(--c-nonpspl)">${r.n_confirmed}</td>
+            <td class="num mono">${Number(r.inference_ms).toFixed(1)} ms</td>
+            <td class="mono">${esc(r.backend)}</td>
+          </tr>`).join('')
+      : `<tr><td colspan="9" class="empty-cell">No ingest runs recorded yet.</td></tr>`;
+  }
 
   const tl = s.roman_timeline || {};
   const tlItems = [
@@ -2088,9 +2387,12 @@ pg = requests.get(f"{BASE}/api/v1/alerts/{oid}/periodogram").json()`;
     ['SOC L2 Prompt Latency', tl.l2_prompt_latency_hours],
     ['RAPID Kafka Alert Latency after L2', tl.rapid_kafka_latency_after_l2],
   ];
-  document.getElementById('timelineBody').innerHTML = tlItems.map(
-    ([k, v]) => `<div class="tl-item"><span>${esc(k)}</span><strong class="mono">${esc(v || '—')}</strong></div>`
-  ).join('');
+  const tlEl = document.getElementById('timelineBody');
+  if (tlEl) {
+    tlEl.innerHTML = tlItems.map(
+      ([k, v]) => `<div class="tl-item"><span>${esc(k)}</span><strong class="mono">${esc(v || '—')}</strong></div>`
+    ).join('');
+  }
 }
 
 /* ---------------------------------------------------------------------- Live Rubin / LSST Co-Hosted View */
@@ -2102,9 +2404,19 @@ function buildLsstQueryParams(overrideLimit = null) {
     limit: String(overrideLimit ?? L.limit ?? 200),
   });
   if (L.classFilter) qp.set('top_class', L.classFilter);
+  if (L.domain) qp.set('domain', L.domain);
   if (L.oodOnly) qp.set('ood_only', 'true');
   if (L.tnsOnly) qp.set('tns_only', 'true');
-  if (L.search.trim()) qp.set('search', L.search.trim());
+  if (L.search.trim()) {
+    const cone = parseConeSearch(L.search);
+    if (cone) {
+      qp.set('ra', String(cone.ra));
+      qp.set('dec', String(cone.dec));
+      qp.set('radius', String(cone.radius));
+    } else {
+      qp.set('search', L.search.trim());
+    }
+  }
   return qp;
 }
 
@@ -2116,8 +2428,11 @@ async function refreshLsstStatus() {
   setText('lsstKpiTotal', total.toLocaleString());
   setText('lsstKpiOod', Number(a.class99_ood_candidates ?? 0).toLocaleString());
   setText('lsstKpiTns', Number(a.tns_crossmatched ?? 0).toLocaleString());
+  if (a.galactic_count != null) setText('lsstKpiGal', Number(a.galactic_count).toLocaleString());
+  if (a.extragalactic_count != null) setText('lsstKpiExgal', Number(a.extragalactic_count).toLocaleString());
   const pollTime = a.last_poll_utc ? `${String(a.last_poll_utc).slice(11, 16)} UTC` : 'ready';
-  setText('lsstHeaderSync', `${total.toLocaleString()} live alerts · ${pollTime}`);
+  const bfTag = (a.backfill_phase === 'rich' || a.backfill_phase === 'chron') ? ' · backfilling' : '';
+  setText('lsstHeaderSync', `${total.toLocaleString()} live alerts · ${pollTime}${bfTag}`);
   const dot = document.getElementById('lsstOnlineDot');
   if (dot) dot.classList.toggle('hidden', !st.online);
   const isV2 = Boolean(st.model?.is_v2 || (st.classes || []).length >= 19);
@@ -2133,7 +2448,7 @@ async function refreshLsstStatus() {
   }
 }
 
-async function refreshLsstAlerts({ skipAutoSelect = false } = {}) {
+async function refreshLsstAlerts({ skipAutoSelect = false, forceSelectFirst = false } = {}) {
   const qp = buildLsstQueryParams();
   const csvQp = buildLsstQueryParams(5000);
   const csvBtn = document.getElementById('btnLsstExportCsv');
@@ -2146,13 +2461,16 @@ async function refreshLsstAlerts({ skipAutoSelect = false } = {}) {
   state.lsst.total = Number(res.total ?? state.lsst.alerts.length);
   setText('lsstTableCount', `${state.lsst.alerts.length.toLocaleString()} / ${state.lsst.total.toLocaleString()}`);
   renderLsstTable();
-  if (!skipAutoSelect && !state.lsst.currentItem && state.lsst.alerts.length) {
+  if (forceSelectFirst && state.lsst.alerts.length) {
+    selectLsstObject(state.lsst.alerts[0].dia_object_id);
+  } else if (!skipAutoSelect && !state.lsst.currentItem && state.lsst.alerts.length) {
     selectLsstObject(state.lsst.alerts[0].dia_object_id);
   }
 }
 
 function resetLsstFilters() {
   state.lsst.classFilter = '';
+  state.lsst.domain = '';
   state.lsst.oodOnly = false;
   state.lsst.tnsOnly = false;
   state.lsst.search = '';
@@ -2165,7 +2483,10 @@ function resetLsstFilters() {
   document.querySelectorAll('#lsstClassPills .queue-pill').forEach((p) => {
     p.classList.toggle('active', p.dataset.lcls === '');
   });
-  refreshLsstAlerts();
+  document.querySelectorAll('#lsstDomainGroup .seg-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.domain === '');
+  });
+  refreshLsstAlerts({ forceSelectFirst: true });
 }
 
 function renderLsstTable() {
@@ -2208,6 +2529,7 @@ function renderLsstTable() {
 
     const dateStr = formatShortDate(ev.latest_mjd);
     const obsStr = `${ev.n_valid_obs ?? 0} obs`;
+    const sepStr = ev.sep_arcsec != null ? `${Number(ev.sep_arcsec) < 120 ? Number(ev.sep_arcsec).toFixed(1) + '″' : (Number(ev.sep_arcsec) / 60).toFixed(1) + '′'} · ` : '';
 
     return `
       <button type="button" class="queue-row ${isSel ? 'selected' : ''}" data-loid="${esc(ev.dia_object_id)}" role="option" aria-selected="${isSel ? 'true' : 'false'}">
@@ -2217,7 +2539,7 @@ function renderLsstTable() {
         </div>
         <div class="q-line-2">
           <span class="q-sub-left">${subLeft || '<span>Rubin alert</span>'}</span>
-          <span class="q-sub-right mono">${esc(dateStr)} · ${esc(obsStr)}</span>
+          <span class="q-sub-right mono">${esc(sepStr)}${esc(dateStr)} · ${esc(obsStr)}</span>
         </div>
       </button>`;
   }).join('');
@@ -2335,7 +2657,7 @@ function renderLsstInspector(item, phot) {
   } else if (cset.length > 1) {
     verdictTone = 'verdict-ambiguous';
     verdictTitle = `Best guess: ${topCls} (${pctStr}) — Ambiguous (${cset.length} classes plausible)`;
-    verdictDesc = `95% conformal set also allows ${cset.join(', ')}. Inspect the light curve below before triggering follow-up.`;
+    verdictDesc = `95% conformal set also allows ${cset.join(', ')}.`;
   }
   if (verdictCard) verdictCard.className = `verdict-card ${verdictTone}`;
   setText('lsstVerdictHeadline', verdictTitle);
@@ -2437,7 +2759,260 @@ function renderLsstInspector(item, phot) {
     `;
   }
 
-  renderLsstLightcurve(phot);
+  renderLsstCutout(item);
+  renderLsstActiveGraph();
+}
+
+function renderLsstCutout(item) {
+  const img = document.getElementById('lsstCutoutImg');
+  const fb = document.getElementById('lsstCutoutFallback');
+  const link = document.getElementById('lsstCutoutLink');
+  const cap = document.getElementById('lsstCutoutCaption');
+  if (!img || !item) return;
+
+  const mode = state.lsst.cutoutMode || 'sky';
+  document.querySelectorAll('#lsstCutoutModeTabs .obs-mini-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.cutoutMode === mode);
+  });
+
+  const ra = Number(item.ra_deg);
+  const dec = Number(item.dec_deg);
+  const hasCoords = Number.isFinite(ra) && Number.isFinite(dec);
+  const raS = hasCoords ? ra.toFixed(6) : '';
+  const decS = hasCoords ? dec.toFixed(6) : '';
+
+  if (link && hasCoords) {
+    link.href = `https://www.legacysurvey.org/viewer?ra=${raS}&dec=${decS}&layer=ls-dr10&zoom=15`;
+  }
+
+  const skyFallbacks = hasCoords
+    ? [
+        { label: 'DESI DR10', url: `https://www.legacysurvey.org/viewer/jpeg-cutout?ra=${raS}&dec=${decS}&size=220&layer=ls-dr10&pixscale=0.262`, pixel: false },
+        { label: 'HiPS DR10', url: `https://alasky.cds.unistra.fr/hips-image-services/hips2fits?hips=CDS/P/DESI-Legacy-Surveys/DR10/color&width=220&height=220&fov=0.015&projection=TAN&coordsys=icrs&ra=${raS}&dec=${decS}&format=jpg`, pixel: false },
+        { label: 'DSS2 Color', url: `https://alasky.cds.unistra.fr/hips-image-services/hips2fits?hips=CDS/P/DSS2/color&width=220&height=220&fov=0.02&projection=TAN&coordsys=icrs&ra=${raS}&dec=${decS}&format=jpg`, pixel: false },
+      ]
+    : [];
+
+  const queue = [];
+  if ((mode === 'science' || mode === 'difference') && item.dia_object_id) {
+    queue.push({
+      label: mode === 'science' ? 'Rubin Sci' : 'Rubin Diff',
+      url: `/api/v1/lsst/alerts/${encodeURIComponent(item.dia_object_id)}/cutout?kind=${encodeURIComponent(mode)}`,
+      pixel: true,
+      isStamp: true,
+    });
+  }
+  queue.push(...skyFallbacks);
+
+  if (!queue.length) {
+    img.classList.add('hidden');
+    fb?.classList.remove('hidden');
+    if (cap) cap.textContent = 'No coords';
+    return;
+  }
+
+  let idx = 0;
+  const applyStep = (step) => {
+    img.classList.remove('hidden');
+    img.classList.toggle('pixelated-stamp', Boolean(step.pixel));
+    fb?.classList.add('hidden');
+    if (cap) cap.textContent = step.label;
+    img.src = step.url;
+  };
+  img.onerror = () => {
+    const failed = queue[idx];
+    idx += 1;
+    if (idx < queue.length) {
+      if (failed?.isStamp && state.lsst.cutoutMode === mode) {
+        if (cap) cap.textContent = `${queue[idx].label} (no stamp)`;
+      }
+      applyStep(queue[idx]);
+    } else {
+      img.classList.add('hidden');
+      fb?.classList.remove('hidden');
+    }
+  };
+  applyStep(queue[0]);
+}
+
+function renderLsstActiveGraph() {
+  const src = state.lsst.graphSource || 'binml';
+  document.querySelectorAll('#lsstGraphSourceTabs .seg-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.graphSource === src);
+  });
+  const isAntares = src === 'antares';
+  document.getElementById('lsstRangeTabs')?.classList.toggle('hidden', isAntares);
+  document.getElementById('lsstBinmlPlotTools')?.classList.toggle('hidden', isAntares);
+  document.getElementById('lsstAntaresPlotTools')?.classList.toggle('hidden', !isAntares);
+  if (isAntares) {
+    document.getElementById('lsstOutlierNotice')?.classList.add('hidden');
+    renderLsstAntaresGraph(state.lsst.currentItem);
+  } else {
+    document.getElementById('lsstAntaresNotice')?.classList.add('hidden');
+    document.getElementById('lsstAntaresEmbedWrap')?.classList.add('hidden');
+    document.getElementById('lsstLcPlot')?.classList.remove('hidden');
+    renderLsstLightcurve(state.lsst.currentPhot || {});
+  }
+}
+
+async function renderLsstAntaresGraph(item) {
+  const plotEl = document.getElementById('lsstLcPlot');
+  const embedWrap = document.getElementById('lsstAntaresEmbedWrap');
+  const frame = document.getElementById('lsstAntaresFrame');
+  const notice = document.getElementById('lsstAntaresNotice');
+  const extLink = document.getElementById('lsstAntaresExtLink');
+  if (!item || !plotEl) return;
+
+  const oid = String(item.dia_object_id || '');
+  const viewMode = state.lsst.antaresView || 'mag';
+  document.querySelectorAll('#lsstAntaresViewTabs .seg-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.antaresView === viewMode);
+  });
+
+  if (state.lsst.antaresAbort) state.lsst.antaresAbort.abort();
+  const ctrl = new AbortController();
+  state.lsst.antaresAbort = ctrl;
+
+  let data = state.lsst.antaresCache[oid];
+  if (!data) {
+    plotEl.classList.remove('hidden');
+    embedWrap?.classList.add('hidden');
+    if (window.Plotly) {
+      Plotly.react(plotEl, [], {
+        paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)', font: PLOTLY_FONT,
+        annotations: [{ text: 'Loading NOIRLab ANTARES v2 light curve…', showarrow: false, font: { color: '#9CA3B2', size: 12.5 } }],
+      }, { displayModeBar: false, responsive: true });
+    }
+    try {
+      data = await apiJson(`/api/v1/lsst/alerts/${encodeURIComponent(oid)}/antares-lightcurve`, { signal: ctrl.signal });
+      if (ctrl.signal.aborted || state.lsst.selectedOid !== oid) return;
+      state.lsst.antaresCache[oid] = data;
+    } catch (err) {
+      if (err.name === 'AbortError') return;
+      if (window.Plotly) {
+        Plotly.react(plotEl, [], {
+          paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)', font: PLOTLY_FONT,
+          annotations: [{ text: `Could not load ANTARES graph (${err.message})`, showarrow: false, font: { color: '#F472B6', size: 12 } }],
+        }, { displayModeBar: false, responsive: true });
+      }
+      return;
+    }
+  }
+
+  if (state.lsst.graphSource !== 'antares' || state.lsst.selectedOid !== oid) return;
+
+  const antId = data.antares_locus_id || '';
+  const nPts = Number(data.n_points || (data.mjd || []).length || 0);
+  if (notice) {
+    const srcLabel = data.source === 'antares_v2'
+      ? `NOIRLab ANTARES v2 · ${antId} · ${nPts.toLocaleString()} alerts (AB Mag)`
+      : `AB Magnitude view converted from Rubin DIA flux · ${nPts.toLocaleString()} epochs`;
+    setText('lsstAntaresNoticeText', srcLabel);
+    if (extLink) {
+      extLink.href = data.portal_url || (antId ? `https://antares.noirlab.edu/loci/${encodeURIComponent(antId)}` : `https://lsst.fink-portal.org/${encodeURIComponent(oid)}`);
+      extLink.textContent = antId ? 'Open in ANTARES ↗' : 'Open in Fink ↗';
+    }
+    notice.classList.remove('hidden');
+  }
+
+  if (viewMode === 'embed') {
+    if (antId && embedWrap && frame) {
+      plotEl.classList.add('hidden');
+      embedWrap.classList.remove('hidden');
+      const targetUrl = `https://antares.noirlab.edu/loci/${encodeURIComponent(antId)}`;
+      if (frame.getAttribute('src') !== targetUrl) frame.setAttribute('src', targetUrl);
+      return;
+    }
+    showToast('No ANTARES locus page indexed for this object — showing AB Magnitude plot');
+    state.lsst.antaresView = 'mag';
+    document.querySelectorAll('#lsstAntaresViewTabs .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.antaresView === 'mag'));
+  }
+
+  embedWrap?.classList.add('hidden');
+  plotEl.classList.remove('hidden');
+  if (typeof Plotly === 'undefined') return;
+
+  const mjds = data.mjd || [];
+  const bands = data.band || [];
+  const mags = data.mag || [];
+  const errs = data.mag_err || [];
+  const lims = data.mag_lim || [];
+  const isUls = data.is_upper_limit || [];
+
+  const byBand = {};
+  let minMjd = Infinity, maxMjd = -Infinity;
+  for (let i = 0; i < mjds.length; i++) {
+    const m = Number(mjds[i]);
+    if (!Number.isFinite(m)) continue;
+    const b = String(bands[i] || '').toLowerCase();
+    if (!byBand[b]) byBand[b] = { dx: [], dy: [], de: [], dm: [], ux: [], uy: [], um: [] };
+    const iso = mjdToIso(m);
+    if (m < minMjd) minMjd = m;
+    if (m > maxMjd) maxMjd = m;
+    if (!isUls[i] && mags[i] != null && Number.isFinite(Number(mags[i]))) {
+      byBand[b].dx.push(iso);
+      byBand[b].dy.push(Number(mags[i]));
+      byBand[b].de.push(Number(errs[i] ?? 0));
+      byBand[b].dm.push(m.toFixed(2));
+    } else if (lims[i] != null && Number.isFinite(Number(lims[i]))) {
+      byBand[b].ux.push(iso);
+      byBand[b].uy.push(Number(lims[i]));
+      byBand[b].um.push(m.toFixed(2));
+    }
+  }
+
+  // Sort band traces by descending number of observations!
+  const sortedBands = Object.entries(byBand)
+    .sort((a, b) => (b[1].dx.length + b[1].ux.length) - (a[1].dx.length + a[1].ux.length))
+    .map(([b]) => b);
+
+  const traces = [];
+  for (const b of sortedBands) {
+    const g = byBand[b];
+    const nB = g.dx.length + g.ux.length;
+    const col = LSST_BAND_COLORS[b] || '#38BDF8';
+    if (g.dx.length) {
+      traces.push({
+        type: 'scatter', mode: 'markers', name: `${b} (${nB})`,
+        x: g.dx, y: g.dy, customdata: g.dm,
+        error_y: state.lsst.antaresShowErr ? { type: 'data', array: g.de, visible: true, thickness: 1.0, width: 0, color: `${col}66` } : undefined,
+        marker: { color: col, size: 6.0, opacity: 0.94, line: { color: '#07080A', width: 0.5 } },
+        hovertemplate: `<b>ANTARES ${b}</b> · %{x|%Y-%m-%d %H:%M} UTC (MJD %{customdata})<br>AB Mag <b>%{y:.3f}</b><extra></extra>`,
+      });
+    }
+    if (g.ux.length) {
+      traces.push({
+        type: 'scatter', mode: 'markers', name: `${b} lim`, showlegend: !g.dx.length,
+        x: g.ux, y: g.uy, customdata: g.um,
+        marker: { color: 'rgba(0,0,0,0)', size: 6.0, opacity: 0.55, symbol: 'triangle-down-open', line: { color: col, width: 1.2 } },
+        hovertemplate: `<b>${b}</b> 5σ upper limit · %{x|%Y-%m-%d} (MJD %{customdata})<br>Mag &gt; <b>%{y:.2f}</b><extra></extra>`,
+      });
+    }
+  }
+
+  setText('lsstObsCountBadge', `${nPts.toLocaleString()} obs · ${sortedBands.length} band${sortedBands.length === 1 ? '' : 's'}`);
+  if (!traces.length) {
+    Plotly.react(plotEl, [], {
+      paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)', font: PLOTLY_FONT,
+      annotations: [{ text: 'No positive AB magnitude detections available in ANTARES for this object', showarrow: false, font: { color: '#9CA3B2', size: 12 } }],
+    }, { displayModeBar: false, responsive: true });
+    return;
+  }
+
+  Plotly.react(plotEl, traces, {
+    paper_bgcolor: 'rgba(0,0,0,0)',
+    plot_bgcolor: 'rgba(0,0,0,0)',
+    margin: { l: 58, r: 16, t: 24, b: 42 },
+    font: PLOTLY_FONT,
+    hoverlabel: PLOTLY_HOVERLABEL,
+    xaxis: makeObsidianAxis(`${formatUtcDate(minMjd)} → ${formatUtcDate(maxMjd)} · ${nPts.toLocaleString()} ANTARES obs (UTC)`, { type: 'date' }),
+    yaxis: makeObsidianAxis('ANTARES AB Magnitude (bright ↑)', { autorange: 'reversed' }),
+    legend: {
+      orientation: 'h', y: 1.15, x: 0, bgcolor: 'rgba(0,0,0,0)',
+      font: { size: 10.5, color: '#9CA3B2', family: 'JetBrains Mono, monospace' },
+    },
+    hovermode: 'closest',
+  }, { responsive: true, displayModeBar: false, displaylogo: false });
 }
 
 function renderLsstLightcurve(phot) {
@@ -2572,34 +3147,46 @@ function renderLsstLightcurve(phot) {
     }
   }
 
-  const traces = [];
+  const byBand = {};
   for (const b of ['u', 'g', 'r', 'i', 'z', 'y']) {
-    const dx = [], dy = [], de = [], dm = [];
-    const fx = [], fy = [], fe = [], fm = [];
-    for (const i of validIdx) {
-      if (String(bands[i]).toLowerCase() !== b) continue;
-      const m = Number(mjds[i]);
-      const iso = mjdToIso(m);
-      const fl = Number(fluxes[i]);
-      const er = Number(errs[i] ?? 0);
-      if (dets[i]) { dx.push(iso); dy.push(fl); de.push(er); dm.push(m.toFixed(2)); }
-      else { fx.push(iso); fy.push(fl); fe.push(er); fm.push(m.toFixed(2)); }
-    }
+    byBand[b] = { dx: [], dy: [], de: [], dm: [], fx: [], fy: [], fe: [], fm: [] };
+  }
+  for (const i of validIdx) {
+    const b = String(bands[i]).toLowerCase();
+    if (!byBand[b]) byBand[b] = { dx: [], dy: [], de: [], dm: [], fx: [], fy: [], fe: [], fm: [] };
+    const m = Number(mjds[i]);
+    const iso = mjdToIso(m);
+    const fl = Number(fluxes[i]);
+    const er = Number(errs[i] ?? 0);
+    if (dets[i]) { byBand[b].dx.push(iso); byBand[b].dy.push(fl); byBand[b].de.push(er); byBand[b].dm.push(m.toFixed(2)); }
+    else { byBand[b].fx.push(iso); byBand[b].fy.push(fl); byBand[b].fe.push(er); byBand[b].fm.push(m.toFixed(2)); }
+  }
+
+  // Sort band traces by descending observation count!
+  const sortedBandEntries = Object.entries(byBand)
+    .filter(([, g]) => g.dx.length + g.fx.length > 0)
+    .sort((a, b) => (b[1].dx.length + b[1].fx.length) - (a[1].dx.length + a[1].fx.length));
+
+  setText('lsstObsCountBadge', `${validIdx.length.toLocaleString()} obs · ${sortedBandEntries.length} band${sortedBandEntries.length === 1 ? '' : 's'}`);
+
+  const traces = [];
+  for (const [b, g] of sortedBandEntries) {
+    const nB = g.dx.length + g.fx.length;
     const col = LSST_BAND_COLORS[b] || '#38BDF8';
-    if (dx.length) {
+    if (g.dx.length) {
       traces.push({
-        type: 'scatter', mode: 'markers', name: b,
-        x: dx, y: dy, customdata: dm,
-        error_y: state.lsst.showErr ? { type: 'data', array: de, visible: true, thickness: 0.9, width: 0, color: `${col}55` } : undefined,
+        type: 'scatter', mode: 'markers', name: `${b} (${nB})`,
+        x: g.dx, y: g.dy, customdata: g.dm,
+        error_y: state.lsst.showErr ? { type: 'data', array: g.de, visible: true, thickness: 0.9, width: 0, color: `${col}55` } : undefined,
         marker: { color: col, size: 5.5, opacity: 0.92, line: { color: '#07080A', width: 0.5 } },
         hovertemplate: `<b>${b}</b> detection · %{x|%Y-%m-%d %H:%M} UTC (MJD %{customdata})<br>Flux <b>%{y:.1f}</b> FLUXCAL<extra></extra>`,
       });
     }
-    if (fx.length) {
+    if (g.fx.length) {
       traces.push({
-        type: 'scatter', mode: 'markers', name: b, showlegend: !dx.length,
-        x: fx, y: fy, customdata: fm,
-        error_y: state.lsst.showErr ? { type: 'data', array: fe, visible: true, thickness: 0.75, width: 0, color: `${col}38` } : undefined,
+        type: 'scatter', mode: 'markers', name: `${b} (${nB})`, showlegend: !g.dx.length,
+        x: g.fx, y: g.fy, customdata: g.fm,
+        error_y: state.lsst.showErr ? { type: 'data', array: g.fe, visible: true, thickness: 0.75, width: 0, color: `${col}38` } : undefined,
         marker: { color: 'rgba(0,0,0,0)', size: 4.8, opacity: 0.52, symbol: 'circle-open', line: { color: col, width: 1.15 } },
         hovertemplate: `<b>${b}</b> forced phot · %{x|%Y-%m-%d %H:%M} UTC (MJD %{customdata})<br>Flux <b>%{y:.1f}</b> FLUXCAL<extra></extra>`,
       });
@@ -2677,20 +3264,35 @@ async function pollLsstFink() {
   const btn = document.getElementById('btnLsstPoll');
   if (btn) { btn.disabled = true; btn.textContent = 'Syncing…'; }
   try {
-    const res = await apiJson('/api/v1/lsst/ingest/poll', {
-      method: 'POST',
-      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ source: 'both', per_tag: 150, max_total: 150, include_fp: true }),
-    });
-    showToast(`Synced ${res.scored} new Rubin alerts from ANTARES v2 + Fink`);
+    const res = await apiJson('/api/v1/lsst/refresh', { method: 'POST' });
     state.skymapLsstCache = null;
     await refreshLsstStatus();
-    await refreshLsstAlerts();
+    await refreshLsstAlerts({ skipAutoSelect: true });
+    const tot = Number(res.total_objects ?? state.lsst.total ?? 0).toLocaleString();
+    if (res.scored > 0) {
+      showToast(`Synced +${res.scored} new Rubin alerts (${tot} total live)`);
+    } else if (res.status === 'polling_in_progress') {
+      showToast(`Background backfill running (${tot} live Rubin alerts loaded)`);
+    } else {
+      showToast(`Rubin stream up to date (${tot} live alerts)`);
+    }
   } catch (err) {
-    showToast(`Sync paused: ${err.message}`);
+    // Always refresh local view even if upstream refresh rate-limited
+    await refreshLsstStatus().catch(() => {});
+    await refreshLsstAlerts({ skipAutoSelect: true }).catch(() => {});
+    showToast(`Refreshed view (${err.message})`);
   } finally {
     if (btn) { btn.disabled = false; btn.innerHTML = `${ICON_REFRESH}<span>Sync</span>`; }
   }
+}
+
+function startLsstStatusHeartbeat() {
+  if (state.lsst.heartbeatTimer) return;
+  state.lsst.heartbeatTimer = setInterval(() => {
+    if (state.activeView === 'lsst' && !document.hidden) {
+      refreshLsstStatus().catch(() => {});
+    }
+  }, 45000);
 }
 
 async function initLsstView({ skipAutoSelect = false } = {}) {
@@ -2698,6 +3300,7 @@ async function initLsstView({ skipAutoSelect = false } = {}) {
     await refreshLsstStatus();
     await refreshLsstAlerts({ skipAutoSelect });
     state.lsst.loaded = true;
+    startLsstStatusHeartbeat();
   } catch (err) {
     showToast(`LSST load error: ${err.message}`);
   }
@@ -2718,7 +3321,7 @@ function switchView(name, { skipLsstAutoSelect = false } = {}) {
 
   if (name === 'lsst') {
     if (!state.lsst.loaded) return initLsstView({ skipAutoSelect: skipLsstAutoSelect });
-    if (state.lsst.currentPhot) renderLsstLightcurve(state.lsst.currentPhot);
+    if (state.lsst.currentItem) renderLsstActiveGraph();
     return;
   }
   if (name === 'stream') {
@@ -2825,7 +3428,11 @@ function wireEvents() {
     refreshAlerts();
   });
 
-  document.getElementById('sortSelect').addEventListener('change', (e) => { state.sort = e.target.value; refreshAlerts(); });
+  document.getElementById('sortSelect').addEventListener('change', (e) => {
+    state.sort = e.target.value;
+    refreshAlerts({ forceSelectFirst: true });
+  });
+  document.getElementById('btnBackToLiveLsst')?.addEventListener('click', () => switchView('lsst'));
 
   let searchDebounce = null;
   document.getElementById('searchInput').addEventListener('input', (e) => {
@@ -2925,9 +3532,18 @@ function wireEvents() {
       document.querySelectorAll('#simModeTabs .seg-btn').forEach((x) => x.classList.toggle('active', x.dataset.simMode === state.simMode));
       document.getElementById('simPresetsPane').classList.toggle('hidden', state.simMode !== 'presets');
       document.getElementById('simUploadPane').classList.toggle('hidden', state.simMode !== 'upload');
-      if (state.simMode === 'presets' && state.simPresets && !state.lastSimResult) {
+      if (state.simMode === 'presets' && (state.simLsstPresets || state.simPresets) && !state.lastSimResult) {
         runSimPreview();
       }
+    });
+  });
+  document.querySelectorAll('#simSurveyTabs .seg-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.simSurvey = b.dataset.simSurvey;
+      syncSimSurveyTabs();
+      renderSimPresetCards();
+      selectSimPreset(activeSimPresetKey());
+      runSimPreview();
     });
   });
   document.querySelectorAll('#simLcModeTabs .seg-btn').forEach((b) => {
@@ -2943,7 +3559,8 @@ function wireEvents() {
   document.getElementById('btnSimErrBars').addEventListener('click', (e) => {
     state.simShowErr = !state.simShowErr;
     e.currentTarget.classList.toggle('active', state.simShowErr);
-    renderSimLightcurveView();
+    if (state.lastSimSurvey === 'lsst' && state.lastSimResult) renderSimLsstResults(state.lastSimResult);
+    else renderSimLightcurveView();
   });
   document.querySelectorAll('#simBandToggles .band-chip').forEach((b) => {
     b.addEventListener('click', () => {
@@ -3082,7 +3699,21 @@ function wireEvents() {
       state.lsst.tnsOnly = (v === '__TNS__');
       state.lsst.classFilter = (v && !v.startsWith('__')) ? v : '';
       state.lsst.limit = 200;
-      refreshLsstAlerts({ skipAutoSelect: true });
+      refreshLsstAlerts({ forceSelectFirst: true });
+    });
+  });
+
+  document.querySelectorAll('#lsstDomainGroup .seg-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.lsst.domain = b.dataset.domain || '';
+      state.lsst.classFilter = '';
+      const clsSel = document.getElementById('lsstClassSelect');
+      if (clsSel) { clsSel.value = ''; clsSel.classList.remove('active'); }
+      document.querySelectorAll('#lsstDomainGroup .seg-btn').forEach((x) => {
+        x.classList.toggle('active', (x.dataset.domain || '') === state.lsst.domain);
+      });
+      state.lsst.limit = 200;
+      refreshLsstAlerts({ forceSelectFirst: true });
     });
   });
 
@@ -3090,13 +3721,17 @@ function wireEvents() {
     const val = e.target.value;
     e.currentTarget.classList.toggle('active', Boolean(val));
     state.lsst.classFilter = val;
+    state.lsst.domain = '';
     state.lsst.oodOnly = false;
     state.lsst.tnsOnly = false;
     state.lsst.limit = 200;
+    document.querySelectorAll('#lsstDomainGroup .seg-btn').forEach((x) => {
+      x.classList.toggle('active', (x.dataset.domain || '') === '');
+    });
     document.querySelectorAll('#lsstClassPills .queue-pill').forEach((x) => {
       x.classList.toggle('active', !val && x.dataset.lcls === '');
     });
-    refreshLsstAlerts({ skipAutoSelect: true });
+    refreshLsstAlerts({ forceSelectFirst: true });
   });
 
   let lsstSearchTimer = null;
@@ -3127,11 +3762,77 @@ function wireEvents() {
   document.getElementById('lsstSortSelect').addEventListener('change', (e) => {
     state.lsst.sort = e.target.value;
     state.lsst.limit = 200;
-    refreshLsstAlerts({ skipAutoSelect: true });
+    refreshLsstAlerts({ forceSelectFirst: true });
   });
 
   document.getElementById('btnLsstLiveLookup').addEventListener('click', () => runLsstLiveLookup());
   document.getElementById('btnLsstPoll').addEventListener('click', pollLsstFink);
+
+  // Global topbar "Lookup Object by ID" pill (ANTARES ID, Rubin diaObjectId, TNS name, or RA, Dec)
+  document.getElementById('globalLookupForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const inp = document.getElementById('globalLookupInput');
+    const q = (inp?.value || '').trim();
+    if (!q) return;
+    if (state.activeView !== 'lsst') {
+      await switchView('lsst', { skipLsstAutoSelect: true });
+    }
+    const isAnt = /^ANT[A-Za-z0-9]{4,32}$/i.test(q);
+    const isNumId = /^\d{6,24}$/.test(q);
+    if (isAnt || isNumId) {
+      // Try local stored Rubin DB first; if missing, fetch & classify live from ANTARES v2 / Fink!
+      try {
+        if (isNumId) {
+          await selectLsstObject(q, { throwOnError: true });
+          showToast(`Opened Rubin object ${q}`);
+          return;
+        }
+        const match = await apiJson(`/api/v1/lsst/alerts?search=${encodeURIComponent(q)}&limit=1`);
+        if (match.alerts?.length) {
+          await selectLsstObject(match.alerts[0].dia_object_id, { throwOnError: true });
+          showToast(`Opened ${q} (${match.alerts[0].dia_object_id})`);
+          return;
+        }
+      } catch (_) {}
+      await runLsstLiveLookup(q);
+      return;
+    }
+    // Otherwise apply as TNS / coordinate / text filter in the Rubin queue & auto-select top match
+    state.lsst.search = q;
+    state.lsst.limit = 200;
+    const lsstInp = document.getElementById('lsstSearchInput');
+    if (lsstInp) lsstInp.value = q;
+    await refreshLsstAlerts({ forceSelectFirst: true });
+  });
+
+  // In-flow Observation Cutout Mode (Sky / Rubin Sci / Rubin Diff)
+  document.querySelectorAll('#lsstCutoutModeTabs .obs-mini-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.lsst.cutoutMode = b.dataset.cutoutMode || 'sky';
+      if (state.lsst.currentItem) renderLsstCutout(state.lsst.currentItem);
+    });
+  });
+
+  // BinML Graph <-> ANTARES Graph Toggle
+  document.querySelectorAll('#lsstGraphSourceTabs .seg-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.lsst.graphSource = b.dataset.graphSource || 'binml';
+      renderLsstActiveGraph();
+    });
+  });
+  document.querySelectorAll('#lsstAntaresViewTabs .seg-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.lsst.antaresView = b.dataset.antaresView || 'mag';
+      if (state.lsst.currentItem) renderLsstAntaresGraph(state.lsst.currentItem);
+    });
+  });
+  document.getElementById('btnLsstAntaresErrBars')?.addEventListener('click', (e) => {
+    state.lsst.antaresShowErr = !state.lsst.antaresShowErr;
+    e.currentTarget.classList.toggle('active', state.lsst.antaresShowErr);
+    if (state.lsst.currentItem && state.lsst.graphSource === 'antares') {
+      renderLsstAntaresGraph(state.lsst.currentItem);
+    }
+  });
 
   document.querySelectorAll('#lsstRangeTabs .seg-btn').forEach((b) => {
     b.addEventListener('click', () => {
@@ -3187,19 +3888,19 @@ function wireEvents() {
   // Modals + Escape handling
   const tlModal = document.getElementById('timelineModal');
   const subModal = document.getElementById('subscribeModal');
-  document.getElementById('btnTimeline').addEventListener('click', () => tlModal.classList.remove('hidden'));
-  document.getElementById('btnCloseModal').addEventListener('click', () => tlModal.classList.add('hidden'));
-  tlModal.addEventListener('click', (e) => { if (e.target === tlModal) tlModal.classList.add('hidden'); });
+  document.getElementById('btnTimeline')?.addEventListener('click', () => tlModal?.classList.remove('hidden'));
+  document.getElementById('btnCloseModal')?.addEventListener('click', () => tlModal?.classList.add('hidden'));
+  tlModal?.addEventListener('click', (e) => { if (e.target === tlModal) tlModal.classList.add('hidden'); });
 
-  document.getElementById('btnSubscribe').addEventListener('click', openSubscribeModal);
-  document.getElementById('btnCloseSubModal').addEventListener('click', () => subModal.classList.add('hidden'));
-  subModal.addEventListener('click', (e) => { if (e.target === subModal) subModal.classList.add('hidden'); });
+  document.getElementById('btnSubscribe')?.addEventListener('click', openSubscribeModal);
+  document.getElementById('btnCloseSubModal')?.addEventListener('click', () => subModal?.classList.add('hidden'));
+  subModal?.addEventListener('click', (e) => { if (e.target === subModal) subModal.classList.add('hidden'); });
 
   // Scoped keyboard shortcuts (both Rubin/LSST & Roman stream queues + global Escape for modals)
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
-      tlModal.classList.add('hidden');
-      subModal.classList.add('hidden');
+      tlModal?.classList.add('hidden');
+      subModal?.classList.add('hidden');
       return;
     }
     if (e.target && ['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) return;
@@ -3263,6 +3964,8 @@ async function boot() {
 
   wireEvents();
   setActiveTier(state.tier);
+  const lsstSortEl = document.getElementById('lsstSortSelect');
+  if (lsstSortEl) lsstSortEl.value = state.lsst.sort;
 
   // Immediately set active tab & panel visibility before any async fetch (zero flash on deep links)
   state.activeView = targetView;
