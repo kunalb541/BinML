@@ -136,7 +136,7 @@ All three trained `BinMLv6LSST` seeds were exported cleanly to opset-17 ONNX via
   - `POST /api/v1/lsst/classify/{fink,fink-api,antares,dia,upload}` & `POST /api/v1/classify/alert` — Stateless real-time classification (rate-limited by Nginx + FastAPI token bucket)
   - `POST /api/v1/lsst/classify/fink-live/{dia_object_id}` & `POST /api/v1/lsst/classify/antares-live/{locus_id}` — Fetch & classify ANY live Vera C. Rubin object from Fink or NOIRLab ANTARES v2 on demand (`save=true` admin-guarded)
   - `POST /api/v1/lsst/ingest/poll` — Admin-guarded live poll (`source: "antares" | "fink" | "both"`), alongside continuous background auto-backfill (`BINML_LSST_AUTO_POLL_MINUTES=15`)
-- **Verified Live Upstream Tags:** NOIRLab ANTARES v2 (`api.antares.noirlab.edu/v2`: `young_rubin_transients`, `10,000+` pure-Rubin `lsst:*` loci) + Fink LSST (`api.lsst.fink-portal.org`: `in_tns`, `extragalactic_lt20mag_candidate`, `extragalactic_new_candidate`, `most_likely_sn`, `hostless_candidate`, `mdwarf_flare`).
+- **Verified Live Upstream Streams:** NOIRLab ANTARES v2 (`api.antares.noirlab.edu/v2`: Extragalactic `young_rubin_transients` `10,000+` loci + Galactic `rubin_galactic_vsx` `~7,300` loci & `rubin_dwarf_novae` `~197` loci, continuously backfilled via dual cursors with pure-Rubin `ant_survey == 4` filtering), plus optional on-demand Fink LSST lookup/cutout endpoints (`api.lsst.fink-portal.org`).
 
 ### Updating an Existing Lightsail Instance for `www.bramhaand.com` + `BinML-LSST v2`
 Binary `.onnx` weights are intentionally excluded from git (`.gitignore`). Upload the `23 MB` exported `BinML-LSST v2` ONNX bundle (`lsst_v2_s{1,2,3}.onnx` + `lsst_v2_ens3_bundle.json`) to `/srv/roman-binml/data/lsst_v2_onnx/` and leave `BINML_LSST_ONNX_DIR` unpinned (`BINML_LSST_ONNX_DIR=`) so `resolve_default_lsst_bundle_dir()` automatically prefers `/data/lsst_v2_onnx` over `/data/lsst_v1_onnx`:
@@ -225,28 +225,45 @@ All 32 NERSC model directories are ingested and tokenized by `build_all_elasticc
 - **Zero-Sync On-GPU Year-1 Rubin Augmentations (`apply_lsst_v2_train_augmentations`):** Post-trigger causal truncation (`H ~ LogUniform(1, 350) d`), **Year-1 pre-trigger baseline cropping** (`T_pre ∈ {0, 2, 7, 21, 60} d`), variable **`1..5`-band subset dropout** with `t=0` re-anchoring to first surviving detection (fixing `v1`'s 1-band Mahalanobis domain shift), `±0.015 d` uniform timestamp jitter applied *after* causal scale/gap/band-stat recomputation, and independent structured metadata dropout explicitly covering live-Fink parity (`has_photoz=1, has_host=1, has_host_offset=0, has_mwebv=0, has_host_mag=0`).
 - **3-Seed `H100:2` NCCL DDP Training (`20/20` Epochs):** Three independent seeds trained with 100% HBM3 GPU-resident tensors (`pipeline/lsst/train_ddp_v2.py`, `deploy/modal_train_lsst_v2.py`), per-seed `(T, b)` calibration and 128-D Mahalanobis fit on `val_select`, ensemble post-calibration on `val_select` (`T_ens = 0.94724`, NLL `0.25013 → 0.24975`, ECE `0.00439 → 0.00289`), and finite 95% Mondrian conformal quantiles (`q95_sky`, `q95_balanced` — `0` infinite quantiles across all 20 classes) + ensemble Mahalanobis thresholds (`95% = 0.9833`, `99% = 1.3803`) calibrated strictly on disjoint `val_cal`.
 
-### 6.4 Verified Benchmark 1 Metrics & Zero-PyTorch ONNX Export ([`models/lsst_v2_onnx/lsst_v2_ens3_bundle.json`](../models/lsst_v2_onnx/lsst_v2_ens3_bundle.json))
-All headline Benchmark 1 numbers and per-seed ONNX parity checks below are read directly from the committed bundle manifest [`models/lsst_v2_onnx/lsst_v2_ens3_bundle.json`](../models/lsst_v2_onnx/lsst_v2_ens3_bundle.json):
+### 6.4 Verified Benchmark 1, 2, 4 & 5 Metrics & Zero-PyTorch ONNX Export
+All headline metrics and per-seed ONNX parity checks below are directly verified on the untouched ELAsTiCC v2 test split (`154,936` objects), zero-shot PLAsTiCC + unseen Mira OOD (`72,050` + `36` Mira), and zero-shot `Zenodo-ML` (`r`-band only):
 
-| Benchmark 1 Metric (Untouched ELAsTiCC v2 Test Split, 3-Seed Post-Calibrated Ensemble) | Verified Value |
+| Benchmark 1 Metric (Untouched ELAsTiCC v2 Test Split, `154,936` Objects, 3-Seed Post-Calibrated Ensemble) | Verified Value |
 |---|---:|
 | **20-Class Rubin-Sky Top-1 Accuracy** (`uLens-Single` + `uLens-Binary` split) | **`87.77%`** (`0.87771`) |
-| **20-Class Rubin-Sky Macro-F1** | **`0.8637`** |
+| **20-Class Rubin-Sky Macro-F1** | **`0.8637`** (`0.86370`) |
 | **20-Class Rubin-Sky ECE** | **`0.00123`** |
-| **Official 19-Class Top-1 Accuracy** (`uLens-Single + uLens-Binary -> uLens`) | **`88.08%`** (`0.88082`) |
-| **Official 19-Class Macro-F1** | **`0.9007`** (`0.90068`) |
-| **5-Way Broad Hierarchy Accuracy** (`SN-like / Fast / Long / Periodic / AGN`) | **`98.55%`** (`0.98554`) |
+| **95% Mondrian Split Conformal Coverage / Avg Set Size** (`0` `+inf` quantiles) | **`94.93%`** (`0.94925`) / **`1.438`** |
+| **In-Distribution Mahalanobis > 95th Pct Rate** (nominal `5.0%`) | **`5.01%`** (`0.0501`) |
+| **Official 19-Class Top-1 Accuracy / Macro-F1** (`uLens-Single + uLens-Binary -> uLens`) | **`88.08%`** / **`0.9007`** |
+| **5-Way Broad Hierarchy Accuracy / F1** (`SN-like / Fast / Long / Periodic / AGN`) | **`98.55%`** / **`0.9887`** |
 | **2-Way Top Hierarchy Accuracy** (`Non-Recurring` vs `Recurring`) | **`99.996%`** (`0.99996`) |
 | **20-Class Balanced Prior Macro-F1 / Balanced Log-Loss** | **`0.8205`** / **`0.2512`** (`0.25124`) |
+| **Epistemic JSD Disagreement Ratio (Errors / Correct)** | **`2.46×`** (`2.458×`) |
+
+| Benchmark 2 — Strict Causal Early-Alert Horizons (`154,936` Test Objects, 3-Seed Ensemble) | 20-Class Sky Acc | 20-Class Macro-F1 | 5-Broad Acc | `Maha > 95%` Rate |
+|---|---:|---:|---:|---:|
+| **`+1 d`** post-trigger | `64.65%` | `0.6143` | `89.33%` | `54.76%` |
+| **`+3 d`** post-trigger | `66.48%` | `0.6360` | `90.02%` | `51.11%` |
+| **`+7 d`** post-trigger | `70.29%` | `0.6783` | `91.47%` | `44.04%` |
+| **`+14 d`** post-trigger | `74.80%` | `0.7234` | `93.24%` | `35.12%` |
+| **`+30 d`** post-trigger | `81.30%` | `0.7905` | `96.20%` | `21.24%` |
+| **Full Baseline** (`Benchmark 1`) | **`87.77%`** | **`0.8637`** | **`98.55%`** | **`5.01%`** |
+
+| Cross-Survey Zero-Shot Transfer Benchmarks (`BinML-LSST v2`, 3-Seed Ensemble) | Verified Value |
+|---|---:|
+| **Benchmark 4 — Strictly Unseen `Mira` OOD Detection (`n = 36`, PLAsTiCC)** | **Mahalanobis AUROC `0.9544`** (`100%` flagged `> 95%`) |
+| **Benchmark 4 — Zero-Shot PLAsTiCC Mapped Classes (`n = 72,050`)** | `41.62%` Acc (`64.41%` `Maha > 95%` flagging simulator shift) |
+| **Benchmark 5 — Zero-Shot 1-Band `r` `Zenodo-ML` (`uLens-Binary` vs `uLens-Single`)** | `p_ulens_binary` AUROC `0.4543` / `Maha` AUROC `0.555` |
 
 | Exported ONNX Member (`models/lsst_v2_onnx/`, opset 17) | File Size | Max Logit Diff vs PyTorch | Max 128-D Embed Diff | Member `T` / Val-Select ECE (`before → after`) |
 |---|---:|---:|---:|---|
 | `lsst_v2_s1.onnx` | `7.143 MB` | `4.8e-6` | `1.8e-6` | `0.04448` / `0.01116 → 0.00233` |
 | `lsst_v2_s2.onnx` | `7.143 MB` | `6.7e-6` | `1.9e-6` | `0.04353` / `0.00859 → 0.00253` |
 | `lsst_v2_s3.onnx` | `7.143 MB` | `5.8e-6` | `1.5e-6` | `0.04372` / `0.00970 → 0.00274` |
-| **Total 3-Seed ONNX Weights** (+ `1.76 MB` bundle JSON) | **`21.43 MB`** | **`<= 6.7e-6`** | **`<= 1.9e-6`** | Combined Lightsail RSS **`~115 MiB`** (zero PyTorch/SciPy) |
+| **Total 3-Seed ONNX Weights** (+ `1.76 MB` bundle JSON) | **`21.43 MB`** | **`<= 6.7e-6`** | **`<= 1.9e-6`** | Combined Lightsail RSS **`~115–290 MiB`** (zero PyTorch/SciPy) |
 
-> **Benchmarks 2–5 Status:** The remaining four evaluation suites defined in [`deploy/modal_train_lsst_v2.py`](../deploy/modal_train_lsst_v2.py) / [`scripts/eval_and_export_lsst_v2_local.py`](../scripts/eval_and_export_lsst_v2_local.py) — **Benchmark 2** (strict causal early-alert horizons `+1d..+60d`), **Benchmark 3** (metadata ablations & Year-1 short-baseline `0pre/+7d/+14d/3-band` stress test), **Benchmark 4** (zero-shot PLAsTiCC + unseen `Mira` OOD), and **Benchmark 5** (zero-shot `Zenodo-ML` single-band `uLens-Single` vs `uLens-Binary`) — along with publication figures ([`scripts/plot_lsst_v2_results.py`](../scripts/plot_lsst_v2_results.py)) are in progress and will be archived under `results/lsst_v2/`.
+> **Finalizing Benchmark 2 (`+60 d`), Benchmark 3 & Publication Figures:** The final `+60 d` horizon, Benchmark 3 (metadata ablations & Year-1 short-baseline stress test), and publication figures ([`scripts/plot_lsst_v2_results.py`](../scripts/plot_lsst_v2_results.py)) will be archived in a follow-up commit to `results/lsst_v2/` and `docs/figures/`. Notice how Benchmark 2 (`Maha > 95%`: `54.8%` at `+1 d` → `21.2%` at `+30 d` → `5.0%` full) quantitatively motivates **`BinML-LSST v2.1` real-Rubin & early-horizon fine-tuning**.
 
 ### 6.5 Live NOIRLab ANTARES v2 + Fink Continuous Production Pipeline ([`antares_lsst.py`](../broker/ingest/antares_lsst.py), [`lsst_db.py`](../broker/lsst_db.py))
 - **NOIRLab ANTARES v2 Stream (`broker/ingest/antares_lsst.py`):** Queries `https://api.antares.noirlab.edu/v2` with zero login on `young_rubin_transients` (`10,000+` live Rubin transients) using `offset`/`limit` pagination (up to `100` loci/page, `max_scan=5000`), strictly filtering `newest_alert_id.startswith("lsst:")` and `ant_survey == 4` (never mixing historical ZTF-only loci). Filters `glint_trail`, `pixelFlags_offimage`, and `pixelFlags_saturated` epochs, converts `psfFlux` (`nJy`) → `FLUXCAL`, and pulls `/v2/loci/{locus_id}/catalog-matches` (`sdss_gals`, `legacy`, `glade`, `ned`, `milliquas`, `gaia_dr3_variability`, `vsx`, `tns` with `-9999` sentinel fallback) across 6 concurrent worker threads to populate all **15 `BinML-LSST v2` metadata features**.

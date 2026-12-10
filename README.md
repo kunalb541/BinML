@@ -16,9 +16,9 @@
 </p>
 
 > [!IMPORTANT]
-> **Paper Provenance & Branch Separation (`ASCOM-D-26-00349` / [arXiv:2612.04300](https://arxiv.org/abs/2612.04300)):**
-> - **Frozen Manuscript Tags (`BinML 1.0.0`, under review at *Astronomy and Computing*):** The archival tags [`submitted-ac-2026-08-15`](https://github.com/kunalb541/BinML/releases/tag/submitted-ac-2026-08-15) (`08337ed`) and [`resubmitted-ac-2026-09-15`](https://github.com/kunalb541/BinML/releases/tag/resubmitted-ac-2026-09-15) (`fd29a01`) are immutable. On [`main`](https://github.com/kunalb541/BinML/tree/main) (`d1561bb`), `paper/paper.tex`, `paper/results/`, `binml/weights/`, and all v1.0 science code remain bit-exact since `fd29a01` (only README/citation/CI maintenance commits sit on top).
-> - **Active Post-v1.0 Development (`feat/lsst-extension`):** This branch builds the co-hosted **[Bramhaand](https://www.bramhaand.com)** multi-survey live broker (**Rubin/LSST + Roman**, `broker/`), the **20-Class `BinML-LSST v2`** continuous-time Rubin/LSST pipeline (`pipeline/lsst/`), and the completed **10-Class `BinML v2.2`** Roman GBTDS pipeline (`pipeline/v2/`) *alongside* `binml` `1.0.0` with **zero changes** to `paper/`, `binml/weights/`, or default v1 paper reproduction scripts.
+> **Paper Provenance Firewall (`ASCOM-D-26-00349` / [arXiv:2612.04300](https://arxiv.org/abs/2612.04300)):**
+> - **Frozen Manuscript Tags (`BinML 1.0.0`, under review at *Astronomy and Computing*):** The archival tags [`submitted-ac-2026-08-15`](https://github.com/kunalb541/BinML/releases/tag/submitted-ac-2026-08-15) (`08337ed`) and [`resubmitted-ac-2026-09-15`](https://github.com/kunalb541/BinML/releases/tag/resubmitted-ac-2026-09-15) (`fd29a01`) are immutable. All `paper/` manuscript sources & results, `binml/weights/`, `pipeline/photometry.py`, and `binml.__version__ == "1.0.0"` remain untouched on `main`.
+> - **Multi-Survey Live Broker & Post-v1.0 Pipelines (Merged on `main`):** Alongside frozen `binml` `1.0.0`, this repository hosts the live **[Bramhaand](https://www.bramhaand.com)** multi-survey observatory broker (**Rubin/LSST + Roman**, `broker/`), the **20-Class `BinML-LSST v2`** continuous-time Rubin/LSST classifier (`pipeline/lsst/`), and the **10-Class `BinML v2.2`** Roman GBTDS pipeline (`pipeline/v2/`).
 
 ---
 
