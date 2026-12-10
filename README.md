@@ -372,5 +372,4 @@ The methods paper is under review at *Astronomy and Computing* and available on 
 
 For the software itself, see [`CITATION.cff`](CITATION.cff). The initial and revised journal submission
 states are archived at tags [`submitted-ac-2026-08-15`](https://github.com/kunalb541/BinML/releases/tag/submitted-ac-2026-08-15)
-and [`resubmitted-ac-2026-09-15`](https://github.com/kunalb541/BinML/releases/tag/resubmitted-ac-2026-09-15)
-on the frozen [`main`](https://github.com/kunalb541/BinML/tree/main) branch.
+and [`resubmitted-ac-2026-09-15`](https://github.com/kunalb541/BinML/releases/tag/resubmitted-ac-2026-09-15).
