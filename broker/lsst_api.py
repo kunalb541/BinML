@@ -724,7 +724,7 @@ def build_lsst_router(
         """Cross-match a Rubin/LSST alert live against SIMBAD, AAVSO VSX, ESA Gaia DR3, and ANTARES catalogs."""
         if not _is_safe_oid(dia_object_id):
             raise HTTPException(status_code=400, detail="Invalid diaObjectId format")
-        row = store.get_alert(dia_object_id, include_lightcurve=False)
+        row = store.get_alert(dia_object_id)
         if not row:
             raise HTTPException(status_code=404, detail=f"Unknown diaObjectId: {dia_object_id}")
 
