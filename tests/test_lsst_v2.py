@@ -415,3 +415,44 @@ def test_lsst_v2_onnx_scorer_and_cohosted_fastapi_endpoints(tmp_path):
         r_al = client.get("/api/v1/lsst/alerts?prior_mode=balanced")
         assert r_al.status_code == 200 and r_al.json()["prior_mode"] == "balanced"
 
+        # Universal survey-agnostic alert endpoints: ANY Roman (non-GBTDS HLTDS/HLWAS) OR LSST alert!
+        r_hltds = client.post("/api/v1/classify/alert", json={
+            "packet": {
+                "objectId": "ROMAN_HLTDS_SN_001",
+                "field": "HLTDS-DEEP",
+                "ra": 53.12, "dec": -27.81,
+                "photometry": [
+                    {"mjd": 62100.0, "filter": "R062", "psfFlux": 1500.0, "psfFluxErr": 40.0},
+                    {"mjd": 62105.0, "filter": "J129", "psfFlux": 3200.0, "psfFluxErr": 55.0},
+                    {"mjd": 62110.0, "filter": "H158", "psfFlux": 4100.0, "psfFluxErr": 60.0},
+                ],
+            }
+        })
+        assert r_hltds.status_code == 200
+        jh = r_hltds.json()
+        assert jh["survey"] == "roman" and jh["field"] == "HLTDS-DEEP" and jh["n_obs"] == 3 and jh["label"] in jh["probabilities"]
+
+        # Non-GBTDS Roman HLWAS alert with ONLY F213 (no F146!) & only 2 epochs -> promoted cleanly!
+        r_hlwas = client.post("/api/v1/classify/roman", json={
+            "packet": {
+                "objectId": "ROMAN_HLWAS_002",
+                "field": "HLWAS",
+                "ra": 150.0, "dec": 2.1,
+                "photometry": [
+                    {"mjd": 62500.0, "filter": "K213", "mag": 21.4, "mag_err": 0.03},
+                    {"mjd": 62504.0, "filter": "F213", "mag": 20.1, "mag_err": 0.02},
+                ],
+            }
+        })
+        assert r_hlwas.status_code == 200 and r_hlwas.json()["survey"] == "roman" and r_hlwas.json()["n_obs"] == 2
+
+        # Rubin/LSST Commissioning single-epoch alert auto-routed cleanly via universal endpoint!
+        r_uni_lsst = client.post("/api/v1/classify/alert", json={
+            "packet": {
+                "sources": [{"r:diaObjectId": "171194008855904310", "r:midpointMjdTai": 61380.0, "r:band": "g", "r:psfFlux": 5500.0, "r:psfFluxErr": 140.0, "r:ra": 180.0, "r:dec": 10.0}],
+            }
+        })
+        assert r_uni_lsst.status_code == 200 and r_uni_lsst.json()["survey"] == "lsst"
+        assert len(r_uni_lsst.json()["score"]["probabilities"]) == 20
+
+

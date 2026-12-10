@@ -46,8 +46,8 @@ from .config import BrokerConfig
 from .db import utc_now_iso
 from .engine import BrokerEngine
 from .ingest.fink_lsst import poll_live_fink_lsst
-from .ingest.roman_live import normalize_roman_band
-from .lsst_api import build_lsst_router
+from .ingest.roman_live import normalize_roman_band, parse_rapid_alert_packet
+from .lsst_api import _adapt_tok_meta_for_scorer, build_lsst_router
 from .periodogram import generalized_lomb_scargle
 from .simulator import EVENT_PRESETS, simulate_event
 
@@ -103,6 +103,19 @@ class UploadLightcurveRequest(BaseModel):
     m_base_ref: Optional[float] = Field(default=None)
     t_start: Optional[float] = Field(default=None)
     n_steps: int = Field(default=18, ge=4, le=24)
+
+
+class RomanAlertRequest(BaseModel):
+    packet: Dict[str, Any] = Field(..., description="Roman alert JSON (GBTDS, HLTDS, HLWAS, GAS, Commissioning; RAPID Kafka or DIA)")
+    season_start_mjd: Optional[float] = Field(default=None, description="Optional fixed 72d anchor MJD; auto-anchored if omitted or out of window")
+    save: bool = Field(default=False, description="Persist scored Roman alert into roman_broker.db (admin-guarded)")
+
+
+class UniversalAlertRequest(BaseModel):
+    packet: Dict[str, Any] = Field(..., description="Any Rubin/LSST (Fink, ANTARES, DIA) or Roman (GBTDS, HLTDS, HLWAS, GAS, RAPID) alert packet")
+    survey: Optional[str] = Field(default=None, description="Optional explicit 'lsst' | 'rubin' | 'roman'; auto-detected if omitted")
+    horizon_days: Optional[float] = Field(default=None, ge=0.0, le=2000.0)
+    save: bool = Field(default=False, description="Persist scored alert into the matching survey DB (admin-guarded)")
 
 
 class VettingRequest(BaseModel):
@@ -285,8 +298,13 @@ def _parse_uploaded_lightcurve(text: str) -> Dict[str, Tuple[np.ndarray, np.ndar
         ml.append(mv)
         el.append(ev)
 
-    if "F146" not in per_band or len(per_band["F146"][0]) < 5:
-        raise ValueError("Need at least 5 finite F146 (or single-band) observations")
+    if not per_band:
+        raise ValueError("Need at least 1 finite observation in a valid band")
+    if "F146" not in per_band:
+        densest = max(per_band.keys(), key=lambda b: len(per_band[b][0]))
+        per_band["F146"] = per_band.pop(densest)
+    if len(per_band["F146"][0]) < 1:
+        raise ValueError("Need at least 1 finite F146 (or primary-band) observation")
 
     out: Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
     for b, (tl, ml, el) in per_band.items():
@@ -1208,6 +1226,164 @@ def create_app(engine: BrokerEngine) -> FastAPI:
                 return await asyncio.to_thread(_parse_and_score)
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail=str(exc))
+
+    # -- Universal Survey-Agnostic Roman & Multi-Survey Alert Classifiers ----------------
+    def _classify_roman_packet_sync(
+        packet: Dict[str, Any],
+        season_start_mjd: Optional[float] = None,
+        save: bool = False,
+    ) -> Dict[str, Any]:
+        chunk = parse_rapid_alert_packet(packet, season_start_mjd=season_start_mjd)
+        if chunk is None:
+            raise HTTPException(
+                status_code=422,
+                detail="Invalid Roman alert packet: need objectId, ra/dec, and >=1 finite Roman WFI photometry row (F062..F213)",
+            )
+        bands_2tuple = {b: (t - chunk.t_start_mjd, m) for b, (t, m, _e) in chunk.bands.items()}
+        pred = engine.clf.predict(bands_2tuple, m_base_ref=chunk.m_base_ref, t_start=0.0)
+        p_flat = float(pred.probabilities.get("Flat", 0.0))
+        p_nonpspl = float(pred.probabilities.get("NonPSPL", 0.0))
+        p_pspl = float(pred.probabilities.get("PSPL", 0.0))
+        ood_flag = bool(
+            pred.energy is not None
+            and pred.energy > cfg.ood_energy_threshold
+            and p_flat < 0.65
+        )
+        if save:
+            all_t = np.concatenate([t for t, _m, _e in chunk.bands.values()])
+            d_lo = max(0.0, float(all_t.min() - chunk.t_start_mjd))
+            d_hi = max(d_lo + 0.01, float(all_t.max() - chunk.t_start_mjd))
+            engine.ingest_chunks([chunk], day_lo=d_lo, day_hi=d_hi, source_name="roman_live_api")
+        return {
+            "survey": "roman",
+            "oid": chunk.oid,
+            "field": chunk.field,
+            "ra_deg": round(chunk.ra_deg, 6),
+            "dec_deg": round(chunk.dec_deg, 6),
+            "t_start_mjd": round(chunk.t_start_mjd, 5),
+            "m_base_ref": round(chunk.m_base_ref, 4),
+            "baseline_source": chunk.baseline_source,
+            "bands_used": sorted(chunk.bands.keys()),
+            "n_obs": int(sum(t.size for t, _m, _e in chunk.bands.values())),
+            "label": pred.label,
+            "probabilities": {k: round(float(v), 5) for k, v in pred.probabilities.items()},
+            "p_nonpspl": round(p_nonpspl, 5),
+            "p_micro": round(min(1.0, p_pspl + p_nonpspl), 5),
+            "energy_score": None if pred.energy is None else round(float(pred.energy), 4),
+            "entropy_score": None if pred.entropy is None else round(float(pred.entropy), 4),
+            "ood_flag": ood_flag,
+            "saved": bool(save),
+        }
+
+    def _detect_alert_survey(packet: Dict[str, Any], explicit_survey: Optional[str]) -> str:
+        if explicit_survey:
+            s = explicit_survey.strip().lower()
+            if s in ("lsst", "rubin", "rubin/lsst", "vera-rubin"):
+                return "lsst"
+            if s in ("roman", "wfi", "gbtds", "hltds", "hlwas", "rapid"):
+                return "roman"
+        # Check explicit survey key inside packet
+        pk_s = str(packet.get("survey") or "").strip().lower()
+        if pk_s in ("lsst", "rubin"):
+            return "lsst"
+        if pk_s in ("roman", "gbtds", "hltds", "hlwas", "gas"):
+            return "roman"
+        # Inspect filter names across any photometry container
+        lsst_bands = {"u", "g", "r", "i", "z", "y", "lsstu", "lsstg", "lsstr", "lssti", "lsstz", "lssty"}
+        rows: List[Dict[str, Any]] = []
+        for k in ("sources", "diaSources", "dia_sources", "prvDiaSources", "photometry", "prv_candidates", "alerts", "timeseries"):
+            v = packet.get(k)
+            if isinstance(v, list):
+                rows.extend(x for x in v[:10] if isinstance(x, dict))
+        for k in ("diaSource", "candidate"):
+            v = packet.get(k)
+            if isinstance(v, dict):
+                rows.append(v)
+        for row in rows:
+            p = row.get("properties") if isinstance(row.get("properties"), dict) else row
+            raw_b = p.get("r:band") or p.get("band") or p.get("filter") or p.get("filterName") or p.get("ant_passband") or p.get("passband")
+            if raw_b is not None:
+                bs = str(raw_b).strip().lower()
+                if bs in lsst_bands:
+                    return "lsst"
+                if normalize_roman_band(raw_b) is not None:
+                    return "roman"
+        if any(k in packet for k in ("sources", "diaSources", "dia_sources", "alerts", "timeseries", "locus_id")):
+            return "lsst"
+        return "roman"
+
+    @app.post("/api/v1/classify/roman")
+    async def classify_roman_alert(
+        req: RomanAlertRequest,
+        authorization: Optional[str] = Header(default=None),
+    ):
+        """Classify ANY Roman Space Telescope alert packet (GBTDS, HLTDS, HLWAS, GAS, Commissioning)."""
+        if req.save:
+            _require_admin(authorization)
+        async with _compute_sem():
+            return await asyncio.to_thread(_classify_roman_packet_sync, req.packet, req.season_start_mjd, req.save)
+
+    @app.post("/api/v1/classify/alert")
+    async def classify_universal_alert(
+        req: UniversalAlertRequest,
+        authorization: Optional[str] = Header(default=None),
+    ):
+        """Universal survey-agnostic alert endpoint: auto-routes ANY Rubin/LSST OR Roman alert packet."""
+        if req.save:
+            _require_admin(authorization)
+        survey = _detect_alert_survey(req.packet, req.survey)
+        if survey == "roman":
+            async with _compute_sem():
+                return await asyncio.to_thread(_classify_roman_packet_sync, req.packet, None, req.save)
+
+        if lsst_scorer is None:
+            raise HTTPException(status_code=503, detail="BinML-LSST ONNX bundle not loaded")
+        async with _compute_sem():
+            def _run_lsst():
+                from pipeline.lsst.broker_adapter import from_antares_locus, from_fink_alert, from_fink_lsst_api, from_lsst_dia_packet
+                from pipeline.lsst.features_lsst_v2 import from_fink_lsst_api_v2
+
+                pkt = req.packet
+                live_meta: Optional[Dict[str, Any]] = None
+                raw_phot: Optional[Dict[str, Any]] = None
+                try:
+                    if isinstance(pkt.get("sources"), list):
+                        adapter = from_fink_lsst_api_v2 if lsst_scorer.is_v2 else from_fink_lsst_api
+                        tok = adapter(
+                            pkt["sources"],
+                            fp_rows=pkt.get("forced_sources") or [],
+                            object_row=pkt.get("dia_object"),
+                            horizon_days=req.horizon_days,
+                            include_metadata=True,
+                        )
+                        live_meta = tok.get("live_meta")
+                        raw_phot = tok.get("raw_photometry")
+                    elif isinstance(pkt.get("alerts"), list) or isinstance(pkt.get("timeseries"), list):
+                        tok = _adapt_tok_meta_for_scorer(from_antares_locus(pkt, horizon_days=req.horizon_days), lsst_scorer)
+                    elif isinstance(pkt.get("diaSources"), list) or isinstance(pkt.get("dia_sources"), list):
+                        ds = pkt.get("diaSources") if isinstance(pkt.get("diaSources"), list) else pkt.get("dia_sources")
+                        tok = _adapt_tok_meta_for_scorer(
+                            from_lsst_dia_packet(
+                                ds,
+                                forced_sources=pkt.get("forcedSources") or pkt.get("forced_sources") or pkt.get("prvDiaForcedSources"),
+                                dia_object=pkt.get("diaObject") or pkt.get("dia_object"),
+                                flux_in_nJy=bool(pkt.get("flux_in_nJy", True)),
+                                horizon_days=req.horizon_days,
+                            ),
+                            lsst_scorer,
+                        )
+                    else:
+                        tok = _adapt_tok_meta_for_scorer(from_fink_alert(pkt, horizon_days=req.horizon_days), lsst_scorer)
+                except (ValueError, TypeError, KeyError, AttributeError) as exc:
+                    raise HTTPException(status_code=422, detail=f"Invalid Rubin/LSST alert packet: {exc}")
+                score = lsst_scorer.score_one(tok)
+                if req.save and live_meta is not None:
+                    oid = str(live_meta.get("dia_object_id") or pkt.get("diaObjectId") or "").strip()
+                    if oid:
+                        lsst_store.upsert_alert(oid, score, live_meta, raw_phot, fink_tag="live_api")
+                return {"survey": "lsst", "score": score, "live_meta": live_meta, "saved": bool(req.save and live_meta is not None)}
+
+            return await asyncio.to_thread(_run_lsst)
 
     @app.post("/api/v1/simulate/inject")
     def simulate_inject(

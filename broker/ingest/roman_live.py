@@ -25,10 +25,18 @@ log = logging.getLogger(__name__)
 
 _AWS_REGION_RE = re.compile(r"^[a-z0-9-]+$")
 
-# Roman WFI filter aliases across RAPID / MAST / MSOS schemas -> BinML canonical band names
+# Roman WFI filter aliases across ALL Roman surveys (GBTDS, HLTDS, HLWAS, GAS, Commissioning) -> BinML canonical bands
 ROMAN_FILTER_MAP: Dict[str, str] = {
+    # Wide / mid-NIR (1.29 - 1.84 um) -> primary F146 channel
     "F146": "F146", "W146": "F146", "W": "F146", "146": "F146",
+    "F129": "F146", "J129": "F146", "J": "F146", "129": "F146",
+    "F158": "F146", "H158": "F146", "H": "F146", "158": "F146",
+    "F184": "F146", "184": "F146",
+    # Blue optical / NIR (0.62 - 1.06 um) -> F087 channel
     "F087": "F087", "Z087": "F087", "Z": "F087", "087": "F087",
+    "F062": "F087", "R062": "F087", "R": "F087", "062": "F087",
+    "F106": "F087", "Y106": "F087", "Y": "F087", "106": "F087",
+    # Red NIR (2.13 um) -> F213 channel
     "F213": "F213", "K213": "F213", "K": "F213", "213": "F213",
 }
 
@@ -37,6 +45,8 @@ def normalize_roman_band(raw_filter: Any) -> Optional[str]:
     if raw_filter is None:
         return None
     key = str(raw_filter).strip().upper()
+    if key.startswith("ROMAN"):
+        key = key[5:].lstrip("_- ")
     return ROMAN_FILTER_MAP.get(key)
 
 
@@ -52,10 +62,14 @@ def _safe_float(val: Any) -> Optional[float]:
 
 def parse_rapid_alert_packet(
     packet: Dict[str, Any],
-    season_start_mjd: float,
+    season_start_mjd: Optional[float] = None,
     baseline_lookup: Optional[Dict[str, float]] = None,
 ) -> Optional[TelemetryChunk]:
-    """Parse one RAPID Kafka alert packet (Rubin/ZTF-like JSON/Avro dict) into a TelemetryChunk.
+    """Parse ANY Roman alert packet (GBTDS, HLTDS, HLWAS, GAS, Commissioning; RAPID Kafka or DIA JSON).
+
+    Works across all 8 Roman WFI imaging filters (`F062..F213`), arbitrary MJDs/survey cadences
+    (auto-anchoring the 72-day scoring window when observations lie outside a fixed GBTDS season),
+    and `mag`/`magpsf`, `flux_uJy`, or `psfFlux` (nJy).
 
     Baseline provenance priority:
       1. ``baseline_lookup[oid]`` (``"msos_l4_fiducial"``)
@@ -65,32 +79,56 @@ def parse_rapid_alert_packet(
     """
     if not isinstance(packet, dict):
         return None
-    cand = packet.get("candidate") if isinstance(packet.get("candidate"), dict) else packet
-    oid = str(packet.get("objectId") or cand.get("objectId") or cand.get("diaObjectId") or "").strip()
+    cand = packet.get("candidate") if isinstance(packet.get("candidate"), dict) else (
+        packet.get("diaSource") if isinstance(packet.get("diaSource"), dict) else packet
+    )
+    dia_obj = packet.get("diaObject") if isinstance(packet.get("diaObject"), dict) else {}
+    oid = str(
+        packet.get("objectId")
+        or packet.get("oid")
+        or packet.get("diaObjectId")
+        or cand.get("objectId")
+        or cand.get("diaObjectId")
+        or dia_obj.get("diaObjectId")
+        or ""
+    ).strip()
     if not oid:
         return None
 
-    ra = _safe_float(cand.get("ra") if cand.get("ra") is not None else packet.get("ra_deg"))
-    dec = _safe_float(cand.get("dec") if cand.get("dec") is not None else packet.get("dec_deg"))
+    ra = _safe_float(
+        cand.get("ra") if cand.get("ra") is not None
+        else (packet.get("ra_deg") if packet.get("ra_deg") is not None else (packet.get("ra") if packet.get("ra") is not None else dia_obj.get("ra")))
+    )
+    dec = _safe_float(
+        cand.get("dec") if cand.get("dec") is not None
+        else (packet.get("dec_deg") if packet.get("dec_deg") is not None else (packet.get("dec") if packet.get("dec") is not None else (dia_obj.get("decl") if dia_obj.get("decl") is not None else dia_obj.get("dec"))))
+    )
     if ra is None or dec is None or not (-90.0 <= dec <= 90.0):
         return None
 
     records: List[Dict[str, Any]] = []
     if isinstance(packet.get("photometry"), list):
         records.extend(r for r in packet["photometry"] if isinstance(r, dict))
+    elif isinstance(packet.get("diaSources"), list):
+        records.extend(r for r in packet["diaSources"] if isinstance(r, dict))
+        if isinstance(packet.get("forcedSources"), list):
+            records.extend(r for r in packet["forcedSources"] if isinstance(r, dict))
     else:
-        for prev in packet.get("prv_candidates") or []:
+        for prev in (packet.get("prv_candidates") or packet.get("prvDiaSources") or []):
             if isinstance(prev, dict):
                 records.append(prev)
-        if isinstance(cand, dict) and ("mjd" in cand or "jd" in cand):
+        if isinstance(cand, dict) and any(k in cand for k in ("mjd", "jd", "midpointMjdTai", "midPointMjdTai")):
             records.append(cand)
 
     per_band: Dict[str, Tuple[List[float], List[float], List[float]]] = {}
     for rec in records:
-        band = normalize_roman_band(rec.get("filter") or rec.get("band") or rec.get("fid"))
+        band = normalize_roman_band(rec.get("filter") or rec.get("band") or rec.get("filterName") or rec.get("fid"))
         if band is None:
             continue
-        mjd = _safe_float(rec.get("mjd"))
+        mjd = _safe_float(
+            rec.get("mjd") if rec.get("mjd") is not None
+            else (rec.get("midpointMjdTai") if rec.get("midpointMjdTai") is not None else rec.get("midPointMjdTai"))
+        )
         if mjd is None:
             jd = _safe_float(rec.get("jd"))
             if jd is not None:
@@ -101,14 +139,23 @@ def parse_rapid_alert_packet(
         mag = _safe_float(rec.get("mag") if rec.get("mag") is not None else rec.get("magpsf"))
         err = _safe_float(rec.get("mag_err") if rec.get("mag_err") is not None else rec.get("sigmapsf"))
         if mag is None:
-            flux = _safe_float(rec.get("flux_uJy"))
-            if flux is not None and flux > 0.0:
-                val = float(flux_to_ab(np.array([flux]))[0])
+            flux_ujy = _safe_float(rec.get("flux_uJy"))
+            if flux_ujy is not None and flux_ujy > 0.0:
+                val = float(flux_to_ab(np.array([flux_ujy]))[0])
                 mag = val if math.isfinite(val) else None
                 if err is None:
                     ferr = _safe_float(rec.get("flux_err_uJy"))
                     if ferr is not None and ferr >= 0.0:
-                        err = 1.0857362 * (ferr / flux)
+                        err = 1.0857362 * (ferr / flux_ujy)
+            else:
+                psf_njy = _safe_float(rec.get("psfFlux"))
+                if psf_njy is not None and psf_njy > 0.0:
+                    val = -2.5 * math.log10(psf_njy) + 31.4
+                    mag = val if math.isfinite(val) else None
+                    if err is None:
+                        pfe = _safe_float(rec.get("psfFluxErr"))
+                        if pfe is not None and pfe >= 0.0:
+                            err = 1.0857362 * (pfe / psf_njy)
         if mag is None:
             continue
 
@@ -121,7 +168,14 @@ def parse_rapid_alert_packet(
     if not per_band:
         return None
 
+    # Survey-agnostic promotion: if a non-GBTDS alert (e.g. HLTDS/HLWAS) lacks F146/F129/F158/F184,
+    # promote the densest observed Roman band into the primary F146 channel so scoring ALWAYS runs!
+    if "F146" not in per_band:
+        densest = max(per_band.keys(), key=lambda b: len(per_band[b][0]))
+        per_band["F146"] = per_band.pop(densest)
+
     bands_np: Dict[str, Tuple[np.ndarray, np.ndarray, Optional[np.ndarray]]] = {}
+    all_mjds: List[np.ndarray] = []
     for b, (tl, ml, el) in per_band.items():
         t_arr = np.asarray(tl, dtype=np.float64)
         order = np.argsort(t_arr)
@@ -130,6 +184,20 @@ def parse_rapid_alert_packet(
             np.asarray(ml, dtype=np.float64)[order],
             np.asarray(el, dtype=np.float64)[order],
         )
+        all_mjds.append(t_arr)
+
+    mjd_cat = np.concatenate(all_mjds)
+    t_min, t_max = float(mjd_cat.min()), float(mjd_cat.max())
+    # Keep explicit season_start_mjd when observations overlap its 72-day window; otherwise auto-anchor
+    # to the alert's own timeline (so non-GBTDS surveys / arbitrary MJDs NEVER drop points!).
+    if season_start_mjd is not None and math.isfinite(float(season_start_mjd)):
+        ss = float(season_start_mjd)
+        if np.any((mjd_cat >= ss) & (mjd_cat <= ss + 72.0)):
+            resolved_t_start = ss
+        else:
+            resolved_t_start = t_min if (t_max - t_min) <= 72.0 else (t_max - 72.0)
+    else:
+        resolved_t_start = t_min if (t_max - t_min) <= 72.0 else (t_max - 72.0)
 
     m_base: Optional[float] = None
     b_src = "unknown"
@@ -141,7 +209,7 @@ def parse_rapid_alert_packet(
         if m_base is not None:
             b_src = str(packet.get("baseline_source") or "rapid_packet_metadata")
     if m_base is None:
-        m_base = _safe_float(cand.get("ref_mag_f146"))
+        m_base = _safe_float(cand.get("ref_mag_f146") if cand.get("ref_mag_f146") is not None else cand.get("ref_mag"))
         if m_base is not None:
             b_src = "rapid_ref_template"
     if m_base is None and "F146" in bands_np and bands_np["F146"][1].size > 0:
@@ -155,10 +223,10 @@ def parse_rapid_alert_packet(
         name=str(packet.get("name") or oid),
         ra_deg=ra % 360.0,
         dec_deg=dec,
-        field=str(packet.get("field") or cand.get("field") or "GBTDS"),
+        field=str(packet.get("field") or cand.get("field") or packet.get("survey") or "ROMAN"),
         m_base_ref=m_base,
         baseline_source=b_src,
-        t_start_mjd=float(season_start_mjd),
+        t_start_mjd=resolved_t_start,
         bands=bands_np,
     )
 
