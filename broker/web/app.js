@@ -1709,20 +1709,20 @@ function renderSimLsstResults(res) {
       : (spanD > 0 ? `How predictions evolve across the ${Math.round(spanD)}-day Rubin baseline` : 'How predictions evolve across the observing baseline'),
   );
 
-  // Build subtle Season / Solar-Gap overlays for multi-season simulated events
+  // Build subtle Season / Solar-Gap overlays for multi-season simulated events (MJD coordinates)
   const seasonShapes = [];
   const seasonAnnotations = [];
   if (nSeas >= 2 && Array.isArray(seasInfo?.solar_gaps_mjd)) {
     seasInfo.solar_gaps_mjd.forEach(([g0, g1]) => {
       seasonShapes.push({
         type: 'rect', xref: 'x', yref: 'paper',
-        x0: mjdToIso(g0), x1: mjdToIso(g1), y0: 0, y1: 1,
+        x0: Number(g0), x1: Number(g1), y0: 0, y1: 1,
         fillcolor: 'rgba(148, 163, 184, 0.075)',
         line: { width: 1, color: 'rgba(148, 163, 184, 0.16)', dash: 'dot' },
         layer: 'below',
       });
       seasonAnnotations.push({
-        x: mjdToIso(0.5 * (g0 + g1)), y: 0.05, xref: 'x', yref: 'paper',
+        x: 0.5 * (Number(g0) + Number(g1)), y: 0.05, xref: 'x', yref: 'paper',
         text: 'Solar gap', showarrow: false,
         font: { size: 9.5, color: 'rgba(156, 163, 178, 0.65)', family: 'JetBrains Mono, monospace' },
       });
@@ -1730,7 +1730,7 @@ function renderSimLsstResults(res) {
     if (Array.isArray(seasInfo.season_windows_mjd)) {
       seasInfo.season_windows_mjd.forEach(([s0, s1], idx) => {
         seasonAnnotations.push({
-          x: mjdToIso(0.5 * (s0 + s1)), y: 0.98, xref: 'x', yref: 'paper', yanchor: 'top',
+          x: 0.5 * (Number(s0) + Number(s1)), y: 0.98, xref: 'x', yref: 'paper', yanchor: 'top',
           text: `Season ${idx + 1}`, showarrow: false,
           font: { size: 10, color: 'rgba(226, 232, 240, 0.72)', family: 'JetBrains Mono, monospace' },
           bgcolor: 'rgba(13, 15, 19, 0.72)', borderpad: 3,
@@ -1772,11 +1772,11 @@ function renderSimLsstResults(res) {
     for (let i = 0; i < mjds.length; i++) {
       const b = String(bands[i] || '').toLowerCase();
       if (!byBand[b]) byBand[b] = { dx: [], dy: [], de: [], fx: [], fy: [], fe: [] };
-      const iso = mjdToIso(Number(mjds[i]));
+      const mVal = Number(mjds[i]);
       const fl = Number(fluxes[i]);
       const er = Number(errs[i] ?? 0);
-      if (dets[i]) { byBand[b].dx.push(iso); byBand[b].dy.push(fl); byBand[b].de.push(er); }
-      else { byBand[b].fx.push(iso); byBand[b].fy.push(fl); byBand[b].fe.push(er); }
+      if (dets[i]) { byBand[b].dx.push(mVal); byBand[b].dy.push(fl); byBand[b].de.push(er); }
+      else { byBand[b].fx.push(mVal); byBand[b].fy.push(fl); byBand[b].fe.push(er); }
     }
     const bandOrder = Object.entries(byBand)
       .sort((a, b) => (b[1].dx.length + b[1].fx.length) - (a[1].dx.length + a[1].fx.length))
@@ -1792,7 +1792,7 @@ function renderSimLsstResults(res) {
           x: g.dx, y: g.dy,
           error_y: state.simShowErr ? { type: 'data', array: g.de, visible: true, thickness: 0.9, width: 0, color: `${c}55` } : undefined,
           marker: { color: c, size: 5.5, opacity: 0.92, line: { color: '#07080A', width: 0.5 } },
-          hovertemplate: `<b>${b}</b> det · %{x|%Y-%m-%d}<br>Flux <b>%{y:.1f}</b> FLUXCAL<extra></extra>`,
+          hovertemplate: `<b>${b}</b> det · MJD <b>%{x:.2f}</b><br>Flux <b>%{y:.1f}</b> FLUXCAL<extra></extra>`,
         });
       }
       if (g.fx.length) {
@@ -1801,7 +1801,7 @@ function renderSimLsstResults(res) {
           x: g.fx, y: g.fy,
           error_y: state.simShowErr ? { type: 'data', array: g.fe, visible: true, thickness: 0.75, width: 0, color: `${c}38` } : undefined,
           marker: { color: 'rgba(0,0,0,0)', size: 4.5, opacity: 0.5, symbol: 'circle-open', line: { color: c, width: 1.1 } },
-          hovertemplate: `<b>${b}</b> baseline · %{x|%Y-%m-%d}<br>Flux <b>%{y:.1f}</b> FLUXCAL<extra></extra>`,
+          hovertemplate: `<b>${b}</b> baseline · MJD <b>%{x:.2f}</b><br>Flux <b>%{y:.1f}</b> FLUXCAL<extra></extra>`,
         });
       }
     }
@@ -1809,7 +1809,7 @@ function renderSimLsstResults(res) {
       paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)',
       font: PLOTLY_FONT, hoverlabel: PLOTLY_HOVERLABEL,
       margin: { l: 58, r: 16, t: 24, b: 40 },
-      xaxis: makeObsidianAxis(`Rubin / LSST 6-Band Photometry · ${mjds.length} obs${nSeas >= 2 ? ` · ${nSeas} seasons` : ''} (UTC)`, { type: 'date' }),
+      xaxis: makeObsidianAxis(`MJD · Rubin / LSST 6-Band Photometry · ${mjds.length} obs${nSeas >= 2 ? ` · ${nSeas} seasons` : ''}`, { tickformat: '.0f', separatethousands: false }),
       yaxis: makeObsidianAxis('Signed DIA Flux (FLUXCAL)', { zeroline: true, zerolinecolor: 'rgba(255,255,255,0.16)' }),
       shapes: seasonShapes,
       annotations: seasonAnnotations,
@@ -1825,17 +1825,17 @@ function renderSimLsstResults(res) {
       const tracked = res.top_classes_tracked || Object.keys(evo[0].probs || {});
       const evoTraces = tracked.map((cls) => ({
         type: 'scatter', mode: 'lines+markers', name: cls,
-        x: evo.map((r) => mjdToIso(r.mjd)),
+        x: evo.map((r) => Number(r.mjd)),
         y: evo.map((r) => Number(r.probs?.[cls] ?? 0)),
         line: { color: LSST_CLASS_COLORS[cls] || '#38BDF8', width: 2 },
         marker: { size: 4.5 },
-        hovertemplate: `<b>${cls}</b> · %{x|%Y-%m-%d} · P = <b>%{y:.3f}</b><extra></extra>`,
+        hovertemplate: `<b>${cls}</b> · MJD %{x:.1f} · P = <b>%{y:.3f}</b><extra></extra>`,
       }));
       Plotly.react(evoEl, evoTraces, {
         paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)',
         font: PLOTLY_FONT, hoverlabel: PLOTLY_HOVERLABEL,
         margin: { l: 54, r: 14, t: 18, b: 36 },
-        xaxis: makeObsidianAxis('Causal Post-Trigger Timeline (UTC)', { type: 'date' }),
+        xaxis: makeObsidianAxis('Causal Post-Trigger Timeline (MJD)', { tickformat: '.0f', separatethousands: false }),
         yaxis: makeObsidianAxis('Class Probability', { range: [0, 1.04] }),
         shapes: seasonShapes,
         legend: { orientation: 'h', y: 1.18, x: 0, bgcolor: 'rgba(0,0,0,0)', font: { size: 10.5, color: '#9CA3B2', family: 'JetBrains Mono, monospace' } },
@@ -3036,20 +3036,20 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
     const m = Number(mjds[i]);
     if (!Number.isFinite(m) || m < minWindowMjd) continue;
     const b = String(bands[i] || '').toLowerCase();
-    if (!byBand[b]) byBand[b] = { dx: [], dy: [], de: [], dm: [], ux: [], uy: [], um: [] };
-    const iso = mjdToIso(m);
+    if (!byBand[b]) byBand[b] = { dx: [], dy: [], de: [], du: [], ux: [], uy: [], uu: [] };
+    const utcStr = formatUtcDate(m);
     if (m < minMjd) minMjd = m;
     if (m > maxMjd) maxMjd = m;
     if (!isUls[i] && mags[i] != null && Number.isFinite(Number(mags[i]))) {
-      byBand[b].dx.push(iso);
+      byBand[b].dx.push(m);
       byBand[b].dy.push(Number(mags[i]));
       byBand[b].de.push(Number(errs[i] ?? 0));
-      byBand[b].dm.push(m.toFixed(2));
+      byBand[b].du.push(utcStr);
       visPts += 1;
     } else if (lims[i] != null && Number.isFinite(Number(lims[i]))) {
-      byBand[b].ux.push(iso);
+      byBand[b].ux.push(m);
       byBand[b].uy.push(Number(lims[i]));
-      byBand[b].um.push(m.toFixed(2));
+      byBand[b].uu.push(utcStr);
       visPts += 1;
     }
   }
@@ -3067,18 +3067,18 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
     if (g.dx.length) {
       traces.push({
         type: 'scatter', mode: 'markers', name: `${b} (${nB})`,
-        x: g.dx, y: g.dy, customdata: g.dm,
+        x: g.dx, y: g.dy, customdata: g.du,
         error_y: state.lsst.antaresShowErr ? { type: 'data', array: g.de, visible: true, thickness: 1.0, width: 0, color: `${col}66` } : undefined,
         marker: { color: col, size: 6.0, opacity: 0.94, line: { color: '#07080A', width: 0.5 } },
-        hovertemplate: `<b>ANTARES ${b}</b> · %{x|%Y-%m-%d %H:%M} UTC (MJD %{customdata})<br>AB Mag <b>%{y:.3f}</b><extra></extra>`,
+        hovertemplate: `<b>${b}</b> (From ANTARES) · MJD <b>%{x:.3f}</b> (%{customdata})<br>AB Mag <b>%{y:.3f}</b><extra></extra>`,
       });
     }
     if (g.ux.length) {
       traces.push({
         type: 'scatter', mode: 'markers', name: `${b} lim`, showlegend: !g.dx.length,
-        x: g.ux, y: g.uy, customdata: g.um,
+        x: g.ux, y: g.uy, customdata: g.uu,
         marker: { color: 'rgba(0,0,0,0)', size: 6.0, opacity: 0.55, symbol: 'triangle-down-open', line: { color: col, width: 1.2 } },
-        hovertemplate: `<b>${b}</b> 5σ upper limit · %{x|%Y-%m-%d} (MJD %{customdata})<br>Mag &gt; <b>%{y:.2f}</b><extra></extra>`,
+        hovertemplate: `<b>${b}</b> 5σ limit (From ANTARES) · MJD <b>%{x:.3f}</b> (%{customdata})<br>Mag &gt; <b>%{y:.2f}</b><extra></extra>`,
       });
     }
   }
@@ -3087,7 +3087,7 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
   if (!traces.length) {
     Plotly.react(plotEl, [], {
       paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)', font: PLOTLY_FONT,
-      annotations: [{ text: rangeMode === '30d' ? 'No observations in the last 30 days — switch to Full history' : 'No positive AB magnitude detections available in ANTARES for this object', showarrow: false, font: { color: '#9CA3B2', size: 12 } }],
+      annotations: [{ text: rangeMode === '30d' ? 'No observations in the last 30 days — switch to Full history' : 'No positive AB magnitude detections available from ANTARES for this object', showarrow: false, font: { color: '#9CA3B2', size: 12 } }],
     }, { displayModeBar: false, responsive: true });
     return;
   }
@@ -3098,8 +3098,8 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
     margin: { l: 58, r: 16, t: 24, b: 42 },
     font: PLOTLY_FONT,
     hoverlabel: PLOTLY_HOVERLABEL,
-    xaxis: makeObsidianAxis(`${formatUtcDate(minMjd)} → ${formatUtcDate(maxMjd)} · ${visPts.toLocaleString()} ANTARES obs (UTC)`, { type: 'date' }),
-    yaxis: makeObsidianAxis('ANTARES AB Magnitude (bright ↑)', { autorange: 'reversed' }),
+    xaxis: makeObsidianAxis(`MJD (${minMjd.toFixed(1)} → ${maxMjd.toFixed(1)}) · ${visPts.toLocaleString()} obs · From ANTARES`, { tickformat: '.1f', separatethousands: false }),
+    yaxis: makeObsidianAxis('AB Magnitude (bright ↑) · From ANTARES', { autorange: 'reversed' }),
     legend: {
       orientation: 'h', y: 1.15, x: 0, bgcolor: 'rgba(0,0,0,0)',
       font: { size: 10.5, color: '#9CA3B2', family: 'JetBrains Mono, monospace' },

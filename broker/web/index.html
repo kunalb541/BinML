@@ -3,13 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Bramhaand — Classified Rubin &amp; Roman Streams · Powered by BinML</title>
+  <title>Bramhaand</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" defer></script>
   <script src="https://aladin.cds.unistra.fr/AladinLite/api/v3/latest/aladin.js" defer></script>
-  <link rel="stylesheet" href="/static/styles.css?v=4.0" />
+  <link rel="stylesheet" href="/static/styles.css?v=4.1" />
 </head>
 <body>
   <div class="sky-backdrop" aria-hidden="true"></div>
@@ -258,11 +258,12 @@
             </div>
           </div>
 
-          <!-- Step 3: Full-Width ANTARES Light Curve (AB Magnitude + 5σ Upper Limits) -->
+          <!-- Step 3: Full-Width ANTARES Light Curve (AB Magnitude + 5σ Upper Limits, MJD) -->
           <div class="dossier-section">
             <div class="section-head">
               <div class="section-title-group">
                 <h2>Light Curve</h2>
+                <span class="graph-source-note">From ANTARES</span>
                 <span class="domain-pill hidden" id="lsstGraphDomainBadge">—</span>
                 <span class="obs-count-pill mono" id="lsstObsCountBadge">—</span>
                 <div class="seg-group" id="lsstRangeTabs">
@@ -272,11 +273,10 @@
               </div>
               <div class="plot-tools" id="lsstAntaresPlotTools">
                 <button class="chip-toggle active" id="btnLsstAntaresErrBars" title="Toggle ±1σ magnitude error bars">±1σ</button>
-                <button class="chip-toggle" id="btnLsstGraphRefresh" title="Refresh live ANTARES light curve">
-                  <svg class="ico ico-xs" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <button class="chip-toggle chip-icon-btn" id="btnLsstGraphRefresh" aria-label="Refresh light curve from ANTARES" title="Refresh light curve from ANTARES">
+                  <svg class="ico ico-xs" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7M13.5 2.5v2.6h-2.6"/>
                   </svg>
-                  <span>Refresh</span>
                 </button>
               </div>
             </div>
@@ -879,6 +879,6 @@
   </div>
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=4.0" defer></script>
+  <script src="/static/app.js?v=4.1" defer></script>
 </body>
 </html>

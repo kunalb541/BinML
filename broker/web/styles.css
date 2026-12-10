@@ -1861,6 +1861,20 @@ input[type="range"]::-webkit-slider-thumb {
 .sim-season-filter > .muted { font-size: 12px; }
 @keyframes spin360 { to { transform: rotate(360deg); } }
 .is-spinning svg { animation: spin360 0.8s linear infinite; }
+.chip-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+}
+.graph-source-note {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-dim);
+  letter-spacing: 0.01em;
+}
 .preset-title { font-size: 13px; font-weight: 600; color: var(--text-bright); margin-top: 3px; }
 
 .sim-params-head { padding-top: 16px; margin-bottom: 14px; border-top: 1px solid var(--border); }
