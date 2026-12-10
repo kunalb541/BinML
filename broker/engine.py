@@ -139,10 +139,11 @@ class BrokerEngine:
         day_lo: float,
         day_hi: float,
         source_name: str = "live",
+        advance_clock: bool = True,
     ) -> Dict[str, Any]:
         """Incrementally update bin states, batch-score with diagnostics, and persist in micro-batches."""
         with self._ingest_lock:
-            return self._ingest_chunks_locked(chunks, day_lo, day_hi, source_name)
+            return self._ingest_chunks_locked(chunks, day_lo, day_hi, source_name, advance_clock=advance_clock)
 
     def _ingest_chunks_locked(
         self,
@@ -150,6 +151,7 @@ class BrokerEngine:
         day_lo: float,
         day_hi: float,
         source_name: str,
+        advance_clock: bool = True,
     ) -> Dict[str, Any]:
         t0_total = time.perf_counter()
         now = utc_now_iso()
@@ -162,11 +164,12 @@ class BrokerEngine:
                 0, 0, 0, 0, 0.0, round(total_ms, 2),
                 self.clf.backend, self.config.weights_sha256,
             )
-            meta_updates = {
-                "current_day": round(float(day_hi), 3),
+            meta_updates: Dict[str, Any] = {
                 "last_ingest_utc": now,
                 "last_source": source_name,
             }
+            if advance_clock:
+                meta_updates["current_day"] = round(float(day_hi), 3)
             self.db.record_ingest_run(run_row, meta_updates)
             return {
                 "day_lo": round(float(day_lo), 3),
@@ -352,13 +355,14 @@ class BrokerEngine:
             round(total_inf_ms, 2), round(total_ms, 2),
             self.clf.backend, self.config.weights_sha256,
         )
-        meta_updates = {
-            "current_day": round(float(day_hi), 3),
+        meta_updates: Dict[str, Any] = {
             "last_ingest_utc": now,
             "last_source": source_name,
             "last_inference_ms": round(total_inf_ms, 2),
             "last_ms_per_event": round(total_inf_ms / max(total_updated, 1), 3),
         }
+        if advance_clock:
+            meta_updates["current_day"] = round(float(day_hi), 3)
         self.db.record_ingest_run(run_row, meta_updates)
 
         return {

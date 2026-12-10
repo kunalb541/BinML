@@ -483,4 +483,299 @@ def test_lsst_v2_onnx_scorer_and_cohosted_fastapi_endpoints(tmp_path):
     assert sc.score_one(tok_ant)["taxonomy"] == "elasticc2-20class"
 
 
+def test_lsst_v2_security_antares_merge_and_universal_regressions(tmp_path):
+    """Regressions for path-traversal guards, atomic ANTARES host matching, TNS prefix, DB merge, and rate-limiting."""
+    pytest.importorskip("onnx")
+    pytest.importorskip("onnxruntime")
+    pytest.importorskip("fastapi")
+    import json
+    from fastapi.testclient import TestClient
+    from broker.api import create_app
+    from broker.config import BrokerConfig
+    from broker.engine import BrokerEngine
+    from broker.ingest.antares_lsst import fetch_antares_locus_bundle, tokenize_antares_v2_lsst_locus
+    from broker.lsst_db import LSSTAlertStore
+    from pipeline.lsst.onnx_export import export_lsst_model_to_onnx
+
+    # 1. Direct ANTARES bundle helper rejects path traversal!
+    for bad_id in ("..", "../alerts", ".hidden", "ANT..foo"):
+        with pytest.raises(ValueError):
+            fetch_antares_locus_bundle(bad_id)
+
+    # 2. ANTARES v2 TNS prefix formatting + atomic closest-host selection (zero cross-galaxy field mixing!)
+    tok_host = tokenize_antares_v2_lsst_locus(
+        {"locus_id": "ANT2026host01", "ra": 150.0, "dec": 1.0},
+        [
+            {"properties": {"ant_survey": 4, "lsst_diaSource_diaObjectId": 999001,
+                            "lsst_diaSource_midpointMjdTai": 61390.0, "lsst_diaSource_band": "r",
+                            "lsst_diaSource_psfFlux": 2200.0, "lsst_diaSource_psfFluxErr": 80.0}},
+        ],
+        [
+            {"catalog_name": "tns_public_objects", "ra": 150.0, "dec": 1.0,
+             "properties": {"name_prefix": "AT", "name": "2026juz", "type": "SN Ia"}},
+            # Farther galaxy (5" away) WITH photo-z=0.55
+            {"catalog_name": "sdss_gals", "ra": 150.0, "dec": 1.0 + 5.0 / 3600.0,
+             "properties": {"z": 0.55, "zErr": 0.03, "petroMag_r": 21.0, "extinction_r": 0.0914}},
+            # Closer galaxy (1" away) WITHOUT photo-z -> must NOT inherit z=0.55 from the 5" galaxy!
+            {"catalog_name": "sdss_gals", "ra": 150.0, "dec": 1.0 + 1.0 / 3600.0,
+             "properties": {"petroMag_g": 23.0, "petroMag_r": 22.0}},
+            # Unrelated galaxy 60" away -> excluded from host_nmatch!
+            {"catalog_name": "sdss_gals", "ra": 150.0, "dec": 1.0 + 60.0 / 3600.0,
+             "properties": {"z": 0.99}},
+        ],
+        use_v2_meta=True,
+    )
+    assert tok_host["live_meta"]["tns_name"] == "AT 2026juz"
+    assert tok_host["live_meta"]["tns_type"] == "SN Ia"
+    assert tok_host["live_meta"]["hostgal_photoz"] is None  # did NOT mix z=0.55 from the farther galaxy!
+    assert tok_host["meta"][0] == 0.0   # has_photoz=0 (closest host lacks z)
+    assert tok_host["meta"][3] == 1.0   # foreground Milky Way E(B-V) still populated!
+    assert tok_host["meta"][8] == 1.0 and tok_host["meta"][9] == 1.0 and tok_host["meta"][12] == 1.0
+
+    # 3. LSSTAlertStore cross-source merge (ANTARES photo-z preserved when Fink upserts NULL photo-z!)
+    st_db = LSSTAlertStore(tmp_path / "merge.db")
+    dummy_score = {
+        "top_class": "SNIa", "top_prob": 0.88, "top_class_plasticc": "SNIa", "top_prob_plasticc": 0.85,
+        "probabilities": {"SNIa": 0.88}, "probabilities_plasticc": {"SNIa": 0.85},
+        "superclass_probabilities": {"SN-like": 0.9}, "conformal_set_95": ["SNIa"],
+        "conformal_set_size": 1, "conformal_set_95_plasticc": ["SNIa"],
+        "mahalanobis_norm_score": 0.6, "is_ood_95": False, "is_ood_99": False,
+        "epistemic_jsd": 0.01, "is_class99_anomaly_candidate": False, "n_valid_obs": 5,
+    }
+    st_db.upsert_alert(
+        "171303969926676501", dummy_score,
+        {"ra": 150.1, "dec": 2.1, "latest_mjd": 61390.0, "first_mjd": 61385.0,
+         "n_dia_sources": 5, "n_forced_sources": 0, "hostgal_photoz": 0.24, "hostgal_photoz_err": 0.04},
+        fink_tag="antares:young_rubin_transients",
+    )
+    st_db.upsert_alert(
+        "171303969926676501", {**dummy_score, "n_valid_obs": 20},
+        {"ra": 150.1, "dec": 2.1, "latest_mjd": 61392.0, "first_mjd": 61370.0,
+         "n_dia_sources": 5, "n_forced_sources": 15, "hostgal_photoz": None, "hostgal_photoz_err": None,
+         "tns_name": "SN 2026xyz", "tns_type": "SN Ia"},
+        fink_tag="in_tns",
+    )
+    merged = st_db.get_alert("171303969926676501")
+    assert merged is not None
+    assert merged["hostgal_photoz"] == pytest.approx(0.24)
+    assert merged["hostgal_photoz_err"] == pytest.approx(0.04)
+    assert merged["n_forced_sources"] == 15
+    assert merged["first_mjd"] == pytest.approx(61370.0) and merged["latest_mjd"] == pytest.approx(61392.0)
+    assert merged["tns_name"] == "SN 2026xyz"
+    st_db.close()
+
+    # 4. API path-traversal rejection + ANTARES v2 packet in /classify/alert + empty-phot 422 + rate-limit check
+    bdir = tmp_path / "v2_sec_onnx"
+    bdir.mkdir(parents=True, exist_ok=True)
+    torch.manual_seed(77)
+    m = build_binml_lsst_v2(d_model=32, n_heads=4, n_layers=1, embed_dim=16).eval()
+    exp = export_lsst_model_to_onnx(m, bdir / "lsst_v2_s1.onnx", opset=17, verify=False)
+    unif = [1.0 / N_CLASSES_LSST_V2] * N_CLASSES_LSST_V2
+    (bdir / "lsst_v2_ens3_bundle.json").write_text(json.dumps({
+        "bundle_version": "binml-lsst-v2-elasticc2-onnx", "taxonomy": "elasticc2-20class",
+        "meta_dim": META_DIM_LSST_V2, "class_names": list(CLASS_NAMES_LSST_V2), "n_members": 1,
+        "members": [{
+            "seed": 1, "onnx_file": "lsst_v2_s1.onnx", "size_mb": exp["size_mb"],
+            "calibration": {"temperature": 1.0, "prior_bias": [0.0] * N_CLASSES_LSST_V2,
+                            "nll_before": 1.0, "nll_after": 1.0, "ece_before": 0.01, "ece_after": 0.01, "normalize_logits": True},
+            "train_effective_prior": unif,
+            "mahalanobis": {"class_means": np.zeros((N_CLASSES_LSST_V2, 16)).tolist(),
+                            "precision": np.eye(16).tolist(), "threshold_95": 10.0, "threshold_99": 20.0},
+        }],
+        "ens_calibration": {"temperature": 1.0, "prior_bias": [0.0] * N_CLASSES_LSST_V2,
+                            "nll_before": 1.0, "nll_after": 1.0, "ece_before": 0.01, "ece_after": 0.01, "normalize_logits": False},
+        "balanced_prior": unif, "sky_prior": unif, "ens_maha_thresholds": [1.0, 2.0],
+        "conformal_q95_balanced": [0.99] * N_CLASSES_LSST_V2, "conformal_q95_sky": [0.99] * N_CLASSES_LSST_V2,
+    }))
+
+    cfg = BrokerConfig(
+        db_path=tmp_path / "r_sec.db", lsst_db_path=tmp_path / "l_sec.db",
+        lsst_onnx_dir=bdir, lsst_auto_poll_minutes=0, rate_limit_rpm=6,
+    )
+    with TestClient(create_app(BrokerEngine(cfg))) as client:
+        assert client.post("/api/v1/lsst/classify/antares-live/ANT..bad").status_code == 400
+        assert client.post("/api/v1/lsst/classify/fink-live/.bad").status_code == 400
+        # Universal alert endpoint routes ANTARES v2 alerts + catalog_matches with full live_meta!
+        r_av2 = client.post("/api/v1/classify/alert", json={
+            "packet": {
+                "locus_id": "ANT2026uni01", "ra": 150.2, "dec": 1.4,
+                "alerts": [{"properties": {
+                    "ant_survey": 4, "lsst_diaSource_diaObjectId": 17139990001,
+                    "lsst_diaSource_midpointMjdTai": 61390.2, "lsst_diaSource_band": "g",
+                    "lsst_diaSource_psfFlux": 3500.0, "lsst_diaSource_psfFluxErr": 110.0,
+                }}],
+                "catalog_matches": [{"catalog_name": "sdss_gals", "ra": 150.2, "dec": 1.4,
+                                     "properties": {"z": 0.18, "zErr": 0.03, "petroMag_r": 21.3}}],
+            }
+        })
+        assert r_av2.status_code == 200
+        assert r_av2.json()["live_meta"]["dia_object_id"] == "17139990001"
+        assert r_av2.json()["live_meta"]["hostgal_photoz"] == pytest.approx(0.18)
+
+        # Empty Rubin photometry -> 422
+        r_empty = client.post("/api/v1/classify/alert", json={"survey": "lsst", "packet": {"sources": []}})
+        assert r_empty.status_code == 422
+
+        # Rate limiter enforces cap on /api/v1/classify/roman (burst=6 -> 7th request hits 429!)
+        statuses = []
+        for _ in range(8):
+            resp = client.post("/api/v1/classify/roman", json={
+                "packet": {"objectId": "R1", "ra": 10.0, "dec": -10.0,
+                           "photometry": [{"mjd": 62000.0, "filter": "F146", "mag": 20.0}]}
+            })
+            statuses.append(resp.status_code)
+        assert 429 in statuses
+
+
+def test_breaker12_all_regressions(tmp_path):
+    """Verify every CRITICAL, HIGH & MEDIUM finding from Breaker #12 is permanently fixed."""
+    pytest.importorskip("onnx")
+    pytest.importorskip("onnxruntime")
+    pytest.importorskip("fastapi")
+    import json
+    from fastapi.testclient import TestClient
+    from broker.api import create_app
+    from broker.config import BrokerConfig
+    from broker.engine import BrokerEngine
+    from broker.ingest.antares_lsst import tokenize_antares_v2_lsst_locus
+    from broker.lsst_db import LSSTAlertStore
+    from pipeline.lsst.onnx_export import export_lsst_model_to_onnx
+
+    # 1. TNS regex mapping accuracy (no 'unknown'->KN, 'supernova'->Dwarf-Nova, 'SN Ib'->SNII, 'SLSN-II'->SLSN-I)
+    m_tns = LSSTAlertStore._tns_type_to_expected_classes
+    assert m_tns("Unknown transient") is None
+    assert m_tns("Known variable") is None
+    assert m_tns("Supernova") is None
+    assert m_tns("Luminous Red Nova") == ("ILOT",)
+    assert m_tns("SLSN-II") == ("SNII",)
+    assert m_tns("SLSN-I") == ("SLSN-I",)
+    assert m_tns("SN Ib") == ("SNIbc",) and m_tns("SN Ic-BL") == ("SNIbc",)
+    assert m_tns("SN IIb") == ("SNII", "SNIbc")
+    assert m_tns("SNIa") is not None and "SNIa" in m_tns("SNIa")
+    assert m_tns("SNII") == ("SNII",)
+    assert m_tns("CV") == ("Dwarf-Nova",)
+    assert m_tns("KN") == ("KN",) and m_tns("Kilonova") == ("KN",)
+
+    # 2. ANTARES -9999.0 sentinel fallback + milliquas rmag
+    tok_s = tokenize_antares_v2_lsst_locus(
+        {"locus_id": "ANT2026sent", "ra": 150.0, "dec": 1.0},
+        [{"properties": {"ant_survey": 4, "lsst_diaSource_midpointMjdTai": 61390.0,
+                         "lsst_diaSource_band": "r", "lsst_diaSource_psfFlux": 1500.0, "lsst_diaSource_psfFluxErr": 50.0}}],
+        [{"catalog_name": "milliquas", "ra": 150.0, "dec": 1.0,
+          "properties": {"z": -9999.0, "photoz": 0.42, "petroMag_r": -9999.0, "rmag": 20.5}}],
+        use_v2_meta=True,
+    )
+    assert tok_s["live_meta"]["hostgal_photoz"] == pytest.approx(0.42)
+    assert tok_s["meta"][12] == 1.0  # has_host_mag populated from milliquas rmag!
+
+    # 3. map_plasticc_v1_meta8_to_v2_meta15 preserves has_mwebv=0 when mwebv was absent
+    m8_no_ebv = encode_lsst_metadata(hostgal_photoz=0.3, mwebv=None, ra_deg=180.0, dec_deg=10.0)
+    m15_no_ebv = map_plasticc_v1_meta8_to_v2_meta15(m8_no_ebv[None, :])
+    assert m15_no_ebv[0, 3] == 0.0 and m15_no_ebv[0, 4] == 0.0
+
+    # 4. Fink 120-obs -> ANTARES 4-obs merge preserves Fink lc_blob/n_valid_obs/scores + adds ANTARES photo-z & link!
+    st = LSSTAlertStore(tmp_path / "b12_merge.db")
+    sc_120 = {
+        "top_class": "SNIa", "top_prob": 0.94, "top_class_plasticc": "SNIa", "top_prob_plasticc": 0.91,
+        "probabilities": {"SNIa": 0.94}, "probabilities_plasticc": {"SNIa": 0.91},
+        "superclass_probabilities": {"SN-like": 0.95}, "conformal_set_95": ["SNIa"],
+        "conformal_set_size": 1, "conformal_set_95_plasticc": ["SNIa"],
+        "mahalanobis_norm_score": 0.55, "is_ood_95": False, "is_ood_99": False,
+        "epistemic_jsd": 0.005, "is_class99_anomaly_candidate": False, "n_valid_obs": 120,
+    }
+    sc_4 = {**sc_120, "top_class": "M-dwarf", "top_prob": 0.45, "n_valid_obs": 4}
+    st.upsert_alert(
+        "171300001", sc_120,
+        {"ra": 150.0, "dec": 1.0, "latest_mjd": 61392.0, "first_mjd": 61350.0,
+         "n_dia_sources": 10, "n_forced_sources": 110, "fink_main_label": "SN candidate"},
+        raw_photometry={"mjd": list(range(120)), "band": ["r"] * 120, "flux_fluxcal": [10.0] * 120, "flux_err_fluxcal": [1.0] * 120, "detected": [False] * 110 + [True] * 10},
+        fink_tag="in_tns",
+    )
+    st.upsert_alert(
+        "171300001", sc_4,
+        {"ra": 150.0, "dec": 1.0, "latest_mjd": 61392.0, "first_mjd": 61388.0,
+         "n_dia_sources": 4, "n_forced_sources": 0, "hostgal_photoz": 0.19, "hostgal_photoz_err": 0.03,
+         "fink_main_label": "ANTARES:ANT2026xyz"},
+        raw_photometry={"mjd": [1, 2, 3, 4], "band": ["r"] * 4, "flux_fluxcal": [10.0] * 4, "flux_err_fluxcal": [1.0] * 4, "detected": [True] * 4},
+        fink_tag="antares:young_rubin_transients",
+    )
+    row = st.get_alert("171300001")
+    lc = st.get_lightcurve("171300001")
+    assert row is not None and lc is not None
+    assert row["n_valid_obs"] == 120 and row["n_forced_sources"] == 110 and len(lc["mjd"]) == 120
+    assert row["top_class"] == "SNIa" and row["hostgal_photoz"] == pytest.approx(0.19)
+    assert row["fink_main_label"] == "ANTARES:ANT2026xyz"
+    st.close()
+
+    # 5. API tests: malformed prv_candidates->422, Roman routing (R/Z/Y, fid, GAS, Roman-GBTDS), 0-obs->422, save clock, false saved
+    bdir = tmp_path / "b12_onnx"
+    bdir.mkdir(parents=True, exist_ok=True)
+    torch.manual_seed(91)
+    m = build_binml_lsst_v2(d_model=32, n_heads=4, n_layers=1, embed_dim=16).eval()
+    exp = export_lsst_model_to_onnx(m, bdir / "lsst_v2_s1.onnx", opset=17, verify=False)
+    unif = [1.0 / N_CLASSES_LSST_V2] * N_CLASSES_LSST_V2
+    (bdir / "lsst_v2_ens3_bundle.json").write_text(json.dumps({
+        "bundle_version": "binml-lsst-v2-elasticc2-onnx", "taxonomy": "elasticc2-20class",
+        "meta_dim": META_DIM_LSST_V2, "class_names": list(CLASS_NAMES_LSST_V2), "n_members": 1,
+        "members": [{
+            "seed": 1, "onnx_file": "lsst_v2_s1.onnx", "size_mb": exp["size_mb"],
+            "calibration": {"temperature": 1.0, "prior_bias": [0.0] * N_CLASSES_LSST_V2,
+                            "nll_before": 1.0, "nll_after": 1.0, "ece_before": 0.01, "ece_after": 0.01, "normalize_logits": True},
+            "train_effective_prior": unif,
+            "mahalanobis": {"class_means": np.zeros((N_CLASSES_LSST_V2, 16)).tolist(),
+                            "precision": np.eye(16).tolist(), "threshold_95": 10.0, "threshold_99": 20.0},
+        }],
+        "ens_calibration": {"temperature": 1.0, "prior_bias": [0.0] * N_CLASSES_LSST_V2,
+                            "nll_before": 1.0, "nll_after": 1.0, "ece_before": 0.01, "ece_after": 0.01, "normalize_logits": False},
+        "balanced_prior": unif, "sky_prior": unif, "ens_maha_thresholds": [1.0, 2.0],
+        "conformal_q95_balanced": [0.99] * N_CLASSES_LSST_V2, "conformal_q95_sky": [0.99] * N_CLASSES_LSST_V2,
+    }))
+    cfg = BrokerConfig(
+        db_path=tmp_path / "b12_r.db", lsst_db_path=tmp_path / "b12_l.db",
+        lsst_onnx_dir=bdir, lsst_auto_poll_minutes=0, rate_limit_rpm=0, admin_token="sec_b12",
+    )
+    eng = BrokerEngine(cfg)
+    eng.db.set_meta("current_day", 24.0)
+    hdrs = {"Authorization": "Bearer sec_b12"}
+    with TestClient(create_app(eng)) as client:
+        # Malformed non-list prv_candidates -> 422 (NOT 500!)
+        assert client.post("/api/v1/classify/roman", json={"packet": {"objectId": "X", "ra": 10.0, "dec": 10.0, "prv_candidates": 42}}).status_code == 422
+        assert client.post("/api/v1/classify/alert", json={"packet": {"objectId": "X", "ra": 10.0, "dec": 10.0, "prv_candidates": 42}}).status_code == 422
+
+        # Roman R/Z/Y + W146, fid="W146", Roman-GBTDS, explicit gas -> all route cleanly to roman (200)!
+        for body in [
+            {"packet": {"objectId": "RM1", "ra": 10.0, "dec": -10.0, "photometry": [{"mjd": 62000.0, "filter": "R", "mag": 20.0}, {"mjd": 62001.0, "filter": "W", "mag": 19.5}]}},
+            {"packet": {"objectId": "RM2", "ra": 10.0, "dec": -10.0, "diaSources": [{"mjd": 62000.0, "fid": "W146", "mag": 20.0}]}},
+            {"packet": {"objectId": "RM3", "survey": "Roman-GBTDS", "ra": 10.0, "dec": -10.0, "photometry": [{"mjd": 62000.0, "filter": "Z", "mag": 20.0}]}},
+            {"survey": "gas", "packet": {"objectId": "RM4", "ra": 10.0, "dec": -10.0, "photometry": [{"mjd": 62000.0, "filter": "Y", "mag": 20.0}]}},
+        ]:
+            rr = client.post("/api/v1/classify/alert", json=body)
+            assert rr.status_code == 200 and rr.json()["survey"] == "roman"
+        # Unsupported explicit survey -> 422
+        assert client.post("/api/v1/classify/alert", json={"survey": "unknown_tel", "packet": {}}).status_code == 422
+
+        # Zero-obs LSST packets -> 422 on ALL 4 endpoints!
+        assert client.post("/api/v1/lsst/classify/fink", json={"packet": {}}).status_code == 422
+        assert client.post("/api/v1/lsst/classify/fink-api", json={"sources": []}).status_code == 422
+        assert client.post("/api/v1/lsst/classify/antares", json={"packet": {}}).status_code == 422
+        assert client.post("/api/v1/lsst/classify/dia", json={"packet": {"diaSources": []}}).status_code == 422
+
+        # Admin save=true on Roman alert does NOT overwrite global current_day=24.0!
+        rs = client.post("/api/v1/classify/roman", headers=hdrs, json={
+            "save": True,
+            "packet": {"objectId": "RM_SAVE", "ra": 267.8, "dec": -29.2, "photometry": [{"mjd": 62100.0, "filter": "F146", "mag": 20.0}]},
+        })
+        assert rs.status_code == 200 and rs.json()["saved"] is True
+        assert eng.db.get_meta("current_day") == pytest.approx(24.0)
+
+        # Admin save=true on LSST alert with empty diaObjectId returns saved=False!
+        rl = client.post("/api/v1/classify/alert", headers=hdrs, json={
+            "save": True,
+            "packet": {"sources": [{"r:midpointMjdTai": 61390.0, "r:band": "g", "r:psfFlux": 2000.0, "r:psfFluxErr": 50.0, "r:ra": 150.0, "r:dec": 1.0}]},
+        })
+        assert rl.status_code == 200 and rl.json()["saved"] is False
+
+
+
+
 

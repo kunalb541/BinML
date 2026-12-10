@@ -20,8 +20,10 @@ from __future__ import annotations
 import json
 import logging
 import math
+import re
 import threading
 from typing import Any, Dict, List, Optional, Sequence, Tuple
+from urllib.parse import quote
 
 import httpx
 import numpy as np
@@ -47,6 +49,7 @@ log = logging.getLogger(__name__)
 ANTARES_V2_API_BASE = "https://api.antares.noirlab.edu/v2"
 MAX_ANTARES_RESPONSE_BYTES = 10_485_760  # 10 MB safety cap
 DEFAULT_ANTARES_LSST_TAGS: Tuple[str, ...] = ("young_rubin_transients",)
+_SAFE_LOCUS_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 
 # Schlafly & Finkbeiner (2011) A_r / E(B-V) conversion for SDSS extinction_r -> Milky Way E(B-V)
 _SDSS_AR_PER_EBV = 2.285
@@ -74,24 +77,28 @@ def fetch_antares_lsst_loci(
     out: List[Dict[str, Any]] = []
     seen = set()
     try:
-        # ANTARES v2 returns 10 loci per page; paginate up to ceil(limit/10) + 1 pages max
-        max_pages = max(1, min(6, (int(limit) + 9) // 10 + 1))
-        for page_num in range(1, max_pages + 1):
-            if len(out) >= limit:
+        # ANTARES v2 paginates via `offset` & `limit` (ignoring JSON:API `page[number]`/`page[size]`)
+        target = max(1, int(limit))
+        offset = 0
+        max_pages = max(1, min(8, (target + 24) // 25 + 2))
+        for _ in range(max_pages):
+            if len(out) >= target:
                 break
+            page_lim = min(50, max(10, target - len(out) + 10))
             r = cli.get(
                 f"{base}/loci",
                 params={
                     "elasticsearch_query": json.dumps(es_q),
                     "sort": "-properties.newest_alert_observation_time",
-                    "page[number]": page_num,
-                    "page[size]": 10,
+                    "offset": offset,
+                    "limit": page_lim,
                 },
             )
             r.raise_for_status()
             rows = _safe_json_obj(r).get("data") or []
             if not rows:
                 break
+            offset += len(rows)
             for item in rows:
                 loc = item.get("locus") if isinstance(item, dict) and isinstance(item.get("locus"), dict) else item
                 if not isinstance(loc, dict):
@@ -106,8 +113,10 @@ def fetch_antares_lsst_loci(
                     continue
                 seen.add(lid)
                 out.append(loc)
-                if len(out) >= limit:
+                if len(out) >= target:
                     break
+            if len(rows) < page_lim:
+                break
         return out
     finally:
         if own:
@@ -125,20 +134,23 @@ def fetch_antares_locus_bundle(
     cli = client or httpx.Client(timeout=25.0, follow_redirects=True)
     base = api_base.rstrip("/")
     lid = str(locus_id).strip()
+    if not _SAFE_LOCUS_ID_RE.match(lid) or ".." in lid or lid.startswith("."):
+        raise ValueError(f"Invalid ANTARES locus_id: {locus_id!r}")
+    lid_q = quote(lid, safe="")
     try:
-        r_loc = cli.get(f"{base}/loci/{lid}")
+        r_loc = cli.get(f"{base}/loci/{lid_q}")
         r_loc.raise_for_status()
         loc_data = _safe_json_obj(r_loc).get("data") or {}
         if isinstance(loc_data, dict) and isinstance(loc_data.get("locus"), dict):
             loc_data = loc_data["locus"]
 
-        r_al = cli.get(f"{base}/loci/{lid}/alerts")
+        r_al = cli.get(f"{base}/loci/{lid_q}/alerts")
         r_al.raise_for_status()
         alerts = [a for a in (_safe_json_obj(r_al).get("data") or []) if isinstance(a, dict)]
 
         cat_matches: List[Dict[str, Any]] = []
         try:
-            r_cat = cli.get(f"{base}/loci/{lid}/catalog-matches")
+            r_cat = cli.get(f"{base}/loci/{lid_q}/catalog-matches")
             if r_cat.status_code == 200:
                 cat_matches = [c for c in (_safe_json_obj(r_cat).get("data") or []) if isinstance(c, dict)]
         except Exception as exc:
@@ -236,6 +248,7 @@ def tokenize_antares_v2_lsst_locus(
     gaia_name: Optional[str] = None
     simbad_otype: Optional[str] = None
 
+    host_candidates: List[Tuple[float, int, Optional[float], Optional[float], Optional[float], Optional[float], Optional[float]]] = []
     for cm in catalog_matches:
         cname = str(cm.get("catalog_name") or "").strip().lower()
         cp = cm.get("properties") if isinstance(cm.get("properties"), dict) else {}
@@ -246,7 +259,14 @@ def tokenize_antares_v2_lsst_locus(
             sep_arcsec = angular_sep_deg(ra_f, dec_f, cm_ra, cm_dec) * 3600.0
 
         if "tns" in cname:
-            tns_name = str(cp.get("name") or cp.get("fullname") or cm.get("object_id") or "").strip() or tns_name
+            raw_n = str(cp.get("name") or cp.get("fullname") or cm.get("object_id") or "").strip()
+            pref = str(cp.get("name_prefix") or "").strip()
+            if raw_n:
+                tns_name = (
+                    f"{pref} {raw_n}".strip()
+                    if (pref and not raw_n.upper().startswith(pref.upper()))
+                    else raw_n
+                )
             tns_type = str(cp.get("type") or cp.get("objtype") or "").strip() or tns_type
         elif "vsx" in cname:
             vsx_type = str(cp.get("Type") or cp.get("type") or "").strip() or vsx_type
@@ -256,24 +276,37 @@ def tokenize_antares_v2_lsst_locus(
             simbad_otype = str(cp.get("otype") or "").strip() or simbad_otype
 
         if any(tok in cname for tok in ("sdss_gals", "legacy", "glade", "ned", "milliquas")):
-            z_c = _valid_float(cp.get("z") or cp.get("photoz") or cp.get("z_phot"), 1e-4, 10.0)
-            ze_c = _valid_float(cp.get("zErr") or cp.get("photoz_err") or cp.get("z_phot_err"), 0.0, 5.0)
-            mg_c = _valid_float(cp.get("petroMag_g") or cp.get("modelMag_g") or cp.get("mag_g"), 10.0, 35.0)
-            mr_c = _valid_float(cp.get("petroMag_r") or cp.get("modelMag_r") or cp.get("mag_r"), 10.0, 35.0)
             ar_c = _valid_float(cp.get("extinction_r"), 0.0, 30.0)
             if ar_c is not None and mwebv is None:
                 mwebv = ar_c / _SDSS_AR_PER_EBV
-            if host_nm == 0 or (sep_arcsec is not None and (host_sep_arcsec is None or sep_arcsec < host_sep_arcsec)):
-                host_nm = 1
-                if z_c is not None:
-                    host_pz = z_c
-                    host_pze = ze_c if ze_c is not None else 0.08
-                if sep_arcsec is not None and sep_arcsec <= 120.0:
-                    host_sep_arcsec = sep_arcsec
-                if mg_c is not None:
-                    host_mg = mg_c
-                if mr_c is not None:
-                    host_mr = mr_c
+            if sep_arcsec is not None and sep_arcsec > 30.0:
+                continue
+
+            def _first_valid(keys: Sequence[str], lo: float, hi: float) -> Optional[float]:
+                for k in keys:
+                    val = _valid_float(cp.get(k), lo, hi)
+                    if val is not None:
+                        return val
+                return None
+
+            z_c = _first_valid(("z", "photoz", "z_phot", "redshift"), 1e-4, 10.0)
+            ze_c = _first_valid(("zErr", "photoz_err", "z_phot_err"), 0.0, 5.0)
+            mg_c = _first_valid(("petroMag_g", "modelMag_g", "mag_g", "gmag"), 10.0, 35.0)
+            mr_c = _first_valid(("petroMag_r", "modelMag_r", "mag_r", "rmag"), 10.0, 35.0)
+            sort_sep = sep_arcsec if sep_arcsec is not None else 999.0
+            has_z_rank = 0 if z_c is not None else 1
+            host_candidates.append((sort_sep, has_z_rank, z_c, ze_c, sep_arcsec, mg_c, mr_c))
+
+    if host_candidates:
+        host_candidates.sort(key=lambda row: (row[0], row[1]))
+        host_nm = len(host_candidates)
+        _, _, best_z, best_ze, best_sep, best_mg, best_mr = host_candidates[0]
+        if best_z is not None:
+            host_pz = best_z
+            host_pze = best_ze if best_ze is not None else 0.08
+        host_sep_arcsec = best_sep
+        host_mg = best_mg
+        host_mr = best_mr
 
     if use_v2_meta:
         mv = encode_lsst_metadata_v2(
@@ -430,5 +463,6 @@ def poll_live_antares_lsst(
     now = utc_now_iso()
     if stop_event is None or not stop_event.is_set():
         store.set_state("last_antares_poll_utc", now)
+        store.set_state("last_poll_utc", now)
         store.set_state("last_antares_poll_summary", {"scored": scored, "errors": errors, "by_tag": by_tag})
     return {"source": "antares_v2", "scored": scored, "errors": errors, "by_tag": by_tag, "polled_at": now}

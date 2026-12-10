@@ -19,9 +19,9 @@ services:
       BINML_BROKER_REPLAY_N: "120"
       BINML_BROKER_PUBLIC_URL: https://www.bramhaand.com
       BINML_BROKER_BRAHMAAND_URL: https://kunalb541.github.io/Brahmaand/
-      # Co-hosted Live Vera C. Rubin Observatory / LSST (3-seed ONNX, zero PyTorch)
+      # Co-hosted Live Vera C. Rubin Observatory / LSST (3-seed ONNX, zero PyTorch; auto-prefers v2 over v1)
       BINML_LSST_DB: /data/lsst_broker.db
-      BINML_LSST_ONNX_DIR: /data/lsst_v1_onnx
+      BINML_LSST_ONNX_DIR: "${BINML_LSST_ONNX_DIR:-}"
       BINML_LSST_AUTO_POLL_MINUTES: "${BINML_LSST_AUTO_POLL_MINUTES:-15}"
       # Trust host reverse proxy over loopback or Docker bridge so per-IP rate limits never collapse
       BINML_TRUSTED_PROXY_IPS: "${BINML_TRUSTED_PROXY_IPS:-127.0.0.1,::1,172.16.0.0/12}"

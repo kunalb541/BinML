@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import threading
 from typing import Any, Dict, List, Optional
@@ -243,31 +244,123 @@ class LSSTAlertStore:
                         is_class99_anomaly, lc_blob, updated_at
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(dia_object_id) DO UPDATE SET
-                        ra_deg=excluded.ra_deg, dec_deg=excluded.dec_deg,
-                        latest_mjd=excluded.latest_mjd, first_mjd=excluded.first_mjd,
-                        n_dia_sources=excluded.n_dia_sources, n_forced_sources=excluded.n_forced_sources,
-                        n_valid_obs=excluded.n_valid_obs,
+                        ra_deg=COALESCE(excluded.ra_deg, lsst_alerts.ra_deg),
+                        dec_deg=COALESCE(excluded.dec_deg, lsst_alerts.dec_deg),
+                        latest_mjd=CASE
+                            WHEN excluded.latest_mjd IS NOT NULL AND (lsst_alerts.latest_mjd IS NULL OR excluded.latest_mjd >= lsst_alerts.latest_mjd)
+                            THEN excluded.latest_mjd ELSE lsst_alerts.latest_mjd END,
+                        first_mjd=CASE
+                            WHEN excluded.first_mjd IS NOT NULL AND (lsst_alerts.first_mjd IS NULL OR excluded.first_mjd <= lsst_alerts.first_mjd)
+                            THEN excluded.first_mjd ELSE lsst_alerts.first_mjd END,
+                        n_dia_sources=CASE
+                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
+                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                            THEN excluded.n_dia_sources ELSE lsst_alerts.n_dia_sources END,
+                        n_forced_sources=CASE
+                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
+                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                            THEN excluded.n_forced_sources ELSE lsst_alerts.n_forced_sources END,
+                        n_valid_obs=CASE
+                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
+                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                            THEN excluded.n_valid_obs ELSE lsst_alerts.n_valid_obs END,
                         fink_tag=CASE WHEN excluded.fink_tag != '' THEN excluded.fink_tag ELSE lsst_alerts.fink_tag END,
-                        hostgal_photoz=excluded.hostgal_photoz, hostgal_photoz_err=excluded.hostgal_photoz_err,
+                        hostgal_photoz=COALESCE(excluded.hostgal_photoz, lsst_alerts.hostgal_photoz),
+                        hostgal_photoz_err=COALESCE(excluded.hostgal_photoz_err, lsst_alerts.hostgal_photoz_err),
                         tns_name=COALESCE(excluded.tns_name, lsst_alerts.tns_name),
                         tns_type=COALESCE(excluded.tns_type, lsst_alerts.tns_type),
                         simbad_otype=COALESCE(excluded.simbad_otype, lsst_alerts.simbad_otype),
                         vsx_type=COALESCE(excluded.vsx_type, lsst_alerts.vsx_type),
                         gaia_name=COALESCE(excluded.gaia_name, lsst_alerts.gaia_name),
                         fink_snn_score=COALESCE(excluded.fink_snn_score, lsst_alerts.fink_snn_score),
-                        fink_main_label=COALESCE(excluded.fink_main_label, lsst_alerts.fink_main_label),
-                        top_class_sky=excluded.top_class_sky, top_prob_sky=excluded.top_prob_sky,
-                        top_class_pl=excluded.top_class_pl, top_prob_pl=excluded.top_prob_pl,
-                        probs_sky_json=excluded.probs_sky_json, probs_pl_json=excluded.probs_pl_json,
-                        superclass_sky_json=excluded.superclass_sky_json,
-                        conformal_set_sky_json=excluded.conformal_set_sky_json,
-                        conformal_set_size_sky=excluded.conformal_set_size_sky,
-                        conformal_set_pl_json=excluded.conformal_set_pl_json,
-                        mahalanobis_norm=excluded.mahalanobis_norm,
-                        is_ood_95=excluded.is_ood_95, is_ood_99=excluded.is_ood_99,
-                        epistemic_jsd=excluded.epistemic_jsd,
-                        is_class99_anomaly=excluded.is_class99_anomaly,
-                        lc_blob=COALESCE(excluded.lc_blob, lsst_alerts.lc_blob),
+                        fink_main_label=CASE
+                            WHEN excluded.fink_main_label LIKE 'ANTARES:%' THEN excluded.fink_main_label
+                            WHEN lsst_alerts.fink_main_label LIKE 'ANTARES:%' THEN lsst_alerts.fink_main_label
+                            ELSE COALESCE(excluded.fink_main_label, lsst_alerts.fink_main_label) END,
+                        top_class_sky=CASE
+                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
+                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                            THEN excluded.top_class_sky ELSE lsst_alerts.top_class_sky END,
+                        top_prob_sky=CASE
+                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
+                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                            THEN excluded.top_prob_sky ELSE lsst_alerts.top_prob_sky END,
+                        top_class_pl=CASE
+                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
+                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                            THEN excluded.top_class_pl ELSE lsst_alerts.top_class_pl END,
+                        top_prob_pl=CASE
+                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
+                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                            THEN excluded.top_prob_pl ELSE lsst_alerts.top_prob_pl END,
+                        probs_sky_json=CASE
+                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
+                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                            THEN excluded.probs_sky_json ELSE lsst_alerts.probs_sky_json END,
+                        probs_pl_json=CASE
+                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
+                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                            THEN excluded.probs_pl_json ELSE lsst_alerts.probs_pl_json END,
+                        superclass_sky_json=CASE
+                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
+                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                            THEN excluded.superclass_sky_json ELSE lsst_alerts.superclass_sky_json END,
+                        conformal_set_sky_json=CASE
+                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
+                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                            THEN excluded.conformal_set_sky_json ELSE lsst_alerts.conformal_set_sky_json END,
+                        conformal_set_size_sky=CASE
+                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
+                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                            THEN excluded.conformal_set_size_sky ELSE lsst_alerts.conformal_set_size_sky END,
+                        conformal_set_pl_json=CASE
+                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
+                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                            THEN excluded.conformal_set_pl_json ELSE lsst_alerts.conformal_set_pl_json END,
+                        mahalanobis_norm=CASE
+                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
+                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                            THEN excluded.mahalanobis_norm ELSE lsst_alerts.mahalanobis_norm END,
+                        is_ood_95=CASE
+                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
+                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                            THEN excluded.is_ood_95 ELSE lsst_alerts.is_ood_95 END,
+                        is_ood_99=CASE
+                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
+                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                            THEN excluded.is_ood_99 ELSE lsst_alerts.is_ood_99 END,
+                        epistemic_jsd=CASE
+                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
+                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                            THEN excluded.epistemic_jsd ELSE lsst_alerts.epistemic_jsd END,
+                        is_class99_anomaly=CASE
+                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
+                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                            THEN excluded.is_class99_anomaly ELSE lsst_alerts.is_class99_anomaly END,
+                        lc_blob=CASE
+                            WHEN excluded.lc_blob IS NOT NULL AND (
+                                lsst_alerts.lc_blob IS NULL
+                                OR excluded.n_valid_obs >= lsst_alerts.n_valid_obs
+                                OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
+                            ) THEN excluded.lc_blob ELSE lsst_alerts.lc_blob END,
                         updated_at=excluded.updated_at
                     """,
                     (
@@ -447,33 +540,39 @@ class LSSTAlertStore:
 
     @staticmethod
     def _tns_type_to_expected_classes(tns_type: Optional[str]) -> Optional[tuple[str, ...]]:
-        """Map confirmed TNS spectroscopic classifications to expected BinML-LSST leaf classes."""
+        """Map confirmed TNS spectroscopic classifications to expected BinML-LSST leaf classes (word-boundary strict)."""
         if not tns_type:
             return None
         s = str(tns_type).strip().lower()
-        if not s or s in ("at", "unknown", "none", "other"):
+        if not s or s in ("at", "unknown", "none", "other", "varstar", "supernova"):
             return None
-        if "91bg" in s:
+        if re.search(r"\b91bg\b|91bg", s):
             return ("SNIa-91bg", "SNIa")
-        if "iax" in s or "02cx" in s:
+        if re.search(r"iax|02cx", s):
             return ("SNIax", "SNIa")
-        if "sn ia" in s or s == "ia":
-            return ("SNIa", "SNIa-91bg", "SNIax")
-        if "slsn-i" in s or "slsn i" in s:
-            return ("SLSN-I",)
-        if "sn ib" in s or "sn ic" in s or "ib/c" in s or "iib" in s:
-            return ("SNIbc", "SNII")
-        if "sn ii" in s or s.startswith("ii"):
+        if re.search(r"\bslsn[- ]?ii\b", s):
             return ("SNII",)
-        if "tde" in s:
+        if re.search(r"\bslsn[- ]?i\b", s):
+            return ("SLSN-I",)
+        if re.search(r"\bsn\s*ia\b|^snia$|^ia(?:-\w+)?$", s):
+            return ("SNIa", "SNIa-91bg", "SNIax")
+        if re.search(r"\bsn\s*iib\b|\biib\b", s):
+            return ("SNII", "SNIbc")
+        if re.search(r"\bsn\s*ib\b|\bsn\s*ic\b|\bib/c\b|\bibc\b|\bic-bl\b|^snibc$", s):
+            return ("SNIbc",)
+        if re.search(r"\bsn\s*ii\b|\bsnii[npbl]?\b|^ii[npbl]?$", s):
+            return ("SNII",)
+        if re.search(r"\btde\b|tidal\s+disruption", s):
             return ("TDE",)
-        if "kn" in s or "kilonova" in s:
+        if re.search(r"\bkn\b|\bkilonova\b", s):
             return ("KN",)
-        if "cv" in s or "nova" in s:
-            return ("Dwarf-Nova", "M-dwarf")
-        if "agn" in s or "qso" in s or "blazar" in s:
+        if re.search(r"\b(?:luminous\s+)?red\s+nova\b|\bilot\b|\blrn\b", s):
+            return ("ILOT",)
+        if re.search(r"\bcv\b|\bcataclysmic\b|\bdwarf\s+nova\b|\bnova\b", s):
+            return ("Dwarf-Nova",)
+        if re.search(r"\bagn\b|\bqso\b|\bquasar\b|\bblazar\b", s):
             return ("AGN",)
-        if "microlens" in s or "ulens" in s:
+        if re.search(r"microlens|\bulens\b", s):
             return ("uLens-Single", "uLens-Binary", "muLens-Single")
         return None
 

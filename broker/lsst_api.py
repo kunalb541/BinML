@@ -110,6 +110,11 @@ _SAFE_TAG_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _NUMERIC_STR_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$")
 
 
+def _is_safe_oid(val: str) -> bool:
+    """Validate Rubin diaObjectId or ANTARES locus_id without path-traversal segments (`..` or leading `.`)."""
+    return bool(val) and bool(_SAFE_OID_RE.match(val)) and (".." not in val) and (not val.startswith("."))
+
+
 def _sanitize_csv_cell(val: Any) -> Any:
     if not isinstance(val, str):
         return val
@@ -447,6 +452,8 @@ def build_lsst_router(
                     tok = from_fink_alert(req.packet, horizon_days=req.horizon_days)
                 except (ValueError, TypeError, KeyError, AttributeError) as exc:
                     raise HTTPException(status_code=422, detail=f"Invalid Fink packet: {exc}")
+                if int(tok.get("n_valid", 0)) == 0:
+                    raise HTTPException(status_code=422, detail="No valid finite Rubin/LSST ugrizy photometry rows found in Fink packet")
                 return sc.score_one(_adapt_tok_meta_for_scorer(tok, sc))
             return await asyncio.to_thread(_run)
 
@@ -466,6 +473,8 @@ def build_lsst_router(
                     )
                 except (ValueError, TypeError, KeyError, AttributeError) as exc:
                     raise HTTPException(status_code=422, detail=f"Invalid Fink API payload: {exc}")
+                if int(tok.get("n_valid", 0)) == 0:
+                    raise HTTPException(status_code=422, detail="No valid finite Rubin/LSST ugrizy photometry rows found in Fink API payload")
                 return {"score": sc.score_one(tok), "live_meta": tok["live_meta"]}
             return await asyncio.to_thread(_run)
 
@@ -478,6 +487,8 @@ def build_lsst_router(
                     tok = from_antares_locus(req.packet, horizon_days=req.horizon_days)
                 except (ValueError, TypeError, KeyError, AttributeError) as exc:
                     raise HTTPException(status_code=422, detail=f"Invalid ANTARES locus: {exc}")
+                if int(tok.get("n_valid", 0)) == 0:
+                    raise HTTPException(status_code=422, detail="No valid finite Rubin/LSST ugrizy photometry rows found in ANTARES locus")
                 return sc.score_one(_adapt_tok_meta_for_scorer(tok, sc))
             return await asyncio.to_thread(_run)
 
@@ -518,6 +529,8 @@ def build_lsst_router(
                     )
                 except (ValueError, TypeError, KeyError, AttributeError) as exc:
                     raise HTTPException(status_code=422, detail=f"Invalid Rubin DIA packet: {exc}")
+                if int(tok.get("n_valid", 0)) == 0:
+                    raise HTTPException(status_code=422, detail="No valid finite Rubin/LSST ugrizy photometry rows found in DIA packet")
                 return sc.score_one(_adapt_tok_meta_for_scorer(tok, sc))
             return await asyncio.to_thread(_run)
 
@@ -593,7 +606,7 @@ def build_lsst_router(
         horizon_days: Optional[float] = Query(None, ge=0.0, le=2000.0),
         authorization: Optional[str] = Header(default=None),
     ):
-        if not _SAFE_OID_RE.match(dia_object_id):
+        if not _is_safe_oid(dia_object_id):
             raise HTTPException(status_code=400, detail="Invalid diaObjectId format")
         if save:
             require_admin(authorization)
@@ -639,7 +652,7 @@ def build_lsst_router(
         horizon_days: Optional[float] = Query(None, ge=0.0, le=2000.0),
         authorization: Optional[str] = Header(default=None),
     ):
-        if not _SAFE_OID_RE.match(locus_id):
+        if not _is_safe_oid(locus_id):
             raise HTTPException(status_code=400, detail="Invalid ANTARES locus_id format")
         if save:
             require_admin(authorization)
@@ -707,7 +720,7 @@ def build_lsst_router(
                         stop_event=stop_event,
                     )
                 if cfg_req.source == "antares":
-                    res_a = poll_live_antares_lsst(
+                    return poll_live_antares_lsst(
                         store,
                         sc,
                         tags=tuple(cfg_req.tags) if cfg_req.tags else DEFAULT_ANTARES_LSST_TAGS,
@@ -715,12 +728,10 @@ def build_lsst_router(
                         max_total=cfg_req.max_total,
                         stop_event=stop_event,
                     )
-                    store.set_state("last_poll_utc", res_a["polled_at"])
-                    return res_a
                 res_a = poll_live_antares_lsst(
                     store,
                     sc,
-                    tags=DEFAULT_ANTARES_LSST_TAGS,
+                    tags=tuple(cfg_req.tags) if cfg_req.tags else DEFAULT_ANTARES_LSST_TAGS,
                     per_tag=cfg_req.per_tag,
                     max_total=cfg_req.max_total,
                     stop_event=stop_event,

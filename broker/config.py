@@ -139,7 +139,7 @@ class BrokerConfig:
             brahmaand_url=os.environ.get("BINML_BROKER_BRAHMAAND_URL", cls.brahmaand_url),
             max_lc_points_per_band=_env_int("BINML_BROKER_MAX_LC_POINTS", cls.max_lc_points_per_band),
             lsst_db_path=os.environ.get("BINML_LSST_DB", cls.lsst_db_path),
-            lsst_onnx_dir=os.environ.get("BINML_LSST_ONNX_DIR") or None,
+            lsst_onnx_dir=(os.environ.get("BINML_LSST_ONNX_DIR") or "").strip() or None,
             lsst_auto_poll_minutes=_env_int("BINML_LSST_AUTO_POLL_MINUTES", cls.lsst_auto_poll_minutes),
             live_source=os.environ.get("BINML_BROKER_LIVE_SOURCE", cls.live_source),
             kafka_bootstrap=os.environ.get("BINML_KAFKA_BOOTSTRAP", cls.kafka_bootstrap),

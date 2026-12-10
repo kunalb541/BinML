@@ -18,7 +18,7 @@ BUCKET="${BINML_V2_BUCKET:?Set BINML_V2_BUCKET to your private S3 bucket name}"
 ADMIN_TOKEN="${BINML_ADMIN_TOKEN:-$(openssl rand -hex 32)}"
 PUBLIC_URL="${BINML_BROKER_PUBLIC_URL:-https://www.bramhaand.com}"
 CORS_ORIGINS="${BINML_BROKER_CORS:-https://www.bramhaand.com,https://bramhaand.com,https://roman.bramhaand.com,https://kunalb541.github.io}"
-LSST_ONNX_KEY="${BINML_LSST_ONNX_KEY:-models/lsst_v1_ens3_onnx.tgz}"
+LSST_ONNX_KEY="${BINML_LSST_ONNX_KEY:-models/lsst_v2_ens3_onnx.tgz}"
 
 PRESIGNED_URL=$(aws s3 presign "s3://$BUCKET/code/binml_v2_bundle.tgz" --region us-east-1 --expires-in 1800)
 LSST_PRESIGNED_URL=""
@@ -42,10 +42,10 @@ apt-get update -y
 apt-get install -y docker.io nginx certbot python3-certbot-nginx curl ca-certificates
 systemctl enable --now docker nginx
 
-mkdir -p /opt/roman-binml /srv/roman-binml/data /srv/roman-binml/data/lsst_v1_onnx
+mkdir -p /opt/roman-binml /srv/roman-binml/data /srv/roman-binml/data/lsst_v2_onnx /srv/roman-binml/data/lsst_v1_onnx
 if [ -n "$LSST_PRESIGNED_URL" ]; then
   curl -fsSL "$LSST_PRESIGNED_URL" -o /tmp/lsst_onnx.tgz
-  tar xzf /tmp/lsst_onnx.tgz -C /srv/roman-binml/data/lsst_v1_onnx
+  tar xzf /tmp/lsst_onnx.tgz -C /srv/roman-binml/data/lsst_v2_onnx
   rm -f /tmp/lsst_onnx.tgz
 fi
 chown -R 10001:10001 /srv/roman-binml/data
@@ -75,7 +75,7 @@ docker run -d --name roman-binml --restart unless-stopped --memory 1500m \
   -e BINML_BROKER_CORS="$CORS_ORIGINS" \
   -e BINML_TRUSTED_PROXY_IPS="127.0.0.1,::1,172.16.0.0/12" \
   -e BINML_LSST_DB=/data/lsst_broker.db \
-  -e BINML_LSST_ONNX_DIR=/data/lsst_v1_onnx \
+  -e BINML_LSST_ONNX_DIR= \
   -e BINML_LSST_AUTO_POLL_MINUTES=15 \
   roman-binml:v2.0
 

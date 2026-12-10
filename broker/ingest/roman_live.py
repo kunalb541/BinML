@@ -108,15 +108,17 @@ def parse_rapid_alert_packet(
 
     records: List[Dict[str, Any]] = []
     if isinstance(packet.get("photometry"), list):
-        records.extend(r for r in packet["photometry"] if isinstance(r, dict))
+        records.extend(r for r in packet["photometry"][:10000] if isinstance(r, dict))
     elif isinstance(packet.get("diaSources"), list):
-        records.extend(r for r in packet["diaSources"] if isinstance(r, dict))
+        records.extend(r for r in packet["diaSources"][:10000] if isinstance(r, dict))
         if isinstance(packet.get("forcedSources"), list):
-            records.extend(r for r in packet["forcedSources"] if isinstance(r, dict))
+            records.extend(r for r in packet["forcedSources"][:10000] if isinstance(r, dict))
     else:
-        for prev in (packet.get("prv_candidates") or packet.get("prvDiaSources") or []):
-            if isinstance(prev, dict):
-                records.append(prev)
+        prv_raw = packet.get("prv_candidates") if packet.get("prv_candidates") is not None else packet.get("prvDiaSources")
+        if isinstance(prv_raw, list):
+            for prev in prv_raw[:10000]:
+                if isinstance(prev, dict):
+                    records.append(prev)
         if isinstance(cand, dict) and any(k in cand for k in ("mjd", "jd", "midpointMjdTai", "midPointMjdTai")):
             records.append(cand)
 
@@ -133,7 +135,7 @@ def parse_rapid_alert_packet(
             jd = _safe_float(rec.get("jd"))
             if jd is not None:
                 mjd = jd - 2400000.5
-        if mjd is None:
+        if mjd is None or not (-1e5 <= mjd <= 1e6):
             continue
 
         mag = _safe_float(rec.get("mag") if rec.get("mag") is not None else rec.get("magpsf"))

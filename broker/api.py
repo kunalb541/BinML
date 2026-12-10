@@ -517,8 +517,8 @@ def create_app(engine: BrokerEngine) -> FastAPI:
         title="BinML Multi-Survey Time-Domain Broker (Roman GBTDS + Vera C. Rubin / LSST)",
         description=(
             "Low-cost, zero-PyTorch ONNX multi-survey stellar & extragalactic time-domain broker "
-            "co-hosting Nancy Grace Roman GBTDS (6-class NIR) and live Vera C. Rubin Observatory / LSST "
-            "(14-class + Class-99 OOD 6-band ugrizy). Powered by BinML."
+            "co-hosting Nancy Grace Roman (GBTDS/HLTDS/HLWAS/GAS) and live Vera C. Rubin Observatory / LSST "
+            "(20-class ELAsTiCC v2 + Class-99 OOD 6-band ugrizy via NOIRLab ANTARES v2 & Fink). Powered by BinML."
         ),
         version=BROKER_VERSION,
         lifespan=lifespan,
@@ -564,7 +564,7 @@ def create_app(engine: BrokerEngine) -> FastAPI:
         return False
 
     _EXPENSIVE_POST_PREFIXES = (
-        "/api/v1/classify/upload",
+        "/api/v1/classify/",
         "/api/v1/simulate/",
         "/api/v1/replay/",
         "/api/v1/lsst/classify/",
@@ -1241,19 +1241,32 @@ def create_app(engine: BrokerEngine) -> FastAPI:
                 raise HTTPException(status_code=422, detail=str(exc))
 
     # -- Universal Survey-Agnostic Roman & Multi-Survey Alert Classifiers ----------------
+    def _validate_packet_list_bounds(packet: Dict[str, Any], max_rows: int = 5000) -> None:
+        for k in ("sources", "forced_sources", "diaSources", "dia_sources", "forcedSources", "prvDiaSources", "prv_candidates", "photometry", "alerts", "timeseries"):
+            v = packet.get(k)
+            if isinstance(v, list) and len(v) > max_rows:
+                raise HTTPException(status_code=422, detail=f"Packet list {k!r} exceeds {max_rows} row safety limit")
+
     def _classify_roman_packet_sync(
         packet: Dict[str, Any],
         season_start_mjd: Optional[float] = None,
         save: bool = False,
     ) -> Dict[str, Any]:
-        chunk = parse_rapid_alert_packet(packet, season_start_mjd=season_start_mjd)
+        _validate_packet_list_bounds(packet)
+        try:
+            chunk = parse_rapid_alert_packet(packet, season_start_mjd=season_start_mjd)
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            raise HTTPException(status_code=422, detail=f"Invalid Roman alert packet: {exc}")
         if chunk is None:
             raise HTTPException(
                 status_code=422,
                 detail="Invalid Roman alert packet: need objectId, ra/dec, and >=1 finite Roman WFI photometry row (F062..F213)",
             )
-        bands_2tuple = {b: (t - chunk.t_start_mjd, m) for b, (t, m, _e) in chunk.bands.items()}
-        pred = engine.clf.predict(bands_2tuple, m_base_ref=chunk.m_base_ref, t_start=0.0)
+        try:
+            bands_2tuple = {b: (t - chunk.t_start_mjd, m) for b, (t, m, _e) in chunk.bands.items()}
+            pred = engine.clf.predict(bands_2tuple, m_base_ref=chunk.m_base_ref, t_start=0.0)
+        except (ValueError, TypeError, RuntimeError) as exc:
+            raise HTTPException(status_code=422, detail=f"Roman alert scoring failed: {exc}")
         p_flat = float(pred.probabilities.get("Flat", 0.0))
         p_nonpspl = float(pred.probabilities.get("NonPSPL", 0.0))
         p_pspl = float(pred.probabilities.get("PSPL", 0.0))
@@ -1266,7 +1279,7 @@ def create_app(engine: BrokerEngine) -> FastAPI:
             all_t = np.concatenate([t for t, _m, _e in chunk.bands.values()])
             d_lo = max(0.0, float(all_t.min() - chunk.t_start_mjd))
             d_hi = max(d_lo + 0.01, float(all_t.max() - chunk.t_start_mjd))
-            engine.ingest_chunks([chunk], day_lo=d_lo, day_hi=d_hi, source_name="roman_live_api")
+            engine.ingest_chunks([chunk], day_lo=d_lo, day_hi=d_hi, source_name="roman_live_api", advance_clock=False)
         return {
             "survey": "roman",
             "oid": chunk.oid,
@@ -1289,38 +1302,73 @@ def create_app(engine: BrokerEngine) -> FastAPI:
         }
 
     def _detect_alert_survey(packet: Dict[str, Any], explicit_survey: Optional[str]) -> str:
-        if explicit_survey:
-            s = explicit_survey.strip().lower()
-            if s in ("lsst", "rubin", "rubin/lsst", "vera-rubin"):
+        if explicit_survey is not None and str(explicit_survey).strip() != "":
+            s = str(explicit_survey).strip().lower()
+            if s in ("lsst", "rubin", "rubin/lsst", "vera-rubin") or s.startswith(("lsst", "rubin")):
                 return "lsst"
-            if s in ("roman", "wfi", "gbtds", "hltds", "hlwas", "rapid"):
+            if s in ("roman", "wfi", "gbtds", "hltds", "hlwas", "gas", "rapid") or s.startswith("roman"):
                 return "roman"
+            raise HTTPException(
+                status_code=422,
+                detail=f"Unsupported survey {explicit_survey!r}; expected 'lsst'/'rubin' or 'roman'/'gbtds'/'hltds'/'hlwas'/'gas'",
+            )
         # Check explicit survey key inside packet
         pk_s = str(packet.get("survey") or "").strip().lower()
-        if pk_s in ("lsst", "rubin"):
+        if pk_s in ("lsst", "rubin") or pk_s.startswith(("lsst", "rubin")):
             return "lsst"
-        if pk_s in ("roman", "gbtds", "hltds", "hlwas", "gas"):
+        if pk_s in ("roman", "wfi", "gbtds", "hltds", "hlwas", "gas", "rapid") or pk_s.startswith("roman"):
             return "roman"
-        # Inspect filter names across any photometry container
-        lsst_bands = {"u", "g", "r", "i", "z", "y", "lsstu", "lsstg", "lsstr", "lssti", "lsstz", "lssty"}
-        rows: List[Dict[str, Any]] = []
+
+        # Inspect filter names across any photometry container (prefer unambiguous Roman WFI vs LSST bands first!)
+        unambig_lsst = {"u", "g", "i", "lsstu", "lsstg", "lsstr", "lssti", "lsstz", "lssty"}
+        ambig_lsst = {"r", "z", "y"}
+        unambig_roman = {
+            "F062", "R062", "062", "F087", "Z087", "087", "F106", "Y106", "106",
+            "F129", "J129", "J", "129", "F146", "W146", "W", "146",
+            "F158", "H158", "H", "158", "F184", "184", "F213", "K213", "K", "213",
+        }
+        rows: List[Tuple[str, Dict[str, Any]]] = []
         for k in ("sources", "diaSources", "dia_sources", "prvDiaSources", "photometry", "prv_candidates", "alerts", "timeseries"):
             v = packet.get(k)
             if isinstance(v, list):
-                rows.extend(x for x in v[:10] if isinstance(x, dict))
+                rows.extend((k, x) for x in v[:50] if isinstance(x, dict))
         for k in ("diaSource", "candidate"):
             v = packet.get(k)
             if isinstance(v, dict):
-                rows.append(v)
-        for row in rows:
+                rows.append((k, v))
+
+        saw_lsst_unambig = False
+        saw_lsst_ambig = False
+        saw_roman_upper_ambig = False
+        for src_k, row in rows:
             p = row.get("properties") if isinstance(row.get("properties"), dict) else row
-            raw_b = p.get("r:band") or p.get("band") or p.get("filter") or p.get("filterName") or p.get("ant_passband") or p.get("passband")
-            if raw_b is not None:
-                bs = str(raw_b).strip().lower()
-                if bs in lsst_bands:
-                    return "lsst"
-                if normalize_roman_band(raw_b) is not None:
-                    return "roman"
+            raw_b = (
+                p.get("r:band") or p.get("lsst_diaSource_band") or p.get("band")
+                or p.get("filter") or p.get("filterName") or p.get("ant_passband")
+                or p.get("passband") or p.get("fid")
+            )
+            if raw_b is None:
+                continue
+            raw_s = str(raw_b).strip()
+            up_s = raw_s.upper()
+            up_clean = up_s[5:].lstrip("_- ") if up_s.startswith("ROMAN") else up_s
+            if up_clean in unambig_roman or up_s.startswith("ROMAN"):
+                return "roman"
+            lo_s = raw_s.lower()
+            if lo_s in unambig_lsst:
+                saw_lsst_unambig = True
+            elif lo_s in ambig_lsst:
+                if raw_s in ("R", "Z", "Y") and src_k in ("photometry", "candidate", "prv_candidates"):
+                    saw_roman_upper_ambig = True
+                else:
+                    saw_lsst_ambig = True
+
+        if saw_lsst_unambig:
+            return "lsst"
+        if saw_roman_upper_ambig and not saw_lsst_ambig:
+            return "roman"
+        if saw_lsst_ambig:
+            return "lsst"
         if any(k in packet for k in ("sources", "diaSources", "dia_sources", "alerts", "timeseries", "locus_id")):
             return "lsst"
         return "roman"
@@ -1357,6 +1405,7 @@ def create_app(engine: BrokerEngine) -> FastAPI:
                 from pipeline.lsst.features_lsst_v2 import from_fink_lsst_api_v2
 
                 pkt = req.packet
+                _validate_packet_list_bounds(pkt)
                 live_meta: Optional[Dict[str, Any]] = None
                 raw_phot: Optional[Dict[str, Any]] = None
                 try:
@@ -1372,7 +1421,22 @@ def create_app(engine: BrokerEngine) -> FastAPI:
                         live_meta = tok.get("live_meta")
                         raw_phot = tok.get("raw_photometry")
                     elif isinstance(pkt.get("alerts"), list) or isinstance(pkt.get("timeseries"), list):
-                        tok = _adapt_tok_meta_for_scorer(from_antares_locus(pkt, horizon_days=req.horizon_days), lsst_scorer)
+                        tok = None
+                        if isinstance(pkt.get("alerts"), list):
+                            from .ingest.antares_lsst import tokenize_antares_v2_lsst_locus
+                            cand_tok = tokenize_antares_v2_lsst_locus(
+                                pkt,
+                                pkt["alerts"],
+                                pkt.get("catalog_matches") or (),
+                                use_v2_meta=bool(lsst_scorer.is_v2),
+                                horizon_days=req.horizon_days,
+                            )
+                            if int(cand_tok.get("n_valid", 0)) > 0:
+                                tok = cand_tok
+                                live_meta = cand_tok.get("live_meta")
+                                raw_phot = cand_tok.get("raw_photometry")
+                        if tok is None:
+                            tok = _adapt_tok_meta_for_scorer(from_antares_locus(pkt, horizon_days=req.horizon_days), lsst_scorer)
                     elif isinstance(pkt.get("diaSources"), list) or isinstance(pkt.get("dia_sources"), list):
                         ds = pkt.get("diaSources") if isinstance(pkt.get("diaSources"), list) else pkt.get("dia_sources")
                         tok = _adapt_tok_meta_for_scorer(
@@ -1389,12 +1453,16 @@ def create_app(engine: BrokerEngine) -> FastAPI:
                         tok = _adapt_tok_meta_for_scorer(from_fink_alert(pkt, horizon_days=req.horizon_days), lsst_scorer)
                 except (ValueError, TypeError, KeyError, AttributeError) as exc:
                     raise HTTPException(status_code=422, detail=f"Invalid Rubin/LSST alert packet: {exc}")
+                if int(tok.get("n_valid", 0)) == 0:
+                    raise HTTPException(status_code=422, detail="No valid Rubin/LSST ugrizy photometry rows found in packet")
                 score = lsst_scorer.score_one(tok)
+                did_save = False
                 if req.save and live_meta is not None:
                     oid = str(live_meta.get("dia_object_id") or pkt.get("diaObjectId") or "").strip()
                     if oid:
                         lsst_store.upsert_alert(oid, score, live_meta, raw_phot, fink_tag="live_api")
-                return {"survey": "lsst", "score": score, "live_meta": live_meta, "saved": bool(req.save and live_meta is not None)}
+                        did_save = True
+                return {"survey": "lsst", "score": score, "live_meta": live_meta, "saved": did_save}
 
             return await asyncio.to_thread(_run_lsst)
 

@@ -354,7 +354,11 @@ def simulate_event(
             tr = max(float(cfg.get("t_rise", 4.2)), 0.5)
             td = max(float(cfg.get("t_decay", 16.0)), 2.0)
             dt = t_arr - t0
-            main_p = np.where(dt < 0.0, np.exp(-0.5 * (dt / tr) ** 2), np.exp(-dt / td))
+            main_p = np.where(
+                dt < 0.0,
+                np.exp(-0.5 * np.clip(dt / tr, -30.0, 0.0) ** 2),
+                np.exp(np.clip(-dt / td, -60.0, 0.0)),
+            )
             # Authentic NIR Type Ia secondary shoulder (~25 d post-peak, stronger in red F213 than blue F087)
             nir_w = 0.08 if chrom > 1.1 else (0.36 if chrom < 0.9 else 0.22)
             bump = nir_w * np.exp(-0.5 * ((dt - 25.0) / 6.5) ** 2)

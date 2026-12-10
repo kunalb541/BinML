@@ -1448,9 +1448,12 @@ oid = alerts[0]["oid"] if alerts else near[0]["oid"]
 lc = requests.get(f"{BASE}/api/v1/alerts/{oid}/lightcurve").json()
 pg = requests.get(f"{BASE}/api/v1/alerts/{oid}/periodogram").json()
 
-# 3. Live Vera C. Rubin / LSST 14-class + Class-99 OOD (3-seed ONNX, ~4 ms)
+# 3. Live Vera C. Rubin / LSST 20-class ELAsTiCC v2 + Class-99 OOD (NOIRLab ANTARES v2 & Fink)
 lsst = requests.get(f"{BASE}/api/v1/lsst/alerts", params={"prior_mode": "sky"}).json()["alerts"]
-live = requests.post(f"{BASE}/api/v1/lsst/classify/fink-live/171194008855904310").json()`;
+live = requests.post(f"{BASE}/api/v1/lsst/classify/antares-live/ANT2026kwmhflsa73ur").json()
+
+# 4. Universal alert classifier (auto-routes ANY Roman GBTDS/HLTDS/HLWAS or Rubin/LSST packet!)
+# requests.post(f"{BASE}/api/v1/classify/alert", json={"packet": your_alert_dict}).json()`;
 
   const rows = [
     ['BinML Version', esc(prov.binml_version || '1.0.0')],
@@ -1616,7 +1619,7 @@ function renderLsstTable() {
   const rows = state.lsst.alerts;
   const usePl = state.lsst.priorMode === 'plasticc';
   if (!rows.length) {
-    tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">No stored Rubin/LSST alerts match these filters. Click <b>⟳ Poll Fink</b> or paste any live <span class="mono">diaObjectId</span> in <b>Score Live</b>!</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">No stored Rubin/LSST alerts match these filters. Click <b>⟳ Poll ANTARES</b> or paste any live <span class="mono">ANT2026…</span> locus or <span class="mono">diaObjectId</span> in <b>Score Live</b>!</td></tr>`;
     return;
   }
   tbody.innerHTML = rows.map((ev) => {

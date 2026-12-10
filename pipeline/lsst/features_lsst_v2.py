@@ -243,8 +243,9 @@ def map_plasticc_v1_meta8_to_v2_meta15(meta8: np.ndarray) -> np.ndarray:
     m15[is_extragal, 0] = 1.0
     m15[is_extragal, 1] = np.log1p(np.maximum(2.0 * m8[is_extragal, 1], 0.0))
     m15[is_extragal, 2] = np.clip(m8[is_extragal, 2], 0.0, 2.0)
-    m15[:, 3] = 1.0
-    m15[:, 4] = 1.5 * m8[:, 4]
+    has_ebv = m8[:, 4] > 0.0
+    m15[has_ebv, 3] = 1.0
+    m15[has_ebv, 4] = 1.5 * m8[has_ebv, 4]
     # Exact |b|/90 from sin(b) in m8[:, 6] (unsigned!)
     m15[:, 5] = np.abs(np.arcsin(np.clip(m8[:, 6], -1.0, 1.0))) / (0.5 * math.pi)
     # cos(l), sin(l) unavailable in v1 meta8 -> (0, 0), trained via gal_l_drop_prob!
