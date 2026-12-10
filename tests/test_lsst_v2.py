@@ -997,7 +997,8 @@ def test_stage0_hierarchical_flat_detectability_gate(tmp_path):
     det_sn = assess_lsst_detectability(sim_sn["mjd"], sim_sn["bands"], sim_sn["flux"], sim_sn["flux_err"], sim_sn["detected"])
     assert det_sn["is_flat"] is False and det_sn["stage0_label"] == "Active" and det_sn["p_active"] > 0.90
 
-    # 3. 3-epoch constant-flux Type II-P supernova plateau in DIA flux (>15 sigma above zero) MUST stay Active!
+    # 3. Smart sparse rules:
+    #    (a) 3-epoch bright multi-night Type II-P supernova plateau (>15 sigma, 6d span) MUST stay Active!
     det_plat = assess_lsst_detectability(
         np.array([61000.0, 61003.0, 61006.0]),
         ["r", "r", "r"],
@@ -1006,6 +1007,38 @@ def test_stage0_hierarchical_flat_detectability_gate(tmp_path):
         np.array([True, True, True]),
     )
     assert det_plat["is_flat"] is False and det_plat["stage0_label"] == "Active"
+
+    #    (b) Single-epoch Rubin detection (zero temporal baseline) -> Flat (Needs more data points)
+    det_1ep = assess_lsst_detectability(
+        np.array([61000.0]), ["r"], np.array([60.0]), np.array([8.0]), np.array([True])
+    )
+    assert det_1ep["is_flat"] is True and det_1ep["gate_reason"] == "single_epoch_needs_more_data"
+
+    #    (c) Rubin 30-min same-night paired visit (span < 0.5d, modest SNR) -> Flat (Needs more data points)
+    det_pair = assess_lsst_detectability(
+        np.array([61000.0, 61000.02]), ["r", "r"], np.array([70.0, 73.0]), np.array([8.0, 8.0]), np.array([True, True])
+    )
+    assert det_pair["is_flat"] is True and det_pair["gate_reason"] == "single_night_pair_needs_more_data"
+
+    #    (d) Sparse 3-epoch low-SNR constant flux residual (chi2_const_red < 1.5, SNR < 12) -> Flat
+    det_sc = assess_lsst_detectability(
+        np.array([61000.0, 61003.0, 61006.0]),
+        ["r", "r", "r"],
+        np.array([60.0, 62.0, 59.0]),
+        np.array([8.0, 8.0, 8.0]),
+        np.array([True, True, True]),
+    )
+    assert det_sc["is_flat"] is True and det_sc["gate_reason"] == "sparse_constant_flux"
+
+    #    (e) 2-epoch multi-night rising transient (brightening > 8 sigma across 3 nights!) -> Active!
+    det_rise = assess_lsst_detectability(
+        np.array([61000.0, 61003.0]),
+        ["r", "r"],
+        np.array([50.0, 145.0]),
+        np.array([7.0, 7.0]),
+        np.array([True, True]),
+    )
+    assert det_rise["is_flat"] is False and det_rise["stage0_label"] == "Active"
 
     # 4. End-to-end ONNX scorer: Flat returns ONLY `{"Flat", "Active"}` probabilities and suppresses OOD!
     model = build_binml_lsst_v2(d_model=32, n_heads=2, n_layers=1, embed_dim=16)

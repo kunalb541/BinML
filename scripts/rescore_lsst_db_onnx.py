@@ -26,7 +26,7 @@ from pipeline.lsst.features_lsst import MAX_SEQ_LEN_LSST
 from pipeline.lsst.features_lsst_v2 import encode_lsst_metadata_v2, tokenize_lsst_v2_lightcurve
 
 
-def rescore_db(db_path: Path, bundle_dir: Path, *, batch_commit: int = 250, threads: int = 2) -> Dict[str, Any]:
+def rescore_db(db_path: Path, bundle_dir: Path, *, batch_commit: int = 250, threads: int = 2, max_obs: int | None = None) -> Dict[str, Any]:
     t0 = time.time()
     scorer = OnnxLSSTEnsembleScorer(bundle_dir, intra_op_threads=threads, max_batch_size=4)
     print(f"[rescore] Loaded bundle: {scorer.info()['bundle_version']} ({scorer.n_members}x ONNX)", flush=True)
@@ -36,12 +36,21 @@ def rescore_db(db_path: Path, bundle_dir: Path, *, batch_commit: int = 250, thre
     con.execute("PRAGMA journal_mode=WAL;")
     con.execute("PRAGMA synchronous=NORMAL;")
 
-    rows = list(
-        con.execute(
-            "SELECT dia_object_id, ra_deg, dec_deg, hostgal_photoz, hostgal_photoz_err, lc_blob "
-            "FROM lsst_alerts WHERE lc_blob IS NOT NULL"
+    if max_obs is not None:
+        rows = list(
+            con.execute(
+                "SELECT dia_object_id, ra_deg, dec_deg, hostgal_photoz, hostgal_photoz_err, lc_blob "
+                "FROM lsst_alerts WHERE lc_blob IS NOT NULL AND n_valid_obs <= ?",
+                (int(max_obs),),
+            )
         )
-    )
+    else:
+        rows = list(
+            con.execute(
+                "SELECT dia_object_id, ra_deg, dec_deg, hostgal_photoz, hostgal_photoz_err, lc_blob "
+                "FROM lsst_alerts WHERE lc_blob IS NOT NULL"
+            )
+        )
     total = len(rows)
     print(f"[rescore] Rescoring {total:,} alerts in {db_path}...", flush=True)
 
@@ -189,8 +198,9 @@ def main() -> None:
     ap.add_argument("--db", type=Path, required=True)
     ap.add_argument("--bundle-dir", type=Path, required=True)
     ap.add_argument("--threads", type=int, default=2)
+    ap.add_argument("--max-obs", type=int, default=None)
     args = ap.parse_args()
-    rescore_db(args.db, args.bundle_dir, threads=args.threads)
+    rescore_db(args.db, args.bundle_dir, threads=args.threads, max_obs=args.max_obs)
 
 
 if __name__ == "__main__":

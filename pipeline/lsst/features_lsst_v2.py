@@ -175,36 +175,45 @@ def assess_lsst_detectability(
     horizon_days: Optional[float] = None,
     t_trigger_mjd: Optional[float] = None,
 ) -> Dict[str, Any]:
-    """Stage-0 Hierarchical Detectability / Variability Gate (`Flat` vs `Active`) on signed DIA flux.
+    """Stage-0 Smart Sparse & Detectability Gate (`Flat` vs `Active`) on signed DIA flux.
 
-    Evaluates statistically calibrated evidence of astrophysical variability/detection above pure
-    constant-baseline photometric noise (`flux == 0` in difference-imaging / baseline-subtracted flux):
-      - `is_flat = True` iff zero 5-sigma survey detections (`n_detected == 0`), `peak_abs_snr < 5.0`,
-        at most 1 random `>= 3-sigma` noise excursion (`n_snr3 <= 1`), and no significant global
-        chi-square excess (`excess_var_z < 3.5` or `chi2_null_red < 1.8`).
-      - Never suppresses genuine active Rubin DIA alerts (including short 2-3 epoch plateaus where
-        difference flux is >= 5-sigma above zero!) while cleanly catching constant/quiescent stars
-        from uploaded CSVs, forced photometry, or the `Flat` simulator preset.
+    Gates a light curve as `Flat` (`Needs more data points`, showing strictly `P(Flat)` vs `P(Active)`)
+    under any of four physically calibrated conditions:
+      A. No >=5-sigma detection & consistent with constant zero noise (`chi2_null_red < 1.8` or `excess_var_z < 3.5`).
+      B. Single-epoch observation only (`n_valid == 1`) — zero temporal baseline to measure shape or evolution.
+      C. Single-night paired visit (`n_valid <= 3` and `span_days < 0.5 d`, e.g. Rubin 30-min asteroid pair)
+         unless it is a strong multi-band bright burst (`peak_abs_snr >= 30` and `n_bands >= 2`).
+      D. Sparse constant-flux residual (`n_valid <= 3`, same-band `dof >= 1`, `chi2_const_red < 1.5`,
+         `peak_abs_snr < 12.0`) — 2-3 modest points with zero significant change between epochs.
+
+    Multi-night evolving transients (`>= 4` obs, or `2-3` obs with significant brightness change or
+    high-SNR plateau >= 12-sigma across multiple nights) remain strictly `Active`!
     """
     t = np.asarray(mjd, dtype=np.float64).reshape(-1)
     f = np.asarray(flux, dtype=np.float64).reshape(-1)
     fe = np.asarray(flux_err, dtype=np.float64).reshape(-1)
     n = min(t.size, f.size, fe.size, len(bands))
+    empty_res = {
+        "stage0_label": "Flat",
+        "is_flat": True,
+        "gate_reason": "empty",
+        "p_flat": 0.99,
+        "p_active": 0.01,
+        "n_valid": 0,
+        "n_detected": 0,
+        "n_bands": 0,
+        "span_days": 0.0,
+        "n_snr5": 0,
+        "n_snr3": 0,
+        "peak_abs_snr": 0.0,
+        "chi2_null_red": 0.0,
+        "chi2_const_red": 0.0,
+        "excess_var_z": 0.0,
+    }
     if n == 0:
-        return {
-            "stage0_label": "Flat",
-            "is_flat": True,
-            "p_flat": 0.99,
-            "p_active": 0.01,
-            "n_valid": 0,
-            "n_detected": 0,
-            "n_snr5": 0,
-            "n_snr3": 0,
-            "peak_abs_snr": 0.0,
-            "chi2_null_red": 0.0,
-            "excess_var_z": 0.0,
-        }
+        return empty_res
     t, f, fe = t[:n], f[:n], fe[:n]
+    b_seq = [str(bands[i]).strip().lower() for i in range(n)]
     det = np.abs(f) >= 5.0 * np.maximum(fe, 1e-6) if detected is None else np.asarray(detected, dtype=np.bool_).reshape(-1)[:n]
     ok = np.isfinite(t) & np.isfinite(f) & np.isfinite(fe) & (fe > 0.0)
     if horizon_days is not None and np.any(ok):
@@ -216,23 +225,16 @@ def assess_lsst_detectability(
 
     n_valid = int(np.sum(ok))
     if n_valid == 0:
-        return {
-            "stage0_label": "Flat",
-            "is_flat": True,
-            "p_flat": 0.99,
-            "p_active": 0.01,
-            "n_valid": 0,
-            "n_detected": 0,
-            "n_snr5": 0,
-            "n_snr3": 0,
-            "peak_abs_snr": 0.0,
-            "chi2_null_red": 0.0,
-            "excess_var_z": 0.0,
-        }
+        return empty_res
 
+    t_v = t[ok]
     f_v = f[ok]
     fe_v = np.maximum(fe[ok], 1e-6)
     det_v = det[ok]
+    b_v = [b_seq[i] for i in np.flatnonzero(ok)]
+    n_bands = len(set(b_v))
+    span_days = float(np.max(t_v) - np.min(t_v)) if n_valid >= 2 else 0.0
+
     snr = f_v / fe_v
     abs_snr = np.abs(snr)
     n_det = int(np.sum(det_v))
@@ -243,36 +245,88 @@ def assess_lsst_detectability(
     chi2_red = chi2_sum / float(n_valid)
     excess_z = (chi2_sum - float(n_valid)) / math.sqrt(2.0 * float(n_valid))
 
-    is_flat = bool(
+    # Per-band constancy reduced chi-square around each band's weighted mean
+    chi2_c_sum, dof_c = 0.0, 0
+    for ub in set(b_v):
+        idx_u = [i for i, bb in enumerate(b_v) if bb == ub]
+        if len(idx_u) >= 2:
+            fb, feb = f_v[idx_u], fe_v[idx_u]
+            w = 1.0 / (feb * feb)
+            mu = float(np.sum(w * fb) / np.sum(w))
+            chi2_c_sum += float(np.sum(np.minimum(((fb - mu) / feb) ** 2, 1e6)))
+            dof_c += len(idx_u) - 1
+    chi2_const_red = (chi2_c_sum / float(dof_c)) if dof_c > 0 else 0.0
+
+    is_no_det_flat = bool(
         (n_det == 0)
         and (peak_snr < 5.0)
         and (n_snr3 <= 1)
         and ((excess_z < 3.5) or (chi2_red < 1.8))
     )
-    score_act = (
-        (2.4 if n_det >= 1 else 0.0)
-        + 0.90 * max(0.0, peak_snr - 4.0)
-        + 0.65 * max(0.0, float(n_snr3 - 1))
-        + 0.45 * max(0.0, excess_z - 2.5)
+    is_single_epoch = bool(n_valid == 1 and peak_snr < 30.0)
+    is_same_night_pair = bool(
+        (2 <= n_valid <= 3)
+        and (span_days < 0.5)
+        and not (peak_snr >= 30.0 and n_bands >= 2)
     )
-    if is_flat:
-        p_flat = float(np.clip(1.0 / (1.0 + math.exp(-(2.8 - score_act))), 0.55, 0.995))
+    is_sparse_const = bool(
+        (n_valid <= 3)
+        and (dof_c >= 1)
+        and (chi2_const_red < 1.5)
+        and (peak_snr < 12.0)
+    )
+
+    if is_no_det_flat:
+        is_flat, gate_reason = True, "no_5sigma_variability"
+    elif is_single_epoch:
+        is_flat, gate_reason = True, "single_epoch_needs_more_data"
+    elif is_same_night_pair:
+        is_flat, gate_reason = True, "single_night_pair_needs_more_data"
+    elif is_sparse_const:
+        is_flat, gate_reason = True, "sparse_constant_flux"
+    else:
+        is_flat, gate_reason = False, "active"
+
+    if is_no_det_flat:
+        score_act = (
+            0.90 * max(0.0, peak_snr - 4.0)
+            + 0.65 * max(0.0, float(n_snr3 - 1))
+            + 0.45 * max(0.0, excess_z - 2.5)
+        )
+        p_flat = float(np.clip(1.0 / (1.0 + math.exp(-(2.8 - score_act))), 0.65, 0.995))
+        p_active = 1.0 - p_flat
+    elif is_flat:
+        # Calibrated evidence split for sparse/same-night/flat-residual alerts: higher SNR leans closer to Active
+        # while staying > 0.55 Flat until multi-night light-curve shape arrives!
+        snr_ev = 0.035 * min(peak_snr, 35.0) + (0.18 if n_valid >= 2 else 0.0) + (0.15 if span_days >= 0.5 else 0.0)
+        p_flat = float(np.clip(1.0 / (1.0 + math.exp(-(1.65 - snr_ev))), 0.56, 0.92))
         p_active = 1.0 - p_flat
     else:
-        p_active = float(np.clip(1.0 / (1.0 + math.exp(-(score_act - 0.8))), 0.55, 0.999))
+        score_act = (
+            (2.2 if n_det >= 1 else 0.0)
+            + 0.70 * min(max(0.0, peak_snr - 4.0), 12.0)
+            + 0.35 * min(float(max(0, n_valid - 2)), 8.0)
+            + 0.45 * min(max(0.0, chi2_const_red - 1.5), 10.0)
+            + 0.30 * min(span_days, 10.0)
+        )
+        p_active = float(np.clip(1.0 / (1.0 + math.exp(-(score_act - 0.8))), 0.60, 0.999))
         p_flat = 1.0 - p_active
 
     return {
         "stage0_label": "Flat" if is_flat else "Active",
         "is_flat": is_flat,
+        "gate_reason": gate_reason,
         "p_flat": round(p_flat, 5),
         "p_active": round(p_active, 5),
         "n_valid": n_valid,
         "n_detected": n_det,
+        "n_bands": n_bands,
+        "span_days": round(span_days, 3),
         "n_snr5": n_snr5,
         "n_snr3": n_snr3,
         "peak_abs_snr": round(peak_snr, 2),
         "chi2_null_red": round(chi2_red, 3),
+        "chi2_const_red": round(chi2_const_red, 3),
         "excess_var_z": round(excess_z, 2),
     }
 

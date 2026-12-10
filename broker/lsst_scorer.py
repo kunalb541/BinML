@@ -78,8 +78,8 @@ def _locate_bundle_file(bundle_dir: Path) -> Tuple[Path, Path]:
     )
 
 
-def _detectability_from_tok(tok: Dict[str, Any], obs_row: np.ndarray, vld_row: np.ndarray) -> Dict[str, Any]:
-    """Return Stage-0 detectability stats from `tok['detectability']` or reconstruct from tokenized SNR/det."""
+def _detectability_from_tok(tok: Dict[str, Any], obs_row: np.ndarray, tms_row: np.ndarray, bds_row: np.ndarray, vld_row: np.ndarray) -> Dict[str, Any]:
+    """Return Stage-0 Smart Sparse detectability stats from `tok['detectability']` or reconstruct from tensors."""
     det_dict = tok.get("detectability")
     if isinstance(det_dict, dict) and "is_flat" in det_dict:
         return det_dict
@@ -89,57 +89,34 @@ def _detectability_from_tok(tok: Dict[str, Any], obs_row: np.ndarray, vld_row: n
         return {
             "stage0_label": "Flat",
             "is_flat": True,
+            "gate_reason": "empty",
             "p_flat": 0.99,
             "p_active": 0.01,
             "n_valid": 0,
             "n_detected": 0,
+            "n_bands": 0,
+            "span_days": 0.0,
             "n_snr5": 0,
             "n_snr3": 0,
             "peak_abs_snr": 0.0,
             "chi2_null_red": 0.0,
+            "chi2_const_red": 0.0,
             "excess_var_z": 0.0,
         }
-    # ch2 = asinh(snr / 3.0), ch4 = detected flag
-    snr = 3.0 * np.sinh(np.clip(obs_row[m, 2].astype(np.float64), -12.0, 12.0))
-    abs_snr = np.abs(snr)
-    n_det = int(np.sum(obs_row[m, 4] > 0.5))
-    n_snr5 = int(np.sum(abs_snr >= 5.0))
-    n_snr3 = int(np.sum(abs_snr >= 3.0))
-    peak_snr = float(np.max(abs_snr))
-    chi2_sum = float(np.sum(np.minimum(snr * snr, 1e6)))
-    chi2_red = chi2_sum / float(n_v)
-    excess_z = (chi2_sum - float(n_v)) / float(np.sqrt(2.0 * float(n_v)))
-    is_flat = bool(
-        (n_det == 0)
-        and (peak_snr < 5.0)
-        and (n_snr3 <= 1)
-        and ((excess_z < 3.5) or (chi2_red < 1.8))
+    from pipeline.lsst.features_lsst import GLOBAL_FLUX_SCALE
+    from pipeline.lsst.features_lsst_v2 import assess_lsst_detectability
+
+    # Exact inversion of tokenized channels: ch0 = asinh(f / GLOBAL_FLUX_SCALE), ch3 = log1p(fe) / 5.0, ch4 = det
+    f_rec = GLOBAL_FLUX_SCALE * np.sinh(np.clip(obs_row[m, 0].astype(np.float64), -20.0, 20.0))
+    fe_rec = np.maximum(np.expm1(np.clip(5.0 * obs_row[m, 3].astype(np.float64), 0.0, 20.0)), 1e-4)
+    det_rec = obs_row[m, 4] > 0.5
+    return assess_lsst_detectability(
+        mjd=tms_row[m].astype(np.float64),
+        bands=[str(int(b)) for b in bds_row[m]],
+        flux=f_rec,
+        flux_err=fe_rec,
+        detected=det_rec,
     )
-    score_act = (
-        (2.4 if n_det >= 1 else 0.0)
-        + 0.90 * max(0.0, peak_snr - 4.0)
-        + 0.65 * max(0.0, float(n_snr3 - 1))
-        + 0.45 * max(0.0, excess_z - 2.5)
-    )
-    if is_flat:
-        p_flat = float(np.clip(1.0 / (1.0 + np.exp(-(2.8 - score_act))), 0.55, 0.995))
-        p_active = 1.0 - p_flat
-    else:
-        p_active = float(np.clip(1.0 / (1.0 + np.exp(-(score_act - 0.8))), 0.55, 0.999))
-        p_flat = 1.0 - p_active
-    return {
-        "stage0_label": "Flat" if is_flat else "Active",
-        "is_flat": is_flat,
-        "p_flat": round(p_flat, 5),
-        "p_active": round(p_active, 5),
-        "n_valid": n_v,
-        "n_detected": n_det,
-        "n_snr5": n_snr5,
-        "n_snr3": n_snr3,
-        "peak_abs_snr": round(peak_snr, 2),
-        "chi2_null_red": round(chi2_red, 3),
-        "excess_var_z": round(excess_z, 2),
-    }
 
 
 class OnnxLSSTEnsembleScorer:
@@ -308,7 +285,7 @@ class OnnxLSSTEnsembleScorer:
                 top_alt = int(np.argmax(p_alt))
                 md_v = float(md_ens[i])
                 jsd_v = float(jsd_arr[i])
-                det_info = _detectability_from_tok(tok, obs[i], vld[i])
+                det_info = _detectability_from_tok(tok, obs[i], tms[i], bds[i], vld[i])
                 is_flat = bool(det_info.get("is_flat", False))
                 is_m95 = False if is_flat else bool(md_v > self.ens_maha_thrs[0])
                 is_m99 = False if is_flat else bool(md_v > self.ens_maha_thrs[1])
