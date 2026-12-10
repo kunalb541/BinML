@@ -9,7 +9,7 @@
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" defer></script>
   <script src="https://aladin.cds.unistra.fr/AladinLite/api/v3/latest/aladin.js" defer></script>
-  <link rel="stylesheet" href="/static/styles.css?v=4.1" />
+  <link rel="stylesheet" href="/static/styles.css?v=4.2" />
 </head>
 <body>
   <div class="sky-backdrop" aria-hidden="true"></div>
@@ -112,6 +112,18 @@
        VIEW 1: Live Vera C. Rubin Observatory / LSST (Default Landing View)
        ====================================================================== -->
   <section class="page-shell" id="view-lsst">
+    <!-- Prominent Scientific Notice: Streaming Accuracy Improves with Observations -->
+    <div class="accuracy-callout" role="note" aria-label="Streaming prediction accuracy notice">
+      <span class="accuracy-callout-badge">
+        <span class="live-dot" aria-hidden="true"></span>
+        <span>Predictions improve with more measurements</span>
+      </span>
+      <span class="accuracy-callout-text">
+        Classifications sharpen automatically as new Rubin / LSST observations arrive —
+        <strong class="mono">64.7%</strong> (+1d) → <strong class="mono">74.8%</strong> (+14d) → <strong class="mono">81.3%</strong> (+30d) → <strong class="mono">85.0%</strong> (+60d) → <strong class="mono">87.8%</strong> full curve (<strong class="mono">98.6%</strong> broad classes).
+      </span>
+    </div>
+
     <!-- Minimalist Single-Row Triage Bar -->
     <div class="triage-bar">
       <div class="queue-tabs" id="lsstClassPills" role="tablist" aria-label="Rubin alert queues">
@@ -879,6 +891,6 @@
   </div>
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=4.1" defer></script>
+  <script src="/static/app.js?v=4.2" defer></script>
 </body>
 </html>

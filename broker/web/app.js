@@ -3031,6 +3031,7 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
   const minWindowMjd = (rangeMode === '30d' && Number.isFinite(maxAllMjd)) ? (maxAllMjd - 30.0) : -Infinity;
 
   const byBand = {};
+  const visMjds = [];
   let minMjd = Infinity, maxMjd = -Infinity, visPts = 0;
   for (let i = 0; i < mjds.length; i++) {
     const m = Number(mjds[i]);
@@ -3045,12 +3046,38 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
       byBand[b].dy.push(Number(mags[i]));
       byBand[b].de.push(Number(errs[i] ?? 0));
       byBand[b].du.push(utcStr);
+      visMjds.push(m);
       visPts += 1;
     } else if (lims[i] != null && Number.isFinite(Number(lims[i]))) {
       byBand[b].ux.push(m);
       byBand[b].uy.push(Number(lims[i]));
       byBand[b].uu.push(utcStr);
+      visMjds.push(m);
       visPts += 1;
+    }
+  }
+
+  // Detect authentic Rubin seasonal gaps (>= 60 days between consecutive epochs)
+  const gapShapes = [];
+  const gapAnnots = [];
+  if (visMjds.length >= 2) {
+    visMjds.sort((a, b) => a - b);
+    for (let i = 1; i < visMjds.length; i++) {
+      const dm = visMjds[i] - visMjds[i - 1];
+      if (dm >= 60.0) {
+        gapShapes.push({
+          type: 'rect', xref: 'x', yref: 'paper',
+          x0: visMjds[i - 1], x1: visMjds[i], y0: 0, y1: 1,
+          fillcolor: 'rgba(148, 163, 184, 0.075)',
+          line: { width: 1, color: 'rgba(148, 163, 184, 0.16)', dash: 'dot' },
+          layer: 'below',
+        });
+        gapAnnots.push({
+          x: 0.5 * (visMjds[i - 1] + visMjds[i]), y: 0.06, xref: 'x', yref: 'paper',
+          text: `Seasonal gap (${Math.round(dm)} d)`, showarrow: false,
+          font: { size: 9.5, color: 'rgba(156, 163, 178, 0.7)', family: 'JetBrains Mono, monospace' },
+        });
+      }
     }
   }
 
@@ -3100,6 +3127,8 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
     hoverlabel: PLOTLY_HOVERLABEL,
     xaxis: makeObsidianAxis(`MJD (${minMjd.toFixed(1)} → ${maxMjd.toFixed(1)}) · ${visPts.toLocaleString()} obs · From ANTARES`, { tickformat: '.1f', separatethousands: false }),
     yaxis: makeObsidianAxis('AB Magnitude (bright ↑) · From ANTARES', { autorange: 'reversed' }),
+    shapes: gapShapes,
+    annotations: gapAnnots,
     legend: {
       orientation: 'h', y: 1.15, x: 0, bgcolor: 'rgba(0,0,0,0)',
       font: { size: 10.5, color: '#9CA3B2', family: 'JetBrains Mono, monospace' },
