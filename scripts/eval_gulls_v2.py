@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-Shot External Simulator Transfer Audit: BinML v2.2 (Single & Multi-Seed Ensemble) on RGES-PIT GULLS / RMDC26.
+"""Zero-Shot External Simulator Transfer Audit: BinML v2.2 (Single & Post-Calibrated Multi-Seed Ensemble) on RGES-PIT GULLS / RMDC26.
 
 Tests `BinML v2.2` (`BinMLv6`, 10-class, 9-channel) strictly ZERO-SHOT on the independent
 community microlensing simulation RGES-PIT RMDC26 (GULLS; pinned Hugging Face revision
@@ -12,26 +12,26 @@ Two-stage reproducible workflow:
        `validation/gulls_transfer.py` (`peak_amp >= 0.1 mag`, `tE in [1.0, 300.0] d`, dense seasons).
      - Dedicated `RMDC26_1S1L_SUBDAY` block (`peak_amp >= 0.1 mag`, `tE in [0.05, 1.0] d`) testing
        `BinML v2.2`'s brand-new `FFP` class zero-shot where `BinML v1` had no support!
-     - Exact 9-channel `bin_band_v6` binning using measured `(flux_uJy, flux_err_uJy)` and per-band
-       empirical off-event baselines (`|bjd - t0| > 5 * tE`).
-  2. Score any single checkpoint OR multi-seed calibrated ensemble offline (`--score-cache`):
-     - 10-class argmax distribution per RMDC26 group (`1S1L`, `1S1L [tE>=1.5d]`, `1S1L_subday`, `1S2L`, `2S2L`).
+     - Exact 9-channel `bin_band_v6` binning using measured `(flux_uJy, flux_err_uJy)` with
+       `SNR >= 3.0` (`flux >= 3 * flux_err`, matching `SurveyConfigV2.snr_threshold = 3.0`) and
+       per-band empirical off-event baselines (`|bjd - t0| > 5 * tE`).
+  2. Score any single checkpoint OR post-calibrated multi-seed ensemble offline (`--score-cache`):
+     - 10-class argmax distribution (unweighted + `final_weight`-weighted) per RMDC26 group.
      - Exact tie-aware `1S2L vs 1S1L` and `2S2L vs 1S1L` ROC-AUC, PR-AUC, and Recall @ `1S1L` FPR `{1%, 5%, 10%}`.
      - Threshold-sweep `1S1L -> NonPSPL` FA rate vs `1S2L` / `2S2L` recall (including v1 threshold `0.9042`).
-     - 95% Mondrian Conformal coverage, 128-D Mahalanobis OOD sim-to-sim distance shift, and
-       multi-seed epistemic Jensen-Shannon divergence.
-     - Publication-grade 4-panel comparison figure (`gulls_zero_shot_v22.png`).
+     - Valid 95% Mondrian Conformal coverage (requires `--ens-cal-json` when `len(ckpts) > 1`),
+       calibrated 128-D Mahalanobis OOD shift, and exact log-space epistemic JSD.
+     - Publication-grade 3-panel comparison figure (`gulls_zero_shot_{tag}.png`).
 """
 from __future__ import annotations
 
 import argparse
 import json
 import math
-import os
 from pathlib import Path
 import sys
 import time
-from typing import Any, Dict, List, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -49,6 +49,7 @@ EPOCH_URL = BASE_URL + "RMDC26_ML_Data_epoch.parquet"
 META_URL = BASE_URL + "RMDC26_ML_Data_meta.parquet"
 SEASON_GAP_D = 5.0
 DENSE_MIN_F146 = 1000
+SNR_THRESHOLD = 3.0  # matches SurveyConfigV2.snr_threshold = 3.0 (eliminates faint F087 Malmquist spikes!)
 MAG_ERR_COEFF = 2.5 / math.log(10.0)  # 1.0857362047581294
 EXPECTED_PER_BIN = {
     b: (WINDOW_DAYS_V2 / BAND_BINS_V6[b]) / (ROMAN_BANDS_V22[b].cadence_minutes / 1440.0)
@@ -66,14 +67,17 @@ def _ensure_table(url: str, path: Path) -> Path:
     return path
 
 
-def _flux_to_mag_err(flux: np.ndarray, flux_err: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _flux_to_mag_err(
+    flux: np.ndarray, flux_err: np.ndarray, snr_min: float = SNR_THRESHOLD
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     f = np.asarray(flux, dtype=np.float64)
     fe = np.asarray(flux_err, dtype=np.float64)
-    ok = np.isfinite(f) & np.isfinite(fe) & (f > 0.0) & (fe > 0.0)
+    ok = np.isfinite(f) & np.isfinite(fe) & (f > 0.0) & (fe > 0.0) & (f >= snr_min * fe)
     mag = np.full(f.shape, np.nan, dtype=np.float64)
     merr = np.full(f.shape, np.nan, dtype=np.float64)
     mag[ok] = -2.5 * np.log10(f[ok]) + 23.9
     merr[ok] = MAG_ERR_COEFF * (fe[ok] / f[ok])
+    ok = ok & (merr > 1e-5)
     return mag, merr, ok
 
 
@@ -133,7 +137,6 @@ def fetch_and_cache_gulls(
     amax = (u0_arr ** 2 + 2.0) / np.maximum(u0_arr * np.sqrt(u0_arr ** 2 + 4.0), 1e-12)
     peak_amp = np.abs(-2.5 * np.log10(np.maximum(1.0 + fs_arr * (amax - 1.0), 1e-12)))
 
-    # Select contiguous blocks matching validation/gulls_transfer.py (seed=20260817) + sub-day 1S1L FFP block
     rng = np.random.default_rng(seed)
     picks: List[Tuple[int, str]] = []
     windows: Dict[str, List[int]] = {}
@@ -150,7 +153,6 @@ def fetch_and_cache_gulls(
         windows[lab] = [int(eid_arr[sel[0]]), int(eid_arr[sel[-1]])]
         print(f"[sample] {lab:18s}: {sel.size:4d} of {cls.size:6d} eligible, ids {windows[lab][0]}..{windows[lab][1]}", flush=True)
 
-    # Sub-day 1S1L FFP benchmark (tE in [0.05, 1.0] d)
     if subday_n > 0:
         cls_sd = np.flatnonzero((lab_arr == "RMDC26_1S1L_ML") & amp_ok & (te_arr >= 0.05) & (te_arr < 1.0))
         cls_sd = cls_sd[np.argsort(eid_arr[cls_sd], kind="stable")]
@@ -161,7 +163,6 @@ def fetch_and_cache_gulls(
         windows["RMDC26_1S1L_SUBDAY"] = [int(eid_arr[sel_sd[0]]), int(eid_arr[sel_sd[-1]])]
         print(f"[sample] RMDC26_1S1L_SUBDAY: {sel_sd.size:4d} of {cls_sd.size:6d} eligible, ids {windows['RMDC26_1S1L_SUBDAY'][0]}..{windows['RMDC26_1S1L_SUBDAY'][1]}", flush=True)
 
-    # Deduplicate by event_id while keeping group tag & sorting by event_id for contiguous Parquet row-group reads
     seen_eids = set()
     unique_picks = []
     for j, grp in picks:
@@ -218,7 +219,6 @@ def fetch_and_cache_gulls(
             q_bjd = bjd_lookup(e_ep)
             in_win = (q_bjd >= lo_t) & (q_bjd <= hi_t)
 
-            # Compute per-band empirical off-event baseline (|bjd - t0| > 5 tE) + 9-channel bin_band_v6!
             feats_ev: Dict[str, np.ndarray] = {}
             pres_ev = [False, False, False]
             mb_f146 = np.nan
@@ -311,10 +311,15 @@ def fetch_and_cache_gulls(
         final_weight=np.asarray(meta_rows["final_weight"], dtype=np.float64),
         n_f146=np.asarray(meta_rows["n_f146"], dtype=np.int32),
         dense=np.asarray(meta_rows["dense"], dtype=np.bool_),
-        meta_json=np.array(json.dumps({"revision": REVISION, "windows": windows, "skipped": skipped_reasons})),
+        meta_json=np.array(json.dumps({
+            "revision": REVISION,
+            "snr_threshold": SNR_THRESHOLD,
+            "windows": windows,
+            "skipped": skipped_reasons,
+        })),
     )
     tmp.replace(cache_path)
-    print(f"Saved {len(f146_l)} binned RMDC26 GULLS events -> {cache_path}", flush=True)
+    print(f"Saved {len(f146_l)} binned RMDC26 GULLS events (SNR>={SNR_THRESHOLD}) -> {cache_path}", flush=True)
     return cache_path
 
 
@@ -336,25 +341,31 @@ def _recall_at_fpr(y_bin: np.ndarray, scores: np.ndarray) -> Dict[str, float]:
     return out
 
 
-def _js_divergence(member_probs: Sequence[np.ndarray]) -> np.ndarray:
-    """Jensen-Shannon divergence across ensemble members (epistemic uncertainty in nats)."""
-    p_bar = np.mean(member_probs, axis=0)
-    h_bar = -np.sum(p_bar * np.log(np.maximum(p_bar, 1e-12)), axis=1)
-    h_mean = np.mean([-np.sum(p * np.log(np.maximum(p, 1e-12)), axis=1) for p in member_probs], axis=0)
-    return np.maximum(h_bar - h_mean, 0.0)
+def _weighted_mean(vals: np.ndarray, w: np.ndarray) -> float:
+    ws = float(np.sum(w))
+    return float(np.sum(vals * w) / ws) if ws > 0.0 else 0.0
 
 
 def score_gulls_cache(
     cache_path: Path,
     ckpts: Sequence[str],
     out_dir: Path,
+    ens_cal_json: Optional[str] = None,
     device_str: str = "auto",
     batch_size: int = 256,
 ) -> Dict[str, Any]:
     import torch
     from pipeline.v2.calibrate import _softmax_np
-    from scripts.stress_test_v2 import load_v2_checkpoint
+    from scripts.stress_test_v2 import _infer_member, _logsumexp, load_v2_checkpoint
     from scripts.train_v2_local_ssd import _binary_roc_pr_auc
+
+    if not ckpts:
+        raise ValueError("At least one checkpoint is required")
+    if len(ckpts) > 1 and not ens_cal_json:
+        raise ValueError(
+            "Scoring a multi-seed ensemble requires --ens-cal-json (fit via deploy/modal_train_v2.py --eval-ensemble) "
+            "for valid Val-Select T_ens, Val-Cal Mondrian q95_ens, and calibrated Mahalanobis OOD thresholds!"
+        )
 
     if device_str == "auto":
         device = torch.device(
@@ -370,52 +381,66 @@ def score_gulls_cache(
         pres = np.ascontiguousarray(d["present"], dtype=np.bool_)
         groups = np.asarray(d["group"])
         te = np.asarray(d["tE"], dtype=np.float64)
+        fw = np.asarray(d["final_weight"], dtype=np.float64) if "final_weight" in d.files else np.ones(groups.size, dtype=np.float64)
         dense = np.asarray(d["dense"], dtype=np.bool_)
         meta_blob = json.loads(str(d["meta_json"])) if "meta_json" in d.files else {}
 
     n = groups.size
-    member_probs: List[np.ndarray] = []
-    member_maha_gt95: List[np.ndarray] = []
-    member_maha_gt99: List[np.ndarray] = []
-    member_q95: List[np.ndarray] = []
+    log_p_list: List[np.ndarray] = []
+    md_norm_list: List[np.ndarray] = []
+    m95_list: List[np.ndarray] = []
+    m99_list: List[np.ndarray] = []
+    q95_single: Optional[np.ndarray] = None
 
     for ck in ckpts:
-        model, cal, maha, q95, _ = load_v2_checkpoint(ck, device)
-        lgs_l, pls_l = [], []
-        with torch.inference_mode():
-            for i in range(0, n, batch_size):
-                j = min(n, i + batch_size)
-                feats = {
-                    "F146": torch.from_numpy(f146[i:j]).to(device, dtype=torch.float32),
-                    "F087": torch.from_numpy(f087[i:j]).to(device, dtype=torch.float32),
-                    "F213": torch.from_numpy(f213[i:j]).to(device, dtype=torch.float32),
-                }
-                pr = torch.from_numpy(pres[i:j]).to(device)
-                lg, pl = model(feats, {"F146": pr[:, 0], "F087": pr[:, 1], "F213": pr[:, 2]}, return_pooled=True)
-                lgs_l.append(lg.float().cpu().numpy())
-                pls_l.append(pl.float().cpu().numpy())
-        z_cal = cal.apply_logits(np.concatenate(lgs_l, axis=0))
-        probs_m = _softmax_np(z_cal)
-        pooled_m = np.concatenate(pls_l, axis=0)
-        md = maha.score(pooled_m)
-        member_probs.append(probs_m)
-        member_maha_gt95.append(md > maha.threshold_95)
-        member_maha_gt99.append(md > maha.threshold_99)
-        member_q95.append(q95)
+        model, cal, maha, q95_m, _ = load_v2_checkpoint(ck, device)
+        z_m, md_m, m95_m, m99_m = _infer_member(model, cal, maha, f146, f087, f213, pres, device, batch_size)
+        log_p_list.append(z_m - _logsumexp(z_m, axis=1)[:, None])
+        md_norm_list.append(md_m / max(float(maha.threshold_95), 1e-12))
+        m95_list.append(m95_m)
+        m99_list.append(m99_m)
+        if q95_single is None:
+            q95_single = q95_m
 
-    probs = np.mean(member_probs, axis=0)
-    preds = probs.argmax(axis=1)
-    q95_mean = np.mean(member_q95, axis=0)
-    inc = (1.0 - probs) <= q95_mean[None, :]
+    m_cnt = len(ckpts)
+    log_p_stack = np.stack(log_p_list, axis=0)
+    log_p_mix = _logsumexp(log_p_stack, axis=0) - math.log(m_cnt)
+    probs_mix = _softmax_np(log_p_mix)
+
+    if m_cnt > 1:
+        p_stack = np.exp(log_p_stack)
+        h_ens = -np.sum(np.where(probs_mix > 0.0, probs_mix * log_p_mix, 0.0), axis=1)
+        h_mem = -np.sum(np.where(p_stack > 0.0, p_stack * log_p_stack, 0.0), axis=2)
+        jsd = np.maximum(h_ens - np.mean(h_mem, axis=0), 0.0)
+        assert ens_cal_json is not None
+        cb = json.loads(Path(ens_cal_json).read_text())
+        ens_temp = float(cb.get("ens_temperature", 1.0))
+        q95 = np.asarray(cb["conformal_q95"], dtype=np.float64)
+        maha_thrs = cb.get("ens_maha_thresholds")
+        if maha_thrs is not None:
+            md_ens = np.mean(md_norm_list, axis=0)
+            maha95 = md_ens > float(maha_thrs[0])
+            maha99 = md_ens > float(maha_thrs[1])
+        else:
+            maha95 = np.mean(m95_list, axis=0) >= 0.5
+            maha99 = np.mean(m99_list, axis=0) >= 0.5
+    else:
+        jsd = np.zeros(n, dtype=np.float64)
+        ens_temp = 1.0
+        assert q95_single is not None
+        q95 = q95_single
+        maha95 = m95_list[0]
+        maha99 = m99_list[0]
+
+    z_cal = log_p_mix / ens_temp if abs(ens_temp - 1.0) > 1e-12 else log_p_mix
+    probs = _softmax_np(z_cal)
+    preds = z_cal.argmax(axis=1)
+    inc = (1.0 - probs) <= q95[None, :]
     set_sz = inc.sum(axis=1)
-    maha95 = np.mean(member_maha_gt95, axis=0) >= 0.5
-    maha99 = np.mean(member_maha_gt99, axis=0) >= 0.5
-    jsd = _js_divergence(member_probs) if len(member_probs) > 1 else np.zeros(n, dtype=np.float64)
 
     p_nonpspl = probs[:, 3]
-    p_ulens = probs[:, 1] + probs[:, 2] + probs[:, 3]
-    # Conditional anomaly score within microlensing: P(NonPSPL) / P(PSPL + FFP + NonPSPL)
-    p_nonpspl_cond = probs[:, 3] / np.maximum(p_ulens, 1e-12)
+    # Exact log-space conditional log-odds P(NonPSPL | PSPL, FFP, NonPSPL) -> no 1e-12 clamp!
+    log_p_nonpspl_cond = z_cal[:, 3] - _logsumexp(z_cal[:, 1:4], axis=1)
 
     slices = {
         "RMDC26_1S1L_ML_dense": (groups == "RMDC26_1S1L_ML") & dense,
@@ -430,15 +455,28 @@ def score_gulls_cache(
         cnt = int(mask.sum())
         if cnt == 0:
             continue
+        w_g = np.where(np.isfinite(fw[mask]) & (fw[mask] > 0.0), fw[mask], 0.0)
+        n_eff = float((w_g.sum() ** 2) / max(float(np.sum(w_g ** 2)), 1e-30)) if w_g.sum() > 0 else 0.0
         dist = {CLASS_NAMES_V2[c]: round(float((preds[mask] == c).mean()), 4) for c in range(N_CLASSES_V2)}
         p_np_rates = {f"p>={t:g}": round(float((p_nonpspl[mask] >= t).mean()), 4) for t in SWEEP_THRS}
+        p_np_weighted = {f"p>={t:g}": round(_weighted_mean((p_nonpspl[mask] >= t).astype(float), w_g), 4) for t in SWEEP_THRS}
         by_group[gname] = {
             "n_dense": cnt,
+            "n_eff_weighted": round(n_eff, 1),
+            "band_presence": {
+                "F146": round(float(pres[mask, 0].mean()), 4),
+                "F087": round(float(pres[mask, 1].mean()), 4),
+                "F213": round(float(pres[mask, 2].mean()), 4),
+            },
             "argmax_distribution": dist,
+            "argmax_nonpspl_weighted": round(_weighted_mean((preds[mask] == 3).astype(float), w_g), 4),
+            "argmax_ffp_weighted": round(_weighted_mean((preds[mask] == 2).astype(float), w_g), 4),
             "ulens_superclass_frac": round(float(np.isin(preds[mask], [1, 2, 3]).mean()), 4),
             "p_nonpspl_over_thr": p_np_rates,
+            "p_nonpspl_over_thr_weighted": p_np_weighted,
             "median_p_nonpspl": round(float(np.median(p_nonpspl[mask])), 4),
             "mondrian_mean_set_size": round(float(set_sz[mask].mean()), 3),
+            "mondrian_empty_rate": round(float((set_sz[mask] == 0).mean()), 4),
             "mondrian_covers_pspl_or_ffp": round(float((inc[mask, 1] | inc[mask, 2]).mean()), 4),
             "mondrian_covers_nonpspl": round(float(inc[mask, 3].mean()), 4),
             "mahalanobis_gt95_frac": round(float(maha95[mask].mean()), 4),
@@ -446,7 +484,6 @@ def score_gulls_cache(
             "mean_ensemble_jsd": round(float(jsd[mask].mean()), 5),
         }
 
-    # Threshold-independent discrimination: 1S2L vs 1S1L & 2S2L vs 1S1L (both raw P(NonPSPL) and conditional!)
     pair_metrics: Dict[str, Any] = {}
     m_1s1l = slices["RMDC26_1S1L_ML_dense"]
     for pos_key, lbl in (("RMDC26_1S2L_ML_dense", "1S2L_vs_1S1L"), ("RMDC26_2S2L_ML_dense", "2S2L_vs_1S1L")):
@@ -454,7 +491,7 @@ def score_gulls_cache(
         if int(m_1s1l.sum()) > 0 and int(m_pos.sum()) > 0:
             y_bin = np.r_[np.ones(int(m_pos.sum()), dtype=np.int64), np.zeros(int(m_1s1l.sum()), dtype=np.int64)]
             s_raw = np.r_[p_nonpspl[m_pos], p_nonpspl[m_1s1l]]
-            s_cnd = np.r_[p_nonpspl_cond[m_pos], p_nonpspl_cond[m_1s1l]]
+            s_cnd = np.r_[log_p_nonpspl_cond[m_pos], log_p_nonpspl_cond[m_1s1l]]
             roc_r, pr_r = _binary_roc_pr_auc(s_raw, y_bin)
             roc_c, pr_c = _binary_roc_pr_auc(s_cnd, y_bin)
             pair_metrics[lbl] = {
@@ -467,8 +504,10 @@ def score_gulls_cache(
     summary = {
         "dataset": "RGES-PIT/MachineLearning (RMDC26 GULLS simulator, strictly zero-shot)",
         "revision": meta_blob.get("revision", REVISION),
+        "snr_threshold": meta_blob.get("snr_threshold", SNR_THRESHOLD),
         "n_members": len(ckpts),
         "checkpoints": [Path(c).name for c in ckpts],
+        "ens_temperature": ens_temp,
         "n_total_cached": int(n),
         "n_dense_total": int(dense.sum()),
         "windows": meta_blob.get("windows", {}),
@@ -482,7 +521,7 @@ def score_gulls_cache(
     out_json.write_text(json.dumps(summary, indent=2))
     out_png = out_dir / f"gulls_zero_shot_{tag}.png"
     _save_gulls_plot(summary, out_png)
-    print(f"\n=== GULLS/RMDC26 ZERO-SHOT AUDIT COMPLETE ({tag}, N_dense={int(dense.sum())}) -> {out_png} ===")
+    print(f"\n=== GULLS/RMDC26 ZERO-SHOT AUDIT COMPLETE ({tag}, T_ens={ens_temp:.4f}, N_dense={int(dense.sum())}) -> {out_png} ===")
     print(json.dumps(summary, indent=2))
     return summary
 
@@ -493,8 +532,8 @@ def _save_gulls_plot(summary: Dict[str, Any], out_png: Path) -> None:
     import matplotlib.pyplot as plt
 
     bg = summary["by_group"]
-    fig, axes = plt.subplots(1, 3, figsize=(18.0, 5.4), dpi=150)
-    title_tag = f"{summary['n_members']}-Seed Ensemble" if summary["n_members"] > 1 else summary["checkpoints"][0]
+    fig, axes = plt.subplots(1, 3, figsize=(18.5, 5.6), dpi=150)
+    title_tag = f"{summary['n_members']}-Seed Post-Calibrated Ensemble (T={summary['ens_temperature']:.3f})" if summary["n_members"] > 1 else summary["checkpoints"][0]
     fig.suptitle(f"BinML v2.2 ({title_tag}) — Strictly Zero-Shot RGES-PIT GULLS / RMDC26 Transfer Audit", fontsize=13, fontweight="bold")
 
     # Panel 1: Stacked 10-class argmax breakdown per RMDC26 group
@@ -507,10 +546,7 @@ def _save_gulls_plot(summary: Dict[str, Any], out_png: Path) -> None:
         "RMDC26_1S2L_ML_dense": "1S2L Planet\n(-> NonPSPL)",
         "RMDC26_2S2L_ML_dense": "2S2L BinSrc\n(-> NonPSPL)",
     }
-    colors = {
-        "PSPL": "#0ea5e9", "FFP": "#06b6d4", "NonPSPL": "#ef4444", "Flat": "#94a3b8",
-        "Other": "#a855f7",
-    }
+    colors = {"PSPL": "#0ea5e9", "FFP": "#06b6d4", "NonPSPL": "#ef4444", "Flat": "#94a3b8", "Other": "#a855f7"}
     x = np.arange(len(gkeys))
     bottom = np.zeros(len(gkeys))
     for cat in ("PSPL", "FFP", "NonPSPL", "Flat", "Other"):
@@ -518,19 +554,21 @@ def _save_gulls_plot(summary: Dict[str, Any], out_png: Path) -> None:
         for gk in gkeys:
             d = bg[gk]["argmax_distribution"]
             if cat == "Other":
-                vals.append(1.0 - (d["PSPL"] + d["FFP"] + d["NonPSPL"] + d["Flat"]))
+                vals.append(max(0.0, 1.0 - (d["PSPL"] + d["FFP"] + d["NonPSPL"] + d["Flat"])))
             else:
                 vals.append(d[cat])
         vals_a = np.asarray(vals)
         ax.bar(x, vals_a * 100.0, bottom=bottom * 100.0, label=cat, color=colors[cat], alpha=0.9)
         bottom += vals_a
     ax.set_xticks(x); ax.set_xticklabels([glabels[k] for k in gkeys], fontsize=8)
-    ax.set_ylabel("Argmax Share (%)"); ax.set_ylim(0, 105)
-    ax.set_title("1. Zero-Shot Argmax Breakdown on GULLS"); ax.legend(fontsize=8, loc="upper right"); ax.grid(alpha=0.25, axis="y")
+    ax.set_ylabel("Argmax Share (%)"); ax.set_ylim(0, 114)
+    ax.set_title("1. Zero-Shot Argmax Breakdown on GULLS")
+    ax.legend(fontsize=7.5, loc="upper center", ncol=5, frameon=True)
+    ax.grid(alpha=0.25, axis="y")
 
-    # Panel 2: Threshold sweep (1S1L FA rate vs 1S2L & 2S2L Recall) + published v1 reference!
+    # Panel 2: Threshold sweep on true numeric x-axis + matched 1,286-event v1 best reference!
     ax = axes[1]
-    tlabels = [f"{t:g}" for t in SWEEP_THRS]
+    tx = np.asarray(SWEEP_THRS, dtype=np.float64)
     for gk, lbl, col in (
         ("RMDC26_1S1L_ML_dense", "v2.2: 1S1L FA -> NonPSPL", "#0ea5e9"),
         ("RMDC26_1S2L_ML_dense", "v2.2: 1S2L Planetary Recall", "#ef4444"),
@@ -538,29 +576,31 @@ def _save_gulls_plot(summary: Dict[str, Any], out_png: Path) -> None:
     ):
         if gk in bg:
             ys = [bg[gk]["p_nonpspl_over_thr"][f"p>={t:g}"] * 100.0 for t in SWEEP_THRS]
-            ax.plot(tlabels, ys, "o-", lw=2.0, label=lbl, color=col)
-    ax.axhline(6.25, color="#0ea5e9", ls=":", lw=1.2, label="v1 best (fspl5s_seasons) 1S1L FA: 6.25%")
-    ax.axhline(42.36, color="#ef4444", ls=":", lw=1.2, label="v1 best 1S2L Rec: 42.36%")
-    ax.set_xlabel("P(NonPSPL) Threshold"); ax.set_ylabel("Rate (%)"); ax.set_ylim(0, 100)
-    ax.set_title("2. Zero-Shot NonPSPL Alert Rate vs. v1 Best Reference"); ax.legend(fontsize=7.5); ax.grid(alpha=0.25)
+            ax.plot(tx, ys, "o-", lw=2.0, label=lbl, color=col)
+    # Exact matched 1,286-event v1 reference (`fspl5s_seasons_g08` on identical 279/527/480 IDs!)
+    ax.axhline(5.02, color="#0ea5e9", ls=":", lw=1.3, label="v1 best (matched 279) 1S1L FA@0.904: 5.02%")
+    ax.axhline(41.75, color="#ef4444", ls=":", lw=1.3, label="v1 best (matched 527) 1S2L Rec@0.904: 41.75%")
+    ax.set_xlabel("P(NonPSPL) Threshold"); ax.set_ylabel("Rate (%)"); ax.set_xlim(0.48, 1.01); ax.set_ylim(0, 100)
+    ax.set_title("2. Zero-Shot NonPSPL Alert Rate vs. Matched v1 Best"); ax.legend(fontsize=7.3); ax.grid(alpha=0.25)
 
-    # Panel 3: Zero-Shot Sim-to-Sim Mahalanobis OOD & Discrimination Summary
+    # Panel 3: Zero-Shot Discrimination & Transfer Summary (explicit raw vs cond!)
     ax = axes[2]
     disc = summary["discrimination"]
     metrics_lbl, metrics_val, cols3 = [], [], []
     if "1S2L_vs_1S1L" in disc:
-        metrics_lbl += ["1S2L vs 1S1L\nROC-AUC", "1S2L Rec\n@5% 1S1L FPR", "1S2L Rec\n@10% 1S1L FPR"]
-        d12 = disc["1S2L_vs_1S1L"]["raw_p_nonpspl"]
-        metrics_val += [d12["roc_auc"], d12["recall_at_1s1l_fpr"]["fpr<=0.05"], d12["recall_at_1s1l_fpr"]["fpr<=0.1"]]
+        d12r = disc["1S2L_vs_1S1L"]["raw_p_nonpspl"]
+        d12c = disc["1S2L_vs_1S1L"]["cond_p_nonpspl"]
+        metrics_lbl += ["1S2L vs 1S1L\nROC (cond)", "1S2L Rec@5%\nFPR (cond)", "1S2L Rec@10%\nFPR (cond)"]
+        metrics_val += [d12c["roc_auc"], d12c["recall_at_1s1l_fpr"]["fpr<=0.05"], d12c["recall_at_1s1l_fpr"]["fpr<=0.1"]]
         cols3 += ["#ef4444", "#f97316", "#f59e0b"]
     if "2S2L_vs_1S1L" in disc:
-        metrics_lbl += ["2S2L vs 1S1L\nROC-AUC"]
-        metrics_val += [disc["2S2L_vs_1S1L"]["raw_p_nonpspl"]["roc_auc"]]
+        metrics_lbl += ["2S2L vs 1S1L\nROC (cond)"]
+        metrics_val += [disc["2S2L_vs_1S1L"]["cond_p_nonpspl"]["roc_auc"]]
         cols3 += ["#ec4899"]
     if "RMDC26_1S1L_SUBDAY_dense" in bg:
-        metrics_lbl += ["Sub-Day 1S1L\nFFP+PSPL Rec"]
         d_sd = bg["RMDC26_1S1L_SUBDAY_dense"]["argmax_distribution"]
-        metrics_val += [d_sd["FFP"] + d_sd["PSPL"]]
+        metrics_lbl += ["Sub-Day 1S1L\nFFP Recall"]
+        metrics_val += [d_sd["FFP"]]
         cols3 += ["#06b6d4"]
     if "RMDC26_1S1L_ML_dense" in bg:
         metrics_lbl += ["1S1L uLens\nSuperClass"]
@@ -581,6 +621,7 @@ def main() -> None:
     ap.add_argument("--fetch-cache", default="", help="Fetch pinned GULLS curves via DuckDB and save 9-ch .npz cache")
     ap.add_argument("--score-cache", default="", help="Score existing 9-ch GULLS .npz cache offline")
     ap.add_argument("--ckpts", nargs="+", default=[], help="One or more calibrated binml_v22_s*.pt checkpoints")
+    ap.add_argument("--ens-cal-json", default="", help="Ensemble Val-Select/Val-Cal calibration JSON (required for >1 ckpt)")
     ap.add_argument("--out-dir", default="checkpoints/v22_gulls_zeroshot")
     ap.add_argument("--per-class", type=int, default=600)
     ap.add_argument("--subday-n", type=int, default=400)
@@ -593,7 +634,13 @@ def main() -> None:
     if args.score_cache:
         if not args.ckpts:
             raise ValueError("--ckpts is required with --score-cache")
-        score_gulls_cache(Path(args.score_cache), args.ckpts, Path(args.out_dir), device_str=args.device)
+        score_gulls_cache(
+            Path(args.score_cache),
+            args.ckpts,
+            Path(args.out_dir),
+            ens_cal_json=args.ens_cal_json or None,
+            device_str=args.device,
+        )
 
 
 if __name__ == "__main__":

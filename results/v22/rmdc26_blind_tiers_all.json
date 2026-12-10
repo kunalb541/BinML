@@ -1,0 +1,641 @@
+{
+  "dataset": "Official Active Blind RMDC26 Competition Test Sets (Beginner 188 + Experienced 2,087)",
+  "revisions": {
+    "beginner": "3d091e68",
+    "experienced": "ec43063d"
+  },
+  "tiers": {
+    "beginner": {
+      "n_unique_events": 188,
+      "n_star_seasons": 1129,
+      "n_peak_seasons": 188,
+      "band_presence": {
+        "F146": 1.0,
+        "F087": 1.0,
+        "F213": 1.0
+      },
+      "seed1": {
+        "all_seasons": {
+          "n": 1129,
+          "argmax_distribution": {
+            "Flat": 0.8184,
+            "PSPL": 0.0523,
+            "FFP": 0.0062,
+            "NonPSPL": 0.0983,
+            "Transit": 0.0097,
+            "EclipsingBinary": 0.0,
+            "Pulsator": 0.0,
+            "LongPeriodVar": 0.0089,
+            "Eruptive": 0.0035,
+            "StellarFlare": 0.0027
+          },
+          "ulens_argmax_frac": 0.15678,
+          "p_ulens_ge_050": 0.15678,
+          "p_nonpspl_ge_050": 0.09832,
+          "p_nonpspl_ge_09042": 0.07972,
+          "p_nonpspl_ge_095": 0.07529,
+          "p_nonpspl_ge_099": 0.06643,
+          "mahalanobis_gt95_frac": 0.0257,
+          "mahalanobis_gt99_frac": 0.0062,
+          "mondrian_mean_set_size": 0.981,
+          "mean_jsd": 0.0
+        },
+        "peak_season_per_event": {
+          "n": 188,
+          "argmax_distribution": {
+            "Flat": 0.0372,
+            "PSPL": 0.3085,
+            "FFP": 0.0372,
+            "NonPSPL": 0.5904,
+            "Transit": 0.0,
+            "EclipsingBinary": 0.0,
+            "Pulsator": 0.0,
+            "LongPeriodVar": 0.0106,
+            "Eruptive": 0.0,
+            "StellarFlare": 0.016
+          },
+          "ulens_argmax_frac": 0.93617,
+          "p_ulens_ge_050": 0.93617,
+          "p_nonpspl_ge_050": 0.59043,
+          "p_nonpspl_ge_09042": 0.47872,
+          "p_nonpspl_ge_095": 0.45213,
+          "p_nonpspl_ge_099": 0.39894,
+          "mahalanobis_gt95_frac": 0.0798,
+          "mahalanobis_gt99_frac": 0.016,
+          "mondrian_mean_set_size": 0.952,
+          "mean_jsd": 0.0
+        },
+        "non_peak_seasons": {
+          "n": 941,
+          "argmax_distribution": {
+            "Flat": 0.9745,
+            "PSPL": 0.0011,
+            "FFP": 0.0,
+            "NonPSPL": 0.0,
+            "Transit": 0.0117,
+            "EclipsingBinary": 0.0,
+            "Pulsator": 0.0,
+            "LongPeriodVar": 0.0085,
+            "Eruptive": 0.0043,
+            "StellarFlare": 0.0
+          },
+          "ulens_argmax_frac": 0.00106,
+          "p_ulens_ge_050": 0.00106,
+          "p_nonpspl_ge_050": 0.0,
+          "p_nonpspl_ge_09042": 0.0,
+          "p_nonpspl_ge_095": 0.0,
+          "p_nonpspl_ge_099": 0.0,
+          "mahalanobis_gt95_frac": 0.0149,
+          "mahalanobis_gt99_frac": 0.0043,
+          "mondrian_mean_set_size": 0.987,
+          "mean_jsd": 0.0
+        }
+      },
+      "ens3_postcal": {
+        "all_seasons": {
+          "n": 1129,
+          "argmax_distribution": {
+            "Flat": 0.8229,
+            "PSPL": 0.0523,
+            "FFP": 0.0062,
+            "NonPSPL": 0.0992,
+            "Transit": 0.008,
+            "EclipsingBinary": 0.0,
+            "Pulsator": 0.0,
+            "LongPeriodVar": 0.0044,
+            "Eruptive": 0.0044,
+            "StellarFlare": 0.0027
+          },
+          "ulens_argmax_frac": 0.15766,
+          "p_ulens_ge_050": 0.15766,
+          "p_nonpspl_ge_050": 0.0992,
+          "p_nonpspl_ge_09042": 0.07617,
+          "p_nonpspl_ge_095": 0.07352,
+          "p_nonpspl_ge_099": 0.0682,
+          "mahalanobis_gt95_frac": 0.0248,
+          "mahalanobis_gt99_frac": 0.0062,
+          "mondrian_mean_set_size": 0.968,
+          "mean_jsd": 0.01164
+        },
+        "peak_season_per_event": {
+          "n": 188,
+          "argmax_distribution": {
+            "Flat": 0.0372,
+            "PSPL": 0.3085,
+            "FFP": 0.0372,
+            "NonPSPL": 0.5957,
+            "Transit": 0.0,
+            "EclipsingBinary": 0.0,
+            "Pulsator": 0.0,
+            "LongPeriodVar": 0.0053,
+            "Eruptive": 0.0,
+            "StellarFlare": 0.016
+          },
+          "ulens_argmax_frac": 0.94149,
+          "p_ulens_ge_050": 0.94149,
+          "p_nonpspl_ge_050": 0.59574,
+          "p_nonpspl_ge_09042": 0.45745,
+          "p_nonpspl_ge_095": 0.44149,
+          "p_nonpspl_ge_099": 0.40957,
+          "mahalanobis_gt95_frac": 0.0851,
+          "mahalanobis_gt99_frac": 0.016,
+          "mondrian_mean_set_size": 0.91,
+          "mean_jsd": 0.02773
+        },
+        "non_peak_seasons": {
+          "n": 941,
+          "argmax_distribution": {
+            "Flat": 0.9798,
+            "PSPL": 0.0011,
+            "FFP": 0.0,
+            "NonPSPL": 0.0,
+            "Transit": 0.0096,
+            "EclipsingBinary": 0.0,
+            "Pulsator": 0.0,
+            "LongPeriodVar": 0.0043,
+            "Eruptive": 0.0053,
+            "StellarFlare": 0.0
+          },
+          "ulens_argmax_frac": 0.00106,
+          "p_ulens_ge_050": 0.00106,
+          "p_nonpspl_ge_050": 0.0,
+          "p_nonpspl_ge_09042": 0.0,
+          "p_nonpspl_ge_095": 0.0,
+          "p_nonpspl_ge_099": 0.0,
+          "mahalanobis_gt95_frac": 0.0128,
+          "mahalanobis_gt99_frac": 0.0043,
+          "mondrian_mean_set_size": 0.98,
+          "mean_jsd": 0.00843
+        }
+      },
+      "top15_blind_nonpspl_candidates": [
+        {
+          "event_name": "RMDC26_000150",
+          "season_idx": 3,
+          "p_nonpspl": 1.0,
+          "p_pspl": 0.0,
+          "p_ffp": 0.0,
+          "jsd": 0.0,
+          "maha_gt95": false,
+          "mondrian_set_sz": 1
+        },
+        {
+          "event_name": "RMDC26_000016",
+          "season_idx": 0,
+          "p_nonpspl": 1.0,
+          "p_pspl": 0.0,
+          "p_ffp": 0.0,
+          "jsd": 0.0,
+          "maha_gt95": false,
+          "mondrian_set_sz": 1
+        },
+        {
+          "event_name": "RMDC26_000026",
+          "season_idx": 5,
+          "p_nonpspl": 1.0,
+          "p_pspl": 0.0,
+          "p_ffp": 0.0,
+          "jsd": 0.0,
+          "maha_gt95": false,
+          "mondrian_set_sz": 1
+        },
+        {
+          "event_name": "RMDC26_000138",
+          "season_idx": 3,
+          "p_nonpspl": 1.0,
+          "p_pspl": 0.0,
+          "p_ffp": 0.0,
+          "jsd": 0.0,
+          "maha_gt95": false,
+          "mondrian_set_sz": 1
+        },
+        {
+          "event_name": "RMDC26_000053",
+          "season_idx": 3,
+          "p_nonpspl": 1.0,
+          "p_pspl": 0.0,
+          "p_ffp": 0.0,
+          "jsd": 0.0,
+          "maha_gt95": false,
+          "mondrian_set_sz": 1
+        },
+        {
+          "event_name": "RMDC26_000186",
+          "season_idx": 3,
+          "p_nonpspl": 1.0,
+          "p_pspl": 0.0,
+          "p_ffp": 0.0,
+          "jsd": 0.0,
+          "maha_gt95": false,
+          "mondrian_set_sz": 1
+        },
+        {
+          "event_name": "RMDC26_000145",
+          "season_idx": 2,
+          "p_nonpspl": 1.0,
+          "p_pspl": 0.0,
+          "p_ffp": 0.0,
+          "jsd": 0.0,
+          "maha_gt95": false,
+          "mondrian_set_sz": 1
+        },
+        {
+          "event_name": "RMDC26_000109",
+          "season_idx": 1,
+          "p_nonpspl": 1.0,
+          "p_pspl": 0.0,
+          "p_ffp": 0.0,
+          "jsd": 0.0,
+          "maha_gt95": false,
+          "mondrian_set_sz": 1
+        },
+        {
+          "event_name": "RMDC26_000120",
+          "season_idx": 2,
+          "p_nonpspl": 1.0,
+          "p_pspl": 0.0,
+          "p_ffp": 0.0,
+          "jsd": 0.0,
+          "maha_gt95": false,
+          "mondrian_set_sz": 1
+        },
+        {
+          "event_name": "RMDC26_000143",
+          "season_idx": 3,
+          "p_nonpspl": 1.0,
+          "p_pspl": 0.0,
+          "p_ffp": 0.0,
+          "jsd": 0.0,
+          "maha_gt95": false,
+          "mondrian_set_sz": 1
+        },
+        {
+          "event_name": "RMDC26_000163",
+          "season_idx": 5,
+          "p_nonpspl": 1.0,
+          "p_pspl": 0.0,
+          "p_ffp": 0.0,
+          "jsd": 0.0,
+          "maha_gt95": false,
+          "mondrian_set_sz": 1
+        },
+        {
+          "event_name": "RMDC26_000018",
+          "season_idx": 2,
+          "p_nonpspl": 1.0,
+          "p_pspl": 0.0,
+          "p_ffp": 0.0,
+          "jsd": 0.0,
+          "maha_gt95": false,
+          "mondrian_set_sz": 1
+        },
+        {
+          "event_name": "RMDC26_000171",
+          "season_idx": 5,
+          "p_nonpspl": 1.0,
+          "p_pspl": 0.0,
+          "p_ffp": 0.0,
+          "jsd": 0.0,
+          "maha_gt95": false,
+          "mondrian_set_sz": 1
+        },
+        {
+          "event_name": "RMDC26_000021",
+          "season_idx": 2,
+          "p_nonpspl": 1.0,
+          "p_pspl": 0.0,
+          "p_ffp": 0.0,
+          "jsd": 0.0,
+          "maha_gt95": false,
+          "mondrian_set_sz": 1
+        },
+        {
+          "event_name": "RMDC26_000092",
+          "season_idx": 4,
+          "p_nonpspl": 1.0,
+          "p_pspl": 0.0,
+          "p_ffp": 0.0,
+          "jsd": 0.0,
+          "maha_gt95": false,
+          "mondrian_set_sz": 1
+        }
+      ]
+    },
+    "experienced": {
+      "n_unique_events": 2078,
+      "n_star_seasons": 12389,
+      "n_peak_seasons": 2064,
+      "band_presence": {
+        "F146": 1.0,
+        "F087": 0.852,
+        "F213": 0.9961
+      },
+      "seed1": {
+        "all_seasons": {
+          "n": 12389,
+          "argmax_distribution": {
+            "Flat": 0.7744,
+            "PSPL": 0.0445,
+            "FFP": 0.0023,
+            "NonPSPL": 0.1106,
+            "Transit": 0.0102,
+            "EclipsingBinary": 0.0021,
+            "Pulsator": 0.0,
+            "LongPeriodVar": 0.0436,
+            "Eruptive": 0.0116,
+            "StellarFlare": 0.0007
+          },
+          "ulens_argmax_frac": 0.1574,
+          "p_ulens_ge_050": 0.15699,
+          "p_nonpspl_ge_050": 0.1105,
+          "p_nonpspl_ge_09042": 0.09274,
+          "p_nonpspl_ge_095": 0.08661,
+          "p_nonpspl_ge_099": 0.0741,
+          "mahalanobis_gt95_frac": 0.099,
+          "mahalanobis_gt99_frac": 0.0343,
+          "mondrian_mean_set_size": 0.981,
+          "mean_jsd": 0.0
+        },
+        "peak_season_per_event": {
+          "n": 2064,
+          "argmax_distribution": {
+            "Flat": 0.0247,
+            "PSPL": 0.2156,
+            "FFP": 0.0102,
+            "NonPSPL": 0.6633,
+            "Transit": 0.0005,
+            "EclipsingBinary": 0.0,
+            "Pulsator": 0.0,
+            "LongPeriodVar": 0.047,
+            "Eruptive": 0.0354,
+            "StellarFlare": 0.0034
+          },
+          "ulens_argmax_frac": 0.88905,
+          "p_ulens_ge_050": 0.88953,
+          "p_nonpspl_ge_050": 0.66279,
+          "p_nonpspl_ge_09042": 0.55669,
+          "p_nonpspl_ge_095": 0.51986,
+          "p_nonpspl_ge_099": 0.44477,
+          "mahalanobis_gt95_frac": 0.0669,
+          "mahalanobis_gt99_frac": 0.0092,
+          "mondrian_mean_set_size": 0.973,
+          "mean_jsd": 0.0
+        },
+        "non_peak_seasons": {
+          "n": 10325,
+          "argmax_distribution": {
+            "Flat": 0.9243,
+            "PSPL": 0.0103,
+            "FFP": 0.0008,
+            "NonPSPL": 0.0001,
+            "Transit": 0.0121,
+            "EclipsingBinary": 0.0025,
+            "Pulsator": 0.0,
+            "LongPeriodVar": 0.0429,
+            "Eruptive": 0.0069,
+            "StellarFlare": 0.0002
+          },
+          "ulens_argmax_frac": 0.01114,
+          "p_ulens_ge_050": 0.01056,
+          "p_nonpspl_ge_050": 0.0001,
+          "p_nonpspl_ge_09042": 0.0,
+          "p_nonpspl_ge_095": 0.0,
+          "p_nonpspl_ge_099": 0.0,
+          "mahalanobis_gt95_frac": 0.1054,
+          "mahalanobis_gt99_frac": 0.0393,
+          "mondrian_mean_set_size": 0.983,
+          "mean_jsd": 0.0
+        }
+      },
+      "ens3_postcal": {
+        "all_seasons": {
+          "n": 12389,
+          "argmax_distribution": {
+            "Flat": 0.7863,
+            "PSPL": 0.0433,
+            "FFP": 0.0016,
+            "NonPSPL": 0.1132,
+            "Transit": 0.004,
+            "EclipsingBinary": 0.0011,
+            "Pulsator": 0.0,
+            "LongPeriodVar": 0.04,
+            "Eruptive": 0.0097,
+            "StellarFlare": 0.0007
+          },
+          "ulens_argmax_frac": 0.15812,
+          "p_ulens_ge_050": 0.15724,
+          "p_nonpspl_ge_050": 0.11268,
+          "p_nonpspl_ge_09042": 0.09258,
+          "p_nonpspl_ge_095": 0.08596,
+          "p_nonpspl_ge_099": 0.07555,
+          "mahalanobis_gt95_frac": 0.1048,
+          "mahalanobis_gt99_frac": 0.0266,
+          "mondrian_mean_set_size": 0.975,
+          "mean_jsd": 0.02386
+        },
+        "peak_season_per_event": {
+          "n": 2064,
+          "argmax_distribution": {
+            "Flat": 0.0247,
+            "PSPL": 0.2122,
+            "FFP": 0.0087,
+            "NonPSPL": 0.6793,
+            "Transit": 0.0,
+            "EclipsingBinary": 0.0,
+            "Pulsator": 0.0,
+            "LongPeriodVar": 0.0455,
+            "Eruptive": 0.0262,
+            "StellarFlare": 0.0034
+          },
+          "ulens_argmax_frac": 0.90019,
+          "p_ulens_ge_050": 0.89971,
+          "p_nonpspl_ge_050": 0.67587,
+          "p_nonpspl_ge_09042": 0.55572,
+          "p_nonpspl_ge_095": 0.51599,
+          "p_nonpspl_ge_099": 0.45349,
+          "mahalanobis_gt95_frac": 0.1109,
+          "mahalanobis_gt99_frac": 0.0213,
+          "mondrian_mean_set_size": 0.95,
+          "mean_jsd": 0.05235
+        },
+        "non_peak_seasons": {
+          "n": 10325,
+          "argmax_distribution": {
+            "Flat": 0.9385,
+            "PSPL": 0.0095,
+            "FFP": 0.0002,
+            "NonPSPL": 0.0001,
+            "Transit": 0.0048,
+            "EclipsingBinary": 0.0014,
+            "Pulsator": 0.0,
+            "LongPeriodVar": 0.0389,
+            "Eruptive": 0.0064,
+            "StellarFlare": 0.0002
+          },
+          "ulens_argmax_frac": 0.00978,
+          "p_ulens_ge_050": 0.00881,
+          "p_nonpspl_ge_050": 0.0001,
+          "p_nonpspl_ge_09042": 0.0,
+          "p_nonpspl_ge_095": 0.0,
+          "p_nonpspl_ge_099": 0.0,
+          "mahalanobis_gt95_frac": 0.1035,
+          "mahalanobis_gt99_frac": 0.0276,
+          "mondrian_mean_set_size": 0.98,
+          "mean_jsd": 0.01816
+        }
+      },
+      "top15_blind_nonpspl_candidates": [
+        {
+          "event_name": "RMDC26_002027",
+          "season_idx": 8,
+          "p_nonpspl": 1.0,
+          "p_pspl": 0.0,
+          "p_ffp": 0.0,
+          "jsd": 0.0,
+          "maha_gt95": false,
+          "mondrian_set_sz": 1
+        },
+        {
+          "event_name": "RMDC26_001167",
+          "season_idx": 8,
+          "p_nonpspl": 1.0,
+          "p_pspl": 0.0,
+          "p_ffp": 0.0,
+          "jsd": 0.0,
+          "maha_gt95": false,
+          "mondrian_set_sz": 1
+        },
+        {
+          "event_name": "RMDC26_001968",
+          "season_idx": 1,
+          "p_nonpspl": 1.0,
+          "p_pspl": 0.0,
+          "p_ffp": 0.0,
+          "jsd": 0.0,
+          "maha_gt95": false,
+          "mondrian_set_sz": 1
+        },
+        {
+          "event_name": "RMDC26_001610",
+          "season_idx": 7,
+          "p_nonpspl": 1.0,
+          "p_pspl": 0.0,
+          "p_ffp": 0.0,
+          "jsd": 0.0,
+          "maha_gt95": false,
+          "mondrian_set_sz": 1
+        },
+        {
+          "event_name": "RMDC26_002106",
+          "season_idx": 2,
+          "p_nonpspl": 1.0,
+          "p_pspl": 0.0,
+          "p_ffp": 0.0,
+          "jsd": 0.0,
+          "maha_gt95": false,
+          "mondrian_set_sz": 1
+        },
+        {
+          "event_name": "RMDC26_001561",
+          "season_idx": 0,
+          "p_nonpspl": 1.0,
+          "p_pspl": 0.0,
+          "p_ffp": 0.0,
+          "jsd": 0.0,
+          "maha_gt95": false,
+          "mondrian_set_sz": 1
+        },
+        {
+          "event_name": "RMDC26_001940",
+          "season_idx": 7,
+          "p_nonpspl": 1.0,
+          "p_pspl": 0.0,
+          "p_ffp": 0.0,
+          "jsd": 0.0,
+          "maha_gt95": false,
+          "mondrian_set_sz": 1
+        },
+        {
+          "event_name": "RMDC26_001539",
+          "season_idx": 0,
+          "p_nonpspl": 1.0,
+          "p_pspl": 0.0,
+          "p_ffp": 0.0,
+          "jsd": 0.0,
+          "maha_gt95": false,
+          "mondrian_set_sz": 1
+        },
+        {
+          "event_name": "RMDC26_001250",
+          "season_idx": 7,
+          "p_nonpspl": 1.0,
+          "p_pspl": 0.0,
+          "p_ffp": 0.0,
+          "jsd": 0.0,
+          "maha_gt95": false,
+          "mondrian_set_sz": 1
+        },
+        {
+          "event_name": "RMDC26_000834",
+          "season_idx": 9,
+          "p_nonpspl": 1.0,
+          "p_pspl": 0.0,
+          "p_ffp": 0.0,
+          "jsd": 0.0,
+          "maha_gt95": false,
+          "mondrian_set_sz": 1
+        },
+        {
+          "event_name": "RMDC26_000251",
+          "season_idx": 1,
+          "p_nonpspl": 1.0,
+          "p_pspl": 0.0,
+          "p_ffp": 0.0,
+          "jsd": 0.0,
+          "maha_gt95": false,
+          "mondrian_set_sz": 1
+        },
+        {
+          "event_name": "RMDC26_002134",
+          "season_idx": 1,
+          "p_nonpspl": 1.0,
+          "p_pspl": 0.0,
+          "p_ffp": 0.0,
+          "jsd": 0.0,
+          "maha_gt95": false,
+          "mondrian_set_sz": 1
+        },
+        {
+          "event_name": "RMDC26_000783",
+          "season_idx": 0,
+          "p_nonpspl": 1.0,
+          "p_pspl": 0.0,
+          "p_ffp": 0.0,
+          "jsd": 0.0,
+          "maha_gt95": false,
+          "mondrian_set_sz": 1
+        },
+        {
+          "event_name": "RMDC26_000267",
+          "season_idx": 2,
+          "p_nonpspl": 1.0,
+          "p_pspl": 0.0,
+          "p_ffp": 0.0,
+          "jsd": 0.0,
+          "maha_gt95": false,
+          "mondrian_set_sz": 1
+        },
+        {
+          "event_name": "RMDC26_001520",
+          "season_idx": 9,
+          "p_nonpspl": 1.0,
+          "p_pspl": 0.0,
+          "p_ffp": 0.0,
+          "jsd": 0.0,
+          "maha_gt95": false,
+          "mondrian_set_sz": 1
+        }
+      ]
+    }
+  }
+}

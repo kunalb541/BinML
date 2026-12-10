@@ -101,7 +101,29 @@ _RC_LOGIT_MAX = 45.0
 
 def _logsumexp(a: np.ndarray, axis: int = 1) -> np.ndarray:
     m = np.max(a, axis=axis, keepdims=True)
-    return np.squeeze(m, axis=axis) + np.log(np.sum(np.exp(a - m), axis=axis))
+    m_safe = np.where(np.isfinite(m), m, 0.0)
+    s = np.sum(np.exp(a - m_safe), axis=axis)
+    m_sq = np.squeeze(m, axis=axis)
+    return np.where(np.isfinite(m_sq), m_sq + np.log(np.maximum(s, 1e-300)), -np.inf)
+
+
+def fit_ensemble_temperature(log_p_ens: np.ndarray, labels: np.ndarray) -> float:
+    """Fit 1-parameter scalar post-ensemble temperature ``T_ens > 0`` minimizing exact NLL on Val-Select."""
+    from scipy.optimize import minimize_scalar
+
+    z = np.asarray(log_p_ens, dtype=np.float64)
+    y = np.asarray(labels, dtype=np.int64)
+    rows = np.arange(y.size)
+    if y.size == 0:
+        return 1.0
+
+    def _nll(log_t: float) -> float:
+        t = math.exp(log_t)
+        zt = z / t
+        return float(np.mean(_logsumexp(zt, axis=1) - zt[rows, y]))
+
+    res = minimize_scalar(_nll, bounds=(math.log(0.1), math.log(3.0)), method="bounded")
+    return float(math.exp(float(res.x)))
 
 
 def _bin_scalar(x: np.ndarray, lo: float, hi: float, n_bins: int) -> np.ndarray:
@@ -288,8 +310,8 @@ def _infer_member(
     pres: np.ndarray,
     device: torch.device,
     batch_size: int,
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Run one calibrated model on shard arrays and return ``(z_cal, maha_gt95, maha_gt99)``."""
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Run one calibrated model on shard arrays and return ``(z_cal, maha_dist, maha_gt95, maha_gt99)``."""
     n = pres.shape[0]
     amp_enabled = device.type == "cuda" and torch.cuda.is_bf16_supported()
     in_dtype = torch.bfloat16 if amp_enabled else torch.float32
@@ -317,7 +339,7 @@ def _infer_member(
     z_cal = cal.apply_logits(np.concatenate(lgs_list, axis=0))
     pooled = np.concatenate(pls_list, axis=0)
     md = maha.score(pooled)
-    return z_cal, (md > maha.threshold_95), (md > maha.threshold_99)
+    return z_cal, md, (md > maha.threshold_95), (md > maha.threshold_99)
 
 
 def _fold_predictions_into_acc(
@@ -556,7 +578,7 @@ def score_shard_into_acc(
     pres = np.ascontiguousarray(shard["present"], dtype=np.bool_)
     if pres.shape[0] == 0:
         return
-    z_cal, m95, m99 = _infer_member(model, cal, maha, f146, f087, f213, pres, device, batch_size)
+    z_cal, _, m95, m99 = _infer_member(model, cal, maha, f146, f087, f213, pres, device, batch_size)
     probs = _softmax_np(z_cal)
     _fold_predictions_into_acc(
         acc, z_cal, probs, m95, m99, conf_q95, shard,
@@ -573,10 +595,15 @@ def score_shard_ensemble_into_acc(
     batch_size: int = 512,
     src_prior: Optional[Sequence[float]] = None,
     src_prior_origin: str = "",
+    ens_temperature: float = 1.0,
+    ens_maha_thresholds: Optional[Tuple[float, float]] = None,
 ) -> None:
-    """Evaluate an M-seed calibrated ensemble via exact zero-underflow log-mixture + epistemic JSD."""
+    """Evaluate an M-seed calibrated ensemble via exact zero-underflow log-mixture, post-ensemble T_ens,
+    continuous standardized Mahalanobis OOD thresholds, and epistemic JSD."""
     if not members:
         raise ValueError("Ensemble requires at least 1 member")
+    if ens_temperature <= 0.0 or not math.isfinite(ens_temperature):
+        raise ValueError(f"ens_temperature must be positive and finite, got {ens_temperature}")
     f146 = np.ascontiguousarray(shard["F146"])
     f087 = np.ascontiguousarray(shard["F087"])
     f213 = np.ascontiguousarray(shard["F213"])
@@ -584,31 +611,43 @@ def score_shard_ensemble_into_acc(
     if pres.shape[0] == 0:
         return
 
-    log_p_list, m95_list, m99_list = [], [], []
+    log_p_list, md_norm_list, m95_list, m99_list = [], [], [], []
     for model, cal, maha in members:
-        z_m, m95_m, m99_m = _infer_member(model, cal, maha, f146, f087, f213, pres, device, batch_size)
+        z_m, md_m, m95_m, m99_m = _infer_member(model, cal, maha, f146, f087, f213, pres, device, batch_size)
         log_p_m = z_m - _logsumexp(z_m, axis=1)[:, None]
         log_p_list.append(log_p_m)
+        md_norm_list.append(md_m / max(float(maha.threshold_95), 1e-12))
         m95_list.append(m95_m)
         m99_list.append(m99_m)
 
     m_cnt = len(members)
     log_p_stack = np.stack(log_p_list, axis=0)  # (M, N, K)
-    log_p_ens = _logsumexp(log_p_stack, axis=0) - math.log(m_cnt)  # exact log(mean(p_m)), zero underflow!
-    probs_ens = _softmax_np(log_p_ens)
+    log_p_mix = _logsumexp(log_p_stack, axis=0) - math.log(m_cnt)  # exact log(mean(p_m)), zero underflow!
+    probs_mix = _softmax_np(log_p_mix)
 
+    # Epistemic JSD measures true member disagreement prior to scalar post-ensemble sharpening
     if m_cnt > 1:
         p_stack = np.exp(log_p_stack)
-        h_ens = -np.sum(np.where(probs_ens > 0.0, probs_ens * log_p_ens, 0.0), axis=1)
+        h_ens = -np.sum(np.where(probs_mix > 0.0, probs_mix * log_p_mix, 0.0), axis=1)
         h_mem = -np.sum(np.where(p_stack > 0.0, p_stack * log_p_stack, 0.0), axis=2)
         jsd: Optional[np.ndarray] = np.maximum(h_ens - np.mean(h_mem, axis=0), 0.0)
     else:
         jsd = None
 
-    m95 = np.mean(m95_list, axis=0) >= 0.5
-    m99 = np.mean(m99_list, axis=0) >= 0.5
+    # Apply post-ensemble scalar temperature T_ens (fit on Val-Select) to eliminate Jensen underconfidence!
+    z_cal_ens = log_p_mix / float(ens_temperature) if abs(ens_temperature - 1.0) > 1e-12 else log_p_mix
+    probs_ens = _softmax_np(z_cal_ens)
+
+    if ens_maha_thresholds is not None and m_cnt > 1:
+        md_ens = np.mean(md_norm_list, axis=0)
+        m95 = md_ens > float(ens_maha_thresholds[0])
+        m99 = md_ens > float(ens_maha_thresholds[1])
+    else:
+        m95 = np.mean(m95_list, axis=0) >= 0.5
+        m99 = np.mean(m99_list, axis=0) >= 0.5
+
     _fold_predictions_into_acc(
-        acc, log_p_ens, probs_ens, m95, m99, conf_q95, shard,
+        acc, z_cal_ens, probs_ens, m95, m99, conf_q95, shard,
         src_prior=src_prior, src_prior_origin=src_prior_origin, jsd=jsd,
     )
 

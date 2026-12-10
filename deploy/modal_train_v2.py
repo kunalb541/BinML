@@ -325,6 +325,23 @@ def train_v2_on_gpu(
     return {"summary": summary, "artifacts": _collect_artifacts(out_dir, version_tag, seed)}
 
 
+def _select_best_src_prior(metas: List[Dict[str, Any]]) -> tuple[List[float] | None, str]:
+    """Select highest-priority empirical source prior across ensemble members."""
+    rank = {
+        "val_select_class_counts": 3,
+        "train_class_counts": 2,
+        "per_class_test_support": 1,
+        "uniform_fallback": 0,
+    }
+    best_p, best_orig, best_r = None, "", -1
+    for m in metas:
+        orig = str(m.get("_src_prior_origin", ""))
+        r = rank.get(orig, -1)
+        if m.get("_src_prior") is not None and r > best_r:
+            best_p, best_orig, best_r = m["_src_prior"], orig, r
+    return best_p, best_orig
+
+
 @app.function(
     image=image,
     gpu="A10G",
@@ -338,7 +355,11 @@ def eval_ensemble_on_vol(
     subdir: str = "shards_v22",
     batch_size: int = 512,
 ) -> Dict[str, Any]:
-    """Fit disjoint Val-Cal 95% Mondrian quantiles for an M-seed ensemble & evaluate on untouched Test."""
+    """3-stage zero-leakage ensemble calibration:
+    Stage 1 (Val-Select): fit 1-param scalar post-ensemble temperature T_ens (fixes Jensen underconfidence!).
+    Stage 2 (Val-Cal, strictly disjoint): fit exact 95% Mondrian q95_ens & continuous Mahalanobis thr95/99.
+    Stage 3 (Untouched Test): evaluate calibrated M-seed ensemble + Member 0 on identical 80k test split!
+    """
     import math as _math
     import sys as _sys
     import numpy as np
@@ -352,83 +373,117 @@ def eval_ensemble_on_vol(
         _infer_member,
         _logsumexp,
         empty_accumulator,
+        fit_ensemble_temperature,
         load_v2_checkpoint,
         score_shard_ensemble_into_acc,
+        score_shard_into_acc,
         summarize_accumulator,
     )
 
     if len(ckpt_vol_paths) < 2:
         raise ValueError("eval_ensemble_on_vol expects >= 2 checkpoints")
+    if len(set(ckpt_vol_paths)) != len(ckpt_vol_paths):
+        raise ValueError(f"Duplicate checkpoint paths passed to eval_ensemble_on_vol: {ckpt_vol_paths}")
 
     device = torch.device("cuda")
     torch.backends.cuda.matmul.allow_tf32 = True
     members = []
+    q95_members = []
     metas = []
     for p in ckpt_vol_paths:
-        model, cal, maha, _, meta = load_v2_checkpoint(p, device)
+        model, cal, maha, q95_m, meta = load_v2_checkpoint(p, device)
         members.append((model, cal, maha))
+        q95_members.append(q95_m)
         metas.append(meta)
 
-    vcal_names = metas[0].get("val_cal_shards", [])
-    test_names = metas[0].get("test_shards", [])
-    if not vcal_names or not test_names:
-        raise RuntimeError("Missing val_cal_shards / test_shards in checkpoint metadata")
+    # Strict 4-way split identity & disjointness verification across ALL members!
+    split_keys = ("train_shards", "val_select_shards", "val_cal_shards", "test_shards")
+    ref_splits = {k: metas[0].get(k, []) for k in split_keys}
+    for k, lst in ref_splits.items():
+        if not lst:
+            raise RuntimeError(f"Missing {k} in checkpoint metadata ({ckpt_vol_paths[0]})")
     for m_i, meta in enumerate(metas[1:], start=1):
-        if meta.get("val_cal_shards") != vcal_names or meta.get("test_shards") != test_names:
-            raise RuntimeError(f"Ensemble split mismatch on member {m_i}!")
+        for k in split_keys:
+            if meta.get(k) != ref_splits[k]:
+                raise RuntimeError(f"Ensemble 4-way split mismatch on member {m_i} ({k})!")
+    sets = [set(ref_splits[k]) for k in split_keys]
+    if sum(len(s) for s in sets) != len(set().union(*sets)):
+        raise RuntimeError("DATA LEAKAGE BLOCKED: checkpoint 4-way shard splits are not pairwise disjoint!")
 
-    # Prefer a member that recorded exact val_select_class_counts for Bayes sky-shift source prior
-    src_prior = metas[0].get("_src_prior")
-    src_origin = str(metas[0].get("_src_prior_origin", ""))
-    for meta in metas:
-        if meta.get("_src_prior_origin") == "val_select_class_counts":
-            src_prior = meta["_src_prior"]
-            src_origin = "val_select_class_counts"
-            break
-
+    vsel_names = ref_splits["val_select_shards"]
+    vcal_names = ref_splits["val_cal_shards"]
+    test_names = ref_splits["test_shards"]
+    src_prior, src_origin = _select_best_src_prior(metas)
     shard_dir = Path("/vol") / subdir
-    vcal_probs_l, vcal_y_l = [], []
-    for fname in vcal_names:
-        with np.load(shard_dir / fname) as d:
-            f146 = np.ascontiguousarray(d["F146"])
-            f087 = np.ascontiguousarray(d["F087"])
-            f213 = np.ascontiguousarray(d["F213"])
-            pres = np.ascontiguousarray(d["present"], dtype=np.bool_)
-            lab = np.ascontiguousarray(d["label"], dtype=np.int64)
-        lp_l = []
-        for model, cal, maha in members:
-            z_m, _, _ = _infer_member(model, cal, maha, f146, f087, f213, pres, device, batch_size)
-            lp_l.append(z_m - _logsumexp(z_m, axis=1)[:, None])
-        lp_ens = _logsumexp(np.stack(lp_l, axis=0), axis=0) - _math.log(len(members))
-        vcal_probs_l.append(_softmax_np(lp_ens))
-        vcal_y_l.append(lab)
 
-    vcal_probs = np.concatenate(vcal_probs_l, axis=0)
-    vcal_y = np.concatenate(vcal_y_l, axis=0)
+    def _run_split_mixture(shard_names: List[str]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        lp_all, md_all, y_all = [], [], []
+        for fname in shard_names:
+            with np.load(shard_dir / fname) as d:
+                f146 = np.ascontiguousarray(d["F146"])
+                f087 = np.ascontiguousarray(d["F087"])
+                f213 = np.ascontiguousarray(d["F213"])
+                pres = np.ascontiguousarray(d["present"], dtype=np.bool_)
+                lab = np.ascontiguousarray(d["label"], dtype=np.int64)
+            lp_l, md_l = [], []
+            for model, cal, maha in members:
+                z_m, md_m, _, _ = _infer_member(model, cal, maha, f146, f087, f213, pres, device, batch_size)
+                lp_l.append(z_m - _logsumexp(z_m, axis=1)[:, None])
+                md_l.append(md_m / max(float(maha.threshold_95), 1e-12))
+            lp_mix = _logsumexp(np.stack(lp_l, axis=0), axis=0) - _math.log(len(members))
+            lp_all.append(lp_mix)
+            md_all.append(np.mean(md_l, axis=0))
+            y_all.append(lab)
+        return np.concatenate(lp_all, axis=0), np.concatenate(md_all, axis=0), np.concatenate(y_all, axis=0)
+
+    # Stage 1 (Val-Select): fit scalar post-ensemble temperature T_ens
+    vsel_lp, _, vsel_y = _run_split_mixture(vsel_names)
+    t_ens = fit_ensemble_temperature(vsel_lp, vsel_y)
+
+    # Stage 2 (Val-Cal, strictly disjoint): fit exact 95% Mondrian q95_ens & continuous Mahalanobis thr95/99
+    vcal_lp, vcal_md, vcal_y = _run_split_mixture(vcal_names)
+    vcal_probs = _softmax_np(vcal_lp / t_ens)
     q95_ens = fit_mondrian_conformal(vcal_probs, vcal_y, n_classes=N_CLASSES_V2, alpha=0.05)
+    maha_thr95 = float(np.percentile(vcal_md, 95.0))
+    maha_thr99 = float(np.percentile(vcal_md, 99.0))
 
-    acc_te = empty_accumulator()
+    # Stage 3 (Untouched 80k Test): score BOTH calibrated ensemble & Member 0 on identical 80k test shards!
+    acc_ens = empty_accumulator()
+    acc_m0 = empty_accumulator()
+    m0, c0, mh0 = members[0]
     for fname in test_names:
         with np.load(shard_dir / fname) as d:
             shard = {k: d[k] for k in d.files}
         score_shard_ensemble_into_acc(
-            acc_te, members, q95_ens, shard, device,
+            acc_ens, members, q95_ens, shard, device,
+            batch_size=batch_size, src_prior=src_prior, src_prior_origin=src_origin,
+            ens_temperature=t_ens, ens_maha_thresholds=(maha_thr95, maha_thr99),
+        )
+        score_shard_into_acc(
+            acc_m0, m0, c0, mh0, q95_members[0], shard, device,
             batch_size=batch_size, src_prior=src_prior, src_prior_origin=src_origin,
         )
-    test_summary = summarize_accumulator(acc_te)
+    test_summary = summarize_accumulator(acc_ens)
+    member0_test_summary = summarize_accumulator(acc_m0)
 
     ens_dir = Path("/vol/checkpoints/v22_ens_cal")
     ens_dir.mkdir(parents=True, exist_ok=True)
+    tag = "_".join(Path(p).stem for p in ckpt_vol_paths)
     cal_blob = {
         "checkpoints": ckpt_vol_paths,
+        "n_members": len(members),
+        "val_select_shards": vsel_names,
         "val_cal_shards": vcal_names,
         "test_shards": test_names,
+        "ens_temperature": float(t_ens),
+        "ens_maha_thresholds": [maha_thr95, maha_thr99],
         "conformal_q95": [float(x) for x in q95_ens.tolist()],
         "src_prior": src_prior,
         "src_prior_origin": src_origin,
         "test_summary": test_summary,
+        "member0_test_summary": member0_test_summary,
     }
-    (ens_dir / f"ens{len(members)}_cal.json").write_text(json.dumps(cal_blob, indent=2))
+    (ens_dir / f"{tag}_cal.json").write_text(json.dumps(cal_blob, indent=2))
     vol.commit()
     return cal_blob
 
@@ -446,6 +501,8 @@ def stress_test_s3_batch(
     shard_items: List[Dict[str, str]],
     batch_size: int = 512,
     override_q95: List[float] | None = None,
+    ens_temperature: float = 1.0,
+    ens_maha_thresholds: List[float] | None = None,
 ) -> Dict[str, Any]:
     """Stream-score a slice of unseen S3 presigned shards directly in RAM on GPU (1 model or M-seed ensemble!)."""
     from concurrent.futures import ThreadPoolExecutor
@@ -457,6 +514,7 @@ def stress_test_s3_batch(
 
     vol.reload()
     _sys.path.insert(0, "/root/repo")
+    from pipeline.v2.classes_v2 import N_CLASSES_V2
     from scripts.stress_test_v2 import (
         empty_accumulator,
         load_v2_checkpoint,
@@ -470,15 +528,17 @@ def stress_test_s3_batch(
     ckpt_paths = [p.strip() for p in ckpt_vol_path.split(",") if p.strip()]
     if not ckpt_paths:
         raise ValueError("ckpt_vol_path is empty")
+    if len(set(ckpt_paths)) != len(ckpt_paths):
+        raise ValueError(f"Duplicate checkpoint paths in stress_ckpt_vol: {ckpt_paths}")
 
     members = []
+    metas = []
     used_shards: set[str] = set()
     q95_list = []
-    src_prior = None
-    src_origin = ""
     for p in ckpt_paths:
         model, cal, maha, q95_m, meta = load_v2_checkpoint(p, device)
         members.append((model, cal, maha))
+        metas.append(meta)
         q95_list.append(q95_m)
         m_used = (
             set(meta.get("train_shards", []))
@@ -489,16 +549,27 @@ def stress_test_s3_batch(
         if not m_used:
             raise RuntimeError(f"Checkpoint metadata missing shard split lists in {p}")
         used_shards |= m_used
-        if src_prior is None or meta.get("_src_prior_origin") == "val_select_class_counts":
-            src_prior = meta.get("_src_prior")
-            src_origin = str(meta.get("_src_prior_origin", ""))
+
+    src_prior, src_origin = _select_best_src_prior(metas)
 
     # Hard zero-leakage guard: refuse to score ANY dev/test shard of ANY member checkpoint!
     overlap = [it["name"] for it in shard_items if it["name"] in used_shards]
     if overlap:
         raise RuntimeError(f"DATA LEAKAGE BLOCKED: stress-test manifest overlaps dev/test shards: {overlap[:5]}")
 
-    conf_q95 = np.asarray(override_q95, dtype=np.float64) if override_q95 is not None else np.mean(q95_list, axis=0)
+    if len(members) > 1 and override_q95 is None:
+        raise ValueError(
+            "Multi-seed ensemble stress-testing requires calibrated Val-Cal quantiles via --stress-ens-cal-json "
+            "(run --eval-ensemble first; averaging individual member q95 breaks Mondrian coverage!)."
+        )
+    if override_q95 is not None:
+        conf_q95 = np.asarray(override_q95, dtype=np.float64)
+        if conf_q95.shape != (N_CLASSES_V2,) or not np.all(np.isfinite(conf_q95)) or np.any((conf_q95 < 0.0) | (conf_q95 > 1.0)):
+            raise ValueError(f"Invalid override_q95: expected {N_CLASSES_V2} finite values in [0, 1], got {override_q95}")
+    else:
+        conf_q95 = q95_list[0]
+
+    maha_thrs = (float(ens_maha_thresholds[0]), float(ens_maha_thresholds[1])) if ens_maha_thresholds is not None else None
     acc = empty_accumulator()
 
     with httpx.Client(timeout=240.0, follow_redirects=True) as client:
@@ -538,6 +609,8 @@ def stress_test_s3_batch(
                         batch_size=batch_size,
                         src_prior=src_prior,
                         src_prior_origin=src_origin,
+                        ens_temperature=ens_temperature,
+                        ens_maha_thresholds=maha_thrs,
                     )
                 del shard
     return acc
@@ -550,7 +623,7 @@ def main(
     eval_ensemble: str = "",
     stress_manifest: str = "",
     stress_ckpt_vol: str = "/vol/checkpoints/v22_ddp_s1/binml_v22_s1.pt",
-    stress_q95_json: str = "",
+    stress_ens_cal_json: str = "",
     stress_workers: int = 8,
     gpus: int = 4,
     seed: int = 1,
@@ -570,17 +643,21 @@ def main(
 ):
     if eval_ensemble:
         ckpt_list = [p.strip() for p in eval_ensemble.split(",") if p.strip()]
-        res = eval_ensemble_on_vol.remote(ckpt_list, subdir=subdir)
+        res = eval_ensemble_on_vol.remote(ckpt_list, subdir=subdir, batch_size=max(batch_size, 512))
         dest = Path(out_dir) if out_dir else Path(f"checkpoints/{version_tag}_ens{len(ckpt_list)}")
         dest.mkdir(parents=True, exist_ok=True)
         (dest / f"ens{len(ckpt_list)}_valcal_test.json").write_text(json.dumps(res, indent=2))
         ts = res["test_summary"]
-        print(f"\n=== {len(ckpt_list)}-SEED ENSEMBLE VAL-CAL & UNTOUCHED 80K TEST COMPLETE ===")
+        m0s = res["member0_test_summary"]
+        print(f"\n=== {len(ckpt_list)}-SEED POST-CALIBRATED ENSEMBLE (T_ens={res['ens_temperature']:.4f}) & 80K TEST COMPLETE ===")
         print(json.dumps({
+            "ens_temperature": res["ens_temperature"],
+            "ens_maha_thresholds": res["ens_maha_thresholds"],
             "conformal_q95": res["conformal_q95"],
-            "overall_unweighted": {k: ts["overall_unweighted"][k] for k in ("accuracy", "macro_f1")},
-            "overall_inv_keep_prob_weighted": {k: ts["overall_inv_keep_prob_weighted"][k] for k in ("accuracy", "macro_f1")},
-            "roman_bulge_sky_prior_96pct_flat": {k: ts["roman_bulge_sky_prior_96pct_flat"][k] for k in ("accuracy", "macro_f1")},
+            "member0_80k_macro_f1": m0s["overall_unweighted"]["macro_f1"],
+            "ensemble_80k_unweighted": {k: ts["overall_unweighted"][k] for k in ("accuracy", "macro_f1")},
+            "ensemble_80k_ht_weighted": {k: ts["overall_inv_keep_prob_weighted"][k] for k in ("accuracy", "macro_f1")},
+            "ensemble_80k_sky_prior": {k: ts["roman_bulge_sky_prior_96pct_flat"][k] for k in ("accuracy", "macro_f1")},
             "probability_and_uncertainty": ts["probability_and_uncertainty"],
             "stage0": ts["cascade_evaluation"]["stage0_flat_vs_active"],
             "tail_rates": ts["tail_rates"],
@@ -598,15 +675,33 @@ def main(
         names = [it["name"] for it in items]
         if len(set(names)) != len(names):
             raise ValueError(f"Stress-test manifest {stress_manifest} contains duplicate shard names!")
+        ckpt_list = [p.strip() for p in stress_ckpt_vol.split(",") if p.strip()]
         override_q95 = None
-        if stress_q95_json:
-            override_q95 = json.loads(Path(stress_q95_json).read_text())["conformal_q95"]
+        ens_temp = 1.0
+        ens_maha = None
+        if stress_ens_cal_json:
+            cb = json.loads(Path(stress_ens_cal_json).read_text())
+            override_q95 = cb["conformal_q95"]
+            ens_temp = float(cb.get("ens_temperature", 1.0))
+            ens_maha = cb.get("ens_maha_thresholds")
         n_w = max(1, min(stress_workers, len(items)))
         slices = [items[i::n_w] for i in range(n_w)]
+        eval_bs = max(batch_size, 512)
         print(f"Dispatching {len(items)} unseen S3 shards ({len(items)*10_000:,} events) across {n_w} parallel Modal A10G GPUs...")
-        accs = list(stress_test_s3_batch.starmap([(stress_ckpt_vol, sl, 512, override_q95) for sl in slices]))
+        accs = list(
+            stress_test_s3_batch.starmap(
+                [(stress_ckpt_vol, sl, eval_bs, override_q95, ens_temp, ens_maha) for sl in slices]
+            )
+        )
         merged = merge_accumulators(accs)
         summary = summarize_accumulator(merged)
+        summary["provenance"] = {
+            "checkpoints": [Path(p).name for p in ckpt_list],
+            "n_members": len(ckpt_list),
+            "ens_temperature": ens_temp,
+            "ens_maha_thresholds": ens_maha,
+            "used_override_q95": override_q95 is not None,
+        }
         dest = Path(out_dir) if out_dir else Path(f"checkpoints/{version_tag}_stress_test")
         dest.mkdir(parents=True, exist_ok=True)
         (dest / "stress_test_summary.json").write_text(json.dumps(summary, indent=2))

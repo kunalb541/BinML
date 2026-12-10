@@ -188,96 +188,135 @@ Before executing the **3,600,000-event (`360` strictly unseen S3 shards `0144..0
 
 ## 10. 3,600,000-Event Strictly Unseen Stress Test, Hierarchical Cascade & Probability Audit (`shards 0144..0503`)
 
-An independent 36-node multi-region AWS Spot fleet generated `+360` strictly unseen `BinML v2.2` shards (`binml_v2_shard_0144.npz`–`0503.npz`, `3,600,000` events, expanding the complete S3 corpus to `504 / 504` shards = `5,040,000` events, `63.82 GiB`, `0` missing/corrupt/stray files, `0` remaining EC2 nodes). All `3,600,000` unseen events were streamed directly from S3 across **8 parallel NVIDIA A10G GPUs on Modal** (`deploy/modal_train_v2.py --stress-workers 8`, enforced 4-way zero-leakage guard rejecting all `0000..0143` dev/test shards, zero approximation error under exact additive sufficient statistics; full JSON archived in [`results/v22/binml_v22_s1_3p6m_stress_test.json`](../results/v22/binml_v22_s1_3p6m_stress_test.json)).
+An independent 36-node multi-region AWS Spot fleet generated `+360` strictly unseen `BinML v2.2` shards (`binml_v2_shard_0144.npz`–`0503.npz`, `3,600,000` events, expanding the complete S3 corpus to `504 / 504` shards = `5,040,000` events, `63.82 GiB`, `0` missing/corrupt/stray files, `0` remaining EC2 nodes). All `3,600,000` unseen events were streamed directly from S3 across **8 parallel NVIDIA A10G GPUs on Modal** (`deploy/modal_train_v2.py --stress-workers 8`, enforced 4-way zero-leakage guard rejecting all `0000..0143` dev/test shards, zero approximation error under exact additive sufficient statistics) for **both** `Seed 1` ([`results/v22/binml_v22_s1_3p6m_stress_test.json`](../results/v22/binml_v22_s1_3p6m_stress_test.json)) and the **Post-Calibrated 3-Seed Ensemble** (`T_ens = 0.8655`, `q95_ens`, continuous Mahalanobis `[0.9587, 1.4010]`; [`results/v22/binml_v22_ens3_3p6m_stress_test.json`](../results/v22/binml_v22_ens3_3p6m_stress_test.json)).
 
 ### A. Headline Generalization, Proper Scoring & Uncertainty Calibration (`N = 3,600,000`)
 
-| Metric Category | Metric (`N = 3,600,000` Strictly Unseen Events) | Value |
-|---|---|---:|
-| **10-Class Classification** | Unweighted Top-1 Accuracy / Macro-F1 | **`0.9714`** / **`0.9704`** |
-| **Population-Reweighted (HT)** | Inverse-`keep_prob` (`N_eff = 64.99M`) Accuracy / Macro-F1 | **`0.9263`** / **`0.8969`** |
-| **Roman Bulge 96%-Flat Sky Prior** | Exact Bayes Prior-Shifted Accuracy / Macro-F1 | **`0.9951`** / **`0.9164`** |
-| **Proper Scoring Rules** | Multi-Class Brier Score / Exact Unclipped Log-Loss (NLL) | **`0.04246`** / **`0.08116`** |
-| **Probability Calibration** | Global 15-Bin ECE / Mean One-vs-Rest Classwise ECE | **`0.00118`** / **`0.00057`** |
-| **Selective Abstention** | Analytical Logit-Margin AURC (`Acc@95%` / `Acc@80%` / `Acc@70%`) | **`0.001508`** (`98.99%` / `99.90%` / `99.97%`) |
-| **95% Mondrian Conformal** | Overall Coverage (per-class range) / Singleton Rate / Empty Rate | **`0.9519`** (`[0.9471, 0.9564]`) / `96.50%` / `2.70%` |
-| **128-D Mahalanobis OOD** | In-Distribution `FPR95` / `FPR99` (targets `0.0500` / `0.0100`) | **`0.0503`** / **`0.0101`** |
+| Metric Category | Metric (`N = 3,600,000` Strictly Unseen Events) | `Seed 1` (`3.6M`) | **Post-Cal 3-Seed Ensemble (`3.6M`)** |
+|---|---|---:|---:|
+| **10-Class Classification** | Unweighted Top-1 Accuracy / Macro-F1 | `0.9714` / `0.9704` | **`0.9747`** / **`0.9738`** (`-11.5%` error!) |
+| **Population-Reweighted (HT)** | Inverse-`keep_prob` (`N_eff = 64.99M`) Accuracy / Macro-F1 | `0.9263` / `0.8969` | **`0.9333`** / **`0.9061`** (`+0.92 pp`) |
+| **Roman Bulge 96%-Flat Sky Prior** | Exact Bayes Prior-Shifted Accuracy / Macro-F1 | `0.9951` / `0.9164` | **`0.9960`** / **`0.9323`** (`+1.59 pp`) |
+| **Proper Scoring Rules** | Multi-Class Brier Score / Exact Unclipped Log-Loss (NLL) | `0.04246` / `0.08116` | **`0.03754`** / **`0.07098`** (`-12.5%` NLL) |
+| **Probability Calibration** | Global 15-Bin ECE / Mean One-vs-Rest Classwise ECE | `0.00118` / `0.00057` | **`0.00130`** / **`0.00046`** (`<0.086%` all classes) |
+| **Selective Abstention** | Analytical Logit-Margin AURC (`Acc@95%` / `Acc@80%` / `Acc@70%`) | `0.001508` (`98.99%` / `99.90%` / `99.97%`) | **`0.001153`** (`99.21%` / **`99.95%`** / **`99.99%`**) |
+| **95% Mondrian Conformal** | Overall Coverage (per-class range) / Singleton / Empty | `0.9519` (`[0.9471, 0.9564]`) / `96.50%` / `2.70%` | **`0.9515`** (`[0.9461, 0.9551]`) / `96.56%` / `3.02%` |
+| **128-D Mahalanobis OOD** | In-Distribution `FPR95` / `FPR99` (targets `0.0500` / `0.0100`) | `0.0503` / `0.0101` | **`0.0505`** / **`0.0098`** (exact!) |
+| **Epistemic Disagreement (`JSD`)** | Mean JSD (`Correct` vs. `Error` Predictions) | `0.0` (single seed) | **`0.00616`** vs. **`0.06496`** (**`10.55×`** on errors!) |
 
-### B. 3-Stage Hierarchical Cascade Performance (`Stage 0 → Stage 1 → Stage 2`)
+### B. 3-Stage Hierarchical Cascade Performance (`Stage 0 → Stage 1 → Stage 2`, `N = 3,600,000`)
 
-| Cascade Stage | Task (`N = 3,600,000` Unseen Events) | Score |
-|---|---|---|
-| **Stage 0 (`Flat vs Active`)** | Full-season ROC-AUC / PR-AUC (early `t_cut < 15 d` ROC / PR) | **`0.99865`** / **`0.99985`** (`0.99350` / `0.99846`) |
-| **Stage 0 (`Recall @ Fixed Flat FPR`)** | Active Recall at `Flat FPR <= 1%` / `0.1%` / `0.01%` | **`97.83%`** / **`90.96%`** / **`81.44%`** |
-| **Stage 1 (`4-Way SuperClass \| Active`)** | `Microlensing` / `Dippers` / `Periodic` / `Outbursts` (`N = 3,250,862`) | Accuracy **`0.9819`**, Macro-F1 **`0.9817`** |
-| **Stage 2 (`Intra-SuperClass`)** | `Outbursts` / `Dippers` / `Periodic` / `Microlensing` Macro-F1 | **`0.9997`** / **`0.9982`** / **`0.9982`** / **`0.9862`** |
-| **Stage 2 (`Diluted Active BEB vs Transit`)** | Detectable `f_s < 0.25` EBs (`N = 102,480`) vs `Transit` (`N = 436,591`) | **`ROC = 0.99989`**, **`PR = 0.99997`** (`Rec@0.1% FPR = 98.38%`) |
-| **Cascade vs. Flat Argmax** | 3-Stage Cascade (`tau_0 = 0.50`) vs. Flat 10-Way Argmax Macro-F1 | **`0.9702`** vs. **`0.9704`** (single model IS an optimal cascade) |
+| Cascade Stage | Task (`N = 3,600,000` Unseen Events) | `Seed 1` | **Post-Cal 3-Seed Ensemble** |
+|---|---|---:|---:|
+| **Stage 0 (`Flat vs Active`)** | Full-season ROC-AUC / PR-AUC (early `t_cut < 15 d` ROC / PR) | `0.99865` / `0.99985` (`0.99350` / `0.99846`) | **`0.99892`** / **`0.99988`** (`0.99431` / `0.99865`) |
+| **Stage 0 (`Recall @ Fixed Flat FPR`)** | Active Recall at `Flat FPR <= 1%` / `0.1%` / `0.01%` | `97.83%` / `90.96%` / `81.44%` | **`98.21%`** / **`92.81%`** / **`86.13%`** |
+| **Stage 1 (`4-Way SuperClass \| Active`)** | `Microlensing` / `Dippers` / `Periodic` / `Outbursts` (`N = 3,250,862`) | Acc `0.9819`, Macro-F1 `0.9817` | Acc **`0.9838`**, Macro-F1 **`0.9837`** |
+| **Stage 2 (`Intra-SuperClass`)** | `Outbursts` / `Dippers` / `Periodic` / `Microlensing` Macro-F1 | `0.9997` / `0.9982` / `0.9982` / `0.9862` | **`0.9998`** / **`0.9987`** / **`0.9986`** / **`0.9886`** |
+| **Stage 2 (`Diluted Active BEB vs Transit`)** | Detectable `f_s < 0.25` EBs (`N = 102,480`) vs `Transit` (`N = 436,591`) | `ROC = 0.99989` (`Rec@0.1% = 98.38%`) | **`ROC = 0.99995`**, **`PR = 0.99999`** (`Rec@0.1% = 99.16%`, `Rec@0.01% = 93.38%`) |
+| **Cascade vs. Flat Argmax** | 3-Stage Cascade (`tau_0 = 0.50`) vs. Flat 10-Way Argmax Macro-F1 | `0.9702` vs. `0.9704` | **`0.9738`** vs. **`0.9738`** (exact optimality) |
 
-### C. `10⁻⁴ – 10⁻⁶` Tail False-Alarm Rates (Exact Raw Counts) & 96%-Flat Bulge Sky-Prior Purity
+### C. `10⁻⁴ – 10⁻⁶` Tail False-Alarm Rates (Post-Cal 3-Seed Ensemble, Exact Counts & 95% Clopper–Pearson CIs)
 
-| Tail Channel (Denominator `N`) | `p >= 0.50` | `p >= 0.80` | `p >= 0.90` | `p >= 0.95` | `p >= 0.99` |
+| Tail Channel (Denominator `N`) | `p >= 0.50` (`k`) | `p >= 0.80` (`k`) | `p >= 0.90` (`k`) | `p >= 0.95` (`k`) | `p >= 0.99` (`k`, 95% CP CI) |
 |---|---:|---:|---:|---:|---:|
-| **`Flat → NonPSPL`** (`349,138`) | `1.72e-5` (`6`) | `8.6e-6` (`3`) | `2.9e-6` (`1`) | `2.9e-6` (`1`) | **`0.0` (`0`)** |
-| **`Flat → FFP`** (`349,138`) | `1.61e-3` (`561`) | `1.00e-3` (`349`) | `7.33e-4` (`256`) | `5.16e-4` (`180`) | `1.95e-4` (`68`) |
-| **`Flat → StellarFlare`** (`349,138`) | `2.67e-3` (`932`) | `1.75e-3` (`612`) | `1.19e-3` (`416`) | `6.62e-4` (`231`) | `1.09e-4` (`38`) |
-| **`Flat → Transit`** (`349,138`) | `1.27e-2` (`4,443`) | `5.66e-3` (`1,975`) | `3.39e-3` (`1,184`) | `2.01e-3` (`701`) | `5.73e-4` (`200`) |
-| **`True PSPL → NonPSPL`** (`240,533`) | `1.53e-2` (`3,673`) | `5.94e-3` (`1,428`) | `2.55e-3` (`614`) | `1.13e-3` (`272`) | **`2.58e-4` (`62`)** |
-| **`Diluted Active BEB (f_s<0.25) → Transit`** (`102,480`) | `4.07e-3` (`417`) | `2.66e-3` (`273`) | `2.19e-3` (`224`) | `1.59e-3` (`163`) | **`7.32e-4` (`75`)** |
-| **`Transit` Recall (`P(Transit)`)** (`436,591`) | `98.90%` | `97.74%` | `96.29%` | `94.04%` | `85.15%` |
+| **`Flat → NonPSPL`** (`349,138`) | **`8.59e-6`** (`3`) | **`2.86e-6`** (`1`) | **`2.86e-6`** (`1`) | **`2.86e-6`** (`1`) | **`0.0`** (`0`, `[0, 1.06e-5]`) |
+| **`Flat → FFP`** (`349,138`) | `1.50e-3` (`522`) | `8.76e-4` (`306`) | `6.39e-4` (`223`) | `4.73e-4` (`165`) | `1.78e-4` (`62`, `[1.36e-4, 2.28e-4]`) |
+| **`Flat → StellarFlare`** (`349,138`) | `2.45e-3` (`855`) | `1.69e-3` (`590`) | `1.31e-3` (`459`) | `9.25e-4` (`323`) | `2.15e-4` (`75`, `[1.69e-4, 2.69e-4]`) |
+| **`Flat → Transit`** (`349,138`) | `1.01e-2` (`3,518`) | `4.87e-3` (`1,702`) | `3.26e-3` (`1,137`) | `2.16e-3` (`755`) | `6.62e-4` (`231`, `[5.79e-4, 7.53e-4]`) |
+| **`True PSPL → NonPSPL`** (`240,533`) | `1.29e-2` (`3,109`) | `4.95e-3` (`1,191`) | `1.93e-3` (`465`) | `7.73e-4` (`186`) | **`8.31e-5`** (`20`, `[5.08e-5, 1.28e-4]`) — **3.1× lower than Seed 1!** |
+| **`Diluted Active BEB (f_s<0.25) → Transit`** (`102,480`) | `3.89e-3` (`399`) | `1.79e-3` (`183`) | `1.21e-3` (`124`) | `9.37e-4` (`96`) | **`4.10e-4`** (`42`, `[2.95e-4, 5.54e-4]`) — **1.8× lower than Seed 1!** |
+| **`Transit` Recall (`P(Transit)`)** (`436,591`) | **`99.03%`** | **`98.02%`** | **`97.07%`** | **`95.67%`** | **`89.33%`** (`+4.18 pp` over Seed 1!) |
 
-Under exact Bayes prior shift to a realistic **96%-Flat Roman Galactic Bulge sky prior** (`Flat 96%`, `PSPL 0.05%`, `FFP 0.005%`, `NonPSPL 0.01%`, `Transit 0.20%`, `EB 0.60%`, `Pulsator 1.50%`, `LPV 1.40%`, `Eruptive 0.085%`, `StellarFlare 0.15%`), alert precision remains **`92.2%–98.6%` across all 9 active classes**: `FFP 98.59%`, `EB 97.79%`, `Pulsator 97.66%`, `PSPL 97.38%`, `StellarFlare 96.14%`, `LPV 95.75%`, `Eruptive 94.67%`, **`NonPSPL 94.62%` (at `93.63%` recall)**, and `Transit 92.19%` (at `74.98%` recall).
+Under exact Bayes prior shift to a realistic **96%-Flat Roman Galactic Bulge sky prior** (`Flat 96%`, `PSPL 0.05%`, `FFP 0.005%`, `NonPSPL 0.01%`, `Transit 0.20%`, `EB 0.60%`, `Pulsator 1.50%`, `LPV 1.40%`, `Eruptive 0.085%`, `StellarFlare 0.15%`), the Post-Calibrated 3-Seed Ensemble reaches **`Acc = 0.9960`**, **`Macro-F1 = 0.9323`** (`+1.59 pp` over Seed 1), with alert precision **`92.7%–98.8%` across all 9 active classes**: `FFP 98.81%`, `EB 97.59%`, `Pulsator 97.47%`, `PSPL 97.31%`, `StellarFlare 96.51%`, `LPV 96.09%`, `Eruptive 95.34%`, **`NonPSPL 94.89%` (at `94.89%` recall)**, and `Transit 92.71%` (at `80.15%` recall, `+5.17 pp` over Seed 1).
 
 ### D. Three Key Scientific Failure-Mode Findings from the 3.6M Regime Audit
 1. **Native `Flat` (`98.96%` Recall) vs. Causally `Truncated-to-Flat` (`88.25%` Recall):** Decomposing `label == Flat` (`349,138`) via `true_x_pred` shows that truly quiescent stars (`true_class == Flat`, `n = 245,513`) achieve **`98.96%` recall** (`0.03% PSPL`, `0.07% LPV`, `0.75% Transit`), whereas the `103,625` causally truncated pre-threshold events account for the majority of `Flat → Active` calls (`2.70% LPV`, `2.58% PSPL`, `2.57% Transit`) — showing the neural model detects emerging sub-threshold (`Δχ² < 250`) astrophysical signal slightly earlier than the simulator's binary threshold. On native `Flat` stars, the lone `0.75%` `Flat → Transit` rate arises from correlated negative Gaussian excursions mimicking single-transit cold planets ($P \in [36, 300]\text{ d}$).
-2. **Faint (`m > 23.5`) & `F146-Only` Transit Support Boundary:** Across `196,567` ultra-faint `F146-only` stars (where `F087`/`F213` drop below `3σ`), only **`3` true Transits** pass `Δχ² >= 180` (the model emits just `7` Transit calls total, `3.6 × 10⁻⁵` FPR); across `427,498` faint `m = 23.5–26.5` stars, only `100` true Transits occur (`0.011%` FPR), while `NonPSPL` remains at `F1 = 0.983` because microlensing amplifies faint sources above the detection floor.
-3. **Physical Early-Prefix Degeneracy (`t_cut = 6–12 d`):** Short-timescale classes (`Transit 0.991`, `EB 0.980`, `FFP 0.968`, `NonPSPL 0.958`) are already near ceiling within Days `6–12`, while long-timescale rising wings (`PSPL 0.762`, `Eruptive 0.781`, `LPV 0.816`) improve smoothly to `0.936–0.974` by Day `60–72`, with Mondrian 95% Conformal explicitly capturing the exact astrophysical degeneracies in size-2 sets (`PSPL + LongPeriodVar`: `17,350`, `PSPL + Eruptive`: `9,260`, `Flat + PSPL`: `1,571`).
+2. **Faint (`m > 23.5`) & `F146-Only` Transit Support Boundary:** Across `196,567` ultra-faint `F146-only` stars (where `F087`/`F213` drop below `3σ`), only **`3` true Transits** pass `Δχ² >= 180` (`3.6 × 10⁻⁵` FPR); across `427,498` faint `m = 23.5–26.5` stars, only `100` true Transits occur (`0.011%` FPR), while `NonPSPL` remains at `F1 = 0.985` because microlensing amplifies faint sources above the detection floor.
+3. **Physical Early-Prefix Degeneracy (`t_cut = 6–12 d`):** Short-timescale classes (`Transit`, `EB`, `FFP`, `NonPSPL`) are already near ceiling within Days `6–12`, while long-timescale rising wings (`PSPL`, `Eruptive`, `LPV`) improve smoothly to `0.94–0.98` by Day `60–72`, with Mondrian 95% Conformal explicitly capturing the exact astrophysical degeneracies in size-2 sets (`PSPL + LongPeriodVar`: `9,434`, `PSPL + Eruptive`: `5,279`, `Flat + PSPL`: `412`).
 
-![BinML v2.2 3.6M Out-of-Sample Stress Test, Cascade & Probability Audit](figures/v22_s1_3p6m_stress_test.png)
-
----
-
-## 11. Strictly Zero-Shot External Simulator Transfer Audit (RGES-PIT GULLS / RMDC26)
-
-To test out-of-simulator generalization *before* Roman launch, [`scripts/eval_gulls_v2.py`](../scripts/eval_gulls_v2.py) evaluated `BinML v2.2` strictly **zero-shot** (never trained or fine-tuned on any GULLS event) on the exact pinned RGES-PIT RMDC26 Hugging Face dataset (`revision a338d5bab441b5caf551d2fea9469aadfdc81ec1`) using the **identical contiguous event-ID windows** as the published v1 transfer study (`1S1L: 58979..61664`, `1S2L: 313390..315046`, `2S2L: 369296..370912`, `peak_amp >= 0.1 mag`, `tE in [1, 300] d`, high-cadence seasons, empirical off-event baselines at `|bjd - t0| > 5 tE`), PLUS a dedicated `RMDC26_1S1L_SUBDAY` (`tE in [0.05, 1.0] d`, `n_dense = 363`) benchmark testing `BinML v2.2`'s new `FFP` class where `BinML v1` had zero support. Direct DuckDB verification on RMDC26 confirmed `flux_err_uJy` is exact 1σ Gaussian (`E[z^2] = 1.002` in `F146`, `1.001` in `F213`, `0.942` in `F087`).
-
-Full JSON results are archived in [`results/v22/gulls_zero_shot_v22_s1.json`](../results/v22/gulls_zero_shot_v22_s1.json) and [`results/v22/gulls_zero_shot_v22_ens3.json`](../results/v22/gulls_zero_shot_v22_ens3.json):
-
-| RGES-PIT GULLS / RMDC26 Metric (`N_dense = 1,649`) | Shipped `v1` (`binml.pt`) | Best Fine-Tuned `v1` (`fspl5s_seasons_g08`) | `BinML v2.2` Seed 1 (Zero-Shot) | **`BinML v2.2` 3-Seed Ensemble (Zero-Shot)** |
-|---|---:|---:|---:|---:|
-| **`1S1L` (`n=279`) → `NonPSPL` FA @ `p >= 0.9042`** | `51.97%` | `6.25%` | **`1.43%`** | **`1.43%`** (`0.00%` @ `p >= 0.99`) |
-| **`1S1L` Argmax `NonPSPL` FA Rate** | `68.82%` | `44.24%` | `7.17%` | **`6.81%`** (**`6.5×` lower than v1 best!**) |
-| **`1S1L` Argmax Single-Lens (`PSPL + FFP`)** | `2.87%` | `51.14%` | `87.81%` | **`89.25%`** (`66.3% PSPL + 22.9% FFP`) |
-| **`1S1L` Microlensing Super-Class (`PSPL+FFP+NonPSPL`)** | `71.69%` | `95.38%` | `94.98%` | **`96.06%`** (`0.0%` Transit/EB/Puls/Flare) |
-| **`1S2L` (`n=527`) Planetary Recall @ `p >= 0.9042`** | `58.06%` *(at 52% FA)* | `42.36%` *(at 6.25% FA)* | **`52.75%`** *(at 1.43% FA)* | **`50.09%`** *(at 1.43% FA; `71.9%` argmax)* |
-| **`2S2L` (`n=480`) Planetary+BinSrc Recall @ `p >= 0.9042`** | `67.50%` *(at 52% FA)* | `45.78%` *(at 6.25% FA)* | **`52.50%`** *(at 1.43% FA)* | **`48.96%`** *(at 1.43% FA; `66.9%` argmax)* |
-| **`1S2L` vs `1S1L` ROC-AUC (Raw / Cond `P(NonPSPL\|uLens)`)** | — | — | `0.8951` / `0.9072` | **`0.9071`** / **`0.9150`** (`68.9%` Rec @ `5%` FPR!) |
-| **`2S2L` vs `1S1L` ROC-AUC (Raw / Cond `P(NonPSPL\|uLens)`)** | — | — | `0.8901` / `0.9023` | **`0.9056`** / **`0.9090`** (`62.5%` Rec @ `5%` FPR!) |
-| **Sub-Day `1S1L` (`tE < 1 d`, `n=363`) → `FFP` Recall** | `0%` (`63% PeriodicVar`) | Unsupported | `94.21%` (`0.0%` FA@0.8) | **`95.04%`** (`0.00%` FA @ `p >= 0.80`!) |
-| **128-D Mahalanobis OOD Shift (`frac > thr95`)** | N/A | N/A | `2.08%–3.61%` | **`2.47%–3.58%`** *(strictly inside 5% ID manifold!)* |
-
-Crucially, independent NASA/RGES-PIT GULLS light curves sit strictly **inside** `BinML v2.2`'s in-distribution 128-D Mahalanobis manifold (`2.47%–3.58%` above `thr95`, `0.00%–0.72%` above `thr99`), proving zero sim-to-sim embedding shift across independent simulators, crowding models, and real 6-season GBTDS gap patterns.
-
-![BinML v2.2 3-Seed Ensemble Zero-Shot RGES-PIT GULLS Transfer Audit](figures/v22_ens3_gulls_zero_shot.png)
+![BinML v2.2 Post-Calibrated 3-Seed Ensemble 3.6M Out-of-Sample Stress Test](figures/v22_ens3_3p6m_stress_test.png)
 
 ---
 
-## 12. 3-Seed Calibrated Deep Ensemble (`s1 + s2 + s3`) & Epistemic Disagreement (`JSD`)
+## 11. Strictly Zero-Shot Benchmark Across ALL 5 Public Roman / WFIRST Time-Domain Datasets (`149,997` Star-Seasons)
 
-Training two additional independent seeds (`Seed 2` and `Seed 3` via `deploy/modal_train_v2.py --gpus 4` on `4× NVIDIA H200` DDP + `torch.compile`, `git=4541aa4`) verified `0.04%` cross-seed Macro-F1 variance across the untouched `80,000`-event test split (`shards 0136..0143`), and calibrating exact disjoint `Val-Cal` (`60,000` events) 95% Mondrian conformal quantiles for the 3-seed Bayesian mixture (`results/v22/binml_v22_ens3_valcal_test.json`) delivered substantial gains across accuracy, proper scoring, tail false-alarm suppression, and epistemic error detection:
+To stress-test `BinML v2.2` strictly **zero-shot** (never trained or fine-tuned on any external simulator or real-star data) across **every publicly available Roman / WFIRST time-domain photometry dataset**, [`deploy/modal_eval_rmdc26_all.py`](../deploy/modal_eval_rmdc26_all.py) evaluated both `Seed 1` and the Post-Calibrated 3-Seed Ensemble (`T_ens = 0.8655`, `q95_ens`, continuous Mahalanobis `[0.9587, 1.4010]`, `SNR >= 3.0` filtering) across **all 5 datasets (`149,997` star-seasons total)**. Independent verification via [`scripts/plot_roman_all5.py`](../scripts/plot_roman_all5.py) confirmed exact `scikit-learn` ROC-AUC / PR-AUC parity (`max |diff| = 4.95e-5`, 4-d.p. JSON rounding only; [`results/v22/rmdc26_ml_sklearn_parity.json`](../results/v22/rmdc26_ml_sklearn_parity.json)).
 
-| Strictly Untouched 80,000-Event Test Metric (`shards 0136..0143`) | Seed 1 | Seed 2 | Seed 3 | **3-Seed Calibrated Ensemble** |
+### 11.1 Dataset 1 — `RGES-PIT/MachineLearning` (`a338d5ba`): 100% of ALL `90,314` High-Cadence Detectable GULLS Events
+
+Directly matched 1-to-1 against **all `56,975 / 56,975`** high-cadence events (`33,353` `1S1L`, `11,388` `1S2L`, `12,234` `2S2L`, `peak_amp >= 0.1 mag`, `tE in [1, 300] d`) in [`validation/gulls/rmdc26_scores.csv.gz`](../validation/gulls/rmdc26_scores.csv.gz), PLUS **all `33,277`** sub-day `1S1L` (`tE in [0.05, 1.0) d`) Free-Floating Planet events (archived in [`results/v22/rmdc26_ml_all_summary.json`](../results/v22/rmdc26_ml_all_summary.json)):
+
+| Model (Exact Matched `N = 56,975`) | `1S1L` FA @ `0.9042` (wt) | `1S2L` Rec @ `0.9042` (wt) | `2S2L` Rec @ `0.9042` (wt) | **`1S2L` ROC / PR** | **`2S2L` ROC / PR** | **`1S2L` Rec @ 1% / 5% FPR** |
+|---|---:|---:|---:|---:|---:|---:|
+| `BinML v1` shipped (`binml.pt`) | `35.61%` (`38.32%`) | `50.40%` (`47.40%`) | `55.97%` (`50.49%`) | `0.6242` / `0.4182` | `0.6703` / `0.4745` | `7.8%` / `20.7%` |
+| `BinML v1` gap-FT (`ft_g08e12`) | `11.65%` (`13.48%`) | `45.67%` (`51.17%`) | `49.90%` (`52.31%`) | `0.7809` / `0.5774` | `0.7886` / `0.6084` | `13.2%` / `28.8%` |
+| `BinML v1` `fspl5s_seasons_g08` | `6.25%` (`8.37%`) | `42.36%` (`49.46%`) | `45.78%` (`52.30%`) | `0.7728` / `0.6308` | `0.7947` / `0.6747` | `21.1%` / `38.4%` |
+| `BinML v1` 3-seed ensemble | `5.12%` (`6.58%`) | `36.98%` (`44.64%`) | `39.90%` (`46.45%`) | `0.7793` / `0.6255` | `0.7977` / `0.6642` | `19.6%` / `36.6%` |
+| `BinML v2.2` Seed 1 (raw / cond) | `1.65%` (`1.56%`) | `49.38%` (`52.53%`) | `50.39%` (`54.83%`) | `0.8954` / `0.8209` (`0.9051` / `0.8292`) | `0.8864` / `0.8211` (`0.9006` / `0.8327`) | `46.2%` / `62.5%` (`47.5%` / `63.4%`) |
+| **`BinML v2.2` Ens3 Post-Cal (raw)** | **`1.26%`** (**`1.36%`**) | **`49.09%`** (**`52.96%`**) | **`49.84%`** (**`55.08%`**) | **`0.9062`** / **`0.8362`** | **`0.8986`** / **`0.8371`** | **`47.8%`** / **`65.0%`** |
+| **`BinML v2.2` Ens3 Post-Cal (cond)** | — | — | — | **`0.9113`** / **`0.8409`** | **`0.9079`** / **`0.8449`** | **`48.9%`** / **`65.4%`** |
+
+- **All `33,277` Sub-Day `1S1L` (`tE in [0.05, 1.0) d`) Free-Floating Planets:** `BinML v2.2` Ens3 achieves **`93.79%`** `FFP` argmax recall (**`98.42%`** Roman Galactic rate-weighted via `final_weight`!), **`0.000%` (`0 / 33,277`)** `NonPSPL` FA @ `0.9042`, and **`4.58%`** Mahalanobis `>95%` OOD — completely resolving `BinML v1`'s sub-day collapse (`validation/gulls/transfer_subday_shipped.json`: `93.36% PeriodicVar`, `1.15% PSPL`; `transfer_subday_fspl5s_seasons_g08.json`: `74.37% PeriodicVar`, `1.59%` FA @ `0.9042`).
+- **128-D Mahalanobis Manifold Alignment:** Across all `90,311` dense GULLS events, NASA's independent C++ simulator sits strictly inside `BinML v2.2`'s in-distribution 128-D embedding manifold (`1S1L`: **`4.31%`**, `Sub-Day`: **`4.58%`**, `1S2L`: **`2.84%`**, `2S2L`: **`4.16%`** above `thr95` vs `5.0%` nominal ID).
+
+### 11.2 Dataset 2 — `RGES-PIT/FalsePositives` (`d0354dcc`, Oct 2026): 100% of ALL `7,449` Real OGLE + UKIRT + TESS Stars (`44,406` Seasons)
+
+Resampled and filter-translated real OGLE/UKIRT/TESS stars in Roman `F146/F087/F213` (Stephan & RGES-PIT WG6; [`results/v22/rmdc26_false_positives_all.json`](../results/v22/rmdc26_false_positives_all.json)):
+
+| Real Star Class (`N_stars` / `N_seasons`) | Peak-Season Top-1 Prediction (`Ens3`) | All-Seasons `NonPSPL` FA @ `0.9042` (`@ 0.99`) | Peak-Season `Maha95` | Peak-Season Mean `JSD` | Scientific Interpretation |
+|---|---|---:|---:|---:|---|
+| **`cep`** (`24` / `144`) | **`91.7%` `Pulsator`** (`8.3%` EB) | **`0.00%`** (`0.00%`) | `70.8%` | `0.0629` | Clean real-star transfer |
+| **`t2cep`** (`100` / `600`) | **`98.0%` `Pulsator`** (`1.0%` EB) | **`0.00%`** (`0.00%`) | `62.0%` | `0.0358` | Clean real-star transfer |
+| **`rrlyr`** (`991` / `5,946`) | **`97.1%` `Pulsator`** (`2.7%` EB) | **`0.00%`** (`0.00%`) | **`6.6%`** | **`0.0109`** | Dead-center inside ID manifold! |
+| **`dsct`** (`1,000` / `6,000`) | **`80.2%` `Pulsator`** (`17.9%` EB) | **`0.00%`** (`0.00%`) | `94.6%` | `0.0485` | Ultra-short period (`P<0.2d`) flagged OOD, zero uLens FA |
+| **`ecl`** (`1,000` / `5,850`) | **`94.8%` `EclipsingBinary`** (`3.0%` Puls) | **`0.99%`** (`0.55%`) | `30.3%` | `0.0311` | Strong real OGLE EB recovery |
+| **`fl`** (`1,150` / `6,900`, **real TESS**) | **`75.7%` `StellarFlare`** (`16.4%` Puls) | **`0.00%`** (`0.00%`) | `29.7%` | `0.0427` | Zero microlensing FAs across `6,900` real flare seasons! |
+| **`lpv`** (`991` / `5,946`) | **`74.0%` `LongPeriodVar`** (`13.7%` NonPSPL) | `5.10%` (`3.01%`) | `88.7%` | `0.1860` | Real Miras/SRVs cleanly caught by OOD/JSD when ambiguous |
+| **`ell`** (`1,000` / `5,994`) | `41.4%` EB / `33.9%` NonPSPL / `16.0%` Puls | `19.62%` (`10.94%`) | `51.8%` | `0.1067` | **Domain gap:** long-period red-giant `ell` (`P=20–150 d`) absent from training priors |
+| **`cv`** (`1,100` / `6,468`) | `71.2%` NonPSPL (`5.2%` Eruptive) | `6.69%` (`5.09%`) | **`60.3%`** | **`0.3891`** | **Domain gap:** GP-smoothed OGLE cadence softens sharp DN rises; caught by **62× JSD**! |
+| **`hb`** (`93` / `558`, **UNSEEN OOD**) | `44.1%` LPV / `41.9%` NonPSPL | `6.27%` (`1.97%`) | **`66.7%`** | **`0.2366`** | **Unseen Heartbeat Stars** immediately trigger **38× JSD + 67% OOD alarm!** |
+
+### 11.3 Dataset 3 — 2018 WFIRST/Roman Data Challenge (Zenodo `18041245`, `293` Events / `1,759` 2-Band Seasons, `F213` Absent)
+
+Completely independent 2018 legacy WFIRST simulator (`W149` 15.16m + `Z087` 11.83h, **`F213` strictly absent** — simultaneous cross-decade simulator shift and real 2-band dropout test; [`results/v22/wfirst_mdc2018_all.json`](../results/v22/wfirst_mdc2018_all.json)):
+- **`dcnormffp` (`tE < 1 d` FFP, `N=8`):** **`100.0%` (`8/8`) `FFP`**, `0.0%` FA, `0.0%` OOD.
+- **`dcnormffp` (`PSPL`, `N=66`):** **`95.4%`** single-lens (`81.8% PSPL + 13.6% FFP`), **`0.0%` (`0/66`)** `NonPSPL` FA, `1.5%` OOD.
+- **`omcassan` Bound Planets (`Δχ² ≥ 500`, `N=28` vs `PSPL`):** **`100.0%` (`28/28`) `NonPSPL`**, **ROC-AUC `0.9989`**, **PR-AUC `0.9975`** (all `39` `omcassan`: **`87.2%` `NonPSPL`**, ROC-AUC `0.9584`).
+- **`ombin` Binary Lenses (`N=67` vs `PSPL`):** **`82.1%` `NonPSPL`**, **cond ROC-AUC `0.9523`**, **PR-AUC `0.9642`**.
+- **`dccv` Real OGLE CVs (`N=93` peak / `558` seasons):** **`0.0%` (`0/558`)** microlensing `NonPSPL` FA, **`pEruptive` vs Microlensing ROC-AUC `0.9229`** (`PR-AUC = 0.8840`).
+- **Survey-Cadence Occupancy Normalization Discovery:** Passing Roman's `12.1m` `expected_per_bin = 7.4` to WFIRST's `15.16m` cadence shifts quiescent bin occupancy to `0.80` (`9.95%` off-peak `Flat`, `18.6%` OOD); normalizing `expected_per_bin` to WFIRST's actual survey cadence (`5.937 / 0.405`) cuts off-peak OOD **`10×`** (`18.6% → 1.9%`) and lifts off-peak `Flat` `4.4×` (`9.95% → 44.1%`, `0.0%` `NonPSPL` FA) — motivating dynamic `expected_per_bin = bin_width / nominal_cadence` in the live broker.
+
+### 11.4 & 11.5 Datasets 4–5 — Official Active Blind RMDC26 Competition Tiers (`Beginner 188` + `Experienced 2,078` → `13,518` Seasons)
+
+Zero-shot operational dress rehearsal on the active blind RMDC26 competition parquet files ([`results/v22/rmdc26_blind_tiers_all.json`](../results/v22/rmdc26_blind_tiers_all.json)):
+- **Off-Peak Background Stability:** **`98.0%` `Flat`** (`Beginner`, `941` seasons) and **`93.8%` `Flat`** (`Experienced`, `10,311` seasons with real saturation masking and `SNR >= 3` flux conversion), with **`0.000%` (`0 / 11,252`)** `NonPSPL` false alarms above `0.9042`.
+- **Peak-Season Containment:** Both tiers sit cleanly inside the manifold (`Beginner`: `8.5%` `Maha95`, `JSD = 0.0277`, `94.2%` microlensing; `Experienced`: `11.1%` `Maha95`, `JSD = 0.0524`, `89.1%` microlensing).
+
+![BinML v2.2 All-5 Public Roman/WFIRST Benchmark (149,997 Star-Seasons)](figures/v22_roman_ml_and_mdc2018.png)
+
+![RGES-PIT/FalsePositives Real OGLE/UKIRT/TESS Zero-Shot Evaluation (44,406 Seasons)](figures/v22_roman_false_positives_real.png)
+
+---
+
+## 12. Post-Calibrated 3-Seed Deep Ensemble (`s1 + s2 + s3`), Epistemic JSD & Breaker Audit #5
+
+Training two additional independent seeds (`Seed 2` and `Seed 3` via `deploy/modal_train_v2.py --gpus 4` requesting `gpu="H100:4"`, provisioned by Modal on `4× NVIDIA H200` nodes with `torch.compile`, `git=4541aa4`) verified **`0.04%` cross-seed Macro-F1 standard deviation** (`0.9699`, `0.9707`, `0.9706`) on the untouched `80,000`-event test split (`shards 0136..0143`).
+
+An independent fifth adversarial audit (**Breaker #5**) identified four ensemble/transfer hardening improvements — all fixed, unit-tested (`10/10` passing in `tests/test_v2_pipeline.py`), and verified live:
+1. **3-Stage Zero-Leakage Post-Ensemble Recalibration (`deploy/modal_train_v2.py`):** Fit scalar ensemble temperature **`T_ens = 0.8655`** on `Val-Select` (`60k`) to eliminate Rahaman & Thiery (2021) Jensen underconfidence (**3.2× lower ECE**: `0.00637 → 0.00197` on 80k test, `0.00130` on 3.6M unseen; **Sky-Prior Macro-F1** `+1.31 pp`: `0.9238 → 0.9369` on 80k, `0.9323` on 3.6M!), then calibrate disjoint `Val-Cal` (`60k`) Mondrian `q95_ens` and continuous standardized Mahalanobis thresholds `[0.9587, 1.4010]` (snapping ensemble `FPR95` from majority-vote `0.0428` right to nominal **`0.0526`** on 80k / **`0.0505`** on 3.6M!).
+2. **Mandatory `override_q95` Guard & Provenance (`modal_train_v2.py`):** Multi-member S3 stress tests now refuse uncalibrated mean-quantile fallbacks (`q95_mean` broke EB coverage by `-40.6%`), require valid length-10 `q95_ens` via `--stress-ens-cal-json`, forward `--batch-size`, and embed full ensemble provenance in JSON outputs.
+3. **`SNR >= 3.0` Flux-to-Mag Guard (`eval_gulls_v2.py`, `modal_eval_rmdc26_all.py`):** Eliminates faint `F087` Malmquist noise spikes (`merr <= 0.3619 mag`), plus exact log-space JSD and `_logsumexp` all-`-inf` safety.
+4. **Apples-to-Apples Untouched `80,000`-Event Test Comparison (`shards 0136..0143`, [`results/v22/binml_v22_ens3_postcal_valcal_test.json`](../results/v22/binml_v22_ens3_postcal_valcal_test.json)):**
+
+| Strictly Untouched `80,000`-Event Test Metric (`shards 0136..0143`) | `Seed 1` (`Member 0`, 80k) | `Seed 2` (80k) | `Seed 3` (80k) | **Post-Cal 3-Seed Ensemble (`T_ens=0.8655`, 80k)** |
 |---|---:|---:|---:|---:|
-| **10-Class Accuracy / Macro-F1** | `0.9709` / `0.9699` | `0.9716` / `0.9707` | `0.9716` / `0.9706` | **`0.9745`** / **`0.9736`** (`-12.4%` error!) |
-| **Horvitz–Thompson (`1/keep_prob`) Accuracy / Macro-F1** | `0.9325` / `0.9031` | `0.9336` / `0.9042` | `0.9311` / `0.9006` | **`0.9375`** / **`0.9121`** (`+0.90 pp`!) |
-| **Roman Bulge 96%-Flat Sky-Prior Accuracy / Macro-F1** | `0.9951` / `0.9164` *(3.6M)* | — | — | **`0.9957`** / **`0.9238`** |
-| **Multi-Class Brier Score / Exact Unclipped NLL** | `0.04246` / `0.08116` *(3.6M)* | — | — | **`0.03832`** / **`0.07331`** (`-9.8%`!) |
-| **Selective AURC (`Acc@95%` / `Acc@80%` / `Acc@70%`)** | `0.001508` *(3.6M)* | — | — | **`0.001202`** (`99.20%` / `99.93%` / **`99.98%`**) |
-| **Stage-0 `Flat/Act` ROC-AUC / `Recall @ 10⁻⁴ Flat FPR`** | `0.99869` / `81.4%` *(3.6M)* | `0.99874` | `0.99871` | **`0.99892`** / **`87.86%`** |
-| **95% Mondrian Coverage (`Val-Cal` `q95`) / Mean Set Size** | `0.9518` / `0.981` | `0.9507` / `0.977` | `0.9497` / `0.975` | **`0.9514`** (`[0.9473, 0.9568]`) / **`0.973`** |
-| **Tail FA: `Flat → NonPSPL` (`p >= 0.50`) / `Flat → Transit` (`p >= 0.50` / `0.99`)** | `1.7e-5` / `1.27%` / `0.057%` | — | — | **`0.0`** / **`0.77%`** / **`0.00%`** |
-| **Tail FA: `True PSPL → NonPSPL` (`p >= 0.95` / `0.99`)** | `0.113%` / `0.026%` | — | — | **`0.018%`** / **`0.00%`** (`6×` lower!) |
-| **Tail FA: `Diluted Active BEB → Transit` (`p >= 0.90`)** | `0.219%` | — | — | **`0.044%`** (`5×` lower!) |
-| **Epistemic JSD (`Correct` vs. `Error` Predictions)** | `0.0` | `0.0` | `0.0` | **`0.00622`** vs. **`0.06619`** (**`10.6×` higher on errors!**) |
-
-*(Note on post-ensemble ECE: averaging three individually temperature-calibrated members induces expected mild Jensen underconfidence — `ECE = 0.00637` vs `0.00138` single-seed — while cutting Brier `-9.8%`, NLL `-9.7%`, and AURC `-20.3%`, consistent with Rahaman & Thiery 2021; per-class Val-Cal Mondrian coverage remains exact at `0.9514`.)*
+| **10-Class Top-1 Accuracy / Macro-F1** | `0.9710` / `0.9700` | `0.9716` / `0.9707` | `0.9716` / `0.9706` | **`0.9745`** / **`0.9736`** (`-12.1%` error!) |
+| **Horvitz–Thompson (`1/keep_prob`) Accuracy / Macro-F1** | `0.9330` / `0.9032` | `0.9336` / `0.9042` | `0.9311` / `0.9006` | **`0.9375`** / **`0.9121`** (`+0.89 pp`) |
+| **Roman Bulge 96%-Flat Sky-Prior Accuracy / Macro-F1** | `0.9952` / `0.9206` | — | — | **`0.9962`** / **`0.9369`** (`+1.63 pp`!) |
+| **Multi-Class Brier Score / Exact Unclipped NLL** | `0.04324` / `0.08280` | — | — | **`0.03793`** / **`0.07210`** (`-12.9%` NLL!) |
+| **Global ECE / Mean Classwise ECE** | `0.00157` / `0.00089` | `0.00182` / — | `0.00138` / — | **`0.00197`** / **`0.00074`** (`3.2×` lower ECE vs un-recalibrated!) |
+| **Selective AURC (`Acc@95%` / `Acc@80%` / `Acc@70%`)** | `0.001606` (`98.93%` / `99.90%` / `99.96%`) | — | — | **`0.001204`** (`99.21%` / **`99.94%`** / **`99.98%`**) |
+| **Stage-0 `Flat/Act` ROC-AUC / `Recall @ 10⁻⁴ Flat FPR`** | `0.99869` / `86.33%` | `0.99874` / — | `0.99871` / — | **`0.99892`** / **`87.81%`** |
+| **95% Mondrian Coverage (`Val-Cal` `q95`) / Mean Set Size** | `0.9518` (`[0.9486, 0.9554]`) / `0.980` | `0.9507` / `0.977` | `0.9497` / `0.975` | **`0.9514`** (`[0.9476, 0.9568]`) / **`0.973`** |
+| **128-D Mahalanobis ID `FPR95` / `FPR99`** | `0.0514` / `0.0107` | — | — | **`0.0526`** / **`0.0108`** (continuous calibrated!) |
+| **Epistemic JSD (`Correct` vs. `Error` Predictions)** | `0.0` | `0.0` | `0.0` | **`0.00622`** vs. **`0.06619`** (**`10.6×`** on errors!) |

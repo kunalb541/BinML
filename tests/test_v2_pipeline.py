@@ -536,5 +536,26 @@ def test_ensemble_stress_test_m1_parity_and_m2_epistemic_jsd(tmp_path):
     assert s_e2 == s_mg
     assert s_e2["probability_and_uncertainty"]["epistemic_jsd_mean"] > 0.0
 
+    # Breaker #5 regression checks: _logsumexp all-(-inf) safety & post-ensemble T_ens sharpening!
+    from scripts.stress_test_v2 import _logsumexp, fit_ensemble_temperature
+    arr_inf = np.array([[-np.inf, -np.inf], [-1.0, -2.0]], dtype=np.float64)
+    lse_out = _logsumexp(arr_inf, axis=1)
+    assert not np.any(np.isnan(lse_out)) and np.isneginf(lse_out[0])
+    # Underconfident log-probs (true generative probs sharpened by 0.45) -> T_ens recovers ~0.45 & lowers NLL!
+    rng_t = np.random.default_rng(99)
+    z_true = rng_t.normal(0.0, 1.8, size=(3000, 10))
+    p_true = np.exp(z_true - _logsumexp(z_true, axis=1)[:, None])
+    cdf = np.cumsum(p_true, axis=1)
+    u = rng_t.random(3000)[:, None]
+    y_t = np.argmax(u < cdf, axis=1).astype(np.int64)
+    z_under = (z_true - _logsumexp(z_true, axis=1)[:, None]) * 0.45
+    t_fit = fit_ensemble_temperature(z_under, y_t)
+    assert 0.35 < t_fit < 0.55, f"Unexpected T_ens on underconfident mixture: {t_fit}"
+    nll_before = float(np.mean(_logsumexp(z_under, axis=1) - z_under[np.arange(3000), y_t]))
+    z_after = z_under / t_fit
+    nll_after = float(np.mean(_logsumexp(z_after, axis=1) - z_after[np.arange(3000), y_t]))
+    assert nll_after < nll_before - 0.05
+
+
 
 

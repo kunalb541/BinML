@@ -112,15 +112,38 @@ Because `BinML` is tiny (`~2 MB` ONNX model, `~2.7 ms/star` on 1 CPU thread, `O(
 Planned runway before general community announcement (**Roman/Rubin Slack, RGES-PIT, Reddit `r/astronomy` / `r/astrophysics`**):
 
 - **Week 1 (Days 1–7) — Core Data & Model Training:**
-  - Finish syncing all `144` gold-standard `v2.1` shards (`1.44M` events) to external SSD and train **BinML v2.1 (`BinMLv6`, 10-class)** locally in `ml-base` with zero-leakage 128/8/8 Train/Val/Test evaluation + RMDC26 cross-check.
-  - Lock down live `roman-binml-broker` (`BINML_ADMIN_TOKEN`, `fail2ban`, SSH IP restriction, Nginx `server_tokens off`, daily SQLite backup).
+  - **[DONE]** Generated full `504`-shard (`5.04M` events) `v2.2` corpus in S3, trained **3-seed `BinML v2.2` (`BinMLv6`, 10-class) calibrated deep ensemble** (`T_ens = 0.8655`, `ECE = 0.00197`, `q95_ens`, continuous Mahalanobis OOD, epistemic JSD), stress-tested across `3.6M` unseen S3 shards, and validated strictly zero-shot across **all 5 public Roman / WFIRST datasets (`149,997` star-seasons)** (see [`docs/scientific_verification_v2.md`](scientific_verification_v2.md)).
+  - **[TODO]** Wire the calibrated `BinML v2.2` 3-seed ensemble (including dynamic survey-cadence `expected_per_bin = bin_width / nominal_cadence` normalization) into the live broker scorer, and lock down Lightsail (`BINML_ADMIN_TOKEN`, `fail2ban`, SSH IP restriction, Nginx `server_tokens off`, daily SQLite backup).
 - **Week 2 (Days 8–14) — Real-Data Stress Testing & Verification:**
-  - Replay real **RGES-PIT RMDC26 (GULLS)** multi-season bulge streams through the live Lightsail broker; load-test with 10k–50k simulated stars + concurrent visitor benchmark (`k6` / `locust`) to verify RSS `< 400 MB` and p95 latency `< 150 ms`.
+  - Replay real **RGES-PIT RMDC26 (GULLS)** and **`RGES-PIT/FalsePositives` (real OGLE/UKIRT/TESS)** multi-season bulge streams through the live Lightsail broker; load-test with 10k–50k simulated stars + concurrent visitor benchmark (`k6` / `locust`) to verify RSS `< 400 MB` and p95 latency `< 150 ms`.
   - Test edge cases: drag-and-drop OGLE/KMTNet/RMDC26 CSV uploads, SIMBAD/Gaia/VSX TAP timeouts, empty/malformed uploads, and Atom feed readers.
 - **Week 3 (Days 15–21) — Observatory UI/UX Design Polish (Active TODO):**
   - Iterate on visual hierarchy, typography, light-curve aesthetics, mobile/tablet ergonomics, information density, onboarding tooltips, and clear scientific caveats (honest framing of synthetic vs. live Roman Season 1 data).
   - Connect **`roman.bramhaand.com`** DNS + Cloudflare Free proxy + HTTPS TLS 1.3 + `UptimeRobot` probe on `/api/v1/ready`.
 - **Week 4 (Days 22–30) — Packaging, Final QA & Public Announcement:**
-  - Publish **`binml==1.0.0`** to PyPI from frozen `main` (exact **arXiv:2612.04300** release; see [`docs/releasing.md`](releasing.md)), plus preview release notes for `broker v1.5` & `BinML v2.1`.
+  - Publish **`binml==1.0.0`** to PyPI from frozen `main` (exact **arXiv:2612.04300** release; see [`docs/releasing.md`](releasing.md)), plus preview release notes for `broker v1.5` & `BinML v2.2`.
   - Final security & provenance check (headers, rate limits, admin auth, SHA-256 stamps, zero broken links).
   - Public announcement across Roman/RGES-PIT Slack, Rubin TVS, and Reddit with live `https://roman.bramhaand.com` link + `pip install binml` + arXiv:2612.04300!
+
+---
+
+## 5. Multi-Survey Transfer & Rubin/LSST Extension Roadmap (TODO)
+
+Because `BinML v2.2` uses an uncertainty-normalized 9-channel representation with band-dropout invariance, 128-D Mahalanobis OOD detection, and ensemble epistemic JSD, it is positioned to expand beyond Roman GBTDS into a **multi-survey time-domain classification framework**:
+
+### A. Near-Term High-Cadence Space & Bulge Precursor Transfer (`BinML v2.2 / v2.3`)
+- **Dynamic Survey-Cadence Normalization (Broker Core TODO):** Compute `expected_per_bin = bin_width_days / nominal_survey_cadence_days` automatically from each survey's nominal cadence instead of hardcoding Roman's `12.1 min` (`7.4 pts/90m bin`). Verified on the 2018 WFIRST Data Challenge (`15.16 min` cadence), this single change reduced off-peak Mahalanobis OOD `10×` (`18.6% → 1.9%`) and protects the broker if Roman GBTDS cadence changes in flight.
+- **Zero-Shot Space Photometry Adapters (TODO):** Add thin ingestion adapters mapping **TESS** (1–3 stitched sectors), **Kepler/K2** (`30 min`, `70–90 d` quarters/campaigns), and **PLATO** single-band light curves into the `F146` slot (`F087`/`F213` masked `present=False`) and benchmark on real public MAST/Lightkurve catalogs.
+- **Targeted `v2.3` Real-Data & Ground-Precursor Fine-Tune (TODO):**
+  - Expand training priors using the real-data gaps diagnosed on `RGES-PIT/FalsePositives`: add long-period red-giant **ellipsoidal binaries (`P = 20–150 d`)**, slower/GP-smoothed **Dwarf Nova (`CV`)** rises, and multi-cadence occupancy jitter.
+  - Add a ground-based precursor adapter + fine-tune (**PRIME**, **KMTNet**, **MOA-II**, **OGLE-IV**) applying real diurnal/weather gap masks and seeing-correlated error inflation to existing S3 shards, plus benchmark on real MOA/OGLE public microlensing datasets (e.g. `golmschenk` MOA HF benchmark).
+
+### B. Medium-Term Vera C. Rubin Observatory / LSST Extension (`BinML-LSST`, TODO)
+- **Motivation — Rubin/LSST + Roman Joint Synergy (2026–2031):** Rubin/LSST enters survey operations ahead of Roman and monitors both the **Galactic Plane / Bulge (`rubin_galplane_survey`, TVS)** and wide-fast-deep extragalactic sky in **6 optical bands (`u, g, r, i, z, y`)** over multi-year baselines — providing pre-Roman optical baselines, optical color constraints, and simultaneous optical+NIR microlensing parallax once Roman launches.
+- **Architecture Adaptation (`BinMLv6-LSST`):** Reuse the exact same **multi-band cross-attention + uncertainty-aware 9-channel + LogitNorm + Val-Cal Mondrian Conformal + 128-D Mahalanobis OOD + 3-Seed Epistemic JSD** stack, re-parameterized for sparse multi-year cadence:
+  - **6 optical band encoders (`u, g, r, i, z, y`)** with arbitrary missing-band masking (band-dropout invariance across cadence footprints).
+  - **Multi-year irregular time grid** (e.g., `365–1000 d` window at `1–2 d` bins or multi-scale short+long dual-resolution binning) matching Rubin WFD & Galactic Plane cadences (`1–3 d` visits).
+  - **Two taxonomy tracks:**
+    1. *Galactic Plane / Bulge Track (LSST TVS + Roman Joint):* `Flat`, `PSPL`, `FFP/Short-tE`, `NonPSPL` (binary/planetary/parallax), `EB`, `Pulsator`, `LPV/Mira`, `CV/Nova`, `YSO/Flare` — trained on LSST-cadence Galactic Plane simulations + `Zenodo-ML/LSST-Light-Curves-Microlensing` + real ZTF/OGLE cross-matched stars.
+    2. *Extragalactic Transient Track (ELAsTiCC / PLAsTiCC):* SNe Ia/II/Ibc/SLSN, TDE, KN, AGN, variable stars — benchmarked directly on **ELAsTiCC** public streams.
+- **Broker Stream Interoperability (TODO):** Add Kafka/AVRO ingest hooks compatible with **ANTARES**, **Fink**, **ALeRCE**, and **Lasair** alert packets so the broker can cross-match live Rubin/LSST Galactic Plane alerts with Roman GBTDS footprints automatically.
