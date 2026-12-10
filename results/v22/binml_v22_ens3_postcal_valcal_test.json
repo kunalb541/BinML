@@ -1,0 +1,4356 @@
+{
+  "checkpoints": [
+    "/vol/checkpoints/v22_ddp_s1/binml_v22_s1.pt",
+    "/vol/checkpoints/v22_ddp_s2/binml_v22_s2.pt",
+    "/vol/checkpoints/v22_ddp_s3/binml_v22_s3.pt"
+  ],
+  "n_members": 3,
+  "val_select_shards": [
+    "binml_v2_shard_0124.npz",
+    "binml_v2_shard_0125.npz",
+    "binml_v2_shard_0126.npz",
+    "binml_v2_shard_0127.npz",
+    "binml_v2_shard_0128.npz",
+    "binml_v2_shard_0129.npz"
+  ],
+  "val_cal_shards": [
+    "binml_v2_shard_0130.npz",
+    "binml_v2_shard_0131.npz",
+    "binml_v2_shard_0132.npz",
+    "binml_v2_shard_0133.npz",
+    "binml_v2_shard_0134.npz",
+    "binml_v2_shard_0135.npz"
+  ],
+  "test_shards": [
+    "binml_v2_shard_0136.npz",
+    "binml_v2_shard_0137.npz",
+    "binml_v2_shard_0138.npz",
+    "binml_v2_shard_0139.npz",
+    "binml_v2_shard_0140.npz",
+    "binml_v2_shard_0141.npz",
+    "binml_v2_shard_0142.npz",
+    "binml_v2_shard_0143.npz"
+  ],
+  "ens_temperature": 0.8654921714591789,
+  "ens_maha_thresholds": [
+    0.9586797369623036,
+    1.4010066343945546
+  ],
+  "conformal_q95": [
+    0.3639829140216302,
+    0.7390622991054105,
+    0.036239843421645435,
+    0.15635592433989798,
+    0.046089929697358034,
+    0.01624936156056589,
+    0.07142895925324566,
+    0.5033427463203904,
+    0.4784160680453441,
+    0.02353734826195142
+  ],
+  "src_prior": [
+    0.09578333333333333,
+    0.0899,
+    0.09056666666666667,
+    0.11255,
+    0.12225,
+    0.09418333333333333,
+    0.09423333333333334,
+    0.09866666666666667,
+    0.09603333333333333,
+    0.10583333333333333
+  ],
+  "src_prior_origin": "val_select_class_counts",
+  "test_summary": {
+    "n_shards": 8,
+    "n_events": 80000,
+    "sky_shift_src_prior_origin": "val_select_class_counts",
+    "sky_shift_src_prior": [
+      0.095783,
+      0.0899,
+      0.090567,
+      0.11255,
+      0.12225,
+      0.094183,
+      0.094233,
+      0.098667,
+      0.096033,
+      0.105833
+    ],
+    "overall_unweighted": {
+      "n": 80000.0,
+      "accuracy": 0.9745,
+      "macro_f1": 0.9736,
+      "per_class": {
+        "Flat": {
+          "support": 7665.0,
+          "precision": 0.9485,
+          "recall": 0.9675,
+          "f1": 0.9579
+        },
+        "PSPL": {
+          "support": 7319.0,
+          "precision": 0.9364,
+          "recall": 0.9156,
+          "f1": 0.9259
+        },
+        "FFP": {
+          "support": 7287.0,
+          "precision": 0.9877,
+          "recall": 0.9897,
+          "f1": 0.9887
+        },
+        "NonPSPL": {
+          "support": 9187.0,
+          "precision": 0.9867,
+          "recall": 0.9882,
+          "f1": 0.9875
+        },
+        "Transit": {
+          "support": 9673.0,
+          "precision": 0.9926,
+          "recall": 0.9898,
+          "f1": 0.9912
+        },
+        "EclipsingBinary": {
+          "support": 7561.0,
+          "precision": 0.9936,
+          "recall": 0.9865,
+          "f1": 0.99
+        },
+        "Pulsator": {
+          "support": 7274.0,
+          "precision": 0.9848,
+          "recall": 0.988,
+          "f1": 0.9864
+        },
+        "LongPeriodVar": {
+          "support": 7977.0,
+          "precision": 0.9512,
+          "recall": 0.9557,
+          "f1": 0.9535
+        },
+        "Eruptive": {
+          "support": 7590.0,
+          "precision": 0.9654,
+          "recall": 0.9592,
+          "f1": 0.9623
+        },
+        "StellarFlare": {
+          "support": 8467.0,
+          "precision": 0.9893,
+          "recall": 0.995,
+          "f1": 0.9922
+        }
+      }
+    },
+    "overall_inv_keep_prob_weighted": {
+      "n": 1437945.5,
+      "accuracy": 0.9375,
+      "macro_f1": 0.9121,
+      "per_class": {
+        "Flat": {
+          "support": 637547.3,
+          "precision": 0.9908,
+          "recall": 0.9079,
+          "f1": 0.9476
+        },
+        "PSPL": {
+          "support": 219960.5,
+          "precision": 0.9509,
+          "recall": 0.9137,
+          "f1": 0.9319
+        },
+        "FFP": {
+          "support": 89384.6,
+          "precision": 0.9385,
+          "recall": 0.9899,
+          "f1": 0.9635
+        },
+        "NonPSPL": {
+          "support": 9187.0,
+          "precision": 0.6863,
+          "recall": 0.9882,
+          "f1": 0.8101
+        },
+        "Transit": {
+          "support": 25193.8,
+          "precision": 0.7689,
+          "recall": 0.9898,
+          "f1": 0.8655
+        },
+        "EclipsingBinary": {
+          "support": 126102.1,
+          "precision": 0.919,
+          "recall": 0.9865,
+          "f1": 0.9515
+        },
+        "Pulsator": {
+          "support": 95053.1,
+          "precision": 0.9242,
+          "recall": 0.9839,
+          "f1": 0.9531
+        },
+        "LongPeriodVar": {
+          "support": 56147.1,
+          "precision": 0.7233,
+          "recall": 0.9557,
+          "f1": 0.8234
+        },
+        "Eruptive": {
+          "support": 119688.5,
+          "precision": 0.9276,
+          "recall": 0.9592,
+          "f1": 0.9431
+        },
+        "StellarFlare": {
+          "support": 59681.4,
+          "precision": 0.8745,
+          "recall": 0.995,
+          "f1": 0.9309
+        }
+      }
+    },
+    "roman_bulge_sky_prior_96pct_flat": {
+      "n": 80000.0,
+      "accuracy": 0.9962,
+      "macro_f1": 0.9369,
+      "per_class": {
+        "Flat": {
+          "support": 76800.0,
+          "precision": 0.9971,
+          "recall": 0.9991,
+          "f1": 0.9981
+        },
+        "PSPL": {
+          "support": 40.0,
+          "precision": 0.973,
+          "recall": 0.781,
+          "f1": 0.8665
+        },
+        "FFP": {
+          "support": 4.0,
+          "precision": 0.9889,
+          "recall": 0.8643,
+          "f1": 0.9224
+        },
+        "NonPSPL": {
+          "support": 8.0,
+          "precision": 0.9733,
+          "recall": 0.9491,
+          "f1": 0.961
+        },
+        "Transit": {
+          "support": 160.0,
+          "precision": 0.999,
+          "recall": 0.8044,
+          "f1": 0.8912
+        },
+        "EclipsingBinary": {
+          "support": 480.0,
+          "precision": 0.9968,
+          "recall": 0.9523,
+          "f1": 0.974
+        },
+        "Pulsator": {
+          "support": 1200.0,
+          "precision": 0.9776,
+          "recall": 0.9549,
+          "f1": 0.9661
+        },
+        "LongPeriodVar": {
+          "support": 1120.0,
+          "precision": 0.9572,
+          "recall": 0.9094,
+          "f1": 0.9327
+        },
+        "Eruptive": {
+          "support": 68.0,
+          "precision": 0.9944,
+          "recall": 0.9116,
+          "f1": 0.9512
+        },
+        "StellarFlare": {
+          "support": 120.0,
+          "precision": 0.9134,
+          "recall": 0.8987,
+          "f1": 0.906
+        }
+      }
+    },
+    "cascade_evaluation": {
+      "stage0_flat_vs_active": {
+        "roc_auc": 0.99892,
+        "pr_auc": 0.99989,
+        "recall_at_fixed_flat_fpr": {
+          "fpr<=0.01": 0.9828,
+          "fpr<=0.001": 0.9362,
+          "fpr<=0.0001": 0.8781
+        },
+        "early_tcut_lt15d_roc_auc": 0.99413,
+        "early_tcut_lt15d_pr_auc": 0.99861
+      },
+      "stage1_superclass_all5": {
+        "n": 80000.0,
+        "accuracy": 0.9782,
+        "macro_f1": 0.9757,
+        "per_class": {
+          "Flat": {
+            "support": 7665.0,
+            "precision": 0.9489,
+            "recall": 0.9673,
+            "f1": 0.958
+          },
+          "Microlensing": {
+            "support": 23793.0,
+            "precision": 0.9827,
+            "recall": 0.9775,
+            "f1": 0.9801
+          },
+          "Dippers": {
+            "support": 17234.0,
+            "precision": 0.9941,
+            "recall": 0.9897,
+            "f1": 0.9919
+          },
+          "Periodic": {
+            "support": 15251.0,
+            "precision": 0.9682,
+            "recall": 0.9721,
+            "f1": 0.9701
+          },
+          "Outbursts": {
+            "support": 16057.0,
+            "precision": 0.9783,
+            "recall": 0.978,
+            "f1": 0.9782
+          }
+        }
+      },
+      "stage1_superclass_given_active": {
+        "n": 72335.0,
+        "accuracy": 0.9832,
+        "macro_f1": 0.983,
+        "per_class": {
+          "Microlensing": {
+            "support": 23793.0,
+            "precision": 0.9838,
+            "recall": 0.9796,
+            "f1": 0.9817
+          },
+          "Dippers": {
+            "support": 17234.0,
+            "precision": 0.9978,
+            "recall": 0.9952,
+            "f1": 0.9965
+          },
+          "Periodic": {
+            "support": 15251.0,
+            "precision": 0.9692,
+            "recall": 0.979,
+            "f1": 0.9741
+          },
+          "Outbursts": {
+            "support": 16057.0,
+            "precision": 0.9799,
+            "recall": 0.9796,
+            "f1": 0.9798
+          }
+        }
+      },
+      "stage2_intra_superclass": {
+        "Microlensing": {
+          "n": 23793.0,
+          "accuracy": 0.9887,
+          "macro_f1": 0.9887,
+          "per_class": {
+            "PSPL": {
+              "support": 7319.0,
+              "precision": 0.9857,
+              "recall": 0.9785,
+              "f1": 0.9821
+            },
+            "FFP": {
+              "support": 7287.0,
+              "precision": 0.9945,
+              "recall": 0.9975,
+              "f1": 0.996
+            },
+            "NonPSPL": {
+              "support": 9187.0,
+              "precision": 0.9864,
+              "recall": 0.9898,
+              "f1": 0.9881
+            }
+          }
+        },
+        "Dippers": {
+          "n": 17234.0,
+          "accuracy": 0.9988,
+          "macro_f1": 0.9988,
+          "per_class": {
+            "Transit": {
+              "support": 9673.0,
+              "precision": 0.9989,
+              "recall": 0.999,
+              "f1": 0.9989
+            },
+            "EclipsingBinary": {
+              "support": 7561.0,
+              "precision": 0.9987,
+              "recall": 0.9985,
+              "f1": 0.9986
+            }
+          }
+        },
+        "Periodic": {
+          "n": 15251.0,
+          "accuracy": 0.9986,
+          "macro_f1": 0.9986,
+          "per_class": {
+            "Pulsator": {
+              "support": 7274.0,
+              "precision": 0.9985,
+              "recall": 0.9986,
+              "f1": 0.9986
+            },
+            "LongPeriodVar": {
+              "support": 7977.0,
+              "precision": 0.9987,
+              "recall": 0.9986,
+              "f1": 0.9987
+            }
+          }
+        },
+        "Outbursts": {
+          "n": 16057.0,
+          "accuracy": 0.9998,
+          "macro_f1": 0.9998,
+          "per_class": {
+            "Eruptive": {
+              "support": 7590.0,
+              "precision": 0.9999,
+              "recall": 0.9997,
+              "f1": 0.9998
+            },
+            "StellarFlare": {
+              "support": 8467.0,
+              "precision": 0.9998,
+              "recall": 0.9999,
+              "f1": 0.9998
+            }
+          }
+        }
+      },
+      "stage2_transit_vs_diluted_beb_active_fs_lt_025": {
+        "roc_auc": 0.99997,
+        "pr_auc": 0.99999,
+        "transit_recall_at_beb_fpr": {
+          "fpr<=0.01": 0.9995,
+          "fpr<=0.001": 0.9958,
+          "fpr<=0.0001": 0.968
+        }
+      },
+      "cascade_vs_flat_argmax": {
+        "tau0=0.30": {
+          "accuracy": 0.9736,
+          "macro_f1": 0.9727,
+          "flat_f1": 0.9555,
+          "pspl_f1": 0.9252,
+          "nonpspl_f1": 0.9875,
+          "transit_f1": 0.9905
+        },
+        "tau0=0.50": {
+          "accuracy": 0.9744,
+          "macro_f1": 0.9735,
+          "flat_f1": 0.9589,
+          "pspl_f1": 0.9257,
+          "nonpspl_f1": 0.9875,
+          "transit_f1": 0.9913
+        },
+        "tau0=0.70": {
+          "accuracy": 0.9738,
+          "macro_f1": 0.9729,
+          "flat_f1": 0.954,
+          "pspl_f1": 0.9253,
+          "nonpspl_f1": 0.9875,
+          "transit_f1": 0.9897
+        },
+        "tau0=0.90": {
+          "accuracy": 0.9695,
+          "macro_f1": 0.9687,
+          "flat_f1": 0.9294,
+          "pspl_f1": 0.92,
+          "nonpspl_f1": 0.9875,
+          "transit_f1": 0.9853
+        }
+      }
+    },
+    "probability_and_uncertainty": {
+      "brier_score": 0.03793,
+      "nll_logloss": 0.0721,
+      "ece": 0.00197,
+      "mce": 0.74291,
+      "mean_classwise_ece": 0.00074,
+      "classwise_ece": {
+        "Flat": 0.00109,
+        "PSPL": 0.00128,
+        "FFP": 0.00056,
+        "NonPSPL": 0.00084,
+        "Transit": 0.0005,
+        "EclipsingBinary": 0.00053,
+        "Pulsator": 0.00052,
+        "LongPeriodVar": 0.00091,
+        "Eruptive": 0.00072,
+        "StellarFlare": 0.00049
+      },
+      "selective_classification": {
+        "aurc": 0.001204,
+        "acc_at_coverage": {
+          "cov=99%": 0.9798,
+          "cov=95%": 0.9921,
+          "cov=90%": 0.9969,
+          "cov=80%": 0.9994,
+          "cov=70%": 0.9998
+        }
+      },
+      "mondrian_95_coverage": 0.9514,
+      "mondrian_95_mean_set_size": 0.973,
+      "mondrian_95_singleton_rate": 0.9658,
+      "mondrian_95_empty_rate": 0.03055,
+      "mondrian_95_per_class": {
+        "Flat": 0.9508,
+        "PSPL": 0.9503,
+        "FFP": 0.9546,
+        "NonPSPL": 0.9568,
+        "Transit": 0.955,
+        "EclipsingBinary": 0.9503,
+        "Pulsator": 0.9476,
+        "LongPeriodVar": 0.9476,
+        "Eruptive": 0.9494,
+        "StellarFlare": 0.95
+      },
+      "mondrian_top_ambiguous_pairs": [
+        {
+          "pair": "PSPL + LongPeriodVar",
+          "count": 172
+        },
+        {
+          "pair": "PSPL + Eruptive",
+          "count": 110
+        },
+        {
+          "pair": "Flat + PSPL",
+          "count": 10
+        }
+      ],
+      "mahalanobis_fpr95": 0.0526,
+      "mahalanobis_fpr99": 0.0108,
+      "epistemic_jsd_mean": 0.007748,
+      "epistemic_jsd_correct": 0.006216,
+      "epistemic_jsd_error": 0.066185
+    },
+    "tail_denoms": {
+      "flat": 7665,
+      "true_pspl": 5434,
+      "diluted_beb_active": 2293,
+      "diluted_beb_all": 2321,
+      "transit": 9673
+    },
+    "tail_hits": {
+      "flat_to_nonpspl": {
+        "p>=0.50": 0,
+        "p>=0.80": 0,
+        "p>=0.90": 0,
+        "p>=0.95": 0,
+        "p>=0.99": 0
+      },
+      "flat_to_ffp": {
+        "p>=0.50": 10,
+        "p>=0.80": 5,
+        "p>=0.90": 3,
+        "p>=0.95": 2,
+        "p>=0.99": 1
+      },
+      "flat_to_transit": {
+        "p>=0.50": 59,
+        "p>=0.80": 32,
+        "p>=0.90": 22,
+        "p>=0.95": 16,
+        "p>=0.99": 3
+      },
+      "flat_to_flare": {
+        "p>=0.50": 23,
+        "p>=0.80": 18,
+        "p>=0.90": 15,
+        "p>=0.95": 13,
+        "p>=0.99": 4
+      },
+      "flat_to_active": {
+        "p>=0.50": 285,
+        "p>=0.80": 139,
+        "p>=0.90": 90,
+        "p>=0.95": 62,
+        "p>=0.99": 19
+      },
+      "true_pspl_to_nonpspl": {
+        "p>=0.50": 73,
+        "p>=0.80": 29,
+        "p>=0.90": 11,
+        "p>=0.95": 3,
+        "p>=0.99": 1
+      },
+      "diluted_beb_active_to_transit": {
+        "p>=0.50": 8,
+        "p>=0.80": 2,
+        "p>=0.90": 1,
+        "p>=0.95": 1,
+        "p>=0.99": 1
+      },
+      "diluted_beb_all_to_transit": {
+        "p>=0.50": 9,
+        "p>=0.80": 2,
+        "p>=0.90": 1,
+        "p>=0.95": 1,
+        "p>=0.99": 1
+      },
+      "transit_recall": {
+        "p>=0.50": 9572,
+        "p>=0.80": 9467,
+        "p>=0.90": 9380,
+        "p>=0.95": 9255,
+        "p>=0.99": 8616
+      },
+      "transit_active_recall": {
+        "p>=0.50": 9585,
+        "p>=0.80": 9501,
+        "p>=0.90": 9432,
+        "p>=0.95": 9315,
+        "p>=0.99": 8753
+      }
+    },
+    "tail_rates": {
+      "flat_to_nonpspl": {
+        "p>=0.50": 0.0,
+        "p>=0.80": 0.0,
+        "p>=0.90": 0.0,
+        "p>=0.95": 0.0,
+        "p>=0.99": 0.0
+      },
+      "flat_to_ffp": {
+        "p>=0.50": 0.0013046,
+        "p>=0.80": 0.0006523,
+        "p>=0.90": 0.0003914,
+        "p>=0.95": 0.0002609,
+        "p>=0.99": 0.0001305
+      },
+      "flat_to_transit": {
+        "p>=0.50": 0.0076973,
+        "p>=0.80": 0.0041748,
+        "p>=0.90": 0.0028702,
+        "p>=0.95": 0.0020874,
+        "p>=0.99": 0.0003914
+      },
+      "flat_to_flare": {
+        "p>=0.50": 0.0030007,
+        "p>=0.80": 0.0023483,
+        "p>=0.90": 0.0019569,
+        "p>=0.95": 0.001696,
+        "p>=0.99": 0.0005219
+      },
+      "flat_to_active": {
+        "p>=0.50": 0.037182,
+        "p>=0.80": 0.0181344,
+        "p>=0.90": 0.0117417,
+        "p>=0.95": 0.0080887,
+        "p>=0.99": 0.0024788
+      },
+      "true_pspl_to_nonpspl": {
+        "p>=0.50": 0.0134339,
+        "p>=0.80": 0.0053368,
+        "p>=0.90": 0.0020243,
+        "p>=0.95": 0.0005521,
+        "p>=0.99": 0.000184
+      },
+      "diluted_beb_active_to_transit": {
+        "p>=0.50": 0.0034889,
+        "p>=0.80": 0.0008722,
+        "p>=0.90": 0.0004361,
+        "p>=0.95": 0.0004361,
+        "p>=0.99": 0.0004361
+      },
+      "diluted_beb_all_to_transit": {
+        "p>=0.50": 0.0038776,
+        "p>=0.80": 0.0008617,
+        "p>=0.90": 0.0004308,
+        "p>=0.95": 0.0004308,
+        "p>=0.99": 0.0004308
+      },
+      "transit_recall": {
+        "p>=0.50": 0.9895586,
+        "p>=0.80": 0.9787036,
+        "p>=0.90": 0.9697095,
+        "p>=0.95": 0.9567869,
+        "p>=0.99": 0.8907268
+      },
+      "transit_active_recall": {
+        "p>=0.50": 0.9909025,
+        "p>=0.80": 0.9822185,
+        "p>=0.90": 0.9750853,
+        "p>=0.95": 0.9629898,
+        "p>=0.99": 0.9048899
+      }
+    },
+    "by_tcut": {
+      "06-12d": {
+        "n": 2086.0,
+        "accuracy": 0.918,
+        "macro_f1": 0.9206,
+        "per_class": {
+          "Flat": {
+            "support": 460.0,
+            "precision": 0.9051,
+            "recall": 0.9739,
+            "f1": 0.9382
+          },
+          "PSPL": {
+            "support": 199.0,
+            "precision": 0.8177,
+            "recall": 0.7437,
+            "f1": 0.7789
+          },
+          "FFP": {
+            "support": 55.0,
+            "precision": 0.9811,
+            "recall": 0.9455,
+            "f1": 0.963
+          },
+          "NonPSPL": {
+            "support": 54.0,
+            "precision": 0.9815,
+            "recall": 0.9815,
+            "f1": 0.9815
+          },
+          "Transit": {
+            "support": 191.0,
+            "precision": 0.9844,
+            "recall": 0.9895,
+            "f1": 0.9869
+          },
+          "EclipsingBinary": {
+            "support": 306.0,
+            "precision": 0.9801,
+            "recall": 0.9673,
+            "f1": 0.9737
+          },
+          "Pulsator": {
+            "support": 308.0,
+            "precision": 0.9681,
+            "recall": 0.9838,
+            "f1": 0.9758
+          },
+          "LongPeriodVar": {
+            "support": 286.0,
+            "precision": 0.8169,
+            "recall": 0.8427,
+            "f1": 0.8296
+          },
+          "Eruptive": {
+            "support": 150.0,
+            "precision": 0.8926,
+            "recall": 0.72,
+            "f1": 0.797
+          },
+          "StellarFlare": {
+            "support": 77.0,
+            "precision": 0.9625,
+            "recall": 1.0,
+            "f1": 0.9809
+          }
+        }
+      },
+      "12-24d": {
+        "n": 4894.0,
+        "accuracy": 0.9544,
+        "macro_f1": 0.9547,
+        "per_class": {
+          "Flat": {
+            "support": 750.0,
+            "precision": 0.9349,
+            "recall": 0.976,
+            "f1": 0.955
+          },
+          "PSPL": {
+            "support": 487.0,
+            "precision": 0.8863,
+            "recall": 0.848,
+            "f1": 0.8667
+          },
+          "FFP": {
+            "support": 234.0,
+            "precision": 0.9746,
+            "recall": 0.9829,
+            "f1": 0.9787
+          },
+          "NonPSPL": {
+            "support": 290.0,
+            "precision": 0.993,
+            "recall": 0.9759,
+            "f1": 0.9843
+          },
+          "Transit": {
+            "support": 608.0,
+            "precision": 0.9951,
+            "recall": 0.9951,
+            "f1": 0.9951
+          },
+          "EclipsingBinary": {
+            "support": 623.0,
+            "precision": 0.9904,
+            "recall": 0.9904,
+            "f1": 0.9904
+          },
+          "Pulsator": {
+            "support": 598.0,
+            "precision": 0.9866,
+            "recall": 0.9849,
+            "f1": 0.9858
+          },
+          "LongPeriodVar": {
+            "support": 619.0,
+            "precision": 0.9114,
+            "recall": 0.9144,
+            "f1": 0.9129
+          },
+          "Eruptive": {
+            "support": 373.0,
+            "precision": 0.9058,
+            "recall": 0.8767,
+            "f1": 0.891
+          },
+          "StellarFlare": {
+            "support": 312.0,
+            "precision": 0.9841,
+            "recall": 0.9904,
+            "f1": 0.9872
+          }
+        }
+      },
+      "24-40d": {
+        "n": 7899.0,
+        "accuracy": 0.9659,
+        "macro_f1": 0.9654,
+        "per_class": {
+          "Flat": {
+            "support": 1013.0,
+            "precision": 0.9442,
+            "recall": 0.9684,
+            "f1": 0.9561
+          },
+          "PSPL": {
+            "support": 716.0,
+            "precision": 0.8967,
+            "recall": 0.8855,
+            "f1": 0.8911
+          },
+          "FFP": {
+            "support": 527.0,
+            "precision": 0.9775,
+            "recall": 0.9905,
+            "f1": 0.984
+          },
+          "NonPSPL": {
+            "support": 669.0,
+            "precision": 0.9879,
+            "recall": 0.9776,
+            "f1": 0.9827
+          },
+          "Transit": {
+            "support": 971.0,
+            "precision": 0.9948,
+            "recall": 0.9907,
+            "f1": 0.9928
+          },
+          "EclipsingBinary": {
+            "support": 941.0,
+            "precision": 0.9936,
+            "recall": 0.9904,
+            "f1": 0.992
+          },
+          "Pulsator": {
+            "support": 824.0,
+            "precision": 0.9891,
+            "recall": 0.9867,
+            "f1": 0.9878
+          },
+          "LongPeriodVar": {
+            "support": 862.0,
+            "precision": 0.94,
+            "recall": 0.9269,
+            "f1": 0.9334
+          },
+          "Eruptive": {
+            "support": 686.0,
+            "precision": 0.9445,
+            "recall": 0.9431,
+            "f1": 0.9438
+          },
+          "StellarFlare": {
+            "support": 690.0,
+            "precision": 0.9871,
+            "recall": 0.9942,
+            "f1": 0.9906
+          }
+        }
+      },
+      "40-60d": {
+        "n": 11865.0,
+        "accuracy": 0.976,
+        "macro_f1": 0.9755,
+        "per_class": {
+          "Flat": {
+            "support": 1191.0,
+            "precision": 0.9608,
+            "recall": 0.9673,
+            "f1": 0.964
+          },
+          "PSPL": {
+            "support": 1141.0,
+            "precision": 0.9526,
+            "recall": 0.9159,
+            "f1": 0.9339
+          },
+          "FFP": {
+            "support": 969.0,
+            "precision": 0.9817,
+            "recall": 0.9959,
+            "f1": 0.9887
+          },
+          "NonPSPL": {
+            "support": 1337.0,
+            "precision": 0.9837,
+            "recall": 0.991,
+            "f1": 0.9873
+          },
+          "Transit": {
+            "support": 1412.0,
+            "precision": 0.9922,
+            "recall": 0.9908,
+            "f1": 0.9915
+          },
+          "EclipsingBinary": {
+            "support": 1142.0,
+            "precision": 0.9956,
+            "recall": 0.986,
+            "f1": 0.9908
+          },
+          "Pulsator": {
+            "support": 1123.0,
+            "precision": 0.979,
+            "recall": 0.9947,
+            "f1": 0.9867
+          },
+          "LongPeriodVar": {
+            "support": 1246.0,
+            "precision": 0.9547,
+            "recall": 0.9639,
+            "f1": 0.9593
+          },
+          "Eruptive": {
+            "support": 1060.0,
+            "precision": 0.9594,
+            "recall": 0.9594,
+            "f1": 0.9594
+          },
+          "StellarFlare": {
+            "support": 1244.0,
+            "precision": 0.9952,
+            "recall": 0.9912,
+            "f1": 0.9932
+          }
+        }
+      },
+      "60-72d": {
+        "n": 53256.0,
+        "accuracy": 0.9794,
+        "macro_f1": 0.9781,
+        "per_class": {
+          "Flat": {
+            "support": 4251.0,
+            "precision": 0.9535,
+            "recall": 0.9652,
+            "f1": 0.9593
+          },
+          "PSPL": {
+            "support": 4776.0,
+            "precision": 0.9481,
+            "recall": 0.934,
+            "f1": 0.941
+          },
+          "FFP": {
+            "support": 5502.0,
+            "precision": 0.9904,
+            "recall": 0.9893,
+            "f1": 0.9898
+          },
+          "NonPSPL": {
+            "support": 6837.0,
+            "precision": 0.987,
+            "recall": 0.9893,
+            "f1": 0.9882
+          },
+          "Transit": {
+            "support": 6491.0,
+            "precision": 0.9924,
+            "recall": 0.9889,
+            "f1": 0.9907
+          },
+          "EclipsingBinary": {
+            "support": 4549.0,
+            "precision": 0.9945,
+            "recall": 0.9866,
+            "f1": 0.9905
+          },
+          "Pulsator": {
+            "support": 4421.0,
+            "precision": 0.9864,
+            "recall": 0.9873,
+            "f1": 0.9869
+          },
+          "LongPeriodVar": {
+            "support": 4964.0,
+            "precision": 0.9651,
+            "recall": 0.9704,
+            "f1": 0.9678
+          },
+          "Eruptive": {
+            "support": 5321.0,
+            "precision": 0.975,
+            "recall": 0.9737,
+            "f1": 0.9743
+          },
+          "StellarFlare": {
+            "support": 6144.0,
+            "precision": 0.989,
+            "recall": 0.9961,
+            "f1": 0.9925
+          }
+        }
+      }
+    },
+    "by_mbase": {
+      "17.5-19.5": {
+        "n": 28618.0,
+        "accuracy": 0.9914,
+        "macro_f1": 0.9896,
+        "per_class": {
+          "Flat": {
+            "support": 2227.0,
+            "precision": 0.9789,
+            "recall": 0.978,
+            "f1": 0.9784
+          },
+          "PSPL": {
+            "support": 2032.0,
+            "precision": 0.9684,
+            "recall": 0.966,
+            "f1": 0.9672
+          },
+          "FFP": {
+            "support": 2190.0,
+            "precision": 0.9964,
+            "recall": 0.9973,
+            "f1": 0.9968
+          },
+          "NonPSPL": {
+            "support": 2583.0,
+            "precision": 0.988,
+            "recall": 0.9888,
+            "f1": 0.9884
+          },
+          "Transit": {
+            "support": 6313.0,
+            "precision": 0.9973,
+            "recall": 0.997,
+            "f1": 0.9971
+          },
+          "EclipsingBinary": {
+            "support": 2876.0,
+            "precision": 0.9983,
+            "recall": 0.9976,
+            "f1": 0.9979
+          },
+          "Pulsator": {
+            "support": 2251.0,
+            "precision": 0.9947,
+            "recall": 0.9964,
+            "f1": 0.9956
+          },
+          "LongPeriodVar": {
+            "support": 2647.0,
+            "precision": 0.9883,
+            "recall": 0.9883,
+            "f1": 0.9883
+          },
+          "Eruptive": {
+            "support": 1888.0,
+            "precision": 0.9889,
+            "recall": 0.9868,
+            "f1": 0.9878
+          },
+          "StellarFlare": {
+            "support": 3611.0,
+            "precision": 0.9972,
+            "recall": 0.9992,
+            "f1": 0.9982
+          }
+        }
+      },
+      "19.5-21.5": {
+        "n": 24450.0,
+        "accuracy": 0.9817,
+        "macro_f1": 0.9806,
+        "per_class": {
+          "Flat": {
+            "support": 2375.0,
+            "precision": 0.9635,
+            "recall": 0.9663,
+            "f1": 0.9649
+          },
+          "PSPL": {
+            "support": 1952.0,
+            "precision": 0.9537,
+            "recall": 0.9488,
+            "f1": 0.9512
+          },
+          "FFP": {
+            "support": 2170.0,
+            "precision": 0.9945,
+            "recall": 0.994,
+            "f1": 0.9942
+          },
+          "NonPSPL": {
+            "support": 2584.0,
+            "precision": 0.9869,
+            "recall": 0.9884,
+            "f1": 0.9876
+          },
+          "Transit": {
+            "support": 2918.0,
+            "precision": 0.9859,
+            "recall": 0.9815,
+            "f1": 0.9837
+          },
+          "EclipsingBinary": {
+            "support": 2820.0,
+            "precision": 0.9961,
+            "recall": 0.9911,
+            "f1": 0.9936
+          },
+          "Pulsator": {
+            "support": 2265.0,
+            "precision": 0.9851,
+            "recall": 0.9907,
+            "f1": 0.9879
+          },
+          "LongPeriodVar": {
+            "support": 2492.0,
+            "precision": 0.967,
+            "recall": 0.9759,
+            "f1": 0.9714
+          },
+          "Eruptive": {
+            "support": 1850.0,
+            "precision": 0.9842,
+            "recall": 0.9735,
+            "f1": 0.9788
+          },
+          "StellarFlare": {
+            "support": 3024.0,
+            "precision": 0.9911,
+            "recall": 0.9947,
+            "f1": 0.9929
+          }
+        }
+      },
+      "21.5-23.5": {
+        "n": 17352.0,
+        "accuracy": 0.9601,
+        "macro_f1": 0.9601,
+        "per_class": {
+          "Flat": {
+            "support": 1787.0,
+            "precision": 0.9324,
+            "recall": 0.9647,
+            "f1": 0.9483
+          },
+          "PSPL": {
+            "support": 1975.0,
+            "precision": 0.9288,
+            "recall": 0.8846,
+            "f1": 0.9061
+          },
+          "FFP": {
+            "support": 1821.0,
+            "precision": 0.9874,
+            "recall": 0.9879,
+            "f1": 0.9876
+          },
+          "NonPSPL": {
+            "support": 2343.0,
+            "precision": 0.9838,
+            "recall": 0.9859,
+            "f1": 0.9849
+          },
+          "Transit": {
+            "support": 441.0,
+            "precision": 0.9696,
+            "recall": 0.941,
+            "f1": 0.9551
+          },
+          "EclipsingBinary": {
+            "support": 1625.0,
+            "precision": 0.9838,
+            "recall": 0.9698,
+            "f1": 0.9768
+          },
+          "Pulsator": {
+            "support": 1943.0,
+            "precision": 0.9759,
+            "recall": 0.9815,
+            "f1": 0.9787
+          },
+          "LongPeriodVar": {
+            "support": 2061.0,
+            "precision": 0.9226,
+            "recall": 0.9427,
+            "f1": 0.9326
+          },
+          "Eruptive": {
+            "support": 1809.0,
+            "precision": 0.9509,
+            "recall": 0.9425,
+            "f1": 0.9467
+          },
+          "StellarFlare": {
+            "support": 1547.0,
+            "precision": 0.9777,
+            "recall": 0.9916,
+            "f1": 0.9846
+          }
+        }
+      },
+      "23.5-26.5": {
+        "n": 9580.0,
+        "accuracy": 0.9314,
+        "macro_f1": 0.9367,
+        "per_class": {
+          "Flat": {
+            "support": 1276.0,
+            "precision": 0.8944,
+            "recall": 0.9553,
+            "f1": 0.9238
+          },
+          "PSPL": {
+            "support": 1360.0,
+            "precision": 0.8721,
+            "recall": 0.8375,
+            "f1": 0.8545
+          },
+          "FFP": {
+            "support": 1106.0,
+            "precision": 0.958,
+            "recall": 0.9693,
+            "f1": 0.9636
+          },
+          "NonPSPL": {
+            "support": 1677.0,
+            "precision": 0.9887,
+            "recall": 0.9905,
+            "f1": 0.9896
+          },
+          "Transit": {
+            "support": 1.0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          },
+          "EclipsingBinary": {
+            "support": 240.0,
+            "precision": 0.9733,
+            "recall": 0.9125,
+            "f1": 0.9419
+          },
+          "Pulsator": {
+            "support": 815.0,
+            "precision": 0.9778,
+            "recall": 0.973,
+            "f1": 0.9754
+          },
+          "LongPeriodVar": {
+            "support": 777.0,
+            "precision": 0.8474,
+            "recall": 0.8147,
+            "f1": 0.8307
+          },
+          "Eruptive": {
+            "support": 2043.0,
+            "precision": 0.9395,
+            "recall": 0.9354,
+            "f1": 0.9375
+          },
+          "StellarFlare": {
+            "support": 285.0,
+            "precision": 0.9354,
+            "recall": 0.9649,
+            "f1": 0.9499
+          }
+        }
+      }
+    },
+    "by_fs": {
+      "fs<0.25": {
+        "n": 21741.0,
+        "accuracy": 0.9647,
+        "macro_f1": 0.9641,
+        "per_class": {
+          "Flat": {
+            "support": 3181.0,
+            "precision": 0.9512,
+            "recall": 0.9626,
+            "f1": 0.9569
+          },
+          "PSPL": {
+            "support": 2285.0,
+            "precision": 0.9271,
+            "recall": 0.9015,
+            "f1": 0.9141
+          },
+          "FFP": {
+            "support": 2234.0,
+            "precision": 0.9835,
+            "recall": 0.9852,
+            "f1": 0.9843
+          },
+          "NonPSPL": {
+            "support": 2579.0,
+            "precision": 0.9824,
+            "recall": 0.9946,
+            "f1": 0.9884
+          },
+          "Transit": {
+            "support": 1096.0,
+            "precision": 0.9756,
+            "recall": 0.9836,
+            "f1": 0.9796
+          },
+          "EclipsingBinary": {
+            "support": 2293.0,
+            "precision": 0.9933,
+            "recall": 0.9751,
+            "f1": 0.9842
+          },
+          "Pulsator": {
+            "support": 1735.0,
+            "precision": 0.9728,
+            "recall": 0.9896,
+            "f1": 0.9811
+          },
+          "LongPeriodVar": {
+            "support": 1520.0,
+            "precision": 0.9157,
+            "recall": 0.9,
+            "f1": 0.9078
+          },
+          "Eruptive": {
+            "support": 2664.0,
+            "precision": 0.961,
+            "recall": 0.9523,
+            "f1": 0.9566
+          },
+          "StellarFlare": {
+            "support": 2154.0,
+            "precision": 0.9786,
+            "recall": 0.9977,
+            "f1": 0.988
+          }
+        }
+      },
+      "0.25-0.60": {
+        "n": 24626.0,
+        "accuracy": 0.9762,
+        "macro_f1": 0.9752,
+        "per_class": {
+          "Flat": {
+            "support": 2166.0,
+            "precision": 0.9492,
+            "recall": 0.9658,
+            "f1": 0.9574
+          },
+          "PSPL": {
+            "support": 2299.0,
+            "precision": 0.9422,
+            "recall": 0.9213,
+            "f1": 0.9316
+          },
+          "FFP": {
+            "support": 2231.0,
+            "precision": 0.9902,
+            "recall": 0.9919,
+            "f1": 0.991
+          },
+          "NonPSPL": {
+            "support": 2769.0,
+            "precision": 0.9902,
+            "recall": 0.9888,
+            "f1": 0.9895
+          },
+          "Transit": {
+            "support": 2965.0,
+            "precision": 0.9912,
+            "recall": 0.9899,
+            "f1": 0.9906
+          },
+          "EclipsingBinary": {
+            "support": 2388.0,
+            "precision": 0.9937,
+            "recall": 0.9858,
+            "f1": 0.9897
+          },
+          "Pulsator": {
+            "support": 2373.0,
+            "precision": 0.9853,
+            "recall": 0.989,
+            "f1": 0.9872
+          },
+          "LongPeriodVar": {
+            "support": 2471.0,
+            "precision": 0.9505,
+            "recall": 0.9636,
+            "f1": 0.957
+          },
+          "Eruptive": {
+            "support": 2302.0,
+            "precision": 0.9693,
+            "recall": 0.9605,
+            "f1": 0.9649
+          },
+          "StellarFlare": {
+            "support": 2662.0,
+            "precision": 0.9907,
+            "recall": 0.9959,
+            "f1": 0.9933
+          }
+        }
+      },
+      "fs>=0.60": {
+        "n": 33633.0,
+        "accuracy": 0.9795,
+        "macro_f1": 0.9772,
+        "per_class": {
+          "Flat": {
+            "support": 2318.0,
+            "precision": 0.9441,
+            "recall": 0.9758,
+            "f1": 0.9597
+          },
+          "PSPL": {
+            "support": 2735.0,
+            "precision": 0.9393,
+            "recall": 0.9225,
+            "f1": 0.9308
+          },
+          "FFP": {
+            "support": 2822.0,
+            "precision": 0.989,
+            "recall": 0.9915,
+            "f1": 0.9903
+          },
+          "NonPSPL": {
+            "support": 3839.0,
+            "precision": 0.9872,
+            "recall": 0.9836,
+            "f1": 0.9854
+          },
+          "Transit": {
+            "support": 5612.0,
+            "precision": 0.9968,
+            "recall": 0.9909,
+            "f1": 0.9938
+          },
+          "EclipsingBinary": {
+            "support": 2880.0,
+            "precision": 0.9938,
+            "recall": 0.9962,
+            "f1": 0.995
+          },
+          "Pulsator": {
+            "support": 3166.0,
+            "precision": 0.9911,
+            "recall": 0.9864,
+            "f1": 0.9888
+          },
+          "LongPeriodVar": {
+            "support": 3986.0,
+            "precision": 0.9649,
+            "recall": 0.9722,
+            "f1": 0.9685
+          },
+          "Eruptive": {
+            "support": 2624.0,
+            "precision": 0.9664,
+            "recall": 0.9649,
+            "f1": 0.9657
+          },
+          "StellarFlare": {
+            "support": 3651.0,
+            "precision": 0.9948,
+            "recall": 0.9929,
+            "f1": 0.9938
+          }
+        }
+      }
+    },
+    "by_bands": {
+      "F146-only": {
+        "n": 4461.0,
+        "accuracy": 0.8928,
+        "macro_f1": 0.9,
+        "per_class": {
+          "Flat": {
+            "support": 1009.0,
+            "precision": 0.8934,
+            "recall": 0.9554,
+            "f1": 0.9234
+          },
+          "PSPL": {
+            "support": 734.0,
+            "precision": 0.8191,
+            "recall": 0.7956,
+            "f1": 0.8072
+          },
+          "FFP": {
+            "support": 541.0,
+            "precision": 0.9218,
+            "recall": 0.9593,
+            "f1": 0.9402
+          },
+          "NonPSPL": {
+            "support": 240.0,
+            "precision": 0.9791,
+            "recall": 0.975,
+            "f1": 0.977
+          },
+          "Transit": {
+            "support": 0.0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1": 0.0
+          },
+          "EclipsingBinary": {
+            "support": 137.0,
+            "precision": 0.9688,
+            "recall": 0.9051,
+            "f1": 0.9358
+          },
+          "Pulsator": {
+            "support": 502.0,
+            "precision": 0.9798,
+            "recall": 0.9641,
+            "f1": 0.9719
+          },
+          "LongPeriodVar": {
+            "support": 442.0,
+            "precision": 0.8261,
+            "recall": 0.7308,
+            "f1": 0.7755
+          },
+          "Eruptive": {
+            "support": 779.0,
+            "precision": 0.8798,
+            "recall": 0.8742,
+            "f1": 0.877
+          },
+          "StellarFlare": {
+            "support": 77.0,
+            "precision": 0.875,
+            "recall": 0.9091,
+            "f1": 0.8917
+          }
+        }
+      },
+      "F146+1col": {
+        "n": 16307.0,
+        "accuracy": 0.9597,
+        "macro_f1": 0.9598,
+        "per_class": {
+          "Flat": {
+            "support": 1811.0,
+            "precision": 0.9294,
+            "recall": 0.9591,
+            "f1": 0.944
+          },
+          "PSPL": {
+            "support": 1844.0,
+            "precision": 0.9312,
+            "recall": 0.8877,
+            "f1": 0.9089
+          },
+          "FFP": {
+            "support": 1795.0,
+            "precision": 0.991,
+            "recall": 0.9816,
+            "f1": 0.9863
+          },
+          "NonPSPL": {
+            "support": 1754.0,
+            "precision": 0.9897,
+            "recall": 0.9886,
+            "f1": 0.9892
+          },
+          "Transit": {
+            "support": 506.0,
+            "precision": 0.9697,
+            "recall": 0.9486,
+            "f1": 0.959
+          },
+          "EclipsingBinary": {
+            "support": 1461.0,
+            "precision": 0.9861,
+            "recall": 0.9733,
+            "f1": 0.9797
+          },
+          "Pulsator": {
+            "support": 1705.0,
+            "precision": 0.9773,
+            "recall": 0.983,
+            "f1": 0.9801
+          },
+          "LongPeriodVar": {
+            "support": 2140.0,
+            "precision": 0.9223,
+            "recall": 0.9491,
+            "f1": 0.9355
+          },
+          "Eruptive": {
+            "support": 1345.0,
+            "precision": 0.938,
+            "recall": 0.9219,
+            "f1": 0.9299
+          },
+          "StellarFlare": {
+            "support": 1946.0,
+            "precision": 0.9782,
+            "recall": 0.9923,
+            "f1": 0.9852
+          }
+        }
+      },
+      "All-3-bands": {
+        "n": 59232.0,
+        "accuracy": 0.9847,
+        "macro_f1": 0.9832,
+        "per_class": {
+          "Flat": {
+            "support": 4845.0,
+            "precision": 0.968,
+            "recall": 0.9732,
+            "f1": 0.9706
+          },
+          "PSPL": {
+            "support": 4741.0,
+            "precision": 0.9562,
+            "recall": 0.9449,
+            "f1": 0.9506
+          },
+          "FFP": {
+            "support": 4951.0,
+            "precision": 0.994,
+            "recall": 0.996,
+            "f1": 0.995
+          },
+          "NonPSPL": {
+            "support": 7193.0,
+            "precision": 0.9863,
+            "recall": 0.9886,
+            "f1": 0.9874
+          },
+          "Transit": {
+            "support": 9167.0,
+            "precision": 0.9939,
+            "recall": 0.992,
+            "f1": 0.993
+          },
+          "EclipsingBinary": {
+            "support": 5963.0,
+            "precision": 0.996,
+            "recall": 0.9916,
+            "f1": 0.9938
+          },
+          "Pulsator": {
+            "support": 5067.0,
+            "precision": 0.9878,
+            "recall": 0.9921,
+            "f1": 0.99
+          },
+          "LongPeriodVar": {
+            "support": 5395.0,
+            "precision": 0.972,
+            "recall": 0.9768,
+            "f1": 0.9744
+          },
+          "Eruptive": {
+            "support": 5466.0,
+            "precision": 0.9842,
+            "recall": 0.9804,
+            "f1": 0.9823
+          },
+          "StellarFlare": {
+            "support": 6444.0,
+            "precision": 0.9941,
+            "recall": 0.9969,
+            "f1": 0.9955
+          }
+        }
+      }
+    },
+    "cm_raw": [
+      [
+        7416,
+        50,
+        12,
+        0,
+        60,
+        14,
+        13,
+        53,
+        24,
+        23
+      ],
+      [
+        96,
+        6701,
+        33,
+        120,
+        0,
+        0,
+        0,
+        211,
+        158,
+        0
+      ],
+      [
+        3,
+        13,
+        7212,
+        2,
+        0,
+        0,
+        1,
+        0,
+        8,
+        48
+      ],
+      [
+        0,
+        88,
+        5,
+        9079,
+        0,
+        0,
+        1,
+        7,
+        5,
+        2
+      ],
+      [
+        89,
+        0,
+        0,
+        0,
+        9574,
+        10,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        22,
+        0,
+        0,
+        0,
+        10,
+        7459,
+        70,
+        0,
+        0,
+        0
+      ],
+      [
+        35,
+        2,
+        2,
+        0,
+        1,
+        23,
+        7187,
+        7,
+        0,
+        17
+      ],
+      [
+        100,
+        177,
+        1,
+        0,
+        0,
+        0,
+        9,
+        7624,
+        66,
+        0
+      ],
+      [
+        52,
+        125,
+        17,
+        0,
+        0,
+        1,
+        1,
+        113,
+        7280,
+        1
+      ],
+      [
+        6,
+        0,
+        20,
+        0,
+        0,
+        0,
+        16,
+        0,
+        0,
+        8425
+      ]
+    ],
+    "cm_invw": [
+      [
+        578859.63,
+        6893.4,
+        4275.37,
+        0.0,
+        7315.77,
+        10571.21,
+        6295.9,
+        12361.2,
+        3542.86,
+        7431.98
+      ],
+      [
+        2654.14,
+        200981.02,
+        1077.66,
+        4124.87,
+        0.0,
+        0.0,
+        0.0,
+        6260.79,
+        4862.03,
+        0.0
+      ],
+      [
+        37.18,
+        149.72,
+        88477.89,
+        24.79,
+        0.0,
+        0.0,
+        12.39,
+        0.0,
+        87.75,
+        594.86
+      ],
+      [
+        0.0,
+        88.0,
+        5.0,
+        9079.0,
+        0.0,
+        0.0,
+        1.0,
+        7.0,
+        5.0,
+        2.0
+      ],
+      [
+        231.81,
+        0.0,
+        0.0,
+        0.0,
+        24935.99,
+        26.05,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        366.92,
+        0.0,
+        0.0,
+        0.0,
+        166.78,
+        124400.95,
+        1167.46,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        511.0,
+        25.69,
+        25.69,
+        0.0,
+        12.85,
+        356.85,
+        93521.08,
+        120.62,
+        0.0,
+        479.31
+      ],
+      [
+        703.86,
+        1245.84,
+        7.04,
+        0.0,
+        0.0,
+        0.0,
+        63.35,
+        53662.49,
+        464.55,
+        0.0
+      ],
+      [
+        820.0,
+        1971.15,
+        268.08,
+        0.0,
+        0.0,
+        15.77,
+        15.77,
+        1781.92,
+        114800.0,
+        15.77
+      ],
+      [
+        42.29,
+        0.0,
+        140.97,
+        0.0,
+        0.0,
+        0.0,
+        112.78,
+        0.0,
+        0.0,
+        59385.39
+      ]
+    ],
+    "cm_sky_counts": [
+      [
+        7658,
+        0,
+        0,
+        0,
+        0,
+        0,
+        2,
+        4,
+        0,
+        1
+      ],
+      [
+        1066,
+        5716,
+        4,
+        38,
+        0,
+        0,
+        0,
+        435,
+        60,
+        0
+      ],
+      [
+        908,
+        22,
+        6298,
+        1,
+        0,
+        0,
+        1,
+        0,
+        9,
+        48
+      ],
+      [
+        29,
+        390,
+        3,
+        8719,
+        0,
+        0,
+        10,
+        16,
+        19,
+        1
+      ],
+      [
+        1874,
+        0,
+        0,
+        0,
+        7781,
+        18,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        289,
+        0,
+        0,
+        0,
+        2,
+        7200,
+        70,
+        0,
+        0,
+        0
+      ],
+      [
+        313,
+        0,
+        0,
+        0,
+        0,
+        7,
+        6946,
+        7,
+        0,
+        1
+      ],
+      [
+        711,
+        2,
+        0,
+        0,
+        0,
+        0,
+        10,
+        7254,
+        0,
+        0
+      ],
+      [
+        423,
+        26,
+        0,
+        0,
+        0,
+        0,
+        4,
+        217,
+        6919,
+        1
+      ],
+      [
+        834,
+        0,
+        1,
+        0,
+        0,
+        0,
+        23,
+        0,
+        0,
+        7609
+      ]
+    ],
+    "true_x_pred": [
+      [
+        5355,
+        0,
+        0,
+        0,
+        17,
+        0,
+        0,
+        2,
+        0,
+        0
+      ],
+      [
+        110,
+        4989,
+        22,
+        74,
+        0,
+        0,
+        0,
+        160,
+        115,
+        0
+      ],
+      [
+        88,
+        12,
+        7138,
+        2,
+        0,
+        0,
+        1,
+        0,
+        7,
+        48
+      ],
+      [
+        640,
+        1842,
+        100,
+        9125,
+        1,
+        0,
+        1,
+        78,
+        68,
+        3
+      ],
+      [
+        903,
+        0,
+        0,
+        0,
+        9612,
+        10,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        42,
+        0,
+        0,
+        0,
+        11,
+        7470,
+        70,
+        0,
+        0,
+        0
+      ],
+      [
+        94,
+        2,
+        2,
+        0,
+        2,
+        22,
+        7116,
+        5,
+        0,
+        0
+      ],
+      [
+        291,
+        186,
+        1,
+        0,
+        0,
+        0,
+        9,
+        7655,
+        71,
+        0
+      ],
+      [
+        96,
+        125,
+        18,
+        0,
+        0,
+        1,
+        1,
+        113,
+        7280,
+        1
+      ],
+      [
+        200,
+        0,
+        21,
+        0,
+        2,
+        4,
+        100,
+        2,
+        0,
+        8464
+      ]
+    ]
+  },
+  "member0_test_summary": {
+    "n_shards": 8,
+    "n_events": 80000,
+    "sky_shift_src_prior_origin": "val_select_class_counts",
+    "sky_shift_src_prior": [
+      0.095783,
+      0.0899,
+      0.090567,
+      0.11255,
+      0.12225,
+      0.094183,
+      0.094233,
+      0.098667,
+      0.096033,
+      0.105833
+    ],
+    "overall_unweighted": {
+      "n": 80000.0,
+      "accuracy": 0.971,
+      "macro_f1": 0.97,
+      "per_class": {
+        "Flat": {
+          "support": 7665.0,
+          "precision": 0.9476,
+          "recall": 0.9602,
+          "f1": 0.9539
+        },
+        "PSPL": {
+          "support": 7319.0,
+          "precision": 0.9258,
+          "recall": 0.908,
+          "f1": 0.9168
+        },
+        "FFP": {
+          "support": 7287.0,
+          "precision": 0.9851,
+          "recall": 0.9887,
+          "f1": 0.9869
+        },
+        "NonPSPL": {
+          "support": 9187.0,
+          "precision": 0.982,
+          "recall": 0.9836,
+          "f1": 0.9828
+        },
+        "Transit": {
+          "support": 9673.0,
+          "precision": 0.9899,
+          "recall": 0.9882,
+          "f1": 0.989
+        },
+        "EclipsingBinary": {
+          "support": 7561.0,
+          "precision": 0.9891,
+          "recall": 0.9861,
+          "f1": 0.9876
+        },
+        "Pulsator": {
+          "support": 7274.0,
+          "precision": 0.9833,
+          "recall": 0.9846,
+          "f1": 0.9839
+        },
+        "LongPeriodVar": {
+          "support": 7977.0,
+          "precision": 0.9469,
+          "recall": 0.9509,
+          "f1": 0.9489
+        },
+        "Eruptive": {
+          "support": 7590.0,
+          "precision": 0.9617,
+          "recall": 0.9561,
+          "f1": 0.9589
+        },
+        "StellarFlare": {
+          "support": 8467.0,
+          "precision": 0.9892,
+          "recall": 0.9934,
+          "f1": 0.9913
+        }
+      }
+    },
+    "overall_inv_keep_prob_weighted": {
+      "n": 1437945.5,
+      "accuracy": 0.933,
+      "macro_f1": 0.9032,
+      "per_class": {
+        "Flat": {
+          "support": 637547.3,
+          "precision": 0.9906,
+          "recall": 0.9029,
+          "f1": 0.9447
+        },
+        "PSPL": {
+          "support": 219960.5,
+          "precision": 0.9507,
+          "recall": 0.9045,
+          "f1": 0.927
+        },
+        "FFP": {
+          "support": 89384.6,
+          "precision": 0.9328,
+          "recall": 0.9891,
+          "f1": 0.9601
+        },
+        "NonPSPL": {
+          "support": 9187.0,
+          "precision": 0.6288,
+          "recall": 0.9836,
+          "f1": 0.7672
+        },
+        "Transit": {
+          "support": 25193.8,
+          "precision": 0.7602,
+          "recall": 0.9882,
+          "f1": 0.8594
+        },
+        "EclipsingBinary": {
+          "support": 126102.1,
+          "precision": 0.9171,
+          "recall": 0.9861,
+          "f1": 0.9503
+        },
+        "Pulsator": {
+          "support": 95053.1,
+          "precision": 0.9102,
+          "recall": 0.9802,
+          "f1": 0.9439
+        },
+        "LongPeriodVar": {
+          "support": 56147.1,
+          "precision": 0.7035,
+          "recall": 0.9509,
+          "f1": 0.8087
+        },
+        "Eruptive": {
+          "support": 119688.5,
+          "precision": 0.9189,
+          "recall": 0.9561,
+          "f1": 0.9371
+        },
+        "StellarFlare": {
+          "support": 59681.4,
+          "precision": 0.8814,
+          "recall": 0.9934,
+          "f1": 0.934
+        }
+      }
+    },
+    "roman_bulge_sky_prior_96pct_flat": {
+      "n": 80000.0,
+      "accuracy": 0.9952,
+      "macro_f1": 0.9206,
+      "per_class": {
+        "Flat": {
+          "support": 76800.0,
+          "precision": 0.9962,
+          "recall": 0.999,
+          "f1": 0.9976
+        },
+        "PSPL": {
+          "support": 40.0,
+          "precision": 0.9796,
+          "recall": 0.7502,
+          "f1": 0.8497
+        },
+        "FFP": {
+          "support": 4.0,
+          "precision": 0.9894,
+          "recall": 0.7942,
+          "f1": 0.8811
+        },
+        "NonPSPL": {
+          "support": 8.0,
+          "precision": 0.973,
+          "recall": 0.9368,
+          "f1": 0.9545
+        },
+        "Transit": {
+          "support": 160.0,
+          "precision": 0.9979,
+          "recall": 0.7529,
+          "f1": 0.8583
+        },
+        "EclipsingBinary": {
+          "support": 480.0,
+          "precision": 0.9939,
+          "recall": 0.9333,
+          "f1": 0.9627
+        },
+        "Pulsator": {
+          "support": 1200.0,
+          "precision": 0.9697,
+          "recall": 0.9344,
+          "f1": 0.9517
+        },
+        "LongPeriodVar": {
+          "support": 1120.0,
+          "precision": 0.9566,
+          "recall": 0.8937,
+          "f1": 0.9241
+        },
+        "Eruptive": {
+          "support": 68.0,
+          "precision": 0.9888,
+          "recall": 0.9071,
+          "f1": 0.9462
+        },
+        "StellarFlare": {
+          "support": 120.0,
+          "precision": 0.908,
+          "recall": 0.8546,
+          "f1": 0.8805
+        }
+      }
+    },
+    "cascade_evaluation": {
+      "stage0_flat_vs_active": {
+        "roc_auc": 0.99869,
+        "pr_auc": 0.99986,
+        "recall_at_fixed_flat_fpr": {
+          "fpr<=0.01": 0.9763,
+          "fpr<=0.001": 0.9304,
+          "fpr<=0.0001": 0.8633
+        },
+        "early_tcut_lt15d_roc_auc": 0.99408,
+        "early_tcut_lt15d_pr_auc": 0.99859
+      },
+      "stage1_superclass_all5": {
+        "n": 80000.0,
+        "accuracy": 0.9759,
+        "macro_f1": 0.9731,
+        "per_class": {
+          "Flat": {
+            "support": 7665.0,
+            "precision": 0.9478,
+            "recall": 0.9596,
+            "f1": 0.9536
+          },
+          "Microlensing": {
+            "support": 23793.0,
+            "precision": 0.9801,
+            "recall": 0.9765,
+            "f1": 0.9783
+          },
+          "Dippers": {
+            "support": 17234.0,
+            "precision": 0.9913,
+            "recall": 0.9892,
+            "f1": 0.9902
+          },
+          "Periodic": {
+            "support": 15251.0,
+            "precision": 0.9657,
+            "recall": 0.9683,
+            "f1": 0.967
+          },
+          "Outbursts": {
+            "support": 16057.0,
+            "precision": 0.9765,
+            "recall": 0.9757,
+            "f1": 0.9761
+          }
+        }
+      },
+      "stage1_superclass_given_active": {
+        "n": 72335.0,
+        "accuracy": 0.9816,
+        "macro_f1": 0.9814,
+        "per_class": {
+          "Microlensing": {
+            "support": 23793.0,
+            "precision": 0.9814,
+            "recall": 0.979,
+            "f1": 0.9802
+          },
+          "Dippers": {
+            "support": 17234.0,
+            "precision": 0.9967,
+            "recall": 0.9953,
+            "f1": 0.996
+          },
+          "Periodic": {
+            "support": 15251.0,
+            "precision": 0.9681,
+            "recall": 0.975,
+            "f1": 0.9715
+          },
+          "Outbursts": {
+            "support": 16057.0,
+            "precision": 0.9786,
+            "recall": 0.977,
+            "f1": 0.9778
+          }
+        }
+      },
+      "stage2_intra_superclass": {
+        "Microlensing": {
+          "n": 23793.0,
+          "accuracy": 0.985,
+          "macro_f1": 0.9851,
+          "per_class": {
+            "PSPL": {
+              "support": 7319.0,
+              "precision": 0.9803,
+              "recall": 0.9734,
+              "f1": 0.9768
+            },
+            "FFP": {
+              "support": 7287.0,
+              "precision": 0.9936,
+              "recall": 0.9964,
+              "f1": 0.995
+            },
+            "NonPSPL": {
+              "support": 9187.0,
+              "precision": 0.9819,
+              "recall": 0.9852,
+              "f1": 0.9835
+            }
+          }
+        },
+        "Dippers": {
+          "n": 17234.0,
+          "accuracy": 0.998,
+          "macro_f1": 0.998,
+          "per_class": {
+            "Transit": {
+              "support": 9673.0,
+              "precision": 0.9987,
+              "recall": 0.9978,
+              "f1": 0.9982
+            },
+            "EclipsingBinary": {
+              "support": 7561.0,
+              "precision": 0.9972,
+              "recall": 0.9983,
+              "f1": 0.9978
+            }
+          }
+        },
+        "Periodic": {
+          "n": 15251.0,
+          "accuracy": 0.998,
+          "macro_f1": 0.998,
+          "per_class": {
+            "Pulsator": {
+              "support": 7274.0,
+              "precision": 0.9979,
+              "recall": 0.9978,
+              "f1": 0.9979
+            },
+            "LongPeriodVar": {
+              "support": 7977.0,
+              "precision": 0.998,
+              "recall": 0.9981,
+              "f1": 0.9981
+            }
+          }
+        },
+        "Outbursts": {
+          "n": 16057.0,
+          "accuracy": 0.9998,
+          "macro_f1": 0.9998,
+          "per_class": {
+            "Eruptive": {
+              "support": 7590.0,
+              "precision": 0.9997,
+              "recall": 0.9999,
+              "f1": 0.9998
+            },
+            "StellarFlare": {
+              "support": 8467.0,
+              "precision": 0.9999,
+              "recall": 0.9998,
+              "f1": 0.9998
+            }
+          }
+        }
+      },
+      "stage2_transit_vs_diluted_beb_active_fs_lt_025": {
+        "roc_auc": 0.9998,
+        "pr_auc": 0.99995,
+        "transit_recall_at_beb_fpr": {
+          "fpr<=0.01": 0.9993,
+          "fpr<=0.001": 0.9697,
+          "fpr<=0.0001": 0.7739
+        }
+      },
+      "cascade_vs_flat_argmax": {
+        "tau0=0.30": {
+          "accuracy": 0.9692,
+          "macro_f1": 0.9682,
+          "flat_f1": 0.9468,
+          "pspl_f1": 0.9151,
+          "nonpspl_f1": 0.9827,
+          "transit_f1": 0.9878
+        },
+        "tau0=0.50": {
+          "accuracy": 0.9707,
+          "macro_f1": 0.9698,
+          "flat_f1": 0.9545,
+          "pspl_f1": 0.9166,
+          "nonpspl_f1": 0.9827,
+          "transit_f1": 0.989
+        },
+        "tau0=0.70": {
+          "accuracy": 0.9702,
+          "macro_f1": 0.9693,
+          "flat_f1": 0.9498,
+          "pspl_f1": 0.9155,
+          "nonpspl_f1": 0.9827,
+          "transit_f1": 0.9883
+        },
+        "tau0=0.90": {
+          "accuracy": 0.9645,
+          "macro_f1": 0.9637,
+          "flat_f1": 0.918,
+          "pspl_f1": 0.91,
+          "nonpspl_f1": 0.9827,
+          "transit_f1": 0.981
+        }
+      }
+    },
+    "probability_and_uncertainty": {
+      "brier_score": 0.04324,
+      "nll_logloss": 0.0828,
+      "ece": 0.00157,
+      "mce": 0.73769,
+      "mean_classwise_ece": 0.00089,
+      "classwise_ece": {
+        "Flat": 0.00193,
+        "PSPL": 0.00155,
+        "FFP": 0.00078,
+        "NonPSPL": 0.00074,
+        "Transit": 0.00064,
+        "EclipsingBinary": 0.00057,
+        "Pulsator": 0.00074,
+        "LongPeriodVar": 0.00077,
+        "Eruptive": 0.00067,
+        "StellarFlare": 0.0005
+      },
+      "selective_classification": {
+        "aurc": 0.001606,
+        "acc_at_coverage": {
+          "cov=99%": 0.9762,
+          "cov=95%": 0.9893,
+          "cov=90%": 0.9955,
+          "cov=80%": 0.999,
+          "cov=70%": 0.9996
+        }
+      },
+      "mondrian_95_coverage": 0.9518,
+      "mondrian_95_mean_set_size": 0.98,
+      "mondrian_95_singleton_rate": 0.9653,
+      "mondrian_95_empty_rate": 0.0272,
+      "mondrian_95_per_class": {
+        "Flat": 0.9494,
+        "PSPL": 0.9544,
+        "FFP": 0.9514,
+        "NonPSPL": 0.9515,
+        "Transit": 0.9554,
+        "EclipsingBinary": 0.9486,
+        "Pulsator": 0.9486,
+        "LongPeriodVar": 0.9499,
+        "Eruptive": 0.9538,
+        "StellarFlare": 0.9537
+      },
+      "mondrian_top_ambiguous_pairs": [
+        {
+          "pair": "PSPL + LongPeriodVar",
+          "count": 344
+        },
+        {
+          "pair": "PSPL + Eruptive",
+          "count": 206
+        },
+        {
+          "pair": "Flat + PSPL",
+          "count": 31
+        },
+        {
+          "pair": "LongPeriodVar + Eruptive",
+          "count": 19
+        },
+        {
+          "pair": "Flat + LongPeriodVar",
+          "count": 3
+        }
+      ],
+      "mahalanobis_fpr95": 0.0514,
+      "mahalanobis_fpr99": 0.0107,
+      "epistemic_jsd_mean": 0.0,
+      "epistemic_jsd_correct": 0.0,
+      "epistemic_jsd_error": 0.0
+    },
+    "tail_denoms": {
+      "flat": 7665,
+      "true_pspl": 5434,
+      "diluted_beb_active": 2293,
+      "diluted_beb_all": 2321,
+      "transit": 9673
+    },
+    "tail_hits": {
+      "flat_to_nonpspl": {
+        "p>=0.50": 0,
+        "p>=0.80": 0,
+        "p>=0.90": 0,
+        "p>=0.95": 0,
+        "p>=0.99": 0
+      },
+      "flat_to_ffp": {
+        "p>=0.50": 14,
+        "p>=0.80": 8,
+        "p>=0.90": 6,
+        "p>=0.95": 3,
+        "p>=0.99": 1
+      },
+      "flat_to_transit": {
+        "p>=0.50": 86,
+        "p>=0.80": 40,
+        "p>=0.90": 26,
+        "p>=0.95": 18,
+        "p>=0.99": 1
+      },
+      "flat_to_flare": {
+        "p>=0.50": 24,
+        "p>=0.80": 18,
+        "p>=0.90": 15,
+        "p>=0.95": 8,
+        "p>=0.99": 2
+      },
+      "flat_to_active": {
+        "p>=0.50": 352,
+        "p>=0.80": 165,
+        "p>=0.90": 104,
+        "p>=0.95": 66,
+        "p>=0.99": 8
+      },
+      "true_pspl_to_nonpspl": {
+        "p>=0.50": 94,
+        "p>=0.80": 35,
+        "p>=0.90": 15,
+        "p>=0.95": 8,
+        "p>=0.99": 1
+      },
+      "diluted_beb_active_to_transit": {
+        "p>=0.50": 8,
+        "p>=0.80": 3,
+        "p>=0.90": 3,
+        "p>=0.95": 3,
+        "p>=0.99": 3
+      },
+      "diluted_beb_all_to_transit": {
+        "p>=0.50": 8,
+        "p>=0.80": 3,
+        "p>=0.90": 3,
+        "p>=0.95": 3,
+        "p>=0.99": 3
+      },
+      "transit_recall": {
+        "p>=0.50": 9554,
+        "p>=0.80": 9441,
+        "p>=0.90": 9316,
+        "p>=0.95": 9115,
+        "p>=0.99": 8242
+      },
+      "transit_active_recall": {
+        "p>=0.50": 9582,
+        "p>=0.80": 9484,
+        "p>=0.90": 9364,
+        "p>=0.95": 9184,
+        "p>=0.99": 8406
+      }
+    },
+    "tail_rates": {
+      "flat_to_nonpspl": {
+        "p>=0.50": 0.0,
+        "p>=0.80": 0.0,
+        "p>=0.90": 0.0,
+        "p>=0.95": 0.0,
+        "p>=0.99": 0.0
+      },
+      "flat_to_ffp": {
+        "p>=0.50": 0.0018265,
+        "p>=0.80": 0.0010437,
+        "p>=0.90": 0.0007828,
+        "p>=0.95": 0.0003914,
+        "p>=0.99": 0.0001305
+      },
+      "flat_to_transit": {
+        "p>=0.50": 0.0112198,
+        "p>=0.80": 0.0052185,
+        "p>=0.90": 0.003392,
+        "p>=0.95": 0.0023483,
+        "p>=0.99": 0.0001305
+      },
+      "flat_to_flare": {
+        "p>=0.50": 0.0031311,
+        "p>=0.80": 0.0023483,
+        "p>=0.90": 0.0019569,
+        "p>=0.95": 0.0010437,
+        "p>=0.99": 0.0002609
+      },
+      "flat_to_active": {
+        "p>=0.50": 0.045923,
+        "p>=0.80": 0.0215264,
+        "p>=0.90": 0.0135682,
+        "p>=0.95": 0.0086106,
+        "p>=0.99": 0.0010437
+      },
+      "true_pspl_to_nonpspl": {
+        "p>=0.50": 0.0172985,
+        "p>=0.80": 0.0064409,
+        "p>=0.90": 0.0027604,
+        "p>=0.95": 0.0014722,
+        "p>=0.99": 0.000184
+      },
+      "diluted_beb_active_to_transit": {
+        "p>=0.50": 0.0034889,
+        "p>=0.80": 0.0013083,
+        "p>=0.90": 0.0013083,
+        "p>=0.95": 0.0013083,
+        "p>=0.99": 0.0013083
+      },
+      "diluted_beb_all_to_transit": {
+        "p>=0.50": 0.0034468,
+        "p>=0.80": 0.0012925,
+        "p>=0.90": 0.0012925,
+        "p>=0.95": 0.0012925,
+        "p>=0.99": 0.0012925
+      },
+      "transit_recall": {
+        "p>=0.50": 0.9876977,
+        "p>=0.80": 0.9760157,
+        "p>=0.90": 0.9630931,
+        "p>=0.95": 0.9423137,
+        "p>=0.99": 0.8520624
+      },
+      "transit_active_recall": {
+        "p>=0.50": 0.9905924,
+        "p>=0.80": 0.9804611,
+        "p>=0.90": 0.9680554,
+        "p>=0.95": 0.9494469,
+        "p>=0.99": 0.8690169
+      }
+    },
+    "by_tcut": {
+      "06-12d": {
+        "n": 2086.0,
+        "accuracy": 0.9118,
+        "macro_f1": 0.9108,
+        "per_class": {
+          "Flat": {
+            "support": 460.0,
+            "precision": 0.9045,
+            "recall": 0.9674,
+            "f1": 0.9349
+          },
+          "PSPL": {
+            "support": 199.0,
+            "precision": 0.7831,
+            "recall": 0.7437,
+            "f1": 0.7629
+          },
+          "FFP": {
+            "support": 55.0,
+            "precision": 0.963,
+            "recall": 0.9455,
+            "f1": 0.9541
+          },
+          "NonPSPL": {
+            "support": 54.0,
+            "precision": 0.9434,
+            "recall": 0.9259,
+            "f1": 0.9346
+          },
+          "Transit": {
+            "support": 191.0,
+            "precision": 0.9742,
+            "recall": 0.9895,
+            "f1": 0.9818
+          },
+          "EclipsingBinary": {
+            "support": 306.0,
+            "precision": 0.9738,
+            "recall": 0.9706,
+            "f1": 0.9722
+          },
+          "Pulsator": {
+            "support": 308.0,
+            "precision": 0.9803,
+            "recall": 0.9675,
+            "f1": 0.9739
+          },
+          "LongPeriodVar": {
+            "support": 286.0,
+            "precision": 0.8229,
+            "recall": 0.8287,
+            "f1": 0.8258
+          },
+          "Eruptive": {
+            "support": 150.0,
+            "precision": 0.8583,
+            "recall": 0.7267,
+            "f1": 0.787
+          },
+          "StellarFlare": {
+            "support": 77.0,
+            "precision": 0.9625,
+            "recall": 1.0,
+            "f1": 0.9809
+          }
+        }
+      },
+      "12-24d": {
+        "n": 4894.0,
+        "accuracy": 0.9495,
+        "macro_f1": 0.9502,
+        "per_class": {
+          "Flat": {
+            "support": 750.0,
+            "precision": 0.9344,
+            "recall": 0.9693,
+            "f1": 0.9516
+          },
+          "PSPL": {
+            "support": 487.0,
+            "precision": 0.8686,
+            "recall": 0.8419,
+            "f1": 0.8551
+          },
+          "FFP": {
+            "support": 234.0,
+            "precision": 0.9787,
+            "recall": 0.9829,
+            "f1": 0.9808
+          },
+          "NonPSPL": {
+            "support": 290.0,
+            "precision": 0.9825,
+            "recall": 0.9655,
+            "f1": 0.9739
+          },
+          "Transit": {
+            "support": 608.0,
+            "precision": 0.9951,
+            "recall": 0.9934,
+            "f1": 0.9942
+          },
+          "EclipsingBinary": {
+            "support": 623.0,
+            "precision": 0.9904,
+            "recall": 0.9904,
+            "f1": 0.9904
+          },
+          "Pulsator": {
+            "support": 598.0,
+            "precision": 0.9833,
+            "recall": 0.9849,
+            "f1": 0.9841
+          },
+          "LongPeriodVar": {
+            "support": 619.0,
+            "precision": 0.9003,
+            "recall": 0.8901,
+            "f1": 0.8952
+          },
+          "Eruptive": {
+            "support": 373.0,
+            "precision": 0.8967,
+            "recall": 0.8847,
+            "f1": 0.8907
+          },
+          "StellarFlare": {
+            "support": 312.0,
+            "precision": 0.981,
+            "recall": 0.9904,
+            "f1": 0.9856
+          }
+        }
+      },
+      "24-40d": {
+        "n": 7899.0,
+        "accuracy": 0.9618,
+        "macro_f1": 0.9611,
+        "per_class": {
+          "Flat": {
+            "support": 1013.0,
+            "precision": 0.9448,
+            "recall": 0.9635,
+            "f1": 0.9541
+          },
+          "PSPL": {
+            "support": 716.0,
+            "precision": 0.8836,
+            "recall": 0.8799,
+            "f1": 0.8817
+          },
+          "FFP": {
+            "support": 527.0,
+            "precision": 0.9757,
+            "recall": 0.9886,
+            "f1": 0.9821
+          },
+          "NonPSPL": {
+            "support": 669.0,
+            "precision": 0.982,
+            "recall": 0.9761,
+            "f1": 0.979
+          },
+          "Transit": {
+            "support": 971.0,
+            "precision": 0.9938,
+            "recall": 0.9907,
+            "f1": 0.9923
+          },
+          "EclipsingBinary": {
+            "support": 941.0,
+            "precision": 0.9925,
+            "recall": 0.9872,
+            "f1": 0.9899
+          },
+          "Pulsator": {
+            "support": 824.0,
+            "precision": 0.989,
+            "recall": 0.983,
+            "f1": 0.986
+          },
+          "LongPeriodVar": {
+            "support": 862.0,
+            "precision": 0.9318,
+            "recall": 0.9188,
+            "f1": 0.9252
+          },
+          "Eruptive": {
+            "support": 686.0,
+            "precision": 0.93,
+            "recall": 0.93,
+            "f1": 0.93
+          },
+          "StellarFlare": {
+            "support": 690.0,
+            "precision": 0.9871,
+            "recall": 0.9942,
+            "f1": 0.9906
+          }
+        }
+      },
+      "40-60d": {
+        "n": 11865.0,
+        "accuracy": 0.974,
+        "macro_f1": 0.9735,
+        "per_class": {
+          "Flat": {
+            "support": 1191.0,
+            "precision": 0.9655,
+            "recall": 0.9631,
+            "f1": 0.9643
+          },
+          "PSPL": {
+            "support": 1141.0,
+            "precision": 0.9451,
+            "recall": 0.9202,
+            "f1": 0.9325
+          },
+          "FFP": {
+            "support": 969.0,
+            "precision": 0.9807,
+            "recall": 0.9938,
+            "f1": 0.9872
+          },
+          "NonPSPL": {
+            "support": 1337.0,
+            "precision": 0.9828,
+            "recall": 0.9858,
+            "f1": 0.9843
+          },
+          "Transit": {
+            "support": 1412.0,
+            "precision": 0.9908,
+            "recall": 0.9887,
+            "f1": 0.9897
+          },
+          "EclipsingBinary": {
+            "support": 1142.0,
+            "precision": 0.9894,
+            "recall": 0.9851,
+            "f1": 0.9873
+          },
+          "Pulsator": {
+            "support": 1123.0,
+            "precision": 0.9746,
+            "recall": 0.992,
+            "f1": 0.9832
+          },
+          "LongPeriodVar": {
+            "support": 1246.0,
+            "precision": 0.9508,
+            "recall": 0.9623,
+            "f1": 0.9565
+          },
+          "Eruptive": {
+            "support": 1060.0,
+            "precision": 0.9602,
+            "recall": 0.9557,
+            "f1": 0.9579
+          },
+          "StellarFlare": {
+            "support": 1244.0,
+            "precision": 0.9943,
+            "recall": 0.9895,
+            "f1": 0.9919
+          }
+        }
+      },
+      "60-72d": {
+        "n": 53256.0,
+        "accuracy": 0.9759,
+        "macro_f1": 0.9745,
+        "per_class": {
+          "Flat": {
+            "support": 4251.0,
+            "precision": 0.9507,
+            "recall": 0.9562,
+            "f1": 0.9534
+          },
+          "PSPL": {
+            "support": 4776.0,
+            "precision": 0.9391,
+            "recall": 0.9229,
+            "f1": 0.9309
+          },
+          "FFP": {
+            "support": 5502.0,
+            "precision": 0.9873,
+            "recall": 0.9885,
+            "f1": 0.9879
+          },
+          "NonPSPL": {
+            "support": 6837.0,
+            "precision": 0.9821,
+            "recall": 0.9851,
+            "f1": 0.9836
+          },
+          "Transit": {
+            "support": 6491.0,
+            "precision": 0.989,
+            "recall": 0.9872,
+            "f1": 0.9881
+          },
+          "EclipsingBinary": {
+            "support": 4549.0,
+            "precision": 0.9892,
+            "recall": 0.9866,
+            "f1": 0.9879
+          },
+          "Pulsator": {
+            "support": 4421.0,
+            "precision": 0.9846,
+            "recall": 0.9842,
+            "f1": 0.9844
+          },
+          "LongPeriodVar": {
+            "support": 4964.0,
+            "precision": 0.9614,
+            "recall": 0.9682,
+            "f1": 0.9648
+          },
+          "Eruptive": {
+            "support": 5321.0,
+            "precision": 0.9731,
+            "recall": 0.9711,
+            "f1": 0.9721
+          },
+          "StellarFlare": {
+            "support": 6144.0,
+            "precision": 0.9891,
+            "recall": 0.9941,
+            "f1": 0.9916
+          }
+        }
+      }
+    },
+    "by_mbase": {
+      "17.5-19.5": {
+        "n": 28618.0,
+        "accuracy": 0.9889,
+        "macro_f1": 0.9866,
+        "per_class": {
+          "Flat": {
+            "support": 2227.0,
+            "precision": 0.9757,
+            "recall": 0.9731,
+            "f1": 0.9744
+          },
+          "PSPL": {
+            "support": 2032.0,
+            "precision": 0.9609,
+            "recall": 0.9567,
+            "f1": 0.9588
+          },
+          "FFP": {
+            "support": 2190.0,
+            "precision": 0.9923,
+            "recall": 0.9968,
+            "f1": 0.9945
+          },
+          "NonPSPL": {
+            "support": 2583.0,
+            "precision": 0.983,
+            "recall": 0.9834,
+            "f1": 0.9832
+          },
+          "Transit": {
+            "support": 6313.0,
+            "precision": 0.9962,
+            "recall": 0.996,
+            "f1": 0.9961
+          },
+          "EclipsingBinary": {
+            "support": 2876.0,
+            "precision": 0.9983,
+            "recall": 0.9972,
+            "f1": 0.9977
+          },
+          "Pulsator": {
+            "support": 2251.0,
+            "precision": 0.9934,
+            "recall": 0.9969,
+            "f1": 0.9951
+          },
+          "LongPeriodVar": {
+            "support": 2647.0,
+            "precision": 0.9879,
+            "recall": 0.9838,
+            "f1": 0.9858
+          },
+          "Eruptive": {
+            "support": 1888.0,
+            "precision": 0.981,
+            "recall": 0.9857,
+            "f1": 0.9834
+          },
+          "StellarFlare": {
+            "support": 3611.0,
+            "precision": 0.997,
+            "recall": 0.9975,
+            "f1": 0.9972
+          }
+        }
+      },
+      "19.5-21.5": {
+        "n": 24450.0,
+        "accuracy": 0.979,
+        "macro_f1": 0.9778,
+        "per_class": {
+          "Flat": {
+            "support": 2375.0,
+            "precision": 0.9584,
+            "recall": 0.9604,
+            "f1": 0.9594
+          },
+          "PSPL": {
+            "support": 1952.0,
+            "precision": 0.9421,
+            "recall": 0.9421,
+            "f1": 0.9421
+          },
+          "FFP": {
+            "support": 2170.0,
+            "precision": 0.9917,
+            "recall": 0.9945,
+            "f1": 0.9931
+          },
+          "NonPSPL": {
+            "support": 2584.0,
+            "precision": 0.9842,
+            "recall": 0.9853,
+            "f1": 0.9847
+          },
+          "Transit": {
+            "support": 2918.0,
+            "precision": 0.9818,
+            "recall": 0.9801,
+            "f1": 0.981
+          },
+          "EclipsingBinary": {
+            "support": 2820.0,
+            "precision": 0.994,
+            "recall": 0.9908,
+            "f1": 0.9924
+          },
+          "Pulsator": {
+            "support": 2265.0,
+            "precision": 0.9881,
+            "recall": 0.9876,
+            "f1": 0.9879
+          },
+          "LongPeriodVar": {
+            "support": 2492.0,
+            "precision": 0.968,
+            "recall": 0.9699,
+            "f1": 0.9689
+          },
+          "Eruptive": {
+            "support": 1850.0,
+            "precision": 0.9793,
+            "recall": 0.9719,
+            "f1": 0.9756
+          },
+          "StellarFlare": {
+            "support": 3024.0,
+            "precision": 0.9911,
+            "recall": 0.9944,
+            "f1": 0.9927
+          }
+        }
+      },
+      "21.5-23.5": {
+        "n": 17352.0,
+        "accuracy": 0.9537,
+        "macro_f1": 0.9532,
+        "per_class": {
+          "Flat": {
+            "support": 1787.0,
+            "precision": 0.9324,
+            "recall": 0.9569,
+            "f1": 0.9445
+          },
+          "PSPL": {
+            "support": 1975.0,
+            "precision": 0.9132,
+            "recall": 0.8739,
+            "f1": 0.8931
+          },
+          "FFP": {
+            "support": 1821.0,
+            "precision": 0.9825,
+            "recall": 0.9868,
+            "f1": 0.9847
+          },
+          "NonPSPL": {
+            "support": 2343.0,
+            "precision": 0.9791,
+            "recall": 0.9791,
+            "f1": 0.9791
+          },
+          "Transit": {
+            "support": 441.0,
+            "precision": 0.9513,
+            "recall": 0.9297,
+            "f1": 0.9404
+          },
+          "EclipsingBinary": {
+            "support": 1625.0,
+            "precision": 0.9723,
+            "recall": 0.9705,
+            "f1": 0.9714
+          },
+          "Pulsator": {
+            "support": 1943.0,
+            "precision": 0.9723,
+            "recall": 0.9758,
+            "f1": 0.9741
+          },
+          "LongPeriodVar": {
+            "support": 2061.0,
+            "precision": 0.9135,
+            "recall": 0.9321,
+            "f1": 0.9227
+          },
+          "Eruptive": {
+            "support": 1809.0,
+            "precision": 0.9463,
+            "recall": 0.9348,
+            "f1": 0.9405
+          },
+          "StellarFlare": {
+            "support": 1547.0,
+            "precision": 0.9763,
+            "recall": 0.9864,
+            "f1": 0.9814
+          }
+        }
+      },
+      "23.5-26.5": {
+        "n": 9580.0,
+        "accuracy": 0.9281,
+        "macro_f1": 0.9326,
+        "per_class": {
+          "Flat": {
+            "support": 1276.0,
+            "precision": 0.9024,
+            "recall": 0.942,
+            "f1": 0.9218
+          },
+          "PSPL": {
+            "support": 1360.0,
+            "precision": 0.8653,
+            "recall": 0.836,
+            "f1": 0.8504
+          },
+          "FFP": {
+            "support": 1106.0,
+            "precision": 0.9621,
+            "recall": 0.9647,
+            "f1": 0.9634
+          },
+          "NonPSPL": {
+            "support": 1677.0,
+            "precision": 0.981,
+            "recall": 0.9875,
+            "f1": 0.9842
+          },
+          "Transit": {
+            "support": 1.0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          },
+          "EclipsingBinary": {
+            "support": 240.0,
+            "precision": 0.9353,
+            "recall": 0.9042,
+            "f1": 0.9195
+          },
+          "Pulsator": {
+            "support": 815.0,
+            "precision": 0.9679,
+            "recall": 0.9632,
+            "f1": 0.9656
+          },
+          "LongPeriodVar": {
+            "support": 777.0,
+            "precision": 0.8307,
+            "recall": 0.8275,
+            "f1": 0.8291
+          },
+          "Eruptive": {
+            "support": 2043.0,
+            "precision": 0.9413,
+            "recall": 0.9334,
+            "f1": 0.9373
+          },
+          "StellarFlare": {
+            "support": 285.0,
+            "precision": 0.942,
+            "recall": 0.9684,
+            "f1": 0.955
+          }
+        }
+      }
+    },
+    "by_fs": {
+      "fs<0.25": {
+        "n": 21741.0,
+        "accuracy": 0.9612,
+        "macro_f1": 0.9606,
+        "per_class": {
+          "Flat": {
+            "support": 3181.0,
+            "precision": 0.9489,
+            "recall": 0.9569,
+            "f1": 0.9529
+          },
+          "PSPL": {
+            "support": 2285.0,
+            "precision": 0.9196,
+            "recall": 0.8963,
+            "f1": 0.9078
+          },
+          "FFP": {
+            "support": 2234.0,
+            "precision": 0.9791,
+            "recall": 0.9848,
+            "f1": 0.9819
+          },
+          "NonPSPL": {
+            "support": 2579.0,
+            "precision": 0.9789,
+            "recall": 0.9911,
+            "f1": 0.985
+          },
+          "Transit": {
+            "support": 1096.0,
+            "precision": 0.9702,
+            "recall": 0.9799,
+            "f1": 0.975
+          },
+          "EclipsingBinary": {
+            "support": 2293.0,
+            "precision": 0.9911,
+            "recall": 0.973,
+            "f1": 0.982
+          },
+          "Pulsator": {
+            "support": 1735.0,
+            "precision": 0.97,
+            "recall": 0.9873,
+            "f1": 0.9786
+          },
+          "LongPeriodVar": {
+            "support": 1520.0,
+            "precision": 0.9087,
+            "recall": 0.8974,
+            "f1": 0.903
+          },
+          "Eruptive": {
+            "support": 2664.0,
+            "precision": 0.9579,
+            "recall": 0.9478,
+            "f1": 0.9528
+          },
+          "StellarFlare": {
+            "support": 2154.0,
+            "precision": 0.9799,
+            "recall": 0.9949,
+            "f1": 0.9873
+          }
+        }
+      },
+      "0.25-0.60": {
+        "n": 24626.0,
+        "accuracy": 0.9723,
+        "macro_f1": 0.9712,
+        "per_class": {
+          "Flat": {
+            "support": 2166.0,
+            "precision": 0.9459,
+            "recall": 0.9612,
+            "f1": 0.9535
+          },
+          "PSPL": {
+            "support": 2299.0,
+            "precision": 0.9299,
+            "recall": 0.9121,
+            "f1": 0.9209
+          },
+          "FFP": {
+            "support": 2231.0,
+            "precision": 0.9862,
+            "recall": 0.9915,
+            "f1": 0.9888
+          },
+          "NonPSPL": {
+            "support": 2769.0,
+            "precision": 0.9859,
+            "recall": 0.9845,
+            "f1": 0.9852
+          },
+          "Transit": {
+            "support": 2965.0,
+            "precision": 0.9898,
+            "recall": 0.9865,
+            "f1": 0.9882
+          },
+          "EclipsingBinary": {
+            "support": 2388.0,
+            "precision": 0.9899,
+            "recall": 0.9862,
+            "f1": 0.988
+          },
+          "Pulsator": {
+            "support": 2373.0,
+            "precision": 0.9853,
+            "recall": 0.9861,
+            "f1": 0.9857
+          },
+          "LongPeriodVar": {
+            "support": 2471.0,
+            "precision": 0.9448,
+            "recall": 0.9551,
+            "f1": 0.9499
+          },
+          "Eruptive": {
+            "support": 2302.0,
+            "precision": 0.9637,
+            "recall": 0.9566,
+            "f1": 0.9601
+          },
+          "StellarFlare": {
+            "support": 2662.0,
+            "precision": 0.9906,
+            "recall": 0.9936,
+            "f1": 0.9921
+          }
+        }
+      },
+      "fs>=0.60": {
+        "n": 33633.0,
+        "accuracy": 0.9763,
+        "macro_f1": 0.9737,
+        "per_class": {
+          "Flat": {
+            "support": 2318.0,
+            "precision": 0.9474,
+            "recall": 0.9638,
+            "f1": 0.9555
+          },
+          "PSPL": {
+            "support": 2735.0,
+            "precision": 0.9273,
+            "recall": 0.9144,
+            "f1": 0.9208
+          },
+          "FFP": {
+            "support": 2822.0,
+            "precision": 0.989,
+            "recall": 0.9897,
+            "f1": 0.9894
+          },
+          "NonPSPL": {
+            "support": 3839.0,
+            "precision": 0.9812,
+            "recall": 0.9779,
+            "f1": 0.9795
+          },
+          "Transit": {
+            "support": 5612.0,
+            "precision": 0.9937,
+            "recall": 0.9907,
+            "f1": 0.9922
+          },
+          "EclipsingBinary": {
+            "support": 2880.0,
+            "precision": 0.9869,
+            "recall": 0.9965,
+            "f1": 0.9917
+          },
+          "Pulsator": {
+            "support": 3166.0,
+            "precision": 0.9892,
+            "recall": 0.982,
+            "f1": 0.9856
+          },
+          "LongPeriodVar": {
+            "support": 3986.0,
+            "precision": 0.9626,
+            "recall": 0.9686,
+            "f1": 0.9656
+          },
+          "Eruptive": {
+            "support": 2624.0,
+            "precision": 0.9638,
+            "recall": 0.9642,
+            "f1": 0.964
+          },
+          "StellarFlare": {
+            "support": 3651.0,
+            "precision": 0.9937,
+            "recall": 0.9923,
+            "f1": 0.993
+          }
+        }
+      }
+    },
+    "by_bands": {
+      "F146-only": {
+        "n": 4461.0,
+        "accuracy": 0.8897,
+        "macro_f1": 0.894,
+        "per_class": {
+          "Flat": {
+            "support": 1009.0,
+            "precision": 0.8992,
+            "recall": 0.9455,
+            "f1": 0.9217
+          },
+          "PSPL": {
+            "support": 734.0,
+            "precision": 0.8145,
+            "recall": 0.7956,
+            "f1": 0.805
+          },
+          "FFP": {
+            "support": 541.0,
+            "precision": 0.9299,
+            "recall": 0.9556,
+            "f1": 0.9426
+          },
+          "NonPSPL": {
+            "support": 240.0,
+            "precision": 0.9628,
+            "recall": 0.9708,
+            "f1": 0.9668
+          },
+          "Transit": {
+            "support": 0.0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1": 0.0
+          },
+          "EclipsingBinary": {
+            "support": 137.0,
+            "precision": 0.9111,
+            "recall": 0.8978,
+            "f1": 0.9044
+          },
+          "Pulsator": {
+            "support": 502.0,
+            "precision": 0.9657,
+            "recall": 0.9522,
+            "f1": 0.9589
+          },
+          "LongPeriodVar": {
+            "support": 442.0,
+            "precision": 0.8005,
+            "recall": 0.7534,
+            "f1": 0.7762
+          },
+          "Eruptive": {
+            "support": 779.0,
+            "precision": 0.8909,
+            "recall": 0.8703,
+            "f1": 0.8805
+          },
+          "StellarFlare": {
+            "support": 77.0,
+            "precision": 0.8846,
+            "recall": 0.8961,
+            "f1": 0.8903
+          }
+        }
+      },
+      "F146+1col": {
+        "n": 16307.0,
+        "accuracy": 0.9539,
+        "macro_f1": 0.9537,
+        "per_class": {
+          "Flat": {
+            "support": 1811.0,
+            "precision": 0.9342,
+            "recall": 0.9486,
+            "f1": 0.9414
+          },
+          "PSPL": {
+            "support": 1844.0,
+            "precision": 0.9197,
+            "recall": 0.8764,
+            "f1": 0.8975
+          },
+          "FFP": {
+            "support": 1795.0,
+            "precision": 0.9871,
+            "recall": 0.9788,
+            "f1": 0.9829
+          },
+          "NonPSPL": {
+            "support": 1754.0,
+            "precision": 0.9812,
+            "recall": 0.984,
+            "f1": 0.9826
+          },
+          "Transit": {
+            "support": 506.0,
+            "precision": 0.9559,
+            "recall": 0.9427,
+            "f1": 0.9493
+          },
+          "EclipsingBinary": {
+            "support": 1461.0,
+            "precision": 0.9759,
+            "recall": 0.9719,
+            "f1": 0.9739
+          },
+          "Pulsator": {
+            "support": 1705.0,
+            "precision": 0.9732,
+            "recall": 0.9795,
+            "f1": 0.9763
+          },
+          "LongPeriodVar": {
+            "support": 2140.0,
+            "precision": 0.9139,
+            "recall": 0.9421,
+            "f1": 0.9277
+          },
+          "Eruptive": {
+            "support": 1345.0,
+            "precision": 0.9284,
+            "recall": 0.916,
+            "f1": 0.9222
+          },
+          "StellarFlare": {
+            "support": 1946.0,
+            "precision": 0.9771,
+            "recall": 0.9887,
+            "f1": 0.9829
+          }
+        }
+      },
+      "All-3-bands": {
+        "n": 59232.0,
+        "accuracy": 0.9818,
+        "macro_f1": 0.9802,
+        "per_class": {
+          "Flat": {
+            "support": 4845.0,
+            "precision": 0.9632,
+            "recall": 0.9676,
+            "f1": 0.9654
+          },
+          "PSPL": {
+            "support": 4741.0,
+            "precision": 0.945,
+            "recall": 0.9378,
+            "f1": 0.9414
+          },
+          "FFP": {
+            "support": 4951.0,
+            "precision": 0.9906,
+            "recall": 0.996,
+            "f1": 0.9933
+          },
+          "NonPSPL": {
+            "support": 7193.0,
+            "precision": 0.9828,
+            "recall": 0.9839,
+            "f1": 0.9833
+          },
+          "Transit": {
+            "support": 9167.0,
+            "precision": 0.9917,
+            "recall": 0.9907,
+            "f1": 0.9912
+          },
+          "EclipsingBinary": {
+            "support": 5963.0,
+            "precision": 0.9941,
+            "recall": 0.9916,
+            "f1": 0.9929
+          },
+          "Pulsator": {
+            "support": 5067.0,
+            "precision": 0.9884,
+            "recall": 0.9895,
+            "f1": 0.989
+          },
+          "LongPeriodVar": {
+            "support": 5395.0,
+            "precision": 0.9718,
+            "recall": 0.9705,
+            "f1": 0.9712
+          },
+          "Eruptive": {
+            "support": 5466.0,
+            "precision": 0.9797,
+            "recall": 0.9782,
+            "f1": 0.9789
+          },
+          "StellarFlare": {
+            "support": 6444.0,
+            "precision": 0.9941,
+            "recall": 0.996,
+            "f1": 0.995
+          }
+        }
+      }
+    },
+    "cm_raw": [
+      [
+        7360,
+        54,
+        14,
+        0,
+        86,
+        17,
+        22,
+        63,
+        24,
+        25
+      ],
+      [
+        93,
+        6646,
+        37,
+        151,
+        0,
+        2,
+        1,
+        226,
+        163,
+        0
+      ],
+      [
+        5,
+        12,
+        7205,
+        10,
+        0,
+        0,
+        0,
+        0,
+        9,
+        46
+      ],
+      [
+        0,
+        126,
+        8,
+        9036,
+        0,
+        0,
+        1,
+        7,
+        8,
+        1
+      ],
+      [
+        92,
+        0,
+        0,
+        0,
+        9559,
+        21,
+        1,
+        0,
+        0,
+        0
+      ],
+      [
+        27,
+        0,
+        0,
+        0,
+        11,
+        7456,
+        66,
+        1,
+        0,
+        0
+      ],
+      [
+        32,
+        2,
+        1,
+        2,
+        1,
+        41,
+        7162,
+        13,
+        1,
+        19
+      ],
+      [
+        99,
+        197,
+        1,
+        0,
+        0,
+        1,
+        11,
+        7585,
+        83,
+        0
+      ],
+      [
+        53,
+        142,
+        17,
+        3,
+        0,
+        0,
+        2,
+        115,
+        7257,
+        1
+      ],
+      [
+        6,
+        0,
+        31,
+        0,
+        0,
+        0,
+        18,
+        0,
+        1,
+        8411
+      ]
+    ],
+    "cm_invw": [
+      [
+        575641.66,
+        6409.2,
+        4658.64,
+        0.0,
+        7656.19,
+        10599.99,
+        7831.54,
+        13698.44,
+        4178.53,
+        6873.13
+      ],
+      [
+        2624.87,
+        198955.92,
+        1196.84,
+        5160.12,
+        0.0,
+        42.41,
+        21.21,
+        6750.63,
+        5208.51,
+        0.0
+      ],
+      [
+        61.96,
+        137.32,
+        88413.93,
+        101.14,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        100.14,
+        570.08
+      ],
+      [
+        0.0,
+        126.0,
+        8.0,
+        9036.0,
+        0.0,
+        0.0,
+        1.0,
+        7.0,
+        8.0,
+        1.0
+      ],
+      [
+        239.62,
+        0.0,
+        0.0,
+        0.0,
+        24896.92,
+        54.7,
+        2.6,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        450.31,
+        0.0,
+        0.0,
+        0.0,
+        183.46,
+        124350.92,
+        1100.75,
+        16.68,
+        0.0,
+        0.0
+      ],
+      [
+        518.51,
+        25.69,
+        12.85,
+        25.69,
+        12.85,
+        542.03,
+        93169.23,
+        213.04,
+        12.85,
+        520.35
+      ],
+      [
+        696.82,
+        1386.61,
+        7.04,
+        0.0,
+        0.0,
+        7.04,
+        77.42,
+        53387.98,
+        584.21,
+        0.0
+      ],
+      [
+        835.77,
+        2239.23,
+        268.08,
+        47.31,
+        0.0,
+        0.0,
+        31.54,
+        1813.46,
+        114437.31,
+        15.77
+      ],
+      [
+        42.29,
+        0.0,
+        218.51,
+        0.0,
+        0.0,
+        0.0,
+        126.88,
+        0.0,
+        7.05,
+        59286.71
+      ]
+    ],
+    "cm_sky_counts": [
+      [
+        7657,
+        0,
+        0,
+        0,
+        0,
+        0,
+        3,
+        4,
+        0,
+        1
+      ],
+      [
+        1336,
+        5491,
+        3,
+        38,
+        0,
+        0,
+        0,
+        378,
+        73,
+        0
+      ],
+      [
+        1419,
+        15,
+        5787,
+        1,
+        0,
+        0,
+        0,
+        0,
+        8,
+        57
+      ],
+      [
+        232,
+        300,
+        4,
+        8606,
+        0,
+        0,
+        5,
+        22,
+        18,
+        0
+      ],
+      [
+        2373,
+        0,
+        0,
+        0,
+        7283,
+        17,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        442,
+        0,
+        0,
+        0,
+        4,
+        7057,
+        58,
+        0,
+        0,
+        0
+      ],
+      [
+        451,
+        0,
+        0,
+        0,
+        0,
+        15,
+        6797,
+        9,
+        0,
+        2
+      ],
+      [
+        837,
+        1,
+        0,
+        0,
+        0,
+        0,
+        8,
+        7129,
+        2,
+        0
+      ],
+      [
+        479,
+        24,
+        0,
+        0,
+        0,
+        0,
+        2,
+        199,
+        6885,
+        1
+      ],
+      [
+        1218,
+        0,
+        1,
+        0,
+        0,
+        0,
+        12,
+        0,
+        0,
+        7236
+      ]
+    ],
+    "true_x_pred": [
+      [
+        5321,
+        0,
+        0,
+        0,
+        35,
+        1,
+        5,
+        6,
+        2,
+        4
+      ],
+      [
+        106,
+        4958,
+        25,
+        94,
+        0,
+        2,
+        1,
+        170,
+        114,
+        0
+      ],
+      [
+        90,
+        11,
+        7133,
+        8,
+        0,
+        0,
+        0,
+        0,
+        8,
+        46
+      ],
+      [
+        635,
+        1859,
+        103,
+        9095,
+        1,
+        0,
+        2,
+        85,
+        76,
+        2
+      ],
+      [
+        893,
+        0,
+        0,
+        0,
+        9607,
+        22,
+        2,
+        1,
+        0,
+        0
+      ],
+      [
+        49,
+        0,
+        0,
+        0,
+        11,
+        7466,
+        66,
+        1,
+        0,
+        0
+      ],
+      [
+        87,
+        2,
+        1,
+        2,
+        1,
+        43,
+        7095,
+        10,
+        1,
+        1
+      ],
+      [
+        286,
+        207,
+        1,
+        0,
+        0,
+        2,
+        11,
+        7619,
+        87,
+        0
+      ],
+      [
+        97,
+        142,
+        18,
+        3,
+        0,
+        0,
+        2,
+        115,
+        7257,
+        1
+      ],
+      [
+        203,
+        0,
+        33,
+        0,
+        2,
+        2,
+        100,
+        3,
+        1,
+        8449
+      ]
+    ]
+  }
+}

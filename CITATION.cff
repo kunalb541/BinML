@@ -25,15 +25,20 @@ preferred-citation:
   authors:
     - given-names: Kunal
       family-names: Bhatia
+      affiliation: "Independent Researcher"
       orcid: "https://orcid.org/0009-0007-4447-6325"
   year: 2026
-  journal: "arXiv e-prints (under review, Astronomy and Computing)"
+  journal: "arXiv e-prints"
+  status: submitted
   doi: "10.48550/arXiv.2612.04300"
   url: "https://arxiv.org/abs/2612.04300"
-  identifiers:
-    - type: url
-      value: "https://arxiv.org/abs/2612.04300"
-      description: "arXiv preprint (arXiv:2612.04300)"
-    - type: doi
-      value: "10.2139/ssrn.7295158"
-      description: "SSRN preprint"
+references:
+  - type: article
+    title: "BinML: Detectability-Conditioned Anomaly Triage for Synthetic Roman-like Partial Light Curves (earlier SSRN preprint)"
+    authors:
+      - given-names: Kunal
+        family-names: Bhatia
+        orcid: "https://orcid.org/0009-0007-4447-6325"
+    year: 2026
+    doi: "10.2139/ssrn.7295158"
+    url: "https://ssrn.com/abstract=7295158"

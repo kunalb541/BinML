@@ -1,0 +1,21 @@
+[Unit]
+Description=Roman·BinML 2-day photometry ingest and batched CPU classification
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=broker
+Group=broker
+WorkingDirectory=/opt/BinML
+Environment=BINML_BROKER_DB=/var/lib/roman-broker/roman_broker.db
+Environment=BINML_BROKER_WEIGHTS=gapaware
+Environment=BINML_BROKER_MODE=replay
+Environment=BINML_BROKER_REPLAY_SOURCE=rmdc26
+ExecStart=/opt/BinML/.venv/bin/binml-broker step --step-days 2.0
+Nice=10
+MemoryMax=1200M
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/roman-broker

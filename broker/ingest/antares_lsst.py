@@ -1,0 +1,773 @@
+"""Live Vera C. Rubin Observatory / LSST alert ingester via the public NOIRLab ANTARES v2 REST API.
+
+Streams REAL Vera C. Rubin Observatory (`ant_survey == 4`, `lsst:*`) alerts from
+`https://api.antares.noirlab.edu/v2` with ZERO login or API key required — unlocking 10,000+
+live Rubin transients alongside Fink LSST:
+  - Queries live Rubin/LSST Elasticsearch tags (`young_rubin_transients`, plus optional
+    LSST-filtered science tags).
+  - Extracts exact signed Rubin DIA fluxes (`lsst_diaSource_psfFlux` & `lsst_diaSource_psfFluxErr`
+    in nJy, AB ZP = 31.4 -> FLUXCAL ZP = 27.5), filtering `lsst_diaSource_glint_trail`,
+    `lsst_diaSource_pixelFlags_offimage`, and `lsst_diaSource_pixelFlags_saturated` artifacts.
+  - Fetches `/v2/loci/{locus_id}/catalog-matches` (`sdss_gals`, `gaia_dr3_variability`, `vsx`,
+    `tns`, `milliquas`) to populate ALL 15 observation-time `BinML-LSST v2` metadata features
+    (photo-z, photo-z sigma, Milky Way E(B-V), exact sky offset `hostgal_snsep` in arcsec,
+    and host `r`-band mag + `g - r` color!).
+  - Uses official Rubin `lsst_diaSource_diaObjectId` when present so ANTARES and Fink alerts
+    for the same Rubin transient merge cleanly in `lsst_broker.db`!
+"""
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import json
+import logging
+import math
+import re
+import threading
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+from urllib.parse import quote
+
+import httpx
+import numpy as np
+
+from pipeline.lsst.features_lsst import (
+    MAX_SEQ_LEN_LSST,
+    encode_lsst_metadata,
+    nJy_to_fluxcal,
+    tokenize_lsst_lightcurve,
+)
+from pipeline.lsst.features_lsst_v2 import (
+    _is_true_flag,
+    _valid_float,
+    encode_lsst_metadata_v2,
+    tokenize_lsst_v2_lightcurve,
+)
+from ..db import angular_sep_deg, utc_now_iso
+from ..lsst_db import LSSTAlertStore
+from ..lsst_scorer import OnnxLSSTEnsembleScorer
+
+log = logging.getLogger(__name__)
+
+ANTARES_V2_API_BASE = "https://api.antares.noirlab.edu/v2"
+MAX_ANTARES_RESPONSE_BYTES = 25_165_824  # 24 MB safety cap (accommodates rich multi-year Galactic VSX loci)
+ANTARES_MAX_ES_OFFSET = 9950  # ANTARES Elasticsearch index.max_result_window is 10,000
+DEFAULT_ANTARES_LSST_TAGS: Tuple[str, ...] = (
+    "young_rubin_transients",
+    "rubin_galactic_vsx",
+    "rubin_dwarf_novae",
+)
+_SAFE_LOCUS_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+
+# Named Elasticsearch queries for Vera C. Rubin / LSST streams on NOIRLab ANTARES v2
+_ANTARES_LSST_QUERY_SPECS: Dict[str, Dict[str, Any]] = {
+    "young_rubin_transients": {"query": {"term": {"tags": "young_rubin_transients"}}},
+    "rubin_galactic_vsx": {
+        "query": {
+            "bool": {
+                "must": [
+                    {"exists": {"field": "properties.survey.lsst"}},
+                    {"term": {"catalogs": "vsx"}},
+                ],
+                "must_not": [{"term": {"tags": "extragalactic"}}],
+            }
+        }
+    },
+    "rubin_dwarf_novae": {
+        "query": {
+            "bool": {
+                "must": [
+                    {"exists": {"field": "properties.survey.lsst"}},
+                    {"term": {"tags": "dwarf_nova_outburst"}},
+                ]
+            }
+        }
+    },
+    "rubin_quality": {
+        "query": {
+            "bool": {
+                "must": [
+                    {"exists": {"field": "properties.survey.lsst"}},
+                    {"term": {"tags": "lsst_scimma_quality_transient"}},
+                ]
+            }
+        }
+    },
+    "rubin_all": {"query": {"exists": {"field": "properties.survey.lsst"}}},
+}
+
+# Schlafly & Finkbeiner (2011) A_r / E(B-V) conversion for SDSS extinction_r -> Milky Way E(B-V)
+_SDSS_AR_PER_EBV = 2.285
+
+
+def _safe_json_obj(resp: httpx.Response) -> Dict[str, Any]:
+    if len(resp.content) > MAX_ANTARES_RESPONSE_BYTES:
+        raise ValueError(f"Upstream ANTARES response exceeds {MAX_ANTARES_RESPONSE_BYTES} byte safety cap")
+    parsed = resp.json()
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def fetch_antares_lsst_loci(
+    tag: str = "young_rubin_transients",
+    *,
+    limit: int = 100,
+    api_base: str = ANTARES_V2_API_BASE,
+    client: Optional[httpx.Client] = None,
+    skip_known: Optional[Dict[str, float]] = None,
+    start_offset: int = 0,
+    max_scan: int = 9900,
+    sort_field: str = "-properties.newest_alert_observation_time",
+    stop_event: Optional[threading.Event] = None,
+    out_meta: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    """Fetch live Rubin/LSST loci (`lsst:*`) matching an ANTARES v2 tag, supporting cursor offsets & skipping unchanged loci."""
+    own = client is None
+    cli = client or httpx.Client(timeout=20.0, follow_redirects=True)
+    base = api_base.rstrip("/")
+    es_q = _ANTARES_LSST_QUERY_SPECS.get(tag) or {"query": {"term": {"tags": tag}}}
+    out: List[Dict[str, Any]] = []
+    seen = set()
+    reached_end = False
+    try:
+        # ANTARES v2 paginates via `offset` & `limit` up to 100 loci/page (Elasticsearch max window 10,000)
+        target = max(1, int(limit))
+        offset = max(0, min(int(start_offset), ANTARES_MAX_ES_OFFSET))
+        scan_end = min(ANTARES_MAX_ES_OFFSET, offset + max(target, int(max_scan)))
+        while len(out) < target and offset < scan_end:
+            if stop_event is not None and stop_event.is_set():
+                break
+            rem_window = scan_end - offset
+            if rem_window <= 0:
+                reached_end = True
+                break
+            page_lim = min(100, rem_window, max(25, (target - len(out)) + (100 if skip_known else 10)))
+            if offset + page_lim > ANTARES_MAX_ES_OFFSET:
+                page_lim = ANTARES_MAX_ES_OFFSET - offset
+            if page_lim <= 0:
+                reached_end = True
+                break
+            r = cli.get(
+                f"{base}/loci",
+                params={
+                    "elasticsearch_query": json.dumps(es_q),
+                    "sort": sort_field,
+                    "offset": offset,
+                    "limit": page_lim,
+                },
+            )
+            r.raise_for_status()
+            rows = _safe_json_obj(r).get("data") or []
+            if not rows:
+                reached_end = True
+                break
+            offset += len(rows)
+            for item in rows:
+                loc = item.get("locus") if isinstance(item, dict) and isinstance(item.get("locus"), dict) else item
+                if not isinstance(loc, dict):
+                    continue
+                lid = str(loc.get("locus_id") or loc.get("id") or "").strip()
+                if not lid or lid in seen:
+                    continue
+                props = loc.get("properties") or {}
+                newest_id = str(props.get("newest_alert_id") or "")
+                survey_map = props.get("survey") if isinstance(props.get("survey"), dict) else {}
+                lsst_survey = survey_map.get("lsst")
+                has_lsst_survey = bool(lsst_survey) and (
+                    not isinstance(lsst_survey, dict)
+                    or bool(lsst_survey.get("dia_object_id"))
+                    or bool(lsst_survey.get("ss_object_id"))
+                )
+                # Keep strictly loci with genuine Vera C. Rubin / LSST photometry (supports both LSST-only and multi-survey Galactic VSX loci)
+                if not newest_id.startswith("lsst:") and not has_lsst_survey:
+                    continue
+                seen.add(lid)
+                if skip_known and lid in skip_known:
+                    newest_mjd = _valid_float(props.get("newest_alert_observation_time"), 40000.0, 90000.0)
+                    if newest_mjd is None or newest_mjd <= skip_known[lid] + 1e-4:
+                        continue
+                out.append(loc)
+                if len(out) >= target:
+                    break
+            if len(rows) < page_lim or offset >= ANTARES_MAX_ES_OFFSET:
+                reached_end = True
+                break
+        if out_meta is not None:
+            out_meta["next_offset"] = offset
+            out_meta["reached_end"] = reached_end
+        return out
+    finally:
+        if own:
+            cli.close()
+
+
+def fetch_antares_locus_alerts_and_cats(
+    locus_id: str,
+    *,
+    api_base: str = ANTARES_V2_API_BASE,
+    client: Optional[httpx.Client] = None,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Fetch alert history and catalog cross-matches for one ANTARES v2 locus (skips redundant `/loci/{id}` GET)."""
+    own = client is None
+    cli = client or httpx.Client(timeout=25.0, follow_redirects=True)
+    base = api_base.rstrip("/")
+    lid = str(locus_id).strip()
+    if not _SAFE_LOCUS_ID_RE.match(lid) or ".." in lid or lid.startswith("."):
+        raise ValueError(f"Invalid ANTARES locus_id: {locus_id!r}")
+    lid_q = quote(lid, safe="")
+    try:
+        r_al = cli.get(f"{base}/loci/{lid_q}/alerts")
+        r_al.raise_for_status()
+        alerts = [a for a in (_safe_json_obj(r_al).get("data") or []) if isinstance(a, dict)]
+
+        cat_matches: List[Dict[str, Any]] = []
+        try:
+            r_cat = cli.get(f"{base}/loci/{lid_q}/catalog-matches")
+            if r_cat.status_code == 200:
+                cat_matches = [c for c in (_safe_json_obj(r_cat).get("data") or []) if isinstance(c, dict)]
+        except Exception as exc:
+            log.debug("ANTARES catalog-matches skipped for %s: %s", lid, exc)
+        return alerts, cat_matches
+    finally:
+        if own:
+            cli.close()
+
+
+def fetch_antares_locus_bundle(
+    locus_id: str,
+    *,
+    api_base: str = ANTARES_V2_API_BASE,
+    client: Optional[httpx.Client] = None,
+) -> Tuple[Dict[str, Any], List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Fetch locus metadata, alert history, and catalog cross-matches for one ANTARES v2 locus."""
+    own = client is None
+    cli = client or httpx.Client(timeout=25.0, follow_redirects=True)
+    base = api_base.rstrip("/")
+    lid = str(locus_id).strip()
+    if not _SAFE_LOCUS_ID_RE.match(lid) or ".." in lid or lid.startswith("."):
+        raise ValueError(f"Invalid ANTARES locus_id: {locus_id!r}")
+    lid_q = quote(lid, safe="")
+    try:
+        r_loc = cli.get(f"{base}/loci/{lid_q}")
+        r_loc.raise_for_status()
+        loc_data = _safe_json_obj(r_loc).get("data") or {}
+        if isinstance(loc_data, dict) and isinstance(loc_data.get("locus"), dict):
+            loc_data = loc_data["locus"]
+
+        r_al = cli.get(f"{base}/loci/{lid_q}/alerts")
+        r_al.raise_for_status()
+        alerts = [a for a in (_safe_json_obj(r_al).get("data") or []) if isinstance(a, dict)]
+
+        cat_matches: List[Dict[str, Any]] = []
+        try:
+            r_cat = cli.get(f"{base}/loci/{lid_q}/catalog-matches")
+            if r_cat.status_code == 200:
+                cat_matches = [c for c in (_safe_json_obj(r_cat).get("data") or []) if isinstance(c, dict)]
+        except Exception as exc:
+            log.debug("ANTARES catalog-matches skipped for %s: %s", lid, exc)
+
+        return loc_data if isinstance(loc_data, dict) else {}, alerts, cat_matches
+    finally:
+        if own:
+            cli.close()
+
+
+def tokenize_antares_v2_lsst_locus(
+    locus_data: Dict[str, Any],
+    alerts: Sequence[Dict[str, Any]],
+    catalog_matches: Sequence[Dict[str, Any]] = (),
+    *,
+    use_v2_meta: bool = True,
+    horizon_days: Optional[float] = None,
+    max_len: int = MAX_SEQ_LEN_LSST,
+    filter_artifacts: bool = True,
+) -> Dict[str, Any]:
+    """Convert an ANTARES v2 Rubin/LSST locus + alerts + catalog matches into `BinML-LSST` tensors."""
+    mjds: List[float] = []
+    bands: List[str] = []
+    fluxes_njy: List[float] = []
+    errs_njy: List[float] = []
+    dets: List[bool] = []
+    seen_keys = set()
+
+    dia_oid: str = ""
+    ra_f = _valid_float(locus_data.get("ra"), -360.0, 360.0)
+    dec_f = _valid_float(locus_data.get("dec"), -90.0, 90.0)
+    best_rel: Optional[float] = None
+    n_filtered = 0
+
+    for al in alerts:
+        p = al.get("properties") if isinstance(al.get("properties"), dict) else al
+        # Filter strictly to Vera C. Rubin / LSST detections (`ant_survey == 4` or `lsst_diaSource_psfFlux` present)
+        is_lsst_row = (p.get("ant_survey") == 4) or ("lsst_diaSource_psfFlux" in p)
+        if not is_lsst_row:
+            continue
+        if filter_artifacts and (
+            _is_true_flag(p.get("lsst_diaSource_glint_trail"))
+            or _is_true_flag(p.get("lsst_diaSource_pixelFlags_offimage"))
+            or _is_true_flag(p.get("lsst_diaSource_pixelFlags_saturated"))
+        ):
+            n_filtered += 1
+            continue
+
+        t = _valid_float(p.get("lsst_diaSource_midpointMjdTai") or p.get("ant_mjd") or al.get("mjd"), 40000.0, 90000.0)
+        b_raw = p.get("lsst_diaSource_band") or p.get("ant_passband")
+        fl = _valid_float(p.get("lsst_diaSource_psfFlux"))
+        fe = _valid_float(p.get("lsst_diaSource_psfFluxErr"), 1e-9, 1e15)
+        if t is None or b_raw is None or fl is None or fe is None:
+            continue
+        b = str(b_raw).strip().lower()
+        if b not in ("u", "g", "r", "i", "z", "y"):
+            continue
+        key = (b, round(t, 4))
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        mjds.append(t)
+        bands.append(b)
+        fluxes_njy.append(fl)
+        errs_njy.append(fe)
+        dets.append(True)
+
+        if not dia_oid and p.get("lsst_diaSource_diaObjectId") is not None:
+            dia_oid = str(p["lsst_diaSource_diaObjectId"]).strip()
+        if ra_f is None:
+            ra_f = _valid_float(p.get("lsst_diaSource_ra") or p.get("ant_ra"), -360.0, 360.0)
+        if dec_f is None:
+            dec_f = _valid_float(p.get("lsst_diaSource_dec") or p.get("ant_dec"), -90.0, 90.0)
+        rel_v = _valid_float(p.get("lsst_diaSource_reliability"), 0.0, 1.0)
+        if rel_v is not None:
+            best_rel = rel_v
+
+    fl_cal, fe_cal = nJy_to_fluxcal(
+        np.asarray(fluxes_njy, dtype=np.float64),
+        np.asarray(errs_njy, dtype=np.float64),
+    )
+
+    # Extract rich observation-time host & catalog context from ANTARES `/catalog-matches`
+    host_pz: Optional[float] = None
+    host_pze: Optional[float] = None
+    host_sep_arcsec: Optional[float] = None
+    host_mg: Optional[float] = None
+    host_mr: Optional[float] = None
+    mwebv: Optional[float] = None
+    host_nm = 0
+    tns_name: Optional[str] = None
+    tns_type: Optional[str] = None
+    vsx_type: Optional[str] = None
+    gaia_name: Optional[str] = None
+    simbad_otype: Optional[str] = None
+
+    host_candidates: List[Tuple[float, int, Optional[float], Optional[float], Optional[float], Optional[float], Optional[float]]] = []
+    for cm in catalog_matches:
+        cname = str(cm.get("catalog_name") or "").strip().lower()
+        cp = cm.get("properties") if isinstance(cm.get("properties"), dict) else {}
+        cm_ra = _valid_float(cm.get("ra"), -360.0, 360.0)
+        cm_dec = _valid_float(cm.get("dec"), -90.0, 90.0)
+        sep_arcsec: Optional[float] = None
+        if ra_f is not None and dec_f is not None and cm_ra is not None and cm_dec is not None:
+            sep_arcsec = angular_sep_deg(ra_f, dec_f, cm_ra, cm_dec) * 3600.0
+
+        if "tns" in cname:
+            raw_n = str(cp.get("name") or cp.get("fullname") or cm.get("object_id") or "").strip()
+            pref = str(cp.get("name_prefix") or "").strip()
+            if raw_n:
+                tns_name = (
+                    f"{pref} {raw_n}".strip()
+                    if (pref and not raw_n.upper().startswith(pref.upper()))
+                    else raw_n
+                )
+            tns_type = str(cp.get("type") or cp.get("objtype") or "").strip() or tns_type
+        elif "vsx" in cname:
+            vsx_type = str(cp.get("Type") or cp.get("type") or "").strip() or vsx_type
+        elif "gaia" in cname:
+            gaia_name = str(cm.get("object_id") or "").strip() or gaia_name
+        elif "simbad" in cname:
+            simbad_otype = str(cp.get("otype") or "").strip() or simbad_otype
+
+        if any(tok in cname for tok in ("sdss_gals", "legacy", "glade", "ned", "milliquas")):
+            ar_c = _valid_float(cp.get("extinction_r"), 0.0, 30.0)
+            if ar_c is not None and mwebv is None:
+                mwebv = ar_c / _SDSS_AR_PER_EBV
+            if sep_arcsec is not None and sep_arcsec > 30.0:
+                continue
+
+            def _first_valid(keys: Sequence[str], lo: float, hi: float) -> Optional[float]:
+                for k in keys:
+                    val = _valid_float(cp.get(k), lo, hi)
+                    if val is not None:
+                        return val
+                return None
+
+            z_c = _first_valid(("z", "photoz", "z_phot", "redshift"), 1e-4, 10.0)
+            ze_c = _first_valid(("zErr", "photoz_err", "z_phot_err"), 0.0, 5.0)
+            mg_c = _first_valid(("petroMag_g", "modelMag_g", "mag_g", "gmag"), 10.0, 35.0)
+            mr_c = _first_valid(("petroMag_r", "modelMag_r", "mag_r", "rmag"), 10.0, 35.0)
+            sort_sep = sep_arcsec if sep_arcsec is not None else 999.0
+            has_z_rank = 0 if z_c is not None else 1
+            host_candidates.append((sort_sep, has_z_rank, z_c, ze_c, sep_arcsec, mg_c, mr_c))
+
+    if host_candidates:
+        host_candidates.sort(key=lambda row: (row[0], row[1]))
+        host_nm = len(host_candidates)
+        _, _, best_z, best_ze, best_sep, best_mg, best_mr = host_candidates[0]
+        if best_z is not None:
+            host_pz = best_z
+            host_pze = best_ze if best_ze is not None else 0.08
+        host_sep_arcsec = best_sep
+        host_mg = best_mg
+        host_mr = best_mr
+
+    if use_v2_meta:
+        mv = encode_lsst_metadata_v2(
+            hostgal_photoz=host_pz,
+            hostgal_photoz_err=host_pze,
+            mwebv=mwebv,
+            ra_deg=ra_f,
+            dec_deg=dec_f,
+            hostgal_nmatch=host_nm,
+            hostgal_snsep=host_sep_arcsec,
+            hostgal_mag_g=host_mg,
+            hostgal_mag_r=host_mr,
+        )
+        tok = tokenize_lsst_v2_lightcurve(
+            mjd=np.asarray(mjds, dtype=np.float64),
+            bands=bands,
+            flux=fl_cal,
+            flux_err=fe_cal,
+            detected=np.asarray(dets, dtype=np.bool_),
+            meta_vec=mv,
+            horizon_days=horizon_days,
+            max_len=max_len,
+        )
+    else:
+        mv8 = encode_lsst_metadata(
+            hostgal_photoz=host_pz,
+            hostgal_photoz_err=host_pze,
+            mwebv=mwebv,
+            ddf_bool=1 if "in_LSSTDDF" in (locus_data.get("tags") or []) else 0,
+            ra_deg=ra_f,
+            dec_deg=dec_f,
+        )
+        tok = tokenize_lsst_lightcurve(
+            mjd=np.asarray(mjds, dtype=np.float64),
+            bands=bands,
+            flux=fl_cal,
+            flux_err=fe_cal,
+            detected=np.asarray(dets, dtype=np.bool_),
+            meta_vec=mv8,
+            horizon_days=horizon_days,
+            max_len=max_len,
+        )
+
+    locus_id = str(locus_data.get("locus_id") or locus_data.get("id") or "").strip()
+    canonical_oid = dia_oid or locus_id
+    tok["live_meta"] = {
+        "dia_object_id": canonical_oid,
+        "antares_locus_id": locus_id,
+        "ra": ra_f,
+        "dec": dec_f,
+        "latest_mjd": max(mjds) if mjds else None,
+        "first_mjd": min(mjds) if mjds else None,
+        "n_dia_sources": len(seen_keys),
+        "n_forced_sources": 0,
+        "n_filtered_artifacts": n_filtered,
+        "hostgal_photoz": host_pz,
+        "hostgal_photoz_err": host_pze,
+        "tns_name": tns_name,
+        "tns_type": tns_type,
+        "simbad_otype": simbad_otype,
+        "vsx_type": vsx_type,
+        "gaia_name": gaia_name,
+        "reliability": best_rel,
+        "fink_snn_score": None,
+        "fink_main_label": f"ANTARES:{locus_id}" if locus_id else "ANTARES",
+    }
+    tok["raw_photometry"] = {
+        "mjd": mjds,
+        "band": bands,
+        "flux_fluxcal": [round(float(x), 4) for x in fl_cal.tolist()],
+        "flux_err_fluxcal": [round(float(x), 4) for x in fe_cal.tolist()],
+        "detected": dets,
+    }
+    return tok
+
+
+def fetch_and_score_live_antares_locus(
+    locus_id: str,
+    scorer: OnnxLSSTEnsembleScorer,
+    *,
+    horizon_days: Optional[float] = None,
+    api_base: str = ANTARES_V2_API_BASE,
+    client: Optional[httpx.Client] = None,
+) -> Dict[str, Any]:
+    """Fetch one live ANTARES v2 Rubin/LSST locus and classify it in real time."""
+    loc, alerts, cats = fetch_antares_locus_bundle(locus_id, api_base=api_base, client=client)
+    tok = tokenize_antares_v2_lsst_locus(
+        loc, alerts, cats, use_v2_meta=bool(getattr(scorer, "is_v2", False)), horizon_days=horizon_days
+    )
+    if int(tok.get("n_valid", 0)) == 0:
+        raise ValueError(f"No valid Rubin/LSST (ant_survey=4) photometry found for ANTARES locus {locus_id}")
+    score = scorer.score_one(tok)
+    return {
+        "dia_object_id": tok["live_meta"]["dia_object_id"],
+        "antares_locus_id": locus_id,
+        "score": score,
+        "live_meta": tok["live_meta"],
+        "raw_photometry": tok["raw_photometry"],
+    }
+
+
+def find_antares_locus_by_coords(
+    ra_deg: float,
+    dec_deg: float,
+    *,
+    radius_deg: float = 0.0015,
+    api_base: str = ANTARES_V2_API_BASE,
+    client: Optional[httpx.Client] = None,
+) -> Optional[str]:
+    """Resolve the nearest NOIRLab ANTARES v2 locus ID at `(ra_deg, dec_deg)` within `radius_deg`."""
+    if not (math.isfinite(ra_deg) and math.isfinite(dec_deg)):
+        return None
+    own = client is None
+    cli = client or httpx.Client(timeout=12.0, follow_redirects=True)
+    base = api_base.rstrip("/")
+    cos_dec = max(0.05, math.cos(math.radians(dec_deg)))
+    d_ra = radius_deg / cos_dec
+    cone_q = {
+        "query": {
+            "bool": {
+                "filter": [
+                    {"range": {"ra": {"gte": ra_deg - d_ra, "lte": ra_deg + d_ra}}},
+                    {"range": {"dec": {"gte": dec_deg - radius_deg, "lte": dec_deg + radius_deg}}},
+                ]
+            }
+        }
+    }
+    try:
+        r = cli.get(
+            f"{base}/loci",
+            params={"elasticsearch_query": json.dumps(cone_q), "limit": 5},
+        )
+        if r.status_code != 200:
+            return None
+        rows = _safe_json_obj(r).get("data") or []
+        best_lid: Optional[str] = None
+        best_key: Tuple[int, float] = (2, 1e9)
+        for item in rows:
+            loc = item.get("locus") if isinstance(item, dict) and isinstance(item.get("locus"), dict) else item
+            if not isinstance(loc, dict):
+                continue
+            lid = str(loc.get("locus_id") or loc.get("id") or "").strip()
+            l_ra = _valid_float(loc.get("ra"), -360.0, 360.0)
+            l_dec = _valid_float(loc.get("dec"), -90.0, 90.0)
+            if not lid or l_ra is None or l_dec is None:
+                continue
+            sep = angular_sep_deg(ra_deg, dec_deg, l_ra, l_dec)
+            if sep > radius_deg:
+                continue
+            newest = str((loc.get("properties") or {}).get("newest_alert_id") or "")
+            # Prefer Rubin/LSST loci (`lsst:*`), then smallest angular separation
+            rank = (0 if newest.startswith("lsst:") else 1, sep)
+            if rank < best_key:
+                best_key = rank
+                best_lid = lid
+        return best_lid
+    except Exception as exc:
+        log.debug("ANTARES cone lookup failed at (%.4f, %.4f): %s", ra_deg, dec_deg, exc)
+        return None
+    finally:
+        if own:
+            cli.close()
+
+
+def fetch_antares_magnitude_lightcurve(
+    locus_id: str,
+    *,
+    api_base: str = ANTARES_V2_API_BASE,
+    client: Optional[httpx.Client] = None,
+) -> Dict[str, Any]:
+    """Fetch native NOIRLab ANTARES v2 apparent-magnitude light curve (`ant_mag`, `ant_magerr`, `ant_maglim`) for a locus."""
+    lid = str(locus_id).strip()
+    if not _SAFE_LOCUS_ID_RE.match(lid) or ".." in lid or lid.startswith("."):
+        raise ValueError(f"Invalid ANTARES locus_id: {locus_id!r}")
+    own = client is None
+    cli = client or httpx.Client(timeout=18.0, follow_redirects=True)
+    base = api_base.rstrip("/")
+    lid_q = quote(lid, safe="")
+    try:
+        r = cli.get(f"{base}/loci/{lid_q}/alerts")
+        r.raise_for_status()
+        alerts = [a for a in (_safe_json_obj(r).get("data") or []) if isinstance(a, dict)]
+        rows: List[Tuple[float, str, Optional[float], Optional[float], Optional[float], bool, str]] = []
+        for al in alerts:
+            props = al.get("properties") or {}
+            mjd = _valid_float(props.get("ant_mjd") or al.get("mjd"), 40000.0, 90000.0)
+            if mjd is None:
+                continue
+            band_raw = str(props.get("lsst_diaSource_band") or props.get("ant_passband") or "").strip().lower()
+            if not band_raw:
+                continue
+            survey_id = props.get("ant_survey")
+            survey_lbl = "LSST" if str(survey_id) == "4" or str(al.get("id") or "").startswith("lsst:") else str(al.get("survey") or survey_id or "ANTARES")
+            mag = _valid_float(props.get("ant_mag"), 5.0, 35.0)
+            mag_err = _valid_float(props.get("ant_magerr"), 0.0, 10.0)
+            mag_lim = _valid_float(props.get("ant_maglim"), 5.0, 35.0)
+            is_ul = False
+            if mag is None:
+                # Try converting positive Rubin psfFlux (nJy) -> AB mag (`31.4 - 2.5*log10(f_nJy)`)
+                f_njy = _valid_float(props.get("lsst_diaSource_psfFlux"), -1e12, 1e12)
+                fe_njy = _valid_float(props.get("lsst_diaSource_psfFluxErr"), 1e-6, 1e12)
+                if f_njy is not None and f_njy > 0.0:
+                    mag = 31.4 - 2.5 * math.log10(f_njy)
+                    if fe_njy is not None:
+                        mag_err = min(5.0, 1.0857362047581294 * fe_njy / f_njy)
+                elif mag_lim is not None:
+                    is_ul = True
+                elif fe_njy is not None:
+                    mag_lim = 31.4 - 2.5 * math.log10(5.0 * fe_njy)
+                    is_ul = True
+                else:
+                    continue
+            rows.append((mjd, band_raw, mag, mag_err, mag_lim, is_ul, survey_lbl))
+        # When a locus contains genuine Vera C. Rubin / LSST alerts alongside historical ZTF data,
+        # keep strictly the Rubin / LSST 6-band ugrizy points so multi-year ZTF history does not clutter the curve.
+        lsst_rows = [r for r in rows if r[6] == "LSST"]
+        if lsst_rows:
+            rows = lsst_rows
+        rows.sort(key=lambda x: x[0])
+        return {
+            "source": "antares_v2",
+            "antares_locus_id": lid,
+            "portal_url": f"https://antares.noirlab.edu/loci/{lid_q}",
+            "n_points": len(rows),
+            "mjd": [round(r[0], 6) for r in rows],
+            "band": [r[1] for r in rows],
+            "mag": [round(r[2], 4) if r[2] is not None else None for r in rows],
+            "mag_err": [round(r[3], 4) if r[3] is not None else None for r in rows],
+            "mag_lim": [round(r[4], 4) if r[4] is not None else None for r in rows],
+            "is_upper_limit": [r[5] for r in rows],
+            "survey": [r[6] for r in rows],
+        }
+    finally:
+        if own:
+            cli.close()
+
+
+def poll_live_antares_lsst(
+    store: LSSTAlertStore,
+    scorer: OnnxLSSTEnsembleScorer,
+    *,
+    tags: Sequence[str] = DEFAULT_ANTARES_LSST_TAGS,
+    per_tag: int = 150,
+    max_total: int = 200,
+    api_base: str = ANTARES_V2_API_BASE,
+    stop_event: Optional[threading.Event] = None,
+    skip_existing: bool = True,
+    max_workers: int = 6,
+    start_offset: int = 0,
+    max_scan: int = 9900,
+    sort_field: str = "-properties.newest_alert_observation_time",
+) -> Dict[str, Any]:
+    """Poll live public Rubin/LSST alerts from NOIRLab ANTARES v2 concurrently, skipping unchanged stored loci."""
+    scored = 0
+    errors = 0
+    seen_lids = set()
+    by_tag: Dict[str, int] = {}
+    known_loci = store.get_known_antares_loci() if skip_existing else {}
+    use_v2_meta = bool(getattr(scorer, "is_v2", False))
+    n_workers = max(1, min(int(max_workers), 8))
+    last_next_offset = int(start_offset)
+    any_reached_end = False
+
+    limits = httpx.Limits(max_connections=n_workers * 2, max_keepalive_connections=n_workers * 2)
+    with httpx.Client(timeout=25.0, follow_redirects=True, limits=limits) as cli:
+        for tag in tags:
+            if scored >= max_total or (stop_event is not None and stop_event.is_set()):
+                break
+            rem = max_total - scored
+            want = min(int(per_tag), rem)
+            meta_out: Dict[str, Any] = {}
+            try:
+                loci = fetch_antares_lsst_loci(
+                    tag,
+                    limit=want,
+                    api_base=api_base,
+                    client=cli,
+                    skip_known=known_loci,
+                    start_offset=start_offset,
+                    max_scan=max_scan,
+                    sort_field=sort_field,
+                    stop_event=stop_event,
+                    out_meta=meta_out,
+                )
+                last_next_offset = int(meta_out.get("next_offset", start_offset))
+                any_reached_end = any_reached_end or bool(meta_out.get("reached_end", False))
+            except Exception as exc:
+                log.warning("ANTARES LSST tag poll failed for %s: %s", tag, exc)
+                errors += 1
+                continue
+
+            todo: List[Tuple[str, Dict[str, Any]]] = []
+            for loc in loci:
+                lid = str(loc.get("locus_id") or loc.get("id") or "").strip()
+                if not lid or lid in seen_lids:
+                    continue
+                seen_lids.add(lid)
+                todo.append((lid, loc))
+                if len(todo) >= rem:
+                    break
+
+            tag_cnt = 0
+
+            def _fetch_one(pair: Tuple[str, Dict[str, Any]]) -> Tuple[str, Dict[str, Any], List[Dict[str, Any]], List[Dict[str, Any]]]:
+                lid_i, loc_i = pair
+                al_i, cats_i = fetch_antares_locus_alerts_and_cats(lid_i, api_base=api_base, client=cli)
+                return lid_i, loc_i, al_i, cats_i
+
+            # Process in modest chunks so RAM stays tiny (<2 MB) and stop_event responds rapidly
+            chunk_sz = max(n_workers * 4, 24)
+            with ThreadPoolExecutor(max_workers=n_workers) as pool:
+                for c_start in range(0, len(todo), chunk_sz):
+                    if scored >= max_total or (stop_event is not None and stop_event.is_set()):
+                        break
+                    batch = todo[c_start : c_start + chunk_sz]
+                    futs = {pool.submit(_fetch_one, item): item[0] for item in batch}
+                    for fut in as_completed(futs):
+                        if scored >= max_total or (stop_event is not None and stop_event.is_set()):
+                            break
+                        lid_cur = futs[fut]
+                        try:
+                            lid_i, loc_i, al_i, cats_i = fut.result()
+                            tok = tokenize_antares_v2_lsst_locus(loc_i, al_i, cats_i, use_v2_meta=use_v2_meta)
+                            if int(tok.get("n_valid", 0)) == 0:
+                                errors += 1
+                                continue
+                            score = scorer.score_one(tok)
+                            if stop_event is not None and stop_event.is_set():
+                                break
+                            store.upsert_alert(
+                                dia_object_id=tok["live_meta"]["dia_object_id"],
+                                score=score,
+                                live_meta=tok["live_meta"],
+                                raw_photometry=tok["raw_photometry"],
+                                fink_tag=f"antares:{tag}",
+                            )
+                            scored += 1
+                            tag_cnt += 1
+                        except Exception as exc:
+                            log.warning("ANTARES LSST locus score failed for %s (%s): %s", lid_cur, tag, exc)
+                            errors += 1
+            by_tag[tag] = tag_cnt
+
+    now = utc_now_iso()
+    if stop_event is None or not stop_event.is_set():
+        store.set_state("last_antares_poll_utc", now)
+        store.set_state("last_poll_utc", now)
+        store.set_state("last_antares_poll_summary", {"scored": scored, "errors": errors, "by_tag": by_tag})
+    return {
+        "source": "antares_v2",
+        "scored": scored,
+        "errors": errors,
+        "by_tag": by_tag,
+        "next_offset": last_next_offset,
+        "reached_end": any_reached_end,
+        "polled_at": now,
+    }

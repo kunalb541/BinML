@@ -1,0 +1,669 @@
+{
+  "ckpt_vol_path": "/vol/checkpoints/lsst_v1_s3/binml_lsst_v1_s3.pt",
+  "gpu_name": "NVIDIA A100-SXM4-40GB",
+  "temperature_base": 0.04588129831178986,
+  "conformal_fallback_classes_plasticc": [],
+  "conformal_fallback_classes_sky": [],
+  "test_summary_plasticc_mode": {
+    "n_events": 72086,
+    "n_classes_present": 13,
+    "plasticc_weighted_logloss": 0.16374,
+    "accuracy": 0.8969,
+    "macro_f1": 0.8428,
+    "galactic_macro_f1": 0.9809,
+    "extragalactic_macro_f1": 0.7565,
+    "brier_score": 0.14827,
+    "ece": 0.00706,
+    "per_class": {
+      "muLens-Single": {
+        "support": 26,
+        "precision": 0.8621,
+        "recall": 0.9615,
+        "f1": 0.9091
+      },
+      "EB": {
+        "support": 1933,
+        "precision": 0.9969,
+        "recall": 0.9974,
+        "f1": 0.9972
+      },
+      "Mira": {
+        "support": 36,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0
+      },
+      "M-dwarf": {
+        "support": 1980,
+        "precision": 1.0,
+        "recall": 0.9985,
+        "f1": 0.9992
+      },
+      "RRL": {
+        "support": 4202,
+        "precision": 0.9988,
+        "recall": 0.9988,
+        "f1": 0.9988
+      },
+      "TDE": {
+        "support": 274,
+        "precision": 0.4981,
+        "recall": 0.9562,
+        "f1": 0.655
+      },
+      "SNII": {
+        "support": 20783,
+        "precision": 0.9709,
+        "recall": 0.8632,
+        "f1": 0.9139
+      },
+      "SNIax": {
+        "support": 1311,
+        "precision": 0.2483,
+        "recall": 0.8108,
+        "f1": 0.3802
+      },
+      "SNIbc": {
+        "support": 3690,
+        "precision": 0.6504,
+        "recall": 0.7794,
+        "f1": 0.7091
+      },
+      "KN": {
+        "support": 0,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0
+      },
+      "SNIa-91bg": {
+        "support": 857,
+        "precision": 0.5471,
+        "recall": 0.9277,
+        "f1": 0.6883
+      },
+      "AGN": {
+        "support": 2051,
+        "precision": 0.9956,
+        "recall": 0.9859,
+        "f1": 0.9907
+      },
+      "SNIa": {
+        "support": 34200,
+        "precision": 0.9775,
+        "recall": 0.9006,
+        "f1": 0.9375
+      },
+      "SLSN-I": {
+        "support": 743,
+        "precision": 0.6415,
+        "recall": 0.9852,
+        "f1": 0.7771
+      }
+    },
+    "by_survey_mode": {
+      "WFD": {
+        "n": 71240,
+        "n_classes_present": 13,
+        "plasticc_weighted_logloss": 0.16441,
+        "accuracy": 0.8965
+      },
+      "DDF": {
+        "n": 846,
+        "n_classes_present": 9,
+        "plasticc_weighted_logloss": 0.26034,
+        "accuracy": 0.9232
+      }
+    },
+    "mondrian_95": {
+      "overall_coverage": 0.9506,
+      "mean_set_size": 1.248,
+      "empty_rate": 0.00812,
+      "n_infinite_quantiles": 0,
+      "per_class_coverage": {
+        "muLens-Single": 0.8846,
+        "EB": 0.9591,
+        "Mira": 0.9722,
+        "M-dwarf": 0.9556,
+        "RRL": 0.9476,
+        "TDE": 0.938,
+        "SNII": 0.9524,
+        "SNIax": 0.9413,
+        "SNIbc": 0.9604,
+        "SNIa-91bg": 0.9428,
+        "AGN": 0.9361,
+        "SNIa": 0.9497,
+        "SLSN-I": 0.9448
+      }
+    },
+    "mahalanobis_id_fpr95": 0.0491,
+    "mahalanobis_id_fpr99": 0.0098
+  },
+  "test_summary_plasticc_mode_all": {
+    "n_events": 72836,
+    "n_classes_present": 14,
+    "plasticc_weighted_logloss": 0.15018,
+    "accuracy": 0.8973,
+    "macro_f1": 0.7988,
+    "galactic_macro_f1": 0.9861,
+    "extragalactic_macro_f1": 0.6948,
+    "brier_score": 0.14766,
+    "ece": 0.00697,
+    "per_class": {
+      "muLens-Single": {
+        "support": 37,
+        "precision": 0.9,
+        "recall": 0.973,
+        "f1": 0.9351
+      },
+      "EB": {
+        "support": 2038,
+        "precision": 0.9971,
+        "recall": 0.9975,
+        "f1": 0.9973
+      },
+      "Mira": {
+        "support": 40,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0
+      },
+      "M-dwarf": {
+        "support": 2051,
+        "precision": 1.0,
+        "recall": 0.9985,
+        "f1": 0.9993
+      },
+      "RRL": {
+        "support": 4225,
+        "precision": 0.9988,
+        "recall": 0.9988,
+        "f1": 0.9988
+      },
+      "TDE": {
+        "support": 326,
+        "precision": 0.5393,
+        "recall": 0.9479,
+        "f1": 0.6874
+      },
+      "SNII": {
+        "support": 20890,
+        "precision": 0.971,
+        "recall": 0.8629,
+        "f1": 0.9137
+      },
+      "SNIax": {
+        "support": 1328,
+        "precision": 0.2505,
+        "recall": 0.8133,
+        "f1": 0.383
+      },
+      "SNIbc": {
+        "support": 3730,
+        "precision": 0.6508,
+        "recall": 0.7794,
+        "f1": 0.7093
+      },
+      "KN": {
+        "support": 7,
+        "precision": 0.0864,
+        "recall": 1.0,
+        "f1": 0.1591
+      },
+      "SNIa-91bg": {
+        "support": 881,
+        "precision": 0.552,
+        "recall": 0.9274,
+        "f1": 0.6921
+      },
+      "AGN": {
+        "support": 2092,
+        "precision": 0.9957,
+        "recall": 0.9861,
+        "f1": 0.9909
+      },
+      "SNIa": {
+        "support": 34429,
+        "precision": 0.9775,
+        "recall": 0.9009,
+        "f1": 0.9376
+      },
+      "SLSN-I": {
+        "support": 762,
+        "precision": 0.6457,
+        "recall": 0.9856,
+        "f1": 0.7803
+      }
+    },
+    "by_survey_mode": {
+      "WFD": {
+        "n": 71783,
+        "n_classes_present": 14,
+        "plasticc_weighted_logloss": 0.15127,
+        "accuracy": 0.8967
+      },
+      "DDF": {
+        "n": 1053,
+        "n_classes_present": 11,
+        "plasticc_weighted_logloss": 0.12169,
+        "accuracy": 0.9326
+      }
+    },
+    "mondrian_95": {
+      "overall_coverage": 0.9507,
+      "mean_set_size": 1.246,
+      "empty_rate": 0.00817,
+      "n_infinite_quantiles": 0,
+      "per_class_coverage": {
+        "muLens-Single": 0.8919,
+        "EB": 0.9588,
+        "Mira": 0.975,
+        "M-dwarf": 0.9566,
+        "RRL": 0.9477,
+        "TDE": 0.9294,
+        "SNII": 0.9524,
+        "SNIax": 0.942,
+        "SNIbc": 0.9603,
+        "KN": 1.0,
+        "SNIa-91bg": 0.9421,
+        "AGN": 0.9369,
+        "SNIa": 0.9499,
+        "SLSN-I": 0.9462
+      }
+    },
+    "mahalanobis_id_fpr95": 0.0498,
+    "mahalanobis_id_fpr99": 0.01
+  },
+  "test_summary_sky_mode": {
+    "n_events": 72086,
+    "n_classes_present": 13,
+    "plasticc_weighted_logloss": 0.31368,
+    "accuracy": 0.9462,
+    "macro_f1": 0.9117,
+    "galactic_macro_f1": 0.9914,
+    "extragalactic_macro_f1": 0.8619,
+    "brier_score": 0.08119,
+    "ece": 0.00139,
+    "per_class": {
+      "muLens-Single": {
+        "support": 26,
+        "precision": 0.9615,
+        "recall": 0.9615,
+        "f1": 0.9615
+      },
+      "EB": {
+        "support": 1933,
+        "precision": 0.9969,
+        "recall": 0.9969,
+        "f1": 0.9969
+      },
+      "Mira": {
+        "support": 36,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0
+      },
+      "M-dwarf": {
+        "support": 1980,
+        "precision": 1.0,
+        "recall": 0.9995,
+        "f1": 0.9997
+      },
+      "RRL": {
+        "support": 4202,
+        "precision": 0.9986,
+        "recall": 0.9988,
+        "f1": 0.9987
+      },
+      "TDE": {
+        "support": 274,
+        "precision": 0.9176,
+        "recall": 0.854,
+        "f1": 0.8847
+      },
+      "SNII": {
+        "support": 20783,
+        "precision": 0.9457,
+        "recall": 0.9353,
+        "f1": 0.9405
+      },
+      "SNIax": {
+        "support": 1311,
+        "precision": 0.7613,
+        "recall": 0.4378,
+        "f1": 0.5559
+      },
+      "SNIbc": {
+        "support": 3690,
+        "precision": 0.8152,
+        "recall": 0.739,
+        "f1": 0.7753
+      },
+      "KN": {
+        "support": 0,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0
+      },
+      "SNIa-91bg": {
+        "support": 857,
+        "precision": 0.8827,
+        "recall": 0.7993,
+        "f1": 0.8389
+      },
+      "AGN": {
+        "support": 2051,
+        "precision": 0.9951,
+        "recall": 0.9893,
+        "f1": 0.9922
+      },
+      "SNIa": {
+        "support": 34200,
+        "precision": 0.9492,
+        "recall": 0.9846,
+        "f1": 0.9666
+      },
+      "SLSN-I": {
+        "support": 743,
+        "precision": 0.9633,
+        "recall": 0.9192,
+        "f1": 0.9408
+      }
+    },
+    "by_survey_mode": {
+      "WFD": {
+        "n": 71240,
+        "n_classes_present": 13,
+        "plasticc_weighted_logloss": 0.31492,
+        "accuracy": 0.946
+      },
+      "DDF": {
+        "n": 846,
+        "n_classes_present": 9,
+        "plasticc_weighted_logloss": 0.51686,
+        "accuracy": 0.9634
+      }
+    },
+    "mondrian_95": {
+      "overall_coverage": 0.9495,
+      "mean_set_size": 1.173,
+      "empty_rate": 0.00916,
+      "n_infinite_quantiles": 0,
+      "per_class_coverage": {
+        "muLens-Single": 0.9231,
+        "EB": 0.9581,
+        "Mira": 0.9722,
+        "M-dwarf": 0.953,
+        "RRL": 0.9462,
+        "TDE": 0.9562,
+        "SNII": 0.9533,
+        "SNIax": 0.9352,
+        "SNIbc": 0.9566,
+        "SNIa-91bg": 0.9277,
+        "AGN": 0.94,
+        "SNIa": 0.9479,
+        "SLSN-I": 0.9408
+      }
+    },
+    "mahalanobis_id_fpr95": 0.0491,
+    "mahalanobis_id_fpr99": 0.0098
+  },
+  "test_summary_sky_mode_all": {
+    "n_events": 72836,
+    "n_classes_present": 14,
+    "plasticc_weighted_logloss": 0.52087,
+    "accuracy": 0.9463,
+    "macro_f1": 0.8873,
+    "galactic_macro_f1": 0.9937,
+    "extragalactic_macro_f1": 0.8281,
+    "brier_score": 0.08112,
+    "ece": 0.0015,
+    "per_class": {
+      "muLens-Single": {
+        "support": 37,
+        "precision": 0.973,
+        "recall": 0.973,
+        "f1": 0.973
+      },
+      "EB": {
+        "support": 2038,
+        "precision": 0.9971,
+        "recall": 0.9971,
+        "f1": 0.9971
+      },
+      "Mira": {
+        "support": 40,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0
+      },
+      "M-dwarf": {
+        "support": 2051,
+        "precision": 1.0,
+        "recall": 0.9995,
+        "f1": 0.9998
+      },
+      "RRL": {
+        "support": 4225,
+        "precision": 0.9986,
+        "recall": 0.9988,
+        "f1": 0.9987
+      },
+      "TDE": {
+        "support": 326,
+        "precision": 0.9298,
+        "recall": 0.8528,
+        "f1": 0.8896
+      },
+      "SNII": {
+        "support": 20890,
+        "precision": 0.9458,
+        "recall": 0.9352,
+        "f1": 0.9405
+      },
+      "SNIax": {
+        "support": 1328,
+        "precision": 0.7646,
+        "recall": 0.4428,
+        "f1": 0.5608
+      },
+      "SNIbc": {
+        "support": 3730,
+        "precision": 0.815,
+        "recall": 0.7405,
+        "f1": 0.776
+      },
+      "KN": {
+        "support": 7,
+        "precision": 0.75,
+        "recall": 0.4286,
+        "f1": 0.5455
+      },
+      "SNIa-91bg": {
+        "support": 881,
+        "precision": 0.8836,
+        "recall": 0.8014,
+        "f1": 0.8405
+      },
+      "AGN": {
+        "support": 2092,
+        "precision": 0.9952,
+        "recall": 0.9895,
+        "f1": 0.9923
+      },
+      "SNIa": {
+        "support": 34429,
+        "precision": 0.949,
+        "recall": 0.9846,
+        "f1": 0.9665
+      },
+      "SLSN-I": {
+        "support": 762,
+        "precision": 0.963,
+        "recall": 0.9213,
+        "f1": 0.9416
+      }
+    },
+    "by_survey_mode": {
+      "WFD": {
+        "n": 71783,
+        "n_classes_present": 14,
+        "plasticc_weighted_logloss": 0.5231,
+        "accuracy": 0.9459
+      },
+      "DDF": {
+        "n": 1053,
+        "n_classes_present": 11,
+        "plasticc_weighted_logloss": 0.20982,
+        "accuracy": 0.9687
+      }
+    },
+    "mondrian_95": {
+      "overall_coverage": 0.9496,
+      "mean_set_size": 1.172,
+      "empty_rate": 0.0092,
+      "n_infinite_quantiles": 0,
+      "per_class_coverage": {
+        "muLens-Single": 0.8919,
+        "EB": 0.9578,
+        "Mira": 0.975,
+        "M-dwarf": 0.9547,
+        "RRL": 0.9463,
+        "TDE": 0.9448,
+        "SNII": 0.9532,
+        "SNIax": 0.936,
+        "SNIbc": 0.9571,
+        "KN": 1.0,
+        "SNIa-91bg": 0.9274,
+        "AGN": 0.9407,
+        "SNIa": 0.9481,
+        "SLSN-I": 0.9423
+      }
+    },
+    "mahalanobis_id_fpr95": 0.0498,
+    "mahalanobis_id_fpr99": 0.01
+  },
+  "ood_class99_summary": {
+    "pooled_class99": {
+      "n_ood": 2712,
+      "n_id": 72086,
+      "mahalanobis": {
+        "roc_auc": 0.7983,
+        "pr_auc": 0.1106,
+        "recall_at_id_fpr": {
+          "fpr<=0.01": 0.0524,
+          "fpr<=0.05": 0.2216,
+          "fpr<=0.1": 0.347
+        }
+      },
+      "predictive_entropy": {
+        "roc_auc": 0.6494,
+        "pr_auc": 0.0581,
+        "recall_at_id_fpr": {
+          "fpr<=0.01": 0.0173,
+          "fpr<=0.05": 0.0819,
+          "fpr<=0.1": 0.1991
+        }
+      },
+      "mahalanobis_gt95_frac": 0.2194,
+      "mahalanobis_gt99_frac": 0.0509
+    },
+    "by_unseen_class": {
+      "991_muLens-Binary": {
+        "n_ood": 108,
+        "n_id": 72086,
+        "mahalanobis": {
+          "roc_auc": 0.8083,
+          "pr_auc": 0.0295,
+          "recall_at_id_fpr": {
+            "fpr<=0.01": 0.1759,
+            "fpr<=0.05": 0.3704,
+            "fpr<=0.1": 0.4907
+          }
+        },
+        "predictive_entropy": {
+          "roc_auc": 0.098,
+          "pr_auc": 0.0008,
+          "recall_at_id_fpr": {
+            "fpr<=0.01": 0.0,
+            "fpr<=0.05": 0.0,
+            "fpr<=0.1": 0.0
+          }
+        },
+        "mahalanobis_gt95_frac": 0.3704,
+        "mahalanobis_gt99_frac": 0.1759
+      },
+      "992_ILOT": {
+        "n_ood": 355,
+        "n_id": 72086,
+        "mahalanobis": {
+          "roc_auc": 0.937,
+          "pr_auc": 0.0653,
+          "recall_at_id_fpr": {
+            "fpr<=0.01": 0.2028,
+            "fpr<=0.05": 0.6028,
+            "fpr<=0.1": 0.7859
+          }
+        },
+        "predictive_entropy": {
+          "roc_auc": 0.5545,
+          "pr_auc": 0.0053,
+          "recall_at_id_fpr": {
+            "fpr<=0.01": 0.0113,
+            "fpr<=0.05": 0.0479,
+            "fpr<=0.1": 0.0986
+          }
+        },
+        "mahalanobis_gt95_frac": 0.5972,
+        "mahalanobis_gt99_frac": 0.1915
+      },
+      "993_CaRT": {
+        "n_ood": 2003,
+        "n_id": 72086,
+        "mahalanobis": {
+          "roc_auc": 0.7822,
+          "pr_auc": 0.0657,
+          "recall_at_id_fpr": {
+            "fpr<=0.01": 0.02,
+            "fpr<=0.05": 0.1573,
+            "fpr<=0.1": 0.2786
+          }
+        },
+        "predictive_entropy": {
+          "roc_auc": 0.7423,
+          "pr_auc": 0.0567,
+          "recall_at_id_fpr": {
+            "fpr<=0.01": 0.0215,
+            "fpr<=0.05": 0.1023,
+            "fpr<=0.1": 0.2511
+          }
+        },
+        "mahalanobis_gt95_frac": 0.1553,
+        "mahalanobis_gt99_frac": 0.02
+      },
+      "994_PISN": {
+        "n_ood": 246,
+        "n_id": 72086,
+        "mahalanobis": {
+          "roc_auc": 0.7254,
+          "pr_auc": 0.0079,
+          "recall_at_id_fpr": {
+            "fpr<=0.01": 0.0447,
+            "fpr<=0.05": 0.1301,
+            "fpr<=0.1": 0.2073
+          }
+        },
+        "predictive_entropy": {
+          "roc_auc": 0.2719,
+          "pr_auc": 0.0021,
+          "recall_at_id_fpr": {
+            "fpr<=0.01": 0.0,
+            "fpr<=0.05": 0.0,
+            "fpr<=0.1": 0.0081
+          }
+        },
+        "mahalanobis_gt95_frac": 0.1301,
+        "mahalanobis_gt99_frac": 0.0447
+      }
+    }
+  }
+}

@@ -1,0 +1,170 @@
+{
+  "checkpoint": "/vol/checkpoints/v22_ddp_s3/binml_v22_s3.pt",
+  "version_tag": "v22",
+  "git_commit": "4541aa4",
+  "seed": 3,
+  "best_epoch": 21,
+  "world_size": 4,
+  "global_batch_size": 1024,
+  "n_params": 1065271,
+  "config": {
+    "d_model": 128,
+    "n_layers": 5,
+    "n_heads": 4,
+    "dim_ff": 384,
+    "dropout": 0.1,
+    "n_classes": 10,
+    "stem_channels": 80,
+    "f146_stride": 4,
+    "colour_stride": 4,
+    "n_prior_tokens": 6,
+    "prior_feat_dim": 8,
+    "use_logit_norm": true,
+    "logit_norm_tau": 0.04,
+    "bands": [
+      "F146",
+      "F087",
+      "F213"
+    ]
+  },
+  "split": {
+    "n_train_shards": 124,
+    "n_val_select_shards": 6,
+    "n_val_cal_shards": 6,
+    "n_test_shards": 8,
+    "n_train_events": 1240000,
+    "n_val_select_events": 60000,
+    "n_val_cal_events": 60000,
+    "n_test_events": 80000
+  },
+  "val_best_macro_f1": 0.9697,
+  "val_calibration": {
+    "temperature": 0.05416194083037819,
+    "prior_bias": [
+      -0.04019628322927927,
+      -0.19367058493699163,
+      -0.03692959296270719,
+      -0.08413358956284228,
+      0.11254242098639268,
+      -0.07935507031860617,
+      0.07551061526949604,
+      0.0033506797734807014,
+      -0.19637728995529172,
+      0.43925869493634884
+    ],
+    "nll_before": 0.08743225813686696,
+    "nll_after": 0.08202301026463373,
+    "ece_before": 0.008802480796041142,
+    "ece_after": 0.001115095431450797,
+    "normalize_logits": true
+  },
+  "test_metrics": {
+    "accuracy": 0.9716,
+    "macro_f1": 0.9706,
+    "logit_norm_loss": 0.0852,
+    "ece_before": 0.00801,
+    "ece_after": 0.00138,
+    "mondrian_95_coverage": 0.9497,
+    "mondrian_95_mean_set_size": 0.975,
+    "mondrian_95_per_class": {
+      "Flat": 0.9478,
+      "PSPL": 0.9501,
+      "FFP": 0.9516,
+      "NonPSPL": 0.9549,
+      "Transit": 0.9538,
+      "EclipsingBinary": 0.9455,
+      "Pulsator": 0.9467,
+      "LongPeriodVar": 0.9477,
+      "Eruptive": 0.9481,
+      "StellarFlare": 0.9485
+    },
+    "mahalanobis_test_fpr95": 0.0513,
+    "mahalanobis_test_fpr99": 0.0102,
+    "hierarchical": {
+      "level0_flat_vs_active_roc_auc": 0.99871,
+      "level0_flat_vs_active_pr_auc": 0.99986,
+      "level0_early_tcut_lt15d_roc_auc": 0.9934,
+      "level0_early_tcut_lt15d_pr_auc": 0.99841,
+      "level0_transit_active_recall_50": 0.9902,
+      "level1_superclass_names": [
+        "Flat",
+        "Microlensing",
+        "Dippers",
+        "Periodic",
+        "Outbursts"
+      ],
+      "level1_superclass_accuracy": 0.9762,
+      "level1_superclass_macro_f1": 0.9735,
+      "inv_keep_prob_weighted_accuracy": 0.9311,
+      "inv_keep_prob_weighted_macro_f1": 0.9006
+    },
+    "per_class": {
+      "Flat": {
+        "support": 7665,
+        "precision": 0.9467,
+        "recall": 0.9631,
+        "f1": 0.9548
+      },
+      "PSPL": {
+        "support": 7319,
+        "precision": 0.9283,
+        "recall": 0.9087,
+        "f1": 0.9184
+      },
+      "FFP": {
+        "support": 7287,
+        "precision": 0.986,
+        "recall": 0.9878,
+        "f1": 0.9869
+      },
+      "NonPSPL": {
+        "support": 9187,
+        "precision": 0.9829,
+        "recall": 0.9864,
+        "f1": 0.9846
+      },
+      "Transit": {
+        "support": 9673,
+        "precision": 0.9904,
+        "recall": 0.9889,
+        "f1": 0.9897
+      },
+      "EclipsingBinary": {
+        "support": 7561,
+        "precision": 0.992,
+        "recall": 0.986,
+        "f1": 0.989
+      },
+      "Pulsator": {
+        "support": 7274,
+        "precision": 0.9831,
+        "recall": 0.9857,
+        "f1": 0.9844
+      },
+      "LongPeriodVar": {
+        "support": 7977,
+        "precision": 0.9478,
+        "recall": 0.9524,
+        "f1": 0.9501
+      },
+      "Eruptive": {
+        "support": 7590,
+        "precision": 0.9616,
+        "recall": 0.9538,
+        "f1": 0.9577
+      },
+      "StellarFlare": {
+        "support": 8467,
+        "precision": 0.9884,
+        "recall": 0.993,
+        "f1": 0.9907
+      }
+    }
+  },
+  "plots": [
+    "/vol/checkpoints/v22_ddp_s3/confusion_matrix_test.png",
+    "/vol/checkpoints/v22_ddp_s3/training_curves.png",
+    "/vol/checkpoints/v22_ddp_s3/calibration_reliability_test.png"
+  ],
+  "elapsed_s": 687.7
+}

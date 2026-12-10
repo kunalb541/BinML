@@ -142,22 +142,20 @@ def _epochs(band_name: str, window_days: float) -> np.ndarray:
     return np.arange(n) * step
 
 
-def _band_stride(ref_band: str, band: str) -> int:
-    """How many reference-band epochs there are per ``band`` epoch.
+def _band_stride(ref_band: str, band: str) -> Optional[int]:
+    """How many reference-band epochs there are per ``band`` epoch, or ``None`` if non-integer.
 
-    Roman's colour bands sample on a 360-minute cycle against F146's 15 minutes, an exact
-    factor of 24, so a coarse band's epochs are a strict subset of the reference grid. This
-    is what lets an achromatic signal be evaluated once and indexed down.
+    Roman's legacy 15-min F146 vs 360-min colour cycle has exact stride 24; the audited
+    ROTAC 2025 cadence (12.1-min F146 vs 360-min colour, ratio 29.752) is non-integer, so
+    callers fall back to evaluating the achromatic signal directly on the band timestamps.
     """
     step_ref = ROMAN_BANDS[ref_band].cadence_minutes
     step_b = ROMAN_BANDS[band].cadence_minutes
     ratio = step_b / step_ref
     stride = int(round(ratio))
-    if stride < 1 or abs(ratio - stride) > 1e-9:
-        raise ValueError(
-            f"band {band} cadence ({step_b} min) is not an integer multiple of the reference "
-            f"band {ref_band} ({step_ref} min); the achromatic fast path assumes it is")
-    return stride
+    if stride >= 1 and abs(ratio - stride) <= 1e-9:
+        return stride
+    return None
 
 
 _REFIT_MAX_POINTS = 400     # subsample cap: the fit needs shape, not every epoch
@@ -171,7 +169,7 @@ def _ref_bin(t, nb: int, window_days: float) -> np.ndarray:
 
 def _pspl_refit_dchi2(t: np.ndarray, mag_true: np.ndarray, sigma: np.ndarray,
                       m_base: float, f_s: float, params: Dict[str, float],
-                      return_resid: bool = False):
+                      return_resid: bool = False, multistart: bool = False):
     """Anomaly statistics from the best-fitting PSPL, against a noise-free curve.
 
     Returns ``(dchi2, peak_deviation_mag)``: the chi^2 the best PSPL cannot absorb, and the
@@ -201,20 +199,53 @@ def _pspl_refit_dchi2(t: np.ndarray, mag_true: np.ndarray, sigma: np.ndarray,
         t_fit, mag_fit, sig_fit = t, mag_true, sigma
 
     fs0 = min(max(f_s, 1e-3), 1.0 - 1e-3)
-    p0 = np.array([params["t0"], math.log(max(params["tE"], 1e-3)),
-                   max(abs(params["u0"]), 1e-4),
-                   math.log(fs0 / (1.0 - fs0)), m_base])
+    logit_fs0 = math.log(fs0 / (1.0 - fs0))
+    tE0 = max(params["tE"], 1e-3)
+    p0 = np.array([params["t0"], math.log(tE0), max(abs(params["u0"]), 1e-4), logit_fs0, m_base])
+
+    # Default `multistart=False` preserves exact bit-for-bit reproducibility of the v1 paper
+    # (ASCOM-D-26-00349 / commit 5af0d2a). Pass `multistart=True` (used by pipeline/v2/) to add
+    # peak-seeded & wide-binary single-lens LM starts that eliminate wide-binary false basins.
+    seeds = [p0]
+    if multistart:
+        i_peak = int(np.argmin(mag_fit))
+        t_peak = float(t_fit[i_peak])
+        dm_peak = max(float(m_base - mag_fit[i_peak]), 0.02)
+        # Exact analytic PSPL u0 from blend-corrected peak source magnification A
+        obs_amp = 10.0 ** (0.4 * dm_peak)
+        src_amp = max(1.0 + (obs_amp - 1.0) / max(fs0, 0.05), 1.005)
+        u0_peak = max(min(math.sqrt(max(2.0 * (src_amp / math.sqrt(src_amp * src_amp - 1.0) - 1.0), 1e-8)), 2.0), 1e-4)
+        # Contiguous FWHM around i_peak (avoids spanning inter-peak gaps on double-peaked binaries)
+        half_m = m_base - 0.5 * dm_peak
+        lo = i_peak
+        while lo > 0 and mag_fit[lo - 1] <= half_m:
+            lo -= 1
+        hi = i_peak
+        while hi + 1 < t_fit.size and mag_fit[hi + 1] <= half_m:
+            hi += 1
+        tE_peak = max(float(t_fit[hi] - t_fit[lo]) if hi > lo else 0.5 * tE0, 0.05)
+        seeds.append(np.array([t_peak, math.log(tE_peak), u0_peak, logit_fs0, m_base]))
+        # Wide-binary single-component seeds: primary tE / sqrt(1+q) and companion tE * sqrt(q/(1+q))
+        q_val = float(params.get("q", 0.0))
+        if q_val > 1e-4:
+            tE_prim = max(tE0 / math.sqrt(1.0 + q_val), 0.05)
+            tE_sec = max(tE0 * math.sqrt(q_val / (1.0 + q_val)), 0.05)
+            seeds.append(np.array([t_peak, math.log(tE_prim), u0_peak, logit_fs0, m_base]))
+            if abs(math.log(tE_sec) - math.log(tE_prim)) > 0.3:
+                seeds.append(np.array([t_peak, math.log(tE_sec), u0_peak, logit_fs0, m_base]))
 
     best = p0
-    try:
-        fit = least_squares(lambda p: (mag_fit - model_mag(p, t_fit)) / sig_fit,
-                            p0, method="lm", max_nfev=400)
-        # LM can return a WORSE solution than the seed; keep whichever actually fits better.
-        seed_cost = float(np.sum(((mag_fit - model_mag(p0, t_fit)) / sig_fit) ** 2))
-        if float(np.sum(fit.fun ** 2)) < seed_cost:
-            best = fit.x
-    except (ValueError, FloatingPointError, np.linalg.LinAlgError):
-        pass                                               # keep the seed model
+    best_cost = float(np.sum(((mag_fit - model_mag(p0, t_fit)) / sig_fit) ** 2))
+    for seed in seeds:
+        try:
+            fit = least_squares(lambda p: (mag_fit - model_mag(p, t_fit)) / sig_fit,
+                                seed, method="lm", max_nfev=400)
+            cost = float(np.sum(fit.fun ** 2))
+            if cost < best_cost:
+                best = fit.x
+                best_cost = cost
+        except (ValueError, FloatingPointError, np.linalg.LinAlgError):
+            continue
 
     dev = mag_true - model_mag(best, t)                    # FULL-resolution residual
     if return_resid:
@@ -366,7 +397,10 @@ def simulate_event(true_class: str, rng: np.random.Generator,
 
         if fine_delta is not None:
             stride = _band_stride(cfg.reference_band, bname)
-            delta = fine_delta[::stride][:t.size]         # achromatic: identical by construction
+            if stride is not None:
+                delta = fine_delta[::stride][:t.size]     # exact integer cadence fast path
+            else:
+                delta = gen.delta(t, params, bname)       # non-integer audited 12.1-min cadence
         else:
             delta = gen.delta(t, params, bname)           # chromatic: per-band by design
         flux_ratio = 1.0 + f_s_b * delta                  # SHARED dilution machinery

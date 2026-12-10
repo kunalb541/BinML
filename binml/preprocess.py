@@ -15,20 +15,23 @@ Key inputs a user controls:
 """
 from __future__ import annotations
 
+import struct
 import warnings
+import zlib
 from dataclasses import dataclass, field
 from typing import Dict, Optional, Tuple
 
 import numpy as np
 
-from pipeline.model import BAND_BINS
-
-# Epochs pooled per bin -- MUST equal pipeline.cache.BIN_FACTORS (defined here so inference
-# needs only torch+numpy, not the h5py/scipy training stack).
+# Grid sizes and epochs pooled per bin -- MUST equal pipeline.model.BAND_BINS and
+# pipeline.cache.BIN_FACTORS (defined here so ONNX inference needs only numpy+onnxruntime,
+# without importing torch or the h5py/scipy training stack).
+BAND_BINS: Dict[str, int] = {"F146": 864, "F087": 96, "F213": 96}
 BIN_FACTORS = {"F146": 8, "F087": 3, "F213": 3}
 
 WINDOW_DAYS = 72.0
-__all__ = ["BAND_BINS", "estimate_baseline", "bin_band", "to_tokens", "Tokens"]
+__all__ = ["BAND_BINS", "BIN_FACTORS", "WINDOW_DAYS", "estimate_baseline", "bin_band",
+           "to_tokens", "Tokens", "IncrementalEventBins"]
 
 
 @dataclass
@@ -103,10 +106,14 @@ def bin_band(time: np.ndarray, mag: np.ndarray, band: str, m_base_ref: float,
     uep, inv = np.unique(epoch, return_inverse=True)
     epval = np.bincount(inv, weights=dm) / np.bincount(inv)
     idx = uep // factor
-    for b in np.unique(idx):
-        v = epval[idx == b]
-        feat[b] = (v.mean(), v.min(), v.max())
-        frac[b] = min(v.size / factor, 1.0)
+    ubins, start_idx, counts = np.unique(idx, return_index=True, return_counts=True)
+    sums = np.add.reduceat(epval, start_idx)
+    mins = np.minimum.reduceat(epval, start_idx)
+    maxs = np.maximum.reduceat(epval, start_idx)
+    feat[ubins, 0] = sums / counts
+    feat[ubins, 1] = mins
+    feat[ubins, 2] = maxs
+    frac[ubins] = np.minimum(counts / factor, 1.0)
     return feat, frac, int(uep.size)
 
 
@@ -179,3 +186,278 @@ def to_tokens(bands: Dict[str, Tuple[np.ndarray, np.ndarray]],
                          f"t_start={t_start:.1f}; check units (days) and t_start")
     return Tokens(feat=feat, frac=frac, m_base={"ref": float(m_base_ref)},
                   t_start=float(t_start), n_points=npts)
+
+
+_INC_MAGIC = b"BMLB02"
+_MAX_DECOMPRESS_BYTES = 256_000
+_BAND_ORDER = ("F146", "F087", "F213")
+
+
+class IncrementalEventBins:
+    """Compact, incrementally updatable per-event bin state for streaming telemetry.
+
+    Designed for Roman's ~2-day photometry downlink cadence: each new chunk updates only
+    the newly arrived bins (~24 F146 bins and ~3 colour bins) instead of re-binning the
+    full 72-day light curve. Retaining per-epoch accumulators for the trailing
+    ``open_tail_bins`` bins guarantees bit-for-bit parity with :func:`bin_band` across
+    arbitrary chronological chunk boundaries (including 12.1-min sub-epoch multi-hits
+    that straddle a bin boundary). A 1-byte per-bin epoch occupancy bitmask also makes
+    re-ingestion of overlapping/duplicate alert history (e.g. RAPID Kafka ``prv_candidates``)
+    idempotent on closed bins without inflating ``frac`` or double-weighting means.
+    """
+
+    def __init__(self, m_base_ref: float, t_start: float, open_tail_bins: int = 4):
+        if not np.isfinite(m_base_ref):
+            raise ValueError(f"m_base_ref must be finite, got {m_base_ref!r}")
+        if not np.isfinite(t_start):
+            raise ValueError(f"t_start must be finite, got {t_start!r}")
+        if not (0 <= open_tail_bins <= 65535):
+            raise ValueError(f"open_tail_bins must be in [0, 65535], got {open_tail_bins!r}")
+        self.m_base_ref = float(m_base_ref)
+        self.t_start = float(t_start)
+        self.open_tail_bins = int(open_tail_bins)
+        self.feat: Dict[str, np.ndarray] = {
+            b: np.full((BAND_BINS[b], 3), np.nan, np.float32) for b in _BAND_ORDER
+        }
+        self.frac: Dict[str, np.ndarray] = {
+            b: np.zeros(BAND_BINS[b], np.float32) for b in _BAND_ORDER
+        }
+        self._bin_counts: Dict[str, np.ndarray] = {
+            b: np.zeros(BAND_BINS[b], np.uint8) for b in _BAND_ORDER
+        }
+        # 1-byte per-bin bitmask tracking which epoch offsets (0..factor-1) are already occupied
+        self._bin_epoch_mask: Dict[str, np.ndarray] = {
+            b: np.zeros(BAND_BINS[b], np.uint8) for b in _BAND_ORDER
+        }
+        self.n_points: Dict[str, int] = {b: 0 for b in _BAND_ORDER}
+        # band -> {epoch_idx: {ts_key: dm}} for currently open bins (deduplicates exact re-delivered
+        # Kafka prv_candidates while still averaging distinct sub-epoch 12.1-min exposures!)
+        self._open_epochs: Dict[str, Dict[int, Dict[int, float]]] = {
+            b: {} for b in _BAND_ORDER
+        }
+        self._max_bin: Dict[str, int] = {b: -1 for b in _BAND_ORDER}
+
+    def update(self, bands: Dict[str, Tuple[np.ndarray, np.ndarray]]) -> Dict[str, int]:
+        """Ingest a new chunk of multi-band ``(time_days, mag)`` arrays.
+
+        Returns per-band count of newly added in-window observations (idempotent on
+        duplicate re-delivery in BOTH open and closed bins while preserving exact
+        epoch-first averaging of distinct sub-epoch 12.1-min exposures).
+        """
+        unknown = [b for b in bands if b not in BAND_BINS]
+        if unknown:
+            raise ValueError(f"unrecognised band(s) {unknown}; expected a subset of {sorted(BAND_BINS)}")
+        added: Dict[str, int] = {}
+        for b, (time, mag) in bands.items():
+            nbins = BAND_BINS[b]
+            factor = BIN_FACTORS[b]
+            n_epochs = nbins * factor
+            step = WINDOW_DAYS / n_epochs
+
+            t = np.asarray(time, float).ravel()
+            m = np.asarray(mag, float).ravel()
+            if t.size != m.size:
+                raise ValueError(f"{b}: time and magnitude must have equal length, got {t.size} and {m.size}")
+            ok = np.isfinite(t) & np.isfinite(m)
+            t, m = t[ok], m[ok]
+            if t.size == 0:
+                added[b] = 0
+                continue
+
+            rel_t = t - self.t_start
+            epoch = np.round(rel_t / step).astype(int)
+            inwin = (epoch >= 0) & (epoch < n_epochs)
+            if not np.any(inwin):
+                added[b] = 0
+                continue
+
+            rel_t = rel_t[inwin]
+            epoch = epoch[inwin]
+            dm = m[inwin] - self.m_base_ref
+            # Quantize timestamp to 1-second resolution for exact open-bin duplicate detection
+            ts_keys = np.round(rel_t * 86400.0).astype(np.int64)
+
+            open_map = self._open_epochs[b]
+            recompute_bins = set()
+            fallback_by_bin: Dict[int, Dict[int, list]] = {}
+            new_obs_count = 0
+
+            open_bins = {ep // factor for ep in open_map}
+            for ep_val, ts_k, dm_val in zip(epoch.tolist(), ts_keys.tolist(), dm.tolist()):
+                bin_i = ep_val // factor
+                bit = 1 << (ep_val % factor)
+                if bin_i in open_bins or self._bin_counts[b][bin_i] == 0:
+                    ep_dict = open_map.setdefault(ep_val, {})
+                    if ts_k not in ep_dict:
+                        new_obs_count += 1
+                    ep_dict[ts_k] = dm_val
+                    self._bin_epoch_mask[b][bin_i] |= bit
+                    recompute_bins.add(bin_i)
+                    open_bins.add(bin_i)
+                else:
+                    # Closed bin: ignore already-occupied epochs (idempotent on duplicate Kafka history)
+                    if self._bin_epoch_mask[b][bin_i] & bit:
+                        continue
+                    fallback_by_bin.setdefault(bin_i, {}).setdefault(ep_val, []).append(dm_val)
+                    new_obs_count += 1
+
+            added[b] = new_obs_count
+
+            if recompute_bins:
+                bin_vals: Dict[int, list] = {bi: [] for bi in recompute_bins}
+                for ep_val, ep_dict in open_map.items():
+                    bi = ep_val // factor
+                    if bi in bin_vals and ep_dict:
+                        bin_vals[bi].append(sum(ep_dict.values()) / len(ep_dict))
+                for bi, vals in bin_vals.items():
+                    arr = np.asarray(vals, dtype=np.float64)
+                    cnt = min(int(arr.size), factor)
+                    self.feat[b][bi, 0] = arr.mean()
+                    self.feat[b][bi, 1] = arr.min()
+                    self.feat[b][bi, 2] = arr.max()
+                    self._bin_counts[b][bi] = cnt
+                    self.frac[b][bi] = min(cnt / factor, 1.0)
+                max_touched = max(recompute_bins)
+                if max_touched > self._max_bin[b]:
+                    self._max_bin[b] = max_touched
+
+            for bi, ep_lists in fallback_by_bin.items():
+                for ep_val in ep_lists:
+                    self._bin_epoch_mask[b][bi] |= (1 << (ep_val % factor))
+                vals = [sum(v) / len(v) for v in ep_lists.values()]
+                arr = np.asarray(vals, dtype=np.float64)
+                old_cnt = int(self._bin_counts[b][bi])
+                new_cnt = min(old_cnt + int(arr.size), factor)
+                old_mean, old_min, old_max = self.feat[b][bi].astype(np.float64)
+                denom = max(old_cnt + int(arr.size), 1)
+                self.feat[b][bi, 0] = (old_mean * old_cnt + arr.sum()) / denom
+                self.feat[b][bi, 1] = min(old_min, float(arr.min()))
+                self.feat[b][bi, 2] = max(old_max, float(arr.max()))
+                self._bin_counts[b][bi] = new_cnt
+                self.frac[b][bi] = min(new_cnt / factor, 1.0)
+                if bi > self._max_bin[b]:
+                    self._max_bin[b] = bi
+
+            self.n_points[b] = int(self._bin_counts[b].sum())
+
+            if self._max_bin[b] >= 0:
+                cutoff_bin = self._max_bin[b] - self.open_tail_bins + 1
+                if cutoff_bin > 0:
+                    stale = [ep for ep in open_map if (ep // factor) < cutoff_bin]
+                    for ep in stale:
+                        del open_map[ep]
+
+        return added
+
+    def shift_baseline(self, new_m_base_ref: float) -> None:
+        """Adjust ``m_base_ref`` in O(1) without re-binning raw observations."""
+        if not np.isfinite(new_m_base_ref):
+            raise ValueError(f"new_m_base_ref must be finite, got {new_m_base_ref!r}")
+        delta = self.m_base_ref - float(new_m_base_ref)
+        if delta == 0.0:
+            return
+        for b in _BAND_ORDER:
+            valid = np.isfinite(self.feat[b][:, 0])
+            if np.any(valid):
+                self.feat[b][valid] = (self.feat[b][valid].astype(np.float64) + delta).astype(np.float32)
+            for ep_dict in self._open_epochs[b].values():
+                for ts_k in list(ep_dict.keys()):
+                    ep_dict[ts_k] += delta
+        self.m_base_ref = float(new_m_base_ref)
+
+    def to_tokens(self) -> Tokens:
+        """Snapshot the current bin state as model-ready :class:`Tokens`."""
+        if self.n_points.get("F146", 0) == 0:
+            raise ValueError("no F146 observations in IncrementalEventBins yet")
+        return Tokens(
+            feat={b: self.feat[b].copy() for b in _BAND_ORDER},
+            frac={b: self.frac[b].copy() for b in _BAND_ORDER},
+            m_base={"ref": self.m_base_ref},
+            t_start=self.t_start,
+            n_points=dict(self.n_points),
+        )
+
+    def to_bytes(self) -> bytes:
+        """Compact, pickle-free zlib-compressed binary serialization (~3-13 KB/star)."""
+        parts = [b"BMLB03", struct.pack("<ddH", self.m_base_ref, self.t_start, self.open_tail_bins)]
+        for b in _BAND_ORDER:
+            parts.append(struct.pack("<h", self._max_bin[b]))
+            parts.append(self.feat[b].astype("<f4", copy=False).tobytes())
+            parts.append(self._bin_counts[b].astype(np.uint8, copy=False).tobytes())
+            parts.append(self._bin_epoch_mask[b].astype(np.uint8, copy=False).tobytes())
+            open_map = self._open_epochs[b]
+            records = [(ep, ts_k, dm_v) for ep, d in open_map.items() for ts_k, dm_v in d.items()]
+            parts.append(struct.pack("<H", len(records)))
+            for ep, ts_k, dm_v in records:
+                parts.append(struct.pack("<Iqd", ep, ts_k, dm_v))
+        return zlib.compress(b"".join(parts), level=6)
+
+    @classmethod
+    def from_bytes(cls, blob: bytes) -> "IncrementalEventBins":
+        """Restore from :meth:`to_bytes` with strict bounds and zip-bomb validation."""
+        decomp = zlib.decompressobj()
+        raw = decomp.decompress(blob, _MAX_DECOMPRESS_BYTES + 1)
+        if len(raw) > _MAX_DECOMPRESS_BYTES or not decomp.eof:
+            raise ValueError("IncrementalEventBins blob exceeds maximum allowed decompressed size")
+        if raw.startswith(b"BMLB03"):
+            ver = 3
+            pos = 6
+        elif raw.startswith(_INC_MAGIC):
+            ver = 2
+            pos = len(_INC_MAGIC)
+        else:
+            raise ValueError("invalid IncrementalEventBins blob header")
+        hdr_sz = struct.calcsize("<ddH")
+        if pos + hdr_sz > len(raw):
+            raise ValueError("truncated IncrementalEventBins header")
+        m_base_ref, t_start, open_tail_bins = struct.unpack_from("<ddH", raw, pos)
+        pos += hdr_sz
+        obj = cls(m_base_ref=m_base_ref, t_start=t_start, open_tail_bins=open_tail_bins)
+        rec_sz = struct.calcsize("<Iqd" if ver == 3 else "<IdI")
+        for b in _BAND_ORDER:
+            nbins = BAND_BINS[b]
+            factor = BIN_FACTORS[b]
+            n_epochs = nbins * factor
+            need = 2 + (nbins * 3 * 4) + nbins + nbins + 2
+            if pos + need > len(raw):
+                raise ValueError(f"truncated IncrementalEventBins payload for {b}")
+            (max_bin,) = struct.unpack_from("<h", raw, pos)
+            pos += 2
+            if max_bin < -1 or max_bin >= nbins:
+                raise ValueError(f"invalid max_bin {max_bin} for {b}")
+            obj._max_bin[b] = max_bin
+
+            feat_bytes = nbins * 3 * 4
+            obj.feat[b] = np.frombuffer(raw, dtype="<f4", count=nbins * 3, offset=pos).reshape(nbins, 3).copy()
+            pos += feat_bytes
+
+            obj._bin_counts[b] = np.frombuffer(raw, dtype=np.uint8, count=nbins, offset=pos).copy()
+            pos += nbins
+            obj._bin_epoch_mask[b] = np.frombuffer(raw, dtype=np.uint8, count=nbins, offset=pos).copy()
+            pos += nbins
+            obj.frac[b] = np.minimum(obj._bin_counts[b].astype(np.float32) / factor, 1.0)
+            obj.n_points[b] = int(obj._bin_counts[b].sum())
+
+            (n_open,) = struct.unpack_from("<H", raw, pos)
+            pos += 2
+            if pos + n_open * rec_sz > len(raw):
+                raise ValueError(f"truncated open epochs table for {b}")
+            open_map: Dict[int, Dict[int, float]] = {}
+            if ver == 3:
+                for _ in range(n_open):
+                    ep, ts_k, dm_v = struct.unpack_from("<Iqd", raw, pos)
+                    pos += rec_sz
+                    if ep >= n_epochs or not np.isfinite(dm_v):
+                        raise ValueError(f"corrupt open epoch record in {b}: ep={ep}")
+                    open_map.setdefault(ep, {})[ts_k] = dm_v
+            else:
+                for _ in range(n_open):
+                    ep, s_val, c_val = struct.unpack_from("<IdI", raw, pos)
+                    pos += rec_sz
+                    if ep >= n_epochs or c_val == 0 or not np.isfinite(s_val):
+                        raise ValueError(f"corrupt open epoch record in {b}: ep={ep}, c={c_val}")
+                    open_map.setdefault(ep, {})[ep * 1000] = s_val / c_val
+            obj._open_epochs[b] = open_map
+        if pos != len(raw):
+            raise ValueError(f"unexpected trailing bytes ({len(raw) - pos}) in IncrementalEventBins blob")
+        return obj

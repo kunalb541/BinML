@@ -19,8 +19,8 @@ checkpoint at its own threshold:
 The earlier 3-class model is preserved at ``binml.legacy``.
 """
 from .classifier import CLASS_NAMES, GAPAWARE_THRESHOLD, GAPAWARE_WEIGHTS, Classifier, Prediction
-from .preprocess import Tokens, to_tokens, estimate_baseline
+from .preprocess import IncrementalEventBins, Tokens, to_tokens, estimate_baseline
 
 __version__ = "1.0.0"
-__all__ = ["Classifier", "Prediction", "CLASS_NAMES", "Tokens", "to_tokens",
-           "estimate_baseline", "GAPAWARE_WEIGHTS", "GAPAWARE_THRESHOLD", "__version__"]
+__all__ = ["Classifier", "Prediction", "CLASS_NAMES", "Tokens", "IncrementalEventBins",
+           "to_tokens", "estimate_baseline", "GAPAWARE_WEIGHTS", "GAPAWARE_THRESHOLD", "__version__"]

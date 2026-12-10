@@ -1,0 +1,847 @@
+"""Isolated SQLite WAL alert store for live Vera C. Rubin Observatory / LSST alerts (`lsst_broker.db`).
+
+Completely decoupled from `roman_broker.db` (zero impact on Roman GBTDS schema or queries).
+Applies identical production hardening: parameterized queries, lock-serialized writer + thread-local
+`?mode=ro` read connections (`cache_size = -2000`), `PRAGMA journal_size_limit = 64 MB`, and 1 MB
+zip-bomb cap on `lc_blob` decompression.
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+from pathlib import Path
+import re
+import sqlite3
+import threading
+from typing import Any, Dict, List, Optional, Tuple
+import zlib
+
+from .db import angular_sep_deg, utc_now_iso
+
+
+_DEC_COORD_RE = re.compile(
+    r"^\s*([+-]?\d+(?:\.\d+)?)\s*(?:[,\s]+)\s*([+-]?\d+(?:\.\d+)?)(?:\s*(?:[,\s]+)\s*(\d+(?:\.\d+)?)\s*(deg|d|arcmin|m|'|arcsec|s|\")?)?\s*$",
+    re.IGNORECASE,
+)
+_SEXAG_COORD_RE = re.compile(
+    r"^\s*(\d{1,2})\s*[:h\s]\s*(\d{1,2})\s*[:m\s]\s*(\d{1,2}(?:\.\d+)?)s?\s*[,;\s]+\s*([+-]?\d{1,2})\s*[:d°\s]\s*(\d{1,2})\s*[:m′'\s]\s*(\d{1,2}(?:\.\d+)?)[s″\"]?(?:\s*[,;\s]+\s*(\d+(?:\.\d+)?)\s*(deg|d|arcmin|m|'|arcsec|s|\")?)?\s*$",
+    re.IGNORECASE,
+)
+
+
+def parse_coordinate_query(text: Optional[str]) -> Optional[Tuple[float, float, float]]:
+    """Parse decimal (`150.1, +2.3[, 0.5]`) or sexagesimal (`10:00:29 +02:20:42`) sky coordinates -> `(ra_deg, dec_deg, radius_deg)`."""
+    if not text:
+        return None
+    s = str(text).strip()
+    if not s:
+        return None
+
+    def _to_radius_deg(val_s: Optional[str], unit_s: Optional[str]) -> float:
+        if not val_s:
+            return 0.5
+        r = float(val_s)
+        u = (unit_s or "deg").lower()
+        if u in ("arcmin", "m", "'"):
+            r /= 60.0
+        elif u in ("arcsec", "s", '"'):
+            r /= 3600.0
+        return max(1e-4, min(r, 45.0))
+
+    m_sex = _SEXAG_COORD_RE.match(s)
+    if m_sex:
+        rh, rm, rs = float(m_sex.group(1)), float(m_sex.group(2)), float(m_sex.group(3))
+        dd_raw = m_sex.group(4)
+        sign = -1.0 if dd_raw.startswith("-") else 1.0
+        dd, dm, ds = abs(float(dd_raw)), float(m_sex.group(5)), float(m_sex.group(6))
+        if rh <= 24 and rm < 60 and rs < 60 and dd <= 90 and dm < 60 and ds < 60:
+            ra_d = (rh + rm / 60.0 + rs / 3600.0) * 15.0
+            dec_d = sign * (dd + dm / 60.0 + ds / 3600.0)
+            if 0.0 <= ra_d <= 360.0 and -90.0 <= dec_d <= 90.0:
+                return (ra_d % 360.0, dec_d, _to_radius_deg(m_sex.group(7), m_sex.group(8)))
+
+    m_dec = _DEC_COORD_RE.match(s)
+    if m_dec:
+        ra_d = float(m_dec.group(1))
+        dec_d = float(m_dec.group(2))
+        if -360.0 <= ra_d <= 360.0 and -90.0 <= dec_d <= 90.0:
+            return (ra_d % 360.0, dec_d, _to_radius_deg(m_dec.group(3), m_dec.group(4)))
+    return None
+
+MAX_LC_BLOB_DECOMPRESSED = 1_048_576  # 1 MB zip-bomb cap
+MAX_STORED_PHOTOMETRY_POINTS = 2000   # guarantees compressed lc_blob << 1 MB on every write!
+
+# Canonical Galactic vs Extragalactic split (covers both BinML-LSST v2 20-class and v1 14-class)
+LSST_GALACTIC_CLASSES: tuple[str, ...] = (
+    "M-dwarf",
+    "Dwarf-Nova",
+    "uLens-Single",
+    "uLens-Binary",
+    "muLens-Single",
+    "Cepheid",
+    "RRL",
+    "Delta-Scuti",
+    "EB",
+    "Mira",
+)
+LSST_EXTRAGALACTIC_CLASSES: tuple[str, ...] = (
+    "SNIa",
+    "SNIa-91bg",
+    "SNIax",
+    "SNIbc",
+    "SNII",
+    "KN",
+    "SLSN-I",
+    "TDE",
+    "ILOT",
+    "CART",
+    "PISN",
+    "AGN",
+)
+
+
+def _cap_photometry(phot: Dict[str, Any], max_points: int = MAX_STORED_PHOTOMETRY_POINTS) -> Dict[str, Any]:
+    """Bound raw_photometry to <= max_points (prioritizing detections) so lc_blob never exceeds 1 MB."""
+    mjds = phot.get("mjd")
+    if not isinstance(mjds, list) or len(mjds) <= max_points:
+        return phot
+    n = len(mjds)
+    dets = phot.get("detected") if isinstance(phot.get("detected"), list) and len(phot["detected"]) == n else [False] * n
+    det_idx = [i for i, d in enumerate(dets) if d]
+    fp_idx = [i for i, d in enumerate(dets) if not d]
+    if len(det_idx) >= max_points:
+        step = max(1, len(det_idx) // max_points)
+        keep = det_idx[::step][:max_points]
+    else:
+        rem = max_points - len(det_idx)
+        step = max(1, len(fp_idx) // max(rem, 1))
+        keep = sorted(det_idx + fp_idx[::step][:rem])
+    out: Dict[str, Any] = {}
+    for k, v in phot.items():
+        if isinstance(v, list) and len(v) == n:
+            out[k] = [v[i] for i in keep]
+        else:
+            out[k] = v
+    return out
+
+_ALERT_META_COLS = (
+    "dia_object_id, ra_deg, dec_deg, latest_mjd, first_mjd, "
+    "n_dia_sources, n_forced_sources, n_valid_obs, fink_tag, "
+    "hostgal_photoz, hostgal_photoz_err, tns_name, tns_type, "
+    "simbad_otype, vsx_type, gaia_name, fink_snn_score, fink_main_label, "
+    "top_class_sky, top_prob_sky, top_class_pl, top_prob_pl, "
+    "probs_sky_json, probs_pl_json, superclass_sky_json, "
+    "conformal_set_sky_json, conformal_set_size_sky, conformal_set_pl_json, "
+    "mahalanobis_norm, is_ood_95, is_ood_99, epistemic_jsd, "
+    "is_class99_anomaly, updated_at"
+)
+
+
+def _compress_json(obj: Any) -> bytes:
+    raw = json.dumps(obj, separators=(",", ":")).encode("utf-8")
+    return zlib.compress(raw, level=6)
+
+
+def _decompress_json(blob: Optional[bytes]) -> Any:
+    if not blob:
+        return {}
+    dec = zlib.decompressobj()
+    raw = dec.decompress(blob, MAX_LC_BLOB_DECOMPRESSED + 1)
+    if len(raw) > MAX_LC_BLOB_DECOMPRESSED or not dec.eof:
+        raise ValueError("LSST lc_blob exceeds 1 MB decompression safety limit")
+    return json.loads(raw.decode("utf-8"))
+
+
+class LSSTAlertStore:
+    """Thread-safe SQLite WAL store for scored live Rubin/LSST alerts."""
+
+    def __init__(self, db_path: str | Path = "data/lsst_broker.db"):
+        self.db_path = str(db_path)
+        self._is_memory = self.db_path == ":memory:"
+        if not self._is_memory:
+            Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
+        self._write_lock = threading.RLock()
+        self._local = threading.local()
+        self._ro_conns: List[sqlite3.Connection] = []
+        self._mem_con: Optional[sqlite3.Connection] = None
+        if self._is_memory:
+            self._mem_con = sqlite3.connect(":memory:", check_same_thread=False)
+            self._mem_con.row_factory = sqlite3.Row
+        self._init_schema()
+
+    def _connect_rw(self) -> sqlite3.Connection:
+        if self._is_memory:
+            assert self._mem_con is not None
+            return self._mem_con
+        con = sqlite3.connect(self.db_path, timeout=30.0, check_same_thread=False)
+        con.row_factory = sqlite3.Row
+        con.execute("PRAGMA journal_mode=WAL;")
+        con.execute("PRAGMA synchronous=NORMAL;")
+        con.execute("PRAGMA journal_size_limit=67108864;")
+        con.execute("PRAGMA cache_size=-4000;")
+        return con
+
+    def _ro(self) -> sqlite3.Connection:
+        if self._is_memory:
+            assert self._mem_con is not None
+            return self._mem_con
+        con = getattr(self._local, "ro_con", None)
+        if con is None:
+            uri = f"file:{os.path.abspath(self.db_path)}?mode=ro"
+            con = sqlite3.connect(uri, uri=True, timeout=30.0, check_same_thread=False)
+            con.row_factory = sqlite3.Row
+            con.execute("PRAGMA query_only=ON;")
+            con.execute("PRAGMA cache_size=-2000;")
+            self._local.ro_con = con
+            with self._write_lock:
+                self._ro_conns.append(con)
+        return con
+
+    def _exec_read(self, fn):
+        """Execute a read closure, serializing under `_write_lock` in `:memory:` mode (thread-safe!)."""
+        if self._is_memory:
+            with self._write_lock:
+                return fn(self._ro())
+        return fn(self._ro())
+
+    def close(self) -> None:
+        with self._write_lock:
+            for con in self._ro_conns:
+                try:
+                    con.close()
+                except Exception:
+                    pass
+            self._ro_conns.clear()
+            self._local = threading.local()
+            if self._mem_con is not None:
+                try:
+                    self._mem_con.close()
+                except Exception:
+                    pass
+                self._mem_con = None
+
+    def _init_schema(self) -> None:
+        with self._write_lock:
+            con = self._connect_rw()
+            try:
+                con.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS lsst_alerts (
+                        dia_object_id TEXT PRIMARY KEY,
+                        ra_deg REAL,
+                        dec_deg REAL,
+                        latest_mjd REAL,
+                        first_mjd REAL,
+                        n_dia_sources INTEGER NOT NULL DEFAULT 0,
+                        n_forced_sources INTEGER NOT NULL DEFAULT 0,
+                        n_valid_obs INTEGER NOT NULL DEFAULT 0,
+                        fink_tag TEXT DEFAULT '',
+                        hostgal_photoz REAL,
+                        hostgal_photoz_err REAL,
+                        tns_name TEXT,
+                        tns_type TEXT,
+                        simbad_otype TEXT,
+                        vsx_type TEXT,
+                        gaia_name TEXT,
+                        fink_snn_score REAL,
+                        fink_main_label TEXT,
+                        top_class_sky TEXT NOT NULL,
+                        top_prob_sky REAL NOT NULL,
+                        top_class_pl TEXT NOT NULL,
+                        top_prob_pl REAL NOT NULL,
+                        probs_sky_json TEXT NOT NULL,
+                        probs_pl_json TEXT NOT NULL,
+                        superclass_sky_json TEXT NOT NULL,
+                        conformal_set_sky_json TEXT NOT NULL,
+                        conformal_set_size_sky INTEGER NOT NULL DEFAULT 0,
+                        conformal_set_pl_json TEXT NOT NULL,
+                        mahalanobis_norm REAL NOT NULL DEFAULT 0.0,
+                        is_ood_95 INTEGER NOT NULL DEFAULT 0,
+                        is_ood_99 INTEGER NOT NULL DEFAULT 0,
+                        epistemic_jsd REAL NOT NULL DEFAULT 0.0,
+                        is_class99_anomaly INTEGER NOT NULL DEFAULT 0,
+                        lc_blob BLOB,
+                        updated_at TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_lsst_latest_mjd ON lsst_alerts(latest_mjd DESC);
+                    CREATE INDEX IF NOT EXISTS idx_lsst_top_sky ON lsst_alerts(top_class_sky);
+                    CREATE INDEX IF NOT EXISTS idx_lsst_ood ON lsst_alerts(is_class99_anomaly, mahalanobis_norm DESC);
+                    CREATE INDEX IF NOT EXISTS idx_lsst_n_obs ON lsst_alerts(n_valid_obs DESC, latest_mjd DESC);
+
+                    CREATE TABLE IF NOT EXISTS lsst_state (
+                        key TEXT PRIMARY KEY,
+                        value TEXT NOT NULL
+                    );
+                    """
+                )
+                con.commit()
+            finally:
+                if not self._is_memory:
+                    con.close()
+
+    def set_state(self, key: str, value: Any) -> None:
+        with self._write_lock:
+            con = self._connect_rw()
+            try:
+                con.execute(
+                    "INSERT INTO lsst_state(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (key, json.dumps(value)),
+                )
+                con.commit()
+            finally:
+                if not self._is_memory:
+                    con.close()
+
+    def get_state(self, key: str, default: Any = None) -> Any:
+        row = self._exec_read(lambda con: con.execute("SELECT value FROM lsst_state WHERE key = ?", (key,)).fetchone())
+        return json.loads(row["value"]) if row is not None else default
+
+    def upsert_alert(
+        self,
+        dia_object_id: str,
+        score: Dict[str, Any],
+        live_meta: Dict[str, Any],
+        raw_photometry: Optional[Dict[str, Any]] = None,
+        fink_tag: str = "",
+    ) -> None:
+        now = utc_now_iso()
+        blob = _compress_json(_cap_photometry(raw_photometry)) if raw_photometry is not None else None
+        with self._write_lock:
+            con = self._connect_rw()
+            try:
+                con.execute(
+                    """
+                    INSERT INTO lsst_alerts (
+                        dia_object_id, ra_deg, dec_deg, latest_mjd, first_mjd,
+                        n_dia_sources, n_forced_sources, n_valid_obs, fink_tag,
+                        hostgal_photoz, hostgal_photoz_err, tns_name, tns_type,
+                        simbad_otype, vsx_type, gaia_name, fink_snn_score, fink_main_label,
+                        top_class_sky, top_prob_sky, top_class_pl, top_prob_pl,
+                        probs_sky_json, probs_pl_json, superclass_sky_json,
+                        conformal_set_sky_json, conformal_set_size_sky, conformal_set_pl_json,
+                        mahalanobis_norm, is_ood_95, is_ood_99, epistemic_jsd,
+                        is_class99_anomaly, lc_blob, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(dia_object_id) DO UPDATE SET
+                        ra_deg=COALESCE(excluded.ra_deg, lsst_alerts.ra_deg),
+                        dec_deg=COALESCE(excluded.dec_deg, lsst_alerts.dec_deg),
+                        latest_mjd=CASE
+                            WHEN excluded.latest_mjd IS NOT NULL AND (lsst_alerts.latest_mjd IS NULL OR excluded.latest_mjd >= lsst_alerts.latest_mjd)
+                            THEN excluded.latest_mjd ELSE lsst_alerts.latest_mjd END,
+                        first_mjd=CASE
+                            WHEN excluded.first_mjd IS NOT NULL AND (lsst_alerts.first_mjd IS NULL OR excluded.first_mjd <= lsst_alerts.first_mjd)
+                            THEN excluded.first_mjd ELSE lsst_alerts.first_mjd END,
+                        n_dia_sources=CASE
+                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
+                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                            THEN excluded.n_dia_sources ELSE lsst_alerts.n_dia_sources END,
+                        n_forced_sources=CASE
+                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
+                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                            THEN excluded.n_forced_sources ELSE lsst_alerts.n_forced_sources END,
+                        n_valid_obs=CASE
+                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
+                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                            THEN excluded.n_valid_obs ELSE lsst_alerts.n_valid_obs END,
+                        fink_tag=CASE WHEN excluded.fink_tag != '' THEN excluded.fink_tag ELSE lsst_alerts.fink_tag END,
+                        hostgal_photoz=COALESCE(excluded.hostgal_photoz, lsst_alerts.hostgal_photoz),
+                        hostgal_photoz_err=COALESCE(excluded.hostgal_photoz_err, lsst_alerts.hostgal_photoz_err),
+                        tns_name=COALESCE(excluded.tns_name, lsst_alerts.tns_name),
+                        tns_type=COALESCE(excluded.tns_type, lsst_alerts.tns_type),
+                        simbad_otype=COALESCE(excluded.simbad_otype, lsst_alerts.simbad_otype),
+                        vsx_type=COALESCE(excluded.vsx_type, lsst_alerts.vsx_type),
+                        gaia_name=COALESCE(excluded.gaia_name, lsst_alerts.gaia_name),
+                        fink_snn_score=COALESCE(excluded.fink_snn_score, lsst_alerts.fink_snn_score),
+                        fink_main_label=CASE
+                            WHEN excluded.fink_main_label LIKE 'ANTARES:%' THEN excluded.fink_main_label
+                            WHEN lsst_alerts.fink_main_label LIKE 'ANTARES:%' THEN lsst_alerts.fink_main_label
+                            ELSE COALESCE(excluded.fink_main_label, lsst_alerts.fink_main_label) END,
+                        top_class_sky=CASE
+                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
+                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                            THEN excluded.top_class_sky ELSE lsst_alerts.top_class_sky END,
+                        top_prob_sky=CASE
+                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
+                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                            THEN excluded.top_prob_sky ELSE lsst_alerts.top_prob_sky END,
+                        top_class_pl=CASE
+                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
+                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                            THEN excluded.top_class_pl ELSE lsst_alerts.top_class_pl END,
+                        top_prob_pl=CASE
+                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
+                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                            THEN excluded.top_prob_pl ELSE lsst_alerts.top_prob_pl END,
+                        probs_sky_json=CASE
+                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
+                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                            THEN excluded.probs_sky_json ELSE lsst_alerts.probs_sky_json END,
+                        probs_pl_json=CASE
+                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
+                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                            THEN excluded.probs_pl_json ELSE lsst_alerts.probs_pl_json END,
+                        superclass_sky_json=CASE
+                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
+                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                            THEN excluded.superclass_sky_json ELSE lsst_alerts.superclass_sky_json END,
+                        conformal_set_sky_json=CASE
+                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
+                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                            THEN excluded.conformal_set_sky_json ELSE lsst_alerts.conformal_set_sky_json END,
+                        conformal_set_size_sky=CASE
+                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
+                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                            THEN excluded.conformal_set_size_sky ELSE lsst_alerts.conformal_set_size_sky END,
+                        conformal_set_pl_json=CASE
+                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
+                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                            THEN excluded.conformal_set_pl_json ELSE lsst_alerts.conformal_set_pl_json END,
+                        mahalanobis_norm=CASE
+                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
+                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                            THEN excluded.mahalanobis_norm ELSE lsst_alerts.mahalanobis_norm END,
+                        is_ood_95=CASE
+                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
+                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                            THEN excluded.is_ood_95 ELSE lsst_alerts.is_ood_95 END,
+                        is_ood_99=CASE
+                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
+                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                            THEN excluded.is_ood_99 ELSE lsst_alerts.is_ood_99 END,
+                        epistemic_jsd=CASE
+                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
+                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                            THEN excluded.epistemic_jsd ELSE lsst_alerts.epistemic_jsd END,
+                        is_class99_anomaly=CASE
+                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
+                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                            THEN excluded.is_class99_anomaly ELSE lsst_alerts.is_class99_anomaly END,
+                        lc_blob=CASE
+                            WHEN excluded.lc_blob IS NOT NULL AND (
+                                lsst_alerts.lc_blob IS NULL
+                                OR excluded.n_valid_obs >= lsst_alerts.n_valid_obs
+                                OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
+                            ) THEN excluded.lc_blob ELSE lsst_alerts.lc_blob END,
+                        updated_at=excluded.updated_at
+                    """,
+                    (
+                        str(dia_object_id),
+                        live_meta.get("ra"),
+                        live_meta.get("dec"),
+                        live_meta.get("latest_mjd"),
+                        live_meta.get("first_mjd"),
+                        int(live_meta.get("n_dia_sources", 0)),
+                        int(live_meta.get("n_forced_sources", 0)),
+                        int(score.get("n_valid_obs", 0)),
+                        str(fink_tag or ""),
+                        live_meta.get("hostgal_photoz"),
+                        live_meta.get("hostgal_photoz_err"),
+                        live_meta.get("tns_name"),
+                        live_meta.get("tns_type"),
+                        live_meta.get("simbad_otype"),
+                        live_meta.get("vsx_type"),
+                        live_meta.get("gaia_name"),
+                        live_meta.get("fink_snn_score"),
+                        live_meta.get("fink_main_label"),
+                        str(score["top_class"]),
+                        float(score["top_prob"]),
+                        str(score["top_class_plasticc"]),
+                        float(score["top_prob_plasticc"]),
+                        json.dumps(score["probabilities"]),
+                        json.dumps(score["probabilities_plasticc"]),
+                        json.dumps(score["superclass_probabilities"]),
+                        json.dumps(score["conformal_set_95"]),
+                        int(score["conformal_set_size"]),
+                        json.dumps(score["conformal_set_95_plasticc"]),
+                        float(score["mahalanobis_norm_score"]),
+                        int(bool(score["is_ood_95"])),
+                        int(bool(score["is_ood_99"])),
+                        float(score["epistemic_jsd"]),
+                        int(bool(score["is_class99_anomaly_candidate"])),
+                        blob,
+                        now,
+                    ),
+                )
+                con.commit()
+            finally:
+                if not self._is_memory:
+                    con.close()
+
+    @staticmethod
+    def _row_to_dict(row: sqlite3.Row) -> Dict[str, Any]:
+        return {
+            "dia_object_id": row["dia_object_id"],
+            "ra_deg": row["ra_deg"],
+            "dec_deg": row["dec_deg"],
+            "latest_mjd": row["latest_mjd"],
+            "first_mjd": row["first_mjd"],
+            "n_dia_sources": row["n_dia_sources"],
+            "n_forced_sources": row["n_forced_sources"],
+            "n_valid_obs": row["n_valid_obs"],
+            "fink_tag": row["fink_tag"],
+            "hostgal_photoz": row["hostgal_photoz"],
+            "hostgal_photoz_err": row["hostgal_photoz_err"],
+            "tns_name": row["tns_name"],
+            "tns_type": row["tns_type"],
+            "simbad_otype": row["simbad_otype"],
+            "vsx_type": row["vsx_type"],
+            "gaia_name": row["gaia_name"],
+            "fink_snn_score": row["fink_snn_score"],
+            "fink_main_label": row["fink_main_label"],
+            "top_class": row["top_class_sky"],
+            "top_prob": row["top_prob_sky"],
+            "top_class_plasticc": row["top_class_pl"],
+            "top_prob_plasticc": row["top_prob_pl"],
+            "probabilities": json.loads(row["probs_sky_json"]),
+            "probabilities_plasticc": json.loads(row["probs_pl_json"]),
+            "superclass_probabilities": json.loads(row["superclass_sky_json"]),
+            "conformal_set_95": json.loads(row["conformal_set_sky_json"]),
+            "conformal_set_size": row["conformal_set_size_sky"],
+            "conformal_set_95_plasticc": json.loads(row["conformal_set_pl_json"]),
+            "mahalanobis_norm_score": row["mahalanobis_norm"],
+            "is_ood_95": bool(row["is_ood_95"]),
+            "is_ood_99": bool(row["is_ood_99"]),
+            "epistemic_jsd": row["epistemic_jsd"],
+            "is_class99_anomaly_candidate": bool(row["is_class99_anomaly"]),
+            "updated_at": row["updated_at"],
+        }
+
+    def _build_filter_sql(
+        self,
+        *,
+        prior_mode: str = "sky",
+        top_class: Optional[str] = None,
+        domain: Optional[str] = None,
+        ood_only: bool = False,
+        tns_only: bool = False,
+        tag: Optional[str] = None,
+        search: Optional[str] = None,
+        ra: Optional[float] = None,
+        dec: Optional[float] = None,
+        radius: Optional[float] = None,
+    ) -> Tuple[str, List[Any], Optional[Tuple[float, float, float]]]:
+        cls_col = "top_class_pl" if prior_mode in ("plasticc", "balanced") else "top_class_sky"
+        clauses = ["1=1"]
+        params: List[Any] = []
+        cone: Optional[Tuple[float, float, float]] = None
+
+        if ra is not None and dec is not None:
+            r_deg = max(1e-4, min(float(radius if radius is not None else 0.5), 45.0))
+            cone = (float(ra) % 360.0, max(-90.0, min(90.0, float(dec))), r_deg)
+        elif search:
+            parsed_cone = parse_coordinate_query(search)
+            if parsed_cone is not None:
+                cone = parsed_cone
+
+        if top_class:
+            clauses.append(f"{cls_col} = ?")
+            params.append(top_class)
+        if domain == "galactic":
+            ph = ",".join("?" for _ in LSST_GALACTIC_CLASSES)
+            clauses.append(f"{cls_col} IN ({ph})")
+            params.extend(LSST_GALACTIC_CLASSES)
+        elif domain == "extragalactic":
+            ph = ",".join("?" for _ in LSST_EXTRAGALACTIC_CLASSES)
+            clauses.append(f"{cls_col} IN ({ph})")
+            params.extend(LSST_EXTRAGALACTIC_CLASSES)
+        if ood_only:
+            clauses.append("is_class99_anomaly = 1")
+        if tns_only:
+            clauses.append("tns_name IS NOT NULL AND tns_name != ''")
+        if tag:
+            clauses.append("fink_tag = ?")
+            params.append(tag)
+        if cone is not None:
+            c_ra, c_dec, c_rad = cone
+            dec_lo = max(-90.0, c_dec - c_rad)
+            dec_hi = min(90.0, c_dec + c_rad)
+            clauses.append("ra_deg IS NOT NULL AND dec_deg IS NOT NULL AND dec_deg BETWEEN ? AND ?")
+            params.extend([dec_lo, dec_hi])
+            cos_dec = math.cos(math.radians(c_dec))
+            if cos_dec > 0.05 and (c_rad / cos_dec) < 179.0:
+                dra = c_rad / cos_dec
+                ra_lo = (c_ra - dra) % 360.0
+                ra_hi = (c_ra + dra) % 360.0
+                if ra_lo <= ra_hi:
+                    clauses.append("ra_deg BETWEEN ? AND ?")
+                    params.extend([ra_lo, ra_hi])
+                else:
+                    clauses.append("(ra_deg >= ? OR ra_deg <= ?)")
+                    params.extend([ra_lo, ra_hi])
+        elif search:
+            like = f"%{search.strip()}%"
+            clauses.append("(dia_object_id LIKE ? OR COALESCE(tns_name, '') LIKE ? OR COALESCE(tns_type, '') LIKE ? OR COALESCE(simbad_otype, '') LIKE ? OR COALESCE(fink_main_label, '') LIKE ?)")
+            params.extend([like, like, like, like, like])
+
+        return " AND ".join(clauses), params, cone
+
+    def list_alerts(
+        self,
+        *,
+        prior_mode: str = "sky",
+        top_class: Optional[str] = None,
+        domain: Optional[str] = None,
+        ood_only: bool = False,
+        tns_only: bool = False,
+        tag: Optional[str] = None,
+        search: Optional[str] = None,
+        ra: Optional[float] = None,
+        dec: Optional[float] = None,
+        radius: Optional[float] = None,
+        sort: str = "latest_mjd",
+        limit: int = 100,
+        offset: int = 0,
+    ) -> List[Dict[str, Any]]:
+        prob_col = "top_prob_pl" if prior_mode in ("plasticc", "balanced") else "top_prob_sky"
+        where_sql, params, cone = self._build_filter_sql(
+            prior_mode=prior_mode, top_class=top_class, domain=domain,
+            ood_only=ood_only, tns_only=tns_only, tag=tag, search=search,
+            ra=ra, dec=dec, radius=radius,
+        )
+        sort_map = {
+            "latest_mjd": "latest_mjd DESC",
+            "n_obs": "n_valid_obs DESC, latest_mjd DESC",
+            "top_prob": f"{prob_col} DESC",
+            "ood": "mahalanobis_norm DESC, epistemic_jsd DESC",
+            "jsd": "epistemic_jsd DESC",
+        }
+        order_sql = sort_map.get(sort, "latest_mjd DESC")
+        lim = max(1, min(int(limit), 500))
+        off = max(0, int(offset))
+        if cone is not None:
+            c_ra, c_dec, c_rad = cone
+            sql = f"SELECT {_ALERT_META_COLS} FROM lsst_alerts WHERE {where_sql} ORDER BY {order_sql}"
+            rows = self._exec_read(lambda con: con.execute(sql, params).fetchall())
+            matched = []
+            for r in rows:
+                sep = angular_sep_deg(c_ra, c_dec, float(r["ra_deg"]), float(r["dec_deg"]))
+                if sep <= c_rad:
+                    d = self._row_to_dict(r)
+                    d["sep_arcsec"] = round(sep * 3600.0, 2)
+                    matched.append(d)
+            return matched[off : off + lim]
+        sql = f"SELECT {_ALERT_META_COLS} FROM lsst_alerts WHERE {where_sql} ORDER BY {order_sql} LIMIT ? OFFSET ?"
+        params_q = list(params) + [lim, off]
+        rows = self._exec_read(lambda con: con.execute(sql, params_q).fetchall())
+        return [self._row_to_dict(r) for r in rows]
+
+    def count_alerts(
+        self,
+        *,
+        prior_mode: str = "sky",
+        top_class: Optional[str] = None,
+        domain: Optional[str] = None,
+        ood_only: bool = False,
+        tns_only: bool = False,
+        tag: Optional[str] = None,
+        search: Optional[str] = None,
+        ra: Optional[float] = None,
+        dec: Optional[float] = None,
+        radius: Optional[float] = None,
+    ) -> int:
+        where_sql, params, cone = self._build_filter_sql(
+            prior_mode=prior_mode, top_class=top_class, domain=domain,
+            ood_only=ood_only, tns_only=tns_only, tag=tag, search=search,
+            ra=ra, dec=dec, radius=radius,
+        )
+        if cone is not None:
+            c_ra, c_dec, c_rad = cone
+            sql = f"SELECT ra_deg, dec_deg FROM lsst_alerts WHERE {where_sql}"
+            rows = self._exec_read(lambda con: con.execute(sql, params).fetchall())
+            return sum(
+                1 for r in rows
+                if angular_sep_deg(c_ra, c_dec, float(r["ra_deg"]), float(r["dec_deg"])) <= c_rad
+            )
+        sql = f"SELECT COUNT(*) FROM lsst_alerts WHERE {where_sql}"
+        return int(self._exec_read(lambda con: con.execute(sql, params).fetchone()[0]))
+
+    def get_alert(self, dia_object_id: str) -> Optional[Dict[str, Any]]:
+        row = self._exec_read(
+            lambda con: con.execute(
+                f"SELECT {_ALERT_META_COLS} FROM lsst_alerts WHERE dia_object_id = ?", (str(dia_object_id),)
+            ).fetchone()
+        )
+        return self._row_to_dict(row) if row is not None else None
+
+    def get_lightcurve(self, dia_object_id: str) -> Optional[Dict[str, Any]]:
+        row = self._exec_read(
+            lambda con: con.execute(
+                "SELECT lc_blob FROM lsst_alerts WHERE dia_object_id = ?", (str(dia_object_id),)
+            ).fetchone()
+        )
+        if row is None:
+            return None
+        return _decompress_json(row["lc_blob"])
+
+    @staticmethod
+    def _tns_type_to_expected_classes(tns_type: Optional[str]) -> Optional[tuple[str, ...]]:
+        """Map confirmed TNS spectroscopic classifications to expected BinML-LSST leaf classes (word-boundary strict)."""
+        if not tns_type:
+            return None
+        s = str(tns_type).strip().lower()
+        if not s or s in ("at", "unknown", "none", "other", "varstar", "supernova"):
+            return None
+        if re.search(r"\b91bg\b|91bg", s):
+            return ("SNIa-91bg", "SNIa")
+        if re.search(r"iax|02cx", s):
+            return ("SNIax", "SNIa")
+        if re.search(r"\bslsn[- ]?ii\b", s):
+            return ("SNII",)
+        if re.search(r"\bslsn[- ]?i\b", s):
+            return ("SLSN-I",)
+        if re.search(r"\bsn\s*ia\b|^snia$|^ia(?:-\w+)?$", s):
+            return ("SNIa", "SNIa-91bg", "SNIax")
+        if re.search(r"\bsn\s*iib\b|\biib\b", s):
+            return ("SNII", "SNIbc")
+        if re.search(r"\bsn\s*ib\b|\bsn\s*ic\b|\bib/c\b|\bibc\b|\bic-bl\b|^snibc$", s):
+            return ("SNIbc",)
+        if re.search(r"\bsn\s*ii\b|\bsnii[npbl]?\b|^ii[npbl]?$", s):
+            return ("SNII",)
+        if re.search(r"\btde\b|tidal\s+disruption", s):
+            return ("TDE",)
+        if re.search(r"\bkn\b|\bkilonova\b", s):
+            return ("KN",)
+        if re.search(r"\b(?:luminous\s+)?red\s+nova\b|\bilot\b|\blrn\b", s):
+            return ("ILOT",)
+        if re.search(r"\bcv\b|\bcataclysmic\b|\bdwarf\s+nova\b|\bnova\b", s):
+            return ("Dwarf-Nova",)
+        if re.search(r"\bagn\b|\bqso\b|\bquasar\b|\bblazar\b", s):
+            return ("AGN",)
+        if re.search(r"microlens|\bulens\b", s):
+            return ("uLens-Single", "uLens-Binary", "muLens-Single")
+        return None
+
+    def prospective_tns_summary(self) -> Dict[str, Any]:
+        """Compute live prospective Rubin spectroscopic match rates across TNS-classified alerts."""
+        def _q(con: sqlite3.Connection) -> List[sqlite3.Row]:
+            return con.execute(
+                "SELECT dia_object_id, tns_name, tns_type, top_class_sky, top_prob_sky, conformal_set_sky_json "
+                "FROM lsst_alerts WHERE tns_type IS NOT NULL AND tns_type != '' ORDER BY latest_mjd DESC"
+            ).fetchall()
+
+        rows = self._exec_read(_q)
+        n_eval = 0
+        n_top1 = 0
+        n_c95 = 0
+        items: List[Dict[str, Any]] = []
+        for r in rows:
+            exp = self._tns_type_to_expected_classes(r["tns_type"])
+            if not exp:
+                continue
+            n_eval += 1
+            pred = str(r["top_class_sky"])
+            cset = json.loads(r["conformal_set_sky_json"]) if r["conformal_set_sky_json"] else []
+            hit_top1 = pred in exp
+            hit_c95 = any(c in exp for c in cset)
+            if hit_top1:
+                n_top1 += 1
+            if hit_c95:
+                n_c95 += 1
+            items.append({
+                "dia_object_id": r["dia_object_id"],
+                "tns_name": r["tns_name"],
+                "tns_type": r["tns_type"],
+                "pred": pred,
+                "prob": round(float(r["top_prob_sky"]), 4),
+                "top1_match": hit_top1,
+                "conformal95_match": hit_c95,
+            })
+        return {
+            "n_classified_tns": n_eval,
+            "top1_match_count": n_top1,
+            "top1_match_rate": round(n_top1 / n_eval, 4) if n_eval > 0 else None,
+            "conformal95_match_count": n_c95,
+            "conformal95_match_rate": round(n_c95 / n_eval, 4) if n_eval > 0 else None,
+            "recent": items[:20],
+        }
+
+    def get_known_antares_loci(self) -> Dict[str, float]:
+        """Return `{antares_locus_id: latest_mjd}` for fast incremental deduplication during ANTARES polling."""
+        def _q(con: sqlite3.Connection) -> Dict[str, float]:
+            rows = con.execute(
+                "SELECT fink_main_label, latest_mjd FROM lsst_alerts WHERE fink_main_label LIKE 'ANTARES:%'"
+            ).fetchall()
+            out: Dict[str, float] = {}
+            for lbl, mjd in rows:
+                lid = str(lbl or "")[8:].strip()
+                if lid:
+                    out[lid] = float(mjd) if mjd is not None else 0.0
+            return out
+        return self._exec_read(_q)
+
+    def get_known_fink_objects(self) -> set[str]:
+        """Return `dia_object_id`s already fetched from Fink (still allows Fink to enrich ANTARES-only rows)."""
+        def _q(con: sqlite3.Connection) -> set[str]:
+            rows = con.execute(
+                "SELECT dia_object_id FROM lsst_alerts WHERE COALESCE(fink_tag, '') NOT LIKE 'antares:%'"
+            ).fetchall()
+            return {str(r[0]) for r in rows}
+        return self._exec_read(_q)
+
+    def link_antares_locus(self, dia_object_id: str, locus_id: str) -> None:
+        """Persist a resolved `ANTARES:<locus_id>` portal link on an existing Rubin alert row."""
+        lid = str(locus_id or "").strip()
+        if not lid:
+            return
+        with self._write_lock:
+            con = self._connect_rw()
+            try:
+                con.execute(
+                    "UPDATE lsst_alerts SET fink_main_label = ? "
+                    "WHERE dia_object_id = ? AND COALESCE(fink_main_label, '') NOT LIKE 'ANTARES:%'",
+                    (f"ANTARES:{lid}", str(dia_object_id)),
+                )
+                con.commit()
+            finally:
+                if not self._is_memory:
+                    con.close()
+
+    def summary_stats(self) -> Dict[str, Any]:
+        gal_set = set(LSST_GALACTIC_CLASSES)
+        exg_set = set(LSST_EXTRAGALACTIC_CLASSES)
+
+        def _q(con: sqlite3.Connection) -> Dict[str, Any]:
+            tot = int(con.execute("SELECT COUNT(*) FROM lsst_alerts").fetchone()[0])
+            c99 = int(con.execute("SELECT COUNT(*) FROM lsst_alerts WHERE is_class99_anomaly = 1").fetchone()[0])
+            tns = int(con.execute("SELECT COUNT(*) FROM lsst_alerts WHERE tns_name IS NOT NULL AND tns_name != ''").fetchone()[0])
+            max_mjd = con.execute("SELECT MAX(latest_mjd) FROM lsst_alerts").fetchone()[0]
+            by_cls = {
+                r[0]: int(r[1])
+                for r in con.execute("SELECT top_class_sky, COUNT(*) FROM lsst_alerts GROUP BY top_class_sky ORDER BY COUNT(*) DESC").fetchall()
+            }
+            gal_cnt = sum(v for k, v in by_cls.items() if k in gal_set)
+            exg_cnt = sum(v for k, v in by_cls.items() if k in exg_set)
+            return {
+                "total_objects": tot,
+                "class99_ood_candidates": c99,
+                "tns_crossmatched": tns,
+                "galactic_count": gal_cnt,
+                "extragalactic_count": exg_cnt,
+                "latest_mjd": max_mjd,
+                "by_class_sky": by_cls,
+            }
+
+        res = self._exec_read(_q)
+        res["last_poll_utc"] = self.get_state("last_poll_utc")
+        res["backfill_phase"] = self.get_state("antares_backfill_phase", "live")
+        res["backfill_offset"] = self.get_state("antares_backfill_offset", 0)
+        return res

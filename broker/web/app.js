@@ -1,0 +1,4086 @@
+/* Roman·BinML Observatory Dashboard Client (v1.5) */
+const CLASS_COLORS = {
+  NonPSPL: '#FF6B4A',
+  PSPL: '#38BDF8',
+  Eruptive: '#34D399',
+  PeriodicVar: '#818CF8',
+  LongPeriodVar: '#C084FC',
+  Flat: '#4B5263',
+};
+
+const TIER_COLORS = {
+  ANOMALY_CONFIRMED: '#FF6B4A',
+  ANOMALY_CANDIDATE: '#F59E0B',
+  OOD_NOVELTY: '#F472B6',
+  ERUPTIVE_OUTBURST: '#34D399',
+  MICROLENSING: '#38BDF8',
+  VARIABLE_ACTIVE: '#C084FC',
+  WATCH: '#818CF8',
+  NONE: '#4B5263',
+};
+
+const BAND_COLORS = {
+  F146: '#38BDF8',
+  F087: '#F59E0B',
+  F213: '#F43F5E',
+};
+
+const LSST_BAND_COLORS = {
+  u: '#A78BFA',
+  g: '#10B981',
+  r: '#F43F5E',
+  i: '#F59E0B',
+  z: '#38BDF8',
+  y: '#CBD5E1',
+};
+
+const LSST_CLASS_COLORS = {
+  SNIa: '#38BDF8',
+  'SNIa-91bg': '#60A5FA',
+  SNIax: '#818CF8',
+  SNIbc: '#06B6D4',
+  SNII: '#34D399',
+  'SLSN-I': '#A78BFA',
+  TDE: '#F472B6',
+  KN: '#FB7185',
+  ILOT: '#F43F5E',
+  CART: '#F97316',
+  PISN: '#EC4899',
+  AGN: '#F59E0B',
+  'uLens-Single': '#FF6B4A',
+  'uLens-Binary': '#EF4444',
+  'muLens-Single': '#FF6B4A',
+  'M-dwarf': '#FB923C',
+  'Dwarf-Nova': '#2DD4BF',
+  Cepheid: '#38BDF8',
+  EB: '#9AA1AE',
+  RRL: '#C084FC',
+  'Delta-Scuti': '#A855F7',
+  Mira: '#E879F9',
+};
+
+const LSST_GALACTIC_CLASSES = new Set([
+  'M-dwarf', 'Dwarf-Nova', 'uLens-Single', 'uLens-Binary',
+  'muLens-Single', 'Cepheid', 'RRL', 'Delta-Scuti', 'EB', 'Mira',
+]);
+
+/* Rubin Observatory / LSST Operations Start Epoch (October 25, 2025 UTC = MJD 60973.0) */
+const LSST_START_DATE = '2025-10-25';
+const LSST_START_MJD = 60973.0;
+const DAY_MS = 86400000;
+
+function mjdToIso(mjd) {
+  return new Date((Number(mjd) - 40587.0) * DAY_MS).toISOString();
+}
+
+function dayToDateIso(dayOffset, originMjd = LSST_START_MJD) {
+  return mjdToIso(Math.max(LSST_START_MJD, Number(originMjd || LSST_START_MJD)) + Number(dayOffset));
+}
+
+function formatUtcDate(mjd) {
+  return mjdToIso(mjd).slice(0, 10);
+}
+
+/* Uniform 1.5px Stroke Inline SVG Controls */
+const ICON_PLAY = '<svg class="ico ico-xs" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="5 3.5 12.5 8 5 12.5 5 3.5"/></svg>';
+const ICON_PAUSE = '<svg class="ico ico-xs" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="5.5" y1="3.5" x2="5.5" y2="12.5"/><line x1="10.5" y1="3.5" x2="10.5" y2="12.5"/></svg>';
+const ICON_ZAP = '<svg class="ico ico-xs" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 1.75L3.75 9H8l-1 5.25L12.25 7H8l1-5.25z"/></svg>';
+const ICON_REFRESH = '<svg class="ico ico-xs" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.35-3.42"/><path d="M13 2.75v2.8h-2.8"/></svg>';
+
+/* Shared Obsidian Precision Plotly Theme Tokens (WCAG-AA tick contrast) */
+const PLOTLY_FONT = { color: '#9CA3B2', size: 11.5, family: 'Plus Jakarta Sans, sans-serif' };
+const PLOTLY_TICK_FONT = { color: '#8D96A6', size: 10.5, family: 'JetBrains Mono, monospace' };
+const PLOTLY_TITLE_FONT = { color: '#9CA3B2', size: 11, family: 'Plus Jakarta Sans, sans-serif' };
+const PLOTLY_GRID = 'rgba(255, 255, 255, 0.05)';
+const PLOTLY_AXIS_LINE = 'rgba(255, 255, 255, 0.1)';
+const PLOTLY_HOVERLABEL = {
+  bgcolor: 'rgba(13, 15, 19, 0.96)',
+  bordercolor: 'rgba(255, 255, 255, 0.18)',
+  font: { family: 'JetBrains Mono, monospace', size: 11, color: '#F4F5F7' },
+  align: 'left',
+};
+
+function makeObsidianAxis(titleText, extra = {}) {
+  return {
+    title: { text: titleText, font: PLOTLY_TITLE_FONT, standoff: 8 },
+    tickfont: PLOTLY_TICK_FONT,
+    gridcolor: PLOTLY_GRID,
+    linecolor: PLOTLY_AXIS_LINE,
+    zerolinecolor: 'rgba(255, 255, 255, 0.07)',
+    zeroline: false,
+    tickcolor: 'rgba(255, 255, 255, 0.12)',
+    ...extra,
+  };
+}
+
+function presetAccentFor(key, category) {
+  const s = `${key || ''} ${category || ''}`.toLowerCase();
+  if (s.includes('multi-season') || s.includes('agn') || s.includes('slsn') || s.includes('pisn') || s.includes('tde')) return '#C084FC';
+  if (s.includes('ood') || s.includes('novel') || s.includes('exotic') || s.includes('supernova') || s.includes('kilonova')) return '#F472B6';
+  if (s.includes('nonpspl') || s.includes('binary') || s.includes('planet') || s.includes('caustic') || s.includes('anom')) return '#FF6B4A';
+  if (s.includes('pspl') || s.includes('single') || s.includes('paczy') || s.includes('micro')) return '#38BDF8';
+  if (s.includes('erupt') || s.includes('flare') || s.includes('nova') || s.includes('cv') || s.includes('outburst')) return '#34D399';
+  if (s.includes('lpv') || s.includes('long') || s.includes('mira') || s.includes('semi')) return '#C084FC';
+  if (s.includes('period') || s.includes('transit') || s.includes('eclips') || s.includes('rr') || s.includes('cepheid') || s.includes('puls')) return '#818CF8';
+  return '#9AA1AE';
+}
+
+/* Approximate 6 Roman WFI Galactic Bulge Field centers (matching broker/ingest/rmdc26_replay.py) */
+const ROMAN_WFI_FIELDS = [
+  { name: 'F1', ra: 267.25, dec: -29.65, w: 0.72, h: 0.44 },
+  { name: 'F2', ra: 268.05, dec: -29.55, w: 0.72, h: 0.44 },
+  { name: 'F3', ra: 267.45, dec: -29.15, w: 0.72, h: 0.44 },
+  { name: 'F4', ra: 268.25, dec: -29.05, w: 0.72, h: 0.44 },
+  { name: 'F5', ra: 267.65, dec: -28.65, w: 0.72, h: 0.44 },
+  { name: 'F6', ra: 268.45, dec: -28.55, w: 0.72, h: 0.44 },
+];
+
+const state = {
+  activeView: 'lsst',
+  status: null,
+  alerts: [],
+  selectedOid: null,
+  tier: 'ALERTS',
+  vettingFilter: 'ALL',
+  sort: 'priority',
+  minPNonpspl: 0,
+  search: '',
+  includeTruth: false,
+  autoPlayActive: false,
+  autoPlayTimer: null,
+  stepping: false,
+  selectAbort: null,
+  aladinInstance: null,
+  aladinInitializing: false,
+  aladinTarget: null,
+  aladinFov: 0.025,
+  aladinRetryCount: 0,
+  currentDetail: null,
+  currentLc: null,
+  inspLcMode: 'time',
+  inspMagScale: 'delta',
+  inspShowErr: false,
+  inspBands: { F146: true, F087: true, F213: true },
+  inspPeriod: 1.0,
+  inspPeriodogram: null,
+  selectedDisp: 'FOLLOW_UP',
+  simMode: 'upload',
+  simSurvey: 'lsst',
+  simSeasonFilter: 'all',
+  simPresets: null,
+  simLsstPresets: null,
+  simType: 'transit',
+  simLsstType: 'agn',
+  simSeed: 20261210,
+  lastSimResult: null,
+  lastSimSurvey: 'roman',
+  simLcMode: 'time',
+  simMagScale: 'delta',
+  simShowErr: false,
+  simBands: { F146: true, F087: true, F213: true },
+  simPeriod: 2.4,
+  simPeriodogram: null,
+  simOriginMjd: LSST_START_MJD,
+  uploadFilename: 'uploaded.csv',
+  skymapShowLsst: true,
+  skymapShowRoman: false,
+  skymapLsstCache: null,
+  skymapRomanCache: null,
+  lsst: {
+    loaded: false,
+    status: null,
+    alerts: [],
+    selectedOid: null,
+    selectAbort: null,
+    antaresAbort: null,
+    currentItem: null,
+    currentPhot: null,
+    priorMode: 'sky',
+    classFilter: '',
+    domain: '',
+    oodOnly: false,
+    tnsOnly: false,
+    sort: 'n_obs',
+    search: '',
+    showErr: false,
+    rangeMode: 'full',
+    graphSource: 'antares',
+    antaresShowErr: true,
+    antaresCache: {},
+    cutoutMode: 'sky',
+    showAllProbs: false,
+    limit: 200,
+    total: 0,
+    heartbeatTimer: null,
+  },
+};
+
+function esc(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function fmtProb(v) { return Number(v ?? 0).toFixed(3); }
+
+function raToHms(raDeg) {
+  const hrs = (((Number(raDeg) % 360) + 360) % 360) / 15;
+  const h = Math.floor(hrs);
+  const m = Math.floor((hrs - h) * 60);
+  const s = ((hrs - h) * 60 - m) * 60;
+  return `${String(h).padStart(2, '0')}h ${String(m).padStart(2, '0')}m ${s.toFixed(1).padStart(4, '0')}s`;
+}
+
+function decToDms(decDeg) {
+  const sign = decDeg < 0 ? '−' : '+';
+  const a = Math.abs(Number(decDeg));
+  const d = Math.floor(a);
+  const m = Math.floor((a - d) * 60);
+  const s = ((a - d) * 60 - m) * 60;
+  return `${sign}${String(d).padStart(2, '0')}° ${String(m).padStart(2, '0')}′ ${s.toFixed(0).padStart(2, '0')}″`;
+}
+
+function medianOf(arr) {
+  const clean = arr.filter((v) => Number.isFinite(v)).sort((a, b) => a - b);
+  if (!clean.length) return 0;
+  const mid = Math.floor(clean.length / 2);
+  return clean.length % 2 ? clean[mid] : 0.5 * (clean[mid - 1] + clean[mid]);
+}
+
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.remove('hidden');
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.add('hidden'), 3200);
+}
+
+function getAuthHeaders(extra = {}) {
+  const h = { ...extra };
+  const tok = sessionStorage.getItem('roman_binml_admin_token');
+  if (tok) h.Authorization = `Bearer ${tok}`;
+  return h;
+}
+
+async function apiJson(url, opts = {}) {
+  const resp = await fetch(url, opts);
+  if ((resp.status === 401 || resp.status === 403) && state.status?.admin_protected && opts.method === 'POST') {
+    const tok = window.prompt('Admin Bearer token required for this action (stored for this browser tab only):');
+    if (tok && tok.trim()) {
+      sessionStorage.setItem('roman_binml_admin_token', tok.trim());
+      const retryOpts = { ...opts, headers: getAuthHeaders(opts.headers || {}) };
+      const resp2 = await fetch(url, retryOpts);
+      if (!resp2.ok) throw new Error(`HTTP ${resp2.status}: ${await resp2.text()}`);
+      return resp2.json();
+    }
+  }
+  if (!resp.ok) {
+    const txt = await resp.text();
+    throw new Error(`HTTP ${resp.status}: ${txt}`);
+  }
+  return resp.json();
+}
+
+function parseConeSearch(text) {
+  const s = String(text || '').trim();
+  if (!s) return null;
+  const toDeg = (val, unit) => {
+    if (!val) return 0.5;
+    let r = parseFloat(val);
+    const u = String(unit || 'deg').toLowerCase();
+    if (u === 'arcmin' || u === 'm' || u === "'") r /= 60;
+    else if (u === 'arcsec' || u === 's' || u === '"') r /= 3600;
+    return Math.max(0.0001, Math.min(45, r));
+  };
+  const mSex = s.match(/^(\d{1,2})\s*[:h\s]\s*(\d{1,2})\s*[:m\s]\s*(\d{1,2}(?:\.\d+)?)s?\s*[,;\s]+\s*([+-]?\d{1,2})\s*[:d°\s]\s*(\d{1,2})\s*[:m′'\s]\s*(\d{1,2}(?:\.\d+)?)[s″"]?(?:\s*[,;\s]+\s*(\d+(?:\.\d+)?)\s*(deg|d|arcmin|m|'|arcsec|s|")?)?$/i);
+  if (mSex) {
+    const rh = parseFloat(mSex[1]), rm = parseFloat(mSex[2]), rs = parseFloat(mSex[3]);
+    const sign = mSex[4].startsWith('-') ? -1 : 1;
+    const dd = Math.abs(parseFloat(mSex[4])), dm = parseFloat(mSex[5]), ds = parseFloat(mSex[6]);
+    if (rh <= 24 && rm < 60 && rs < 60 && dd <= 90 && dm < 60 && ds < 60) {
+      const ra = ((rh + rm / 60 + rs / 3600) * 15) % 360;
+      const dec = sign * (dd + dm / 60 + ds / 3600);
+      return { ra, dec, radius: toDeg(mSex[7], mSex[8]) };
+    }
+  }
+  const m = s.match(/^([+-]?\d+(?:\.\d+)?)\s*(?:[,\s]+)\s*([+-]?\d+(?:\.\d+)?)(?:\s*(?:[,\s]+)\s*(\d+(?:\.\d+)?)\s*(deg|d|arcmin|m|'|arcsec|s|")?)?$/i);
+  if (!m) return null;
+  const ra = parseFloat(m[1]), dec = parseFloat(m[2]);
+  if (ra < -360 || ra > 360 || dec < -90 || dec > 90) return null;
+  return { ra: ((ra % 360) + 360) % 360, dec, radius: toDeg(m[3], m[4]) };
+}
+
+function buildFilterQueryParams({ includeLimit = false, includeTruth = false } = {}) {
+  const params = new URLSearchParams({
+    tier: state.tier,
+    sort: state.sort,
+    min_p_nonpspl: String(state.minPNonpspl),
+  });
+  if (state.vettingFilter !== 'ALL') params.set('vetting', state.vettingFilter);
+  if (includeLimit) params.set('limit', '300');
+  if (includeTruth && state.includeTruth) params.set('include_truth', 'true');
+  const cone = parseConeSearch(state.search);
+  if (cone) {
+    params.set('ra', String(cone.ra));
+    params.set('dec', String(cone.dec));
+    params.set('radius', String(cone.radius));
+  } else if (state.search.trim()) {
+    params.set('search', state.search.trim());
+  }
+  return params;
+}
+
+const ROMAN_CLASS_TIERS = new Set(['MICROLENSING', 'ERUPTIVE', 'PERIODIC', 'LPV']);
+
+function setActiveTier(tier) {
+  state.tier = tier;
+  document.querySelectorAll('#tierPills .queue-pill').forEach((p) => {
+    p.classList.toggle('active', p.dataset.tier === tier);
+  });
+  const sel = document.getElementById('romanClassSelect');
+  if (sel) {
+    const isCls = ROMAN_CLASS_TIERS.has(tier);
+    sel.value = isCls ? tier : '';
+    sel.classList.toggle('active', isCls);
+  }
+}
+
+/* Detect Roman F146 observing pauses (dt > 0.12 days ~= 2.9 hours) */
+function detectPauseShapes(f146Days, originMjd = LSST_START_MJD) {
+  if (!f146Days || f146Days.length < 3) return [];
+  const sorted = [...f146Days].filter((d) => Number.isFinite(d) && d >= 0).sort((a, b) => a - b);
+  const shapes = [];
+  for (let i = 1; i < sorted.length; i++) {
+    const dt = sorted[i] - sorted[i - 1];
+    if (dt > 0.12 && dt < 15.0) {
+      shapes.push({
+        type: 'rect',
+        xref: 'x',
+        yref: 'paper',
+        x0: dayToDateIso(sorted[i - 1], originMjd),
+        x1: dayToDateIso(sorted[i], originMjd),
+        y0: 0,
+        y1: 1,
+        fillcolor: 'rgba(255, 255, 255, 0.028)',
+        line: { width: 0 },
+        layer: 'below',
+      });
+    }
+  }
+  return shapes.slice(0, 60);
+}
+
+/* Bidirectional X-axis zoom/pan synchronization between Light Curve & Evolution plots */
+function bindSyncZoom(lcEl, evoEl) {
+  if (!lcEl || !evoEl) return;
+  let syncing = false;
+  const link = (src, dst) => {
+    src.removeAllListeners?.('plotly_relayout');
+    src.on('plotly_relayout', (ev) => {
+      if (syncing || !ev) return;
+      if (ev['xaxis.range[0]'] !== undefined && ev['xaxis.range[1]'] !== undefined) {
+        syncing = true;
+        Plotly.relayout(dst, { 'xaxis.range': [ev['xaxis.range[0]'], ev['xaxis.range[1]']] })
+          .finally(() => { syncing = false; });
+      } else if (ev['xaxis.autorange'] === true) {
+        syncing = true;
+        Plotly.relayout(dst, { 'xaxis.autorange': true })
+          .finally(() => { syncing = false; });
+      }
+    });
+  };
+  link(lcEl, evoEl);
+  link(evoEl, lcEl);
+}
+
+function formatRomanField(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return 'Roman';
+  if (/^GBTDS-/i.test(s)) return `Field ${s.replace(/^GBTDS-/i, '')}`;
+  if (/^GBTDS$/i.test(s)) return 'Roman';
+  return s;
+}
+
+function setText(id, val) {
+  const el = document.getElementById(id);
+  if (el) el.textContent = val;
+}
+
+function formatShortDate(mjd) {
+  if (mjd == null || !Number.isFinite(Number(mjd))) return '—';
+  const d = new Date((Number(mjd) - 40587.0) * DAY_MS);
+  const mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getUTCMonth()];
+  return `${mon} ${d.getUTCDate()}`;
+}
+
+function percentile(sortedArr, p) {
+  if (!sortedArr.length) return 0;
+  const idx = (sortedArr.length - 1) * p;
+  const lo = Math.floor(idx);
+  const hi = Math.ceil(idx);
+  return lo === hi ? sortedArr[lo] : sortedArr[lo] + (sortedArr[hi] - sortedArr[lo]) * (idx - lo);
+}
+
+/* ---------------------------------------------------------------------- Status & Feed */
+async function refreshStatus() {
+  const s = await apiJson('/api/v1/status');
+  state.status = s;
+  const prov = s.provenance || {};
+
+  const badge = document.getElementById('modeBadge');
+  if (badge) {
+    const label = s.mode === 'live' ? 'LIVE' : 'REPLAY';
+    badge.innerHTML = `<span class="pulse-dot"></span> ${esc(label)}`;
+    badge.className = `status-pill ${s.mode === 'live' ? 'is-live' : ''}`;
+  }
+  const navTag = document.getElementById('romanNavTag');
+  if (navTag) navTag.textContent = s.mode === 'live' ? 'Live' : 'Soon';
+
+  const lsstDot = document.getElementById('lsstOnlineDot');
+  if (lsstDot) lsstDot.classList.toggle('hidden', !s.lsst_online);
+
+  const replayCluster = document.getElementById('replayControls');
+  if (replayCluster) replayCluster.classList.toggle('hidden', true);
+  document.getElementById('truthToggleWrap')?.classList.toggle('hidden', !s.replay_enabled);
+  document.getElementById('btnSimInject')?.classList.toggle('hidden', !s.replay_enabled);
+
+  if (s.season_id) setText('seasonLabel', `ROMAN ${s.season_id.toUpperCase()}`);
+  const day = Number(s.current_day || 0);
+  setText('seasonDayLabel', `Day ${day.toFixed(1)} / 72.0`);
+  const prog = document.getElementById('seasonProgress');
+  if (prog) prog.style.width = `${Math.min(100, (day / 72) * 100)}%`;
+  const stepBtn = document.getElementById('btnStep');
+  if (stepBtn) stepBtn.disabled = day >= 72.0;
+
+  const c = s.counts || {};
+  const total = Number(c.total || 0);
+  const nConf = Number(c.anomaly_confirmed || 0);
+  const nCand = Number(c.anomaly_candidate || 0);
+  const nOod = Number(c.ood_novelty || 0);
+  const nPspl = Number(c.microlensing || 0);
+  const nErupt = Number(c.eruptive_outburst ?? c.eruptive ?? 0);
+  const nPer = Number(c.periodic_var || 0);
+  const nLpv = Number(c.long_period_var || 0);
+
+  setText('kpiTotal', total);
+  setText('kpiConfirmed', nConf);
+  setText('kpiOodSub', nOod);
+  setText('optRomanPspl', `Single-Lens (${nPspl})`);
+  setText('optRomanEruptive', `Eruptive (${nErupt})`);
+  setText('optRomanPeriodic', `Periodic (${nPer})`);
+  setText('optRomanLpv', `Long-Period (${nLpv})`);
+
+  const anomThresh = Number(prov.anomaly_threshold || 0.9563);
+  setText('evoThreshLabel', anomThresh.toFixed(4));
+
+  const msPerEv = prov.last_ms_per_event != null ? `${Number(prov.last_ms_per_event).toFixed(2)} ms/star` : 'ready';
+  const ensTag = prov.n_ensemble > 1 ? ` · ${prov.n_ensemble}×Ens` : '';
+  setText('kpiLatencyInline', `${msPerEv} (${(prov.backend || 'cpu').toUpperCase()}${ensTag})`);
+
+  const denom = Math.max(total, 1);
+  const segs = [
+    ['NonPSPL', Number(c.label_nonpspl ?? (nConf + nCand))],
+    ['PSPL', Number(c.label_pspl ?? nPspl)],
+    ['Eruptive', Number(c.eruptive ?? nErupt)],
+    ['PeriodicVar', nPer],
+    ['LongPeriodVar', nLpv],
+    ['Flat', Number(c.label_flat ?? 0)],
+  ].filter(([, v]) => v > 0);
+  const specEl = document.getElementById('populationSpectrum');
+  if (specEl) {
+    specEl.innerHTML = segs
+      .map(([k, v]) => `<div class="spectrum-seg" style="width:${(v / denom * 100).toFixed(2)}%;background:${CLASS_COLORS[k]}" title="${k}: ${v} stars (${(v / denom * 100).toFixed(1)}%)"></div>`)
+      .join('');
+  }
+
+  renderProvenanceAndApi(s);
+}
+
+async function refreshAlerts({ forceSelectFirst = false } = {}) {
+  const params = buildFilterQueryParams({ includeLimit: true, includeTruth: true });
+  const data = await apiJson(`/api/v1/alerts?${params.toString()}`);
+  state.alerts = data.alerts || [];
+  document.getElementById('tableCount').textContent = `${data.count} / ${data.total} stars`;
+
+  const csvParams = buildFilterQueryParams({ includeLimit: false, includeTruth: false });
+  document.getElementById('btnExportCsv').href = `/api/v1/alerts.csv?${csvParams.toString()}`;
+
+  renderAlertTable();
+
+  if (state.activeView === 'stream') {
+    if (forceSelectFirst && state.alerts.length > 0) {
+      await selectStar(state.alerts[0].oid, { silentMissing: true });
+    } else if (state.selectedOid && state.alerts.some((a) => a.oid === state.selectedOid)) {
+      await selectStar(state.selectedOid, { silentMissing: true });
+    } else if (state.alerts.length > 0) {
+      const urlOid = new URLSearchParams(window.location.search).get('oid');
+      const initial = (urlOid && state.alerts.some((a) => a.oid === urlOid)) ? urlOid : state.alerts[0].oid;
+      await selectStar(initial, { silentMissing: true });
+    }
+  }
+}
+
+function renderAlertTable() {
+  const listEl = document.getElementById('alertTableBody');
+  if (!listEl) return;
+
+  if (!state.alerts.length) {
+    listEl.innerHTML = `
+      <div class="empty-state">
+        <div>No Roman stars match the current filters.</div>
+        <button class="btn btn-ghost btn-sm" id="btnResetRomanFilters">Show all stars</button>
+      </div>`;
+    document.getElementById('btnResetRomanFilters')?.addEventListener('click', () => {
+      state.search = '';
+      state.minPNonpspl = 0;
+      state.vettingFilter = 'ALL';
+      const sInp = document.getElementById('searchInput');
+      if (sInp) sInp.value = '';
+      const sl = document.getElementById('minPSlider');
+      if (sl) sl.value = '0';
+      setText('minPVal', '0.00');
+      document.getElementById('btnUnvettedOnly')?.classList.remove('active');
+      setActiveTier('ALL');
+      refreshAlerts();
+    });
+    return;
+  }
+
+  const anomThresh = Number(state.status?.provenance?.anomaly_threshold || 0.9563);
+
+  listEl.innerHTML = state.alerts.map((ev) => {
+    const sel = ev.oid === state.selectedOid ? 'selected' : '';
+    const dP = Number(ev.delta_p_nonpspl || 0);
+    const dStr = `${dP >= 0 ? '+' : ''}${dP.toFixed(2)}`;
+    const col = CLASS_COLORS[ev.latest_label] || '#9CA3B2';
+    const tierCol = TIER_COLORS[ev.alert_tier] || '#7B8394';
+    const tierLabel = String(ev.alert_tier || 'NONE')
+      .replace('ANOMALY_', '')
+      .replace('OOD_NOVELTY', 'OOD')
+      .replace('ERUPTIVE_OUTBURST', 'Eruptive')
+      .replace('VARIABLE_ACTIVE', ev.latest_label === 'PeriodicVar' ? 'Periodic' : 'Long-Per')
+      .replace('MICROLENSING', 'Single-Lens')
+      .replace('NONE', 'Quiet');
+
+    const pAnomCol = ev.p_nonpspl >= anomThresh ? 'var(--c-nonpspl)' : (ev.p_nonpspl >= 0.5 ? 'var(--text-bright)' : 'var(--text-dim)');
+    const extras = [];
+    if (ev.human_disposition) extras.push(`<span class="q-tns">${esc(ev.human_disposition)}</span>`);
+    if (state.includeTruth && ev.sim_truth) extras.push(`<span class="q-tns">Truth: ${esc(ev.sim_truth)}</span>`);
+
+    return `
+      <button type="button" class="queue-row ${sel}" data-oid="${esc(ev.oid)}" role="option" aria-selected="${sel ? 'true' : 'false'}">
+        <div class="q-line-1">
+          <span class="q-id mono">${esc(ev.oid)}</span>
+          <span class="q-class mono" style="color:${pAnomCol}"><span class="q-dot" style="background:${col}"></span>${esc(ev.latest_label)} · ${fmtProb(ev.p_nonpspl)}</span>
+        </div>
+        <div class="q-line-2">
+          <span class="q-sub-left">
+            <span style="color:${tierCol}">${esc(tierLabel)}</span>
+            <span>· ${esc(formatRomanField(ev.field))}</span>
+            ${extras.join(' ')}
+          </span>
+          <span class="q-sub-right mono">ΔP ${dStr}</span>
+        </div>
+      </button>
+    `;
+  }).join('');
+
+  listEl.querySelectorAll('.queue-row[data-oid]').forEach((row) => {
+    row.addEventListener('click', () => selectStar(row.dataset.oid));
+  });
+}
+
+/* ---------------------------------------------------------------------- Star Inspector */
+async function selectStar(oid, { silentMissing = false } = {}) {
+  if (state.selectAbort) state.selectAbort.abort();
+  const ctrl = new AbortController();
+  state.selectAbort = ctrl;
+  try {
+    const truthQ = state.includeTruth ? '?include_truth=true' : '';
+    const [detail, lc] = await Promise.all([
+      apiJson(`/api/v1/alerts/${encodeURIComponent(oid)}${truthQ}`, { signal: ctrl.signal }),
+      apiJson(`/api/v1/alerts/${encodeURIComponent(oid)}/lightcurve`, { signal: ctrl.signal }),
+    ]);
+    if (ctrl.signal.aborted) return;
+
+    state.selectedOid = oid;
+    state.currentDetail = detail;
+    state.currentLc = lc;
+    state.inspPeriodogram = null;
+    const peakEl = document.getElementById('inspPeakChips');
+    if (peakEl) peakEl.innerHTML = '';
+
+    if (state.activeView === 'stream') {
+      const u = new URL(window.location.href);
+      u.searchParams.set('view', 'stream');
+      u.searchParams.set('oid', oid);
+      window.history.replaceState({}, '', u.toString());
+    }
+
+    document.querySelectorAll('#alertTableBody [data-oid]').forEach((row) => {
+      const isSel = row.dataset.oid === oid;
+      row.classList.toggle('selected', isSel);
+      row.setAttribute('aria-selected', isSel ? 'true' : 'false');
+    });
+
+    renderInspector(detail, lc);
+  } catch (err) {
+    if (err.name === 'AbortError') return;
+    if (!silentMissing) showToast(`Failed to load ${oid}: ${err.message}`);
+  }
+}
+
+function renderInspector(detail, lc) {
+  const ev = detail.event;
+  document.getElementById('inspectorEmpty').classList.add('hidden');
+  document.getElementById('inspectorContent').classList.remove('hidden');
+
+  document.getElementById('inspOid').textContent = ev.oid;
+  const tierEl = document.getElementById('inspTier');
+  const safeTier = String(ev.alert_tier || 'NONE').replace(/[^A-Z0-9_-]/gi, '');
+  tierEl.textContent = ev.alert_tier;
+  tierEl.className = `tier-badge tier-${safeTier}`;
+  const lblEl = document.getElementById('inspLabel');
+  lblEl.textContent = ev.latest_label;
+  lblEl.style.color = CLASS_COLORS[ev.latest_label] || '#f8fafc';
+
+  const oodEl = document.getElementById('inspOodBadge');
+  oodEl.classList.toggle('hidden', !ev.ood_flag);
+
+  document.getElementById('inspCoords').textContent =
+    `${raToHms(ev.ra_deg)}  ${decToDms(ev.dec_deg)}  ·  (${Number(ev.ra_deg).toFixed(4)}°, ${Number(ev.dec_deg).toFixed(4)}°)  ·  l=${Number(ev.galactic_l).toFixed(2)}° b=${Number(ev.galactic_b).toFixed(2)}°`;
+
+  const baseEl = document.getElementById('inspBaseline');
+  if (baseEl) {
+    baseEl.textContent = `F146 ${Number(ev.m_base_ref).toFixed(2)} mag`;
+    baseEl.title = `Baseline source: ${ev.baseline_source || 'auto'}`;
+  }
+
+  // Signed max-excursion Peak ΔF146 (captures BOTH brightening spikes ↑ AND transit/eclipse dips ↓!)
+  const f146Pts = (lc.bands && lc.bands.F146) || [];
+  let peakDeltaStr = 'ΔF146 —';
+  if (f146Pts.length) {
+    const base = Number(ev.m_base_ref);
+    const mags = f146Pts.map((p) => Number(p.mag));
+    const brightDm = Math.min(...mags) - base; // negative = brighter
+    const dimDm = Math.max(...mags) - base;    // positive = dimmer
+    const dm = Math.abs(dimDm) > Math.abs(brightDm) ? dimDm : brightDm;
+    const arrow = dm <= 0 ? '↑' : '↓';
+    peakDeltaStr = `Peak ΔF146: ${arrow} ${dm >= 0 ? '+' : ''}${dm.toFixed(3)} mag`;
+  }
+  document.getElementById('inspPeakDelta').textContent = peakDeltaStr;
+  document.getElementById('inspNdet').textContent = `F146:${ev.n_f146} · F087:${ev.n_f087} · F213:${ev.n_f213}`;
+
+  const eEl = document.getElementById('inspEnergy');
+  if (ev.energy_score != null) {
+    const ensPart = ev.epistemic_std != null ? ` · σ_ens=${Number(ev.epistemic_std).toFixed(3)}` : '';
+    eEl.textContent = `E=${Number(ev.energy_score).toFixed(2)}${ensPart}`;
+    eEl.className = ev.ood_flag ? 'meta-chip meta-chip-ood mono' : 'meta-chip mono';
+  } else {
+    eEl.textContent = 'E —';
+    eEl.className = 'meta-chip mono';
+  }
+
+  document.getElementById('btnEventCsv').href = `/api/v1/alerts/${encodeURIComponent(ev.oid)}/export.csv`;
+
+  const truthBadge = document.getElementById('inspTruthBadge');
+  if (ev.sim_truth) {
+    truthBadge.textContent = `Truth: ${ev.sim_truth}`;
+    truthBadge.classList.remove('hidden');
+  } else {
+    truthBadge.classList.add('hidden');
+  }
+
+  const probs = detail.probabilities || [];
+  document.getElementById('inspTopConf').textContent = probs.length
+    ? `${probs[0].cls} ${(Number(probs[0].prob) * 100).toFixed(1)}%`
+    : '—';
+
+  renderProbBars(probs);
+  renderVettingHistory(detail.vetting || [], ev.human_disposition || '');
+  renderRomanCutout(ev);
+  renderInspectorLightcurveView();
+  renderXmatchCards(detail.catalogs || []);
+  if (document.getElementById('romanSkyDrawer')?.open) {
+    renderAladinCutout(ev.ra_deg, ev.dec_deg);
+  }
+}
+
+function renderRomanCutout(ev) {
+  const img = document.getElementById('romanCutoutImg');
+  const fb = document.getElementById('romanCutoutFallback');
+  const link = document.getElementById('romanCutoutLink');
+  const cap = document.getElementById('romanCutoutCaption');
+  if (!img) return;
+  const ra = Number(ev?.ra_deg);
+  const dec = Number(ev?.dec_deg);
+  if (!Number.isFinite(ra) || !Number.isFinite(dec)) {
+    img.classList.add('hidden');
+    fb?.classList.remove('hidden');
+    return;
+  }
+  const raS = ra.toFixed(6);
+  const decS = dec.toFixed(6);
+  const urls = [
+    { label: 'DECaPS2 · 1.5′', url: `https://alasky.cds.unistra.fr/hips-image-services/hips2fits?hips=CDS/P/DECaPS/DR2/color&width=220&height=220&fov=0.025&projection=TAN&coordsys=icrs&ra=${raS}&dec=${decS}&format=jpg` },
+    { label: '2MASS IR · 1.5′', url: `https://alasky.cds.unistra.fr/hips-image-services/hips2fits?hips=CDS/P/2MASS/color&width=220&height=220&fov=0.025&projection=TAN&coordsys=icrs&ra=${raS}&dec=${decS}&format=jpg` },
+    { label: 'DSS2 · 1.8′', url: `https://alasky.cds.unistra.fr/hips-image-services/hips2fits?hips=CDS/P/DSS2/color&width=220&height=220&fov=0.03&projection=TAN&coordsys=icrs&ra=${raS}&dec=${decS}&format=jpg` },
+  ];
+  if (link) link.href = `https://aladin.cds.unistra.fr/AladinLite/?target=${raS}%20${decS}&fov=0.04&survey=P%2FDECaPS%2FDR2%2Fcolor`;
+  let idx = 0;
+  img.classList.remove('hidden', 'pixelated-stamp');
+  fb?.classList.add('hidden');
+  img.onerror = () => {
+    idx += 1;
+    if (idx < urls.length) {
+      if (cap) cap.textContent = urls[idx].label;
+      img.src = urls[idx].url;
+    } else {
+      img.classList.add('hidden');
+      fb?.classList.remove('hidden');
+    }
+  };
+  if (cap) cap.textContent = urls[0].label;
+  img.src = urls[0].url;
+}
+
+function renderProbBars(classes) {
+  const el = document.getElementById('inspProbBars');
+  el.innerHTML = classes.map((c) => {
+    const pct = (Number(c.prob) * 100).toFixed(1);
+    const col = CLASS_COLORS[c.cls] || '#9AA1AE';
+    return `
+      <div class="pbar-row">
+        <div class="pbar-top">
+          <span style="color:${Number(c.prob) > 0.2 ? '#F3F4F6' : '#7C8494'}">${esc(c.cls)}</span>
+          <strong class="mono">${pct}%</strong>
+        </div>
+        <div class="pbar-track"><div class="pbar-fill" style="width:${pct}%;background:${col}"></div></div>
+      </div>`;
+  }).join('');
+}
+
+/* ---------------------------------------------------------------------- Shared Scientific Plotters */
+function normalizeLcBands(lcObj, t0Mjd) {
+  const out = {};
+  for (const band of ['F146', 'F087', 'F213']) {
+    const raw = (lcObj.bands && lcObj.bands[band]) || [];
+    out[band] = raw.map((p) => ({
+      day: p.day !== undefined ? Number(p.day) : +(Number(p.mjd) - t0Mjd).toFixed(5),
+      mag: Number(p.mag),
+      err: p.mag_err != null ? Number(p.mag_err) : (p.magErr != null ? Number(p.magErr) : null),
+    }));
+  }
+  return out;
+}
+
+function renderLightcurveShared({
+  lcPlotId, evoPlotId, bandsObj, mBaseRef, xEnd, evolution, threshold,
+  mode, magScale, showErr, visibleBands, period, periodogram, onPickPeriod,
+  originMjd = LSST_START_MJD,
+}) {
+  const lcEl = document.getElementById(lcPlotId);
+  const evoEl = document.getElementById(evoPlotId);
+  if (!window.Plotly || !lcEl) return;
+
+  const safeOriginMjd = Math.max(LSST_START_MJD, Number(originMjd || LSST_START_MJD));
+  const xStartIso = dayToDateIso(0, safeOriginMjd);
+  const xEndIso = dayToDateIso(xEnd, safeOriginMjd);
+  const startLabel = formatUtcDate(safeOriginMjd);
+
+  const f146Days = (bandsObj.F146 || []).map((p) => p.day).filter((d) => d >= 0);
+  const pauseShapes = detectPauseShapes(f146Days, safeOriginMjd);
+
+  if (mode === 'periodogram') {
+    if (!periodogram || !periodogram.periods || !periodogram.periods.length) {
+      lcEl.innerHTML = '<div class="muted" style="padding:24px;text-align:center">Computing Generalized Lomb–Scargle periodogram…</div>';
+    } else {
+      const trace = {
+        x: periodogram.periods,
+        y: periodogram.powers,
+        mode: 'lines',
+        type: 'scatter',
+        name: 'GLS Power',
+        line: { color: '#818CF8', width: 1.6 },
+        fill: 'tozeroy',
+        fillcolor: 'rgba(129, 140, 248, 0.10)',
+        hovertemplate: 'Period <b>%{x:.4f} d</b> · Power <b>%{y:.3f}</b><extra></extra>',
+      };
+      const peakTrace = {
+        x: (periodogram.peaks || []).map((pk) => pk.period_d),
+        y: (periodogram.peaks || []).map((pk) => pk.power),
+        mode: 'markers+text',
+        type: 'scatter',
+        text: (periodogram.peaks || []).slice(0, 3).map((pk) => `${pk.period_d.toFixed(3)}d`),
+        textposition: 'top center',
+        textfont: { size: 9.5, color: '#F3F4F6', family: 'JetBrains Mono, monospace' },
+        marker: { color: '#FF6B4A', size: 7.5, symbol: 'diamond', line: { color: '#050608', width: 1 } },
+        hovertemplate: 'Peak <b>%{x:.4f} d</b> · Power %{y:.3f} (click to phase-fold)<extra></extra>',
+      };
+      const shapes = [];
+      if (periodogram.fap_1pct_power > 0) {
+        shapes.push({
+          type: 'line', xref: 'paper', x0: 0, x1: 1,
+          y0: periodogram.fap_1pct_power, y1: periodogram.fap_1pct_power,
+          line: { color: 'rgba(245, 158, 11, 0.55)', width: 1.0, dash: 'dash' },
+        });
+      }
+      if (periodogram.fap_01pct_power > 0) {
+        shapes.push({
+          type: 'line', xref: 'paper', x0: 0, x1: 1,
+          y0: periodogram.fap_01pct_power, y1: periodogram.fap_01pct_power,
+          line: { color: 'rgba(255, 107, 74, 0.68)', width: 1.0, dash: 'dot' },
+        });
+      }
+      const maxPw = Math.max(0.25, ...periodogram.powers, periodogram.fap_01pct_power || 0);
+      Plotly.react(lcEl, [trace, peakTrace], {
+        paper_bgcolor: 'rgba(0,0,0,0)',
+        plot_bgcolor: 'rgba(0,0,0,0)',
+        font: PLOTLY_FONT,
+        hoverlabel: PLOTLY_HOVERLABEL,
+        margin: { l: 54, r: 14, t: 10, b: 38 },
+        hovermode: 'closest',
+        showlegend: false,
+        xaxis: makeObsidianAxis('Trial Period (days, log scale)', { type: 'log' }),
+        yaxis: makeObsidianAxis('GLS Power', { range: [0, Math.min(1.08, maxPw * 1.16)] }),
+        shapes,
+        annotations: periodogram.fap_01pct_power > 0 ? [{
+          xref: 'paper', x: 0.99, y: periodogram.fap_01pct_power, xanchor: 'right', yanchor: 'bottom',
+          text: '0.1% / 1% FAP', showarrow: false, font: { size: 9, color: '#F59E0B', family: 'JetBrains Mono, monospace' },
+        }] : [],
+      }, { displayModeBar: false, responsive: true });
+
+      lcEl.removeAllListeners?.('plotly_click');
+      lcEl.on('plotly_click', (evt) => {
+        const px = evt.points?.[0]?.x;
+        if (px && Number.isFinite(px) && onPickPeriod) onPickPeriod(Number(px));
+      });
+    }
+  } else if (mode === 'phase') {
+    const P = Math.max(0.04, Number(period || 1.0));
+    const t0Ref = periodogram?.peaks?.[0]?.t0_ref || 0;
+    const traces = [];
+    let f146Folded = [];
+    for (const band of ['F146', 'F087', 'F213']) {
+      if (!visibleBands[band]) continue;
+      const pts = bandsObj[band] || [];
+      if (!pts.length) continue;
+      const refMag = magScale === 'delta' ? (band === 'F146' ? mBaseRef : medianOf(pts.map((p) => p.mag))) : 0;
+      const xs = [], ys = [], errs = [];
+      for (const p of pts) {
+        const ph = ((((p.day - t0Ref) / P) % 1) + 1) % 1;
+        const yv = magScale === 'delta' ? (p.mag - refMag) : p.mag;
+        xs.push(ph); ys.push(yv); errs.push(p.err ?? 0);
+        if (ph > 0.75) { xs.push(ph - 1); ys.push(yv); errs.push(p.err ?? 0); }
+        if (ph < 0.25) { xs.push(ph + 1); ys.push(yv); errs.push(p.err ?? 0); }
+        if (band === 'F146') f146Folded.push([ph, yv]);
+      }
+      const tr = {
+        x: xs, y: ys, mode: 'markers', type: 'scatter', name: band,
+        marker: { color: BAND_COLORS[band], size: band === 'F146' ? 3.8 : 5.5, opacity: band === 'F146' ? 0.6 : 0.9 },
+        customdata: errs,
+        hovertemplate: `<b>${band}</b> φ=%{x:.3f} · <b>%{y:.4f}</b> (±%{customdata:.4f})<extra></extra>`,
+      };
+      if (showErr) tr.error_y = { type: 'data', array: errs, visible: true, thickness: 1, width: 0, color: 'rgba(255, 255, 255, 0.24)' };
+      traces.push(tr);
+    }
+    // 30-bin phase average curve on F146 (makes 0.015-mag transits & eclipses crystal clear!)
+    if (f146Folded.length >= 20) {
+      const nBins = 30;
+      const sums = new Array(nBins).fill(0), cnts = new Array(nBins).fill(0);
+      for (const [ph, yv] of f146Folded) {
+        const bi = Math.min(nBins - 1, Math.floor(ph * nBins));
+        sums[bi] += yv; cnts[bi] += 1;
+      }
+      const bx = [], by = [];
+      for (let cycle = -1; cycle <= 1; cycle++) {
+        for (let bi = 0; bi < nBins; bi++) {
+          if (!cnts[bi]) continue;
+          const phi = cycle + (bi + 0.5) / nBins;
+          if (phi >= -0.25 && phi <= 1.25) {
+            bx.push(phi); by.push(sums[bi] / cnts[bi]);
+          }
+        }
+      }
+      traces.push({
+        x: bx, y: by, mode: 'lines', type: 'scatter', name: 'F146 Binned',
+        line: { color: '#F3F4F6', width: 2.0 },
+        hovertemplate: 'Binned φ=%{x:.3f} · <b>%{y:.4f}</b><extra></extra>',
+      });
+    }
+    Plotly.react(lcEl, traces, {
+      paper_bgcolor: 'rgba(0,0,0,0)',
+      plot_bgcolor: 'rgba(0,0,0,0)',
+      font: PLOTLY_FONT,
+      hoverlabel: PLOTLY_HOVERLABEL,
+      margin: { l: 54, r: 14, t: 10, b: 38 },
+      hovermode: 'closest',
+      showlegend: false,
+      xaxis: makeObsidianAxis(`Orbital / Pulsation Phase (P = ${P.toFixed(4)} d)`, { range: [-0.25, 1.25] }),
+      yaxis: makeObsidianAxis(magScale === 'delta' ? 'Δmag (bright ↑)' : 'AB Mag (bright ↑)', { autorange: 'reversed' }),
+      shapes: [
+        { type: 'line', x0: 0, x1: 0, yref: 'paper', y0: 0, y1: 1, line: { color: 'rgba(255, 255, 255, 0.14)', width: 1, dash: 'dot' } },
+        { type: 'line', x0: 1, x1: 1, yref: 'paper', y0: 0, y1: 1, line: { color: 'rgba(255, 255, 255, 0.14)', width: 1, dash: 'dot' } },
+        ...(magScale === 'delta' ? [{ type: 'line', x0: -0.25, x1: 1.25, y0: 0, y1: 0, line: { color: 'rgba(255, 255, 255, 0.22)', width: 1, dash: 'dash' } }] : []),
+      ],
+    }, { displayModeBar: false, responsive: true });
+  } else {
+    // Time Series Mode (Δmag Aligned OR Raw AB Mag, ±1σ error bars, shaded F146 pauses, anchored at LSST start date)
+    const traces = [];
+    for (const band of ['F146', 'F087', 'F213']) {
+      if (!visibleBands[band]) continue;
+      const pts = (bandsObj[band] || []).filter((p) => Number.isFinite(p.day) && p.day >= 0);
+      if (!pts.length) continue;
+      const refMag = magScale === 'delta' ? (band === 'F146' ? mBaseRef : medianOf(pts.map((p) => p.mag))) : 0;
+      const xs = pts.map((p) => dayToDateIso(p.day, safeOriginMjd));
+      const ys = pts.map((p) => magScale === 'delta' ? +(p.mag - refMag).toFixed(5) : p.mag);
+      const errs = pts.map((p) => p.err ?? 0);
+      const tr = {
+        x: xs, y: ys, mode: 'markers', type: 'scatter', name: band,
+        marker: { color: BAND_COLORS[band], size: band === 'F146' ? 4.0 : 5.8, opacity: band === 'F146' ? 0.88 : 0.96 },
+        customdata: pts.map((p) => [p.err ?? 0, p.day.toFixed(2), (safeOriginMjd + p.day).toFixed(2)]),
+        hovertemplate: magScale === 'delta'
+          ? `<b>${band}</b> %{x|%Y-%m-%d %H:%M} UTC (MJD %{customdata[2]}) · <b>Δ%{y:+.4f}</b> (±%{customdata[0]:.4f})<extra></extra>`
+          : `<b>${band}</b> %{x|%Y-%m-%d %H:%M} UTC (MJD %{customdata[2]}) · <b>%{y:.4f} mag</b> (±%{customdata[0]:.4f})<extra></extra>`,
+      };
+      if (showErr) tr.error_y = { type: 'data', array: errs, visible: true, thickness: 1, width: 0, color: 'rgba(255, 255, 255, 0.26)' };
+      traces.push(tr);
+    }
+    const baseY = magScale === 'delta' ? 0 : mBaseRef;
+    Plotly.react(lcEl, traces, {
+      paper_bgcolor: 'rgba(0,0,0,0)',
+      plot_bgcolor: 'rgba(0,0,0,0)',
+      font: PLOTLY_FONT,
+      hoverlabel: PLOTLY_HOVERLABEL,
+      margin: { l: 54, r: 14, t: 8, b: 38 },
+      hovermode: 'closest',
+      showlegend: false,
+      xaxis: makeObsidianAxis(`Observation Date — UTC (from ${startLabel} · LSST Start)`, { type: 'date', range: [xStartIso, xEndIso] }),
+      yaxis: makeObsidianAxis(magScale === 'delta' ? 'Δmag Aligned (bright ↑)' : 'AB Mag (bright ↑)', { autorange: 'reversed' }),
+      shapes: [
+        ...pauseShapes,
+        { type: 'line', xref: 'paper', x0: 0, x1: 1, y0: baseY, y1: baseY, line: { color: 'rgba(255, 255, 255, 0.22)', width: 1, dash: 'dash' } },
+      ],
+      annotations: [{
+        xref: 'paper', x: 0.99, y: baseY, xanchor: 'right', yanchor: 'bottom',
+        text: magScale === 'delta' ? `baseline Δm=0 (F146 ${Number(mBaseRef).toFixed(2)})` : `m_base ${Number(mBaseRef).toFixed(2)}`,
+        showarrow: false, font: { size: 9.5, color: '#6E7685', family: 'JetBrains Mono, monospace' },
+      }],
+    }, { displayModeBar: false, responsive: true });
+  }
+
+  // Always render Evolution plot with aligned margins, linear curves (no spline overshoot!), and pause shading
+  if (evoEl && evolution) {
+    const validEvo = evolution.filter((r) => Number.isFinite(Number(r.day)) && Number(r.day) >= 0);
+    const dates = validEvo.map((r) => dayToDateIso(r.day, safeOriginMjd));
+    const series = [
+      ['NonPSPL', 'p_nonpspl', 2.2],
+      ['PSPL', 'p_pspl', 1.9],
+      ['Eruptive', 'p_eruptive', 1.7],
+      ['PeriodicVar', 'p_periodic', 1.5],
+      ['LongPeriodVar', 'p_lpv', 1.5],
+      ['Flat', 'p_flat', 1.1],
+    ];
+    const evoTraces = series.map(([name, key, width]) => ({
+      x: dates,
+      y: validEvo.map((r) => r[key]),
+      mode: 'lines+markers',
+      name,
+      line: { color: CLASS_COLORS[name], width, shape: 'linear' },
+      marker: { size: 3.5, line: { width: 0 } },
+      hovertemplate: '%{y:.3f}',
+    }));
+    Plotly.react(evoEl, evoTraces, {
+      paper_bgcolor: 'rgba(0,0,0,0)',
+      plot_bgcolor: 'rgba(0,0,0,0)',
+      font: PLOTLY_FONT,
+      hoverlabel: PLOTLY_HOVERLABEL,
+      margin: { l: 54, r: 14, t: 22, b: 36 },
+      hovermode: 'x unified',
+      xaxis: makeObsidianAxis(`Date — UTC (2-day cadence · from ${startLabel})`, { type: 'date', range: [xStartIso, xEndIso] }),
+      yaxis: makeObsidianAxis('Prob', { range: [-0.02, 1.05], dtick: 0.25 }),
+      legend: {
+        orientation: 'h',
+        y: 1.24,
+        x: 0,
+        bgcolor: 'rgba(0,0,0,0)',
+        font: { size: 10, color: '#9AA1AE', family: 'JetBrains Mono, monospace' },
+        itemsizing: 'constant',
+      },
+      shapes: [
+        ...pauseShapes,
+        { type: 'line', xref: 'paper', x0: 0, x1: 1, y0: threshold, y1: threshold, line: { color: 'rgba(255, 107, 74, 0.68)', width: 1.15, dash: 'dot' } },
+      ],
+    }, { displayModeBar: false, responsive: true });
+
+    if (mode === 'time') bindSyncZoom(lcEl, evoEl);
+  }
+}
+
+async function ensureInspectorPeriodogram() {
+  if (!state.selectedOid || state.inspPeriodogram) return;
+  try {
+    const pg = await apiJson(`/api/v1/alerts/${encodeURIComponent(state.selectedOid)}/periodogram`);
+    state.inspPeriodogram = pg;
+    if (pg.best_period) {
+      state.inspPeriod = pg.best_period;
+      document.getElementById('inspPeriodInput').value = pg.best_period.toFixed(4);
+    }
+    renderPeakChips('inspPeakChips', pg.peaks || [], (p) => {
+      state.inspPeriod = p;
+      document.getElementById('inspPeriodInput').value = p.toFixed(4);
+      setInspLcMode('phase');
+    });
+  } catch (err) {
+    showToast(`Periodogram error: ${err.message}`);
+  }
+}
+
+function renderPeakChips(containerId, peaks, onClick) {
+  const el = document.getElementById(containerId);
+  if (!el) return;
+  el.innerHTML = (peaks || []).slice(0, 4).map((pk) =>
+    `<button class="peak-chip" data-p="${pk.period_d}" title="Power ${pk.power} · FAP ${pk.fap}">P=${pk.period_d.toFixed(3)}d</button>`
+  ).join('');
+  el.querySelectorAll('.peak-chip').forEach((b) => {
+    b.addEventListener('click', () => onClick(parseFloat(b.dataset.p)));
+  });
+}
+
+function setInspLcMode(mode) {
+  state.inspLcMode = mode;
+  document.querySelectorAll('#inspLcModeTabs .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.lcMode === mode));
+  document.getElementById('inspPhaseBar').classList.toggle('hidden', mode === 'time');
+  renderInspectorLightcurveView();
+}
+
+async function renderInspectorLightcurveView() {
+  if (!state.currentDetail || !state.currentLc) return;
+  const ev = state.currentDetail.event;
+  const t0 = Number(state.currentLc.t_start_mjd || 0);
+  const bandsObj = normalizeLcBands(state.currentLc, t0);
+  const maxDay = Math.max(Number(state.status?.current_day || 4), 4);
+  const xEnd = Math.min(72, maxDay + 1.5);
+  const thresh = Number(state.status?.provenance?.anomaly_threshold || 0.9563);
+
+  if ((state.inspLcMode === 'periodogram' || state.inspLcMode === 'phase') && !state.inspPeriodogram) {
+    await ensureInspectorPeriodogram();
+  }
+  renderLightcurveShared({
+    lcPlotId: 'lcPlot',
+    evoPlotId: 'evoPlot',
+    bandsObj,
+    mBaseRef: Number(ev.m_base_ref),
+    xEnd,
+    originMjd: LSST_START_MJD,
+    evolution: state.currentDetail.evolution || [],
+    threshold: thresh,
+    mode: state.inspLcMode,
+    magScale: state.inspMagScale,
+    showErr: state.inspShowErr,
+    visibleBands: state.inspBands,
+    period: state.inspPeriod,
+    periodogram: state.inspPeriodogram,
+    onPickPeriod: (p) => {
+      state.inspPeriod = p;
+      document.getElementById('inspPeriodInput').value = p.toFixed(4);
+      setInspLcMode('phase');
+    },
+  });
+}
+
+/* ---------------------------------------------------------------------- Collaborator Vetting */
+function renderVettingHistory(records, currentDisp) {
+  if (currentDisp) {
+    state.selectedDisp = currentDisp;
+  }
+  document.querySelectorAll('#vetDispPills .vet-pill').forEach((p) => {
+    p.classList.toggle('active', p.dataset.disp === state.selectedDisp);
+  });
+  const list = document.getElementById('vetHistoryList');
+  if (!records || !records.length) {
+    list.innerHTML = `<div class="muted" style="font-size:10.5px">No dispositions yet — select a classification above and click Save.</div>`;
+    return;
+  }
+  list.innerHTML = records.slice(0, 6).map((r) => `
+    <div class="vet-entry">
+      <span><strong class="vet-tag">${esc(r.disposition)}</strong> <span class="mono" style="color:#D2D6DF">${esc(r.reviewer)}</span> ${r.note ? `— ${esc(r.note)}` : ''}</span>
+      <span class="muted mono">${esc((r.created_utc || '').slice(5, 16))}</span>
+    </div>`).join('');
+}
+
+async function submitVetting() {
+  if (!state.selectedOid) return;
+  const reviewer = (document.getElementById('vetReviewerInput').value || 'observer').trim();
+  localStorage.setItem('roman_binml_reviewer', reviewer);
+  const note = document.getElementById('vetNoteInput').value.trim();
+  const btn = document.getElementById('btnSubmitVet');
+  btn.disabled = true;
+  try {
+    const res = await apiJson(`/api/v1/alerts/${encodeURIComponent(state.selectedOid)}/vetting`, {
+      method: 'POST',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ reviewer, disposition: state.selectedDisp, note }),
+    });
+    document.getElementById('vetNoteInput').value = '';
+    renderVettingHistory(res.records || [], state.selectedDisp);
+    showToast(`Saved ${state.selectedDisp} for ${state.selectedOid}`);
+    await refreshStatus();
+    await refreshAlerts();
+  } catch (err) {
+    showToast(`Vetting failed: ${err.message}`);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+/* ---------------------------------------------------------------------- Cross-Match & Aladin */
+function renderXmatchCards(matches) {
+  const el = document.getElementById('inspXmatchGrid');
+  if (!matches || !matches.length) {
+    el.innerHTML = `<div class="muted xmatch-placeholder">Not cross-matched yet. Click <strong>Run Cross-Match</strong> to query SIMBAD TAP, AAVSO VSX, and ESA Gaia DR3 (cached in SQLite).</div>`;
+    return;
+  }
+  el.innerHTML = matches.map((m) => {
+    const isHit = Boolean(m.matched);
+    const isVar = isHit && (m.catalog === 'VSX' || String(m.otype || '').includes('V'));
+    const cardCls = isVar ? 'xm-card xm-var' : (isHit ? 'xm-card xm-hit' : 'xm-card');
+    let main = 'No match within cone';
+    let sub = m.status === 'error' ? `Error: ${m.raw?.error || 'timeout'}` : 'Uncatalogued position';
+    if (isHit) {
+      main = m.match_name || 'Matched source';
+      const parts = [];
+      if (m.otype) parts.push(m.otype);
+      if (m.sep_arcsec != null) parts.push(`${Number(m.sep_arcsec).toFixed(2)}″`);
+      if (m.period_days != null) parts.push(`P=${Number(m.period_days).toFixed(2)}d`);
+      if (m.mag_g != null) parts.push(`G=${Number(m.mag_g).toFixed(2)}`);
+      if (m.bp_rp != null) parts.push(`BP−RP=${Number(m.bp_rp).toFixed(2)}`);
+      if (m.parallax_mas != null) parts.push(`ϖ=${Number(m.parallax_mas).toFixed(2)}`);
+      sub = parts.join(' · ');
+    }
+    return `
+      <div class="${cardCls}">
+        <div class="xm-cat">${esc(m.catalog)}</div>
+        <div class="xm-main">${esc(main)}</div>
+        <div class="xm-sub mono">${esc(sub)}</div>
+      </div>`;
+  }).join('');
+}
+
+function renderAladinCutout(raDeg, decDeg) {
+  const box = document.getElementById('aladinContainer');
+  const survey = document.getElementById('aladinSurvey').value;
+  state.aladinTarget = { raDeg, decDeg, survey, fov: state.aladinFov };
+  if (!window.A) {
+    if (state.aladinRetryCount < 10) {
+      state.aladinRetryCount += 1;
+      setTimeout(() => {
+        if (state.aladinTarget) renderAladinCutout(state.aladinTarget.raDeg, state.aladinTarget.decDeg);
+      }, 450);
+    } else {
+      box.innerHTML = `<div class="muted" style="padding:18px">Aladin Lite unavailable offline.<br>${Number(raDeg).toFixed(5)}°, ${Number(decDeg).toFixed(5)}°</div>`;
+    }
+    return;
+  }
+  if (state.aladinInstance) {
+    state.aladinInstance.setImageSurvey(survey);
+    state.aladinInstance.setFoV(state.aladinFov);
+    state.aladinInstance.gotoRaDec(raDeg, decDeg);
+    return;
+  }
+  if (state.aladinInitializing) return;
+  state.aladinInitializing = true;
+  window.A.init.then(() => {
+    const tgt = state.aladinTarget || { raDeg, decDeg, survey, fov: state.aladinFov };
+    state.aladinInstance = window.A.aladin('#aladinContainer', {
+      survey: tgt.survey,
+      fov: tgt.fov,
+      target: `${tgt.raDeg} ${tgt.decDeg}`,
+      showReticle: true,
+      showZoomControl: true,
+      showFullscreenControl: false,
+      showLayersControl: false,
+      showGotoControl: false,
+    });
+    state.aladinInitializing = false;
+  }).catch(() => { state.aladinInitializing = false; });
+}
+
+/* ---------------------------------------------------------------------- Classified Rubin & Roman Sky Map */
+async function fetchLsstAlertsPaginated(qpBase, maxWanted = 5000) {
+  const pageSize = 500;
+  const qp0 = new URLSearchParams(qpBase);
+  qp0.set('limit', String(Math.min(pageSize, maxWanted)));
+  qp0.set('offset', '0');
+  const first = await apiJson(`/api/v1/lsst/alerts?${qp0.toString()}`);
+  const total = Number(first.total ?? (first.alerts || []).length);
+  let all = [...(first.alerts || [])];
+  const target = Math.min(total, maxWanted);
+  if (all.length >= target || all.length === 0) return { alerts: all, total };
+
+  const offsets = [];
+  for (let off = all.length; off < target; off += pageSize) offsets.push(off);
+  // Fetch pages in polite batches of 4 so Lightsail never gets burst-throttled
+  const seen = new Set(all.map((a) => a.dia_object_id));
+  for (let i = 0; i < offsets.length; i += 4) {
+    const chunk = offsets.slice(i, i + 4);
+    const pages = await Promise.all(chunk.map((off) => {
+      const qp = new URLSearchParams(qpBase);
+      qp.set('limit', String(Math.min(pageSize, target - off)));
+      qp.set('offset', String(off));
+      return apiJson(`/api/v1/lsst/alerts?${qp.toString()}`).catch(() => ({ alerts: [] }));
+    }));
+    for (const p of pages) {
+      for (const a of (p.alerts || [])) {
+        if (!seen.has(a.dia_object_id)) { seen.add(a.dia_object_id); all.push(a); }
+      }
+    }
+  }
+  return { alerts: all, total };
+}
+
+async function renderSkymap({ forceReload = false } = {}) {
+  const el = document.getElementById('skymapPlot');
+  if (!window.Plotly || !el) return;
+
+  const needLsst = !state.skymapLsstCache || forceReload;
+  const needRoman = !state.skymapRomanCache || forceReload;
+  if (needLsst || needRoman) setText('skymapSummary', 'Loading classified Rubin & Roman streams…');
+
+  const [romanData, lsstData] = await Promise.all([
+    needRoman ? apiJson('/api/v1/skymap').catch(() => ({ stars: [], total: 0 })) : Promise.resolve(state.skymapRomanCache),
+    needLsst ? fetchLsstAlertsPaginated(new URLSearchParams({ prior_mode: state.lsst.priorMode || 'sky', sort: 'latest_mjd' }), 5000).catch(() => ({ alerts: [], total: 0 })) : Promise.resolve(state.skymapLsstCache),
+  ]);
+  state.skymapRomanCache = romanData;
+  state.skymapLsstCache = lsstData;
+
+  const allRoman = [];
+  const allLsst = (lsstData?.alerts || []).filter((a) => Number.isFinite(Number(a.ra_deg)) && Number.isFinite(Number(a.dec_deg)));
+
+  setText('skymapLsstCount', allLsst.length.toLocaleString());
+  setText('skymapRomanCount', 'Soon');
+
+  const showLsst = Boolean(state.skymapShowLsst);
+  const showRoman = Boolean(state.skymapShowRoman);
+  const visLsst = showLsst ? allLsst : [];
+  const visRoman = showRoman ? allRoman : [];
+
+  const summaryParts = [];
+  if (showLsst) summaryParts.push(`${visLsst.length.toLocaleString()} Rubin`);
+  if (showRoman) summaryParts.push(`${visRoman.length.toLocaleString()} Roman`);
+  setText('skymapSummary', summaryParts.length
+    ? `${summaryParts.join(' + ')} classified objects · Click any point to inspect`
+    : 'Toggle Rubin / LSST or Roman to display classified objects');
+
+  if (!visLsst.length && !visRoman.length) {
+    await Plotly.react(el, [], {
+      paper_bgcolor: 'rgba(0,0,0,0)',
+      plot_bgcolor: 'rgba(0,0,0,0)',
+      font: PLOTLY_FONT,
+      annotations: [{
+        text: 'Enable Rubin / LSST or Roman above to view classified sky coordinates',
+        showarrow: false,
+        font: { size: 13, color: '#9CA3B2', family: 'Plus Jakarta Sans, sans-serif' },
+      }],
+    }, { responsive: true, displayModeBar: false });
+    return;
+  }
+
+  const usePl = state.lsst.priorMode === 'plasticc';
+  const colorBy = document.getElementById('skymapColorBy')?.value || 'label';
+  const traces = [];
+  const totalPts = visLsst.length + visRoman.length;
+  const traceType = totalPts > 6000 ? 'scattergl' : 'scatter';
+
+  const lsstHover = (a) => {
+    const cls = usePl ? a.top_class_plasticc : a.top_class;
+    const prob = Number(usePl ? a.top_prob_plasticc : a.top_prob);
+    const tns = a.tns_name ? ` · ${esc(a.tns_name)}` : '';
+    return `<b>Rubin · ${esc(a.dia_object_id)}</b>${tns}<br>Class: <b>${esc(cls)}</b> (${(prob * 100).toFixed(1)}%)<br>RA ${Number(a.ra_deg).toFixed(4)}° · Dec ${Number(a.dec_deg).toFixed(4)}°`;
+  };
+  const romanHover = (s) =>
+    `<b>Roman · ${esc(s.oid)}</b>${s.field ? ` (${esc(formatRomanField(s.field))})` : ''}<br>Class: <b>${esc(s.latest_label)}</b> · ${esc(s.alert_tier)}<br>P(Anom): ${fmtProb(s.p_nonpspl)} · P(Micro): ${fmtProb(s.p_micro)}`;
+
+  if (colorBy === 'survey') {
+    if (visLsst.length) {
+      traces.push({
+        x: visLsst.map((a) => Number(a.ra_deg)),
+        y: visLsst.map((a) => Number(a.dec_deg)),
+        text: visLsst.map(lsstHover),
+        customdata: visLsst.map((a) => ({ survey: 'lsst', oid: a.dia_object_id })),
+        mode: 'markers', type: traceType,
+        name: `Rubin / LSST (${visLsst.length.toLocaleString()})`,
+        marker: { color: '#34D399', size: 4.8, opacity: 0.72, line: { width: 0 } },
+        hovertemplate: '%{text}<extra></extra>',
+      });
+    }
+    if (visRoman.length) {
+      traces.push({
+        x: visRoman.map((s) => Number(s.ra_deg)),
+        y: visRoman.map((s) => Number(s.dec_deg)),
+        text: visRoman.map(romanHover),
+        customdata: visRoman.map((s) => ({ survey: 'roman', oid: s.oid })),
+        mode: 'markers', type: traceType,
+        name: `Roman (${visRoman.length.toLocaleString()})`,
+        marker: { color: '#FF6B4A', symbol: 'diamond', size: 7.5, opacity: 0.94, line: { width: 0.7, color: '#07080A' } },
+        hovertemplate: '%{text}<extra></extra>',
+      });
+    }
+  } else if (colorBy === 'label') {
+    // Rubin classes (circles)
+    if (visLsst.length) {
+      const lGroups = new Map();
+      for (const a of visLsst) {
+        const k = (usePl ? a.top_class_plasticc : a.top_class) || 'Other';
+        if (!lGroups.has(k)) lGroups.set(k, []);
+        lGroups.get(k).push(a);
+      }
+      const sortedL = [...lGroups.entries()].sort((a, b) => b[1].length - a[1].length);
+      for (const [k, arr] of sortedL) {
+        traces.push({
+          x: arr.map((a) => Number(a.ra_deg)),
+          y: arr.map((a) => Number(a.dec_deg)),
+          text: arr.map(lsstHover),
+          customdata: arr.map((a) => ({ survey: 'lsst', oid: a.dia_object_id })),
+          mode: 'markers', type: traceType,
+          name: `${k} (${arr.length})`,
+          marker: { color: LSST_CLASS_COLORS[k] || '#38BDF8', size: 4.8, opacity: 0.76, line: { width: 0 } },
+          hovertemplate: '%{text}<extra></extra>',
+        });
+      }
+    }
+    // Roman classes (diamonds so Roman stands out crisply when combined with Rubin)
+    if (visRoman.length) {
+      const rGroups = new Map();
+      for (const k of ['Flat', 'LongPeriodVar', 'PeriodicVar', 'Eruptive', 'PSPL', 'NonPSPL']) rGroups.set(k, []);
+      for (const s of visRoman) {
+        const k = s.latest_label || 'Flat';
+        if (!rGroups.has(k)) rGroups.set(k, []);
+        rGroups.get(k).push(s);
+      }
+      for (const [k, arr] of rGroups.entries()) {
+        if (!arr.length) continue;
+        traces.push({
+          x: arr.map((s) => Number(s.ra_deg)),
+          y: arr.map((s) => Number(s.dec_deg)),
+          text: arr.map(romanHover),
+          customdata: arr.map((s) => ({ survey: 'roman', oid: s.oid })),
+          mode: 'markers', type: traceType,
+          name: visLsst.length ? `Roman · ${k} (${arr.length})` : `${k} (${arr.length})`,
+          marker: {
+            color: CLASS_COLORS[k] || '#9CA3B2',
+            symbol: visLsst.length ? 'diamond' : 'circle',
+            size: arr.map((s) => (k === 'Flat') ? 5.5 : (7.5 + Number(s.tier_rank || 0) * 1.1)),
+            opacity: k === 'Flat' ? 0.55 : 0.94,
+            line: { width: 0.65, color: 'rgba(7, 8, 10, 0.8)' },
+          },
+          hovertemplate: '%{text}<extra></extra>',
+        });
+      }
+    }
+  } else if (colorBy === 'ood') {
+    const normal = [];
+    const flagged = [];
+    for (const a of visLsst) {
+      const pt = { ra: Number(a.ra_deg), dec: Number(a.dec_deg), text: lsstHover(a), cd: { survey: 'lsst', oid: a.dia_object_id }, sym: 'circle', sz: 4.8 };
+      if (a.is_class99_anomaly_candidate || a.is_ood_99) flagged.push(pt);
+      else normal.push(pt);
+    }
+    for (const s of visRoman) {
+      const isAnom = Boolean(s.ood_flag || String(s.alert_tier || '').includes('ANOMALY') || s.alert_tier === 'OOD_NOVELTY');
+      const pt = { ra: Number(s.ra_deg), dec: Number(s.dec_deg), text: romanHover(s), cd: { survey: 'roman', oid: s.oid }, sym: 'diamond', sz: 7.5 };
+      if (isAnom) flagged.push(pt);
+      else normal.push(pt);
+    }
+    if (normal.length) {
+      traces.push({
+        x: normal.map((p) => p.ra), y: normal.map((p) => p.dec),
+        text: normal.map((p) => p.text), customdata: normal.map((p) => p.cd),
+        mode: 'markers', type: traceType, name: `In-distribution (${normal.length.toLocaleString()})`,
+        marker: { color: '#38BDF8', symbol: normal.map((p) => p.sym), size: normal.map((p) => p.sz), opacity: 0.68 },
+        hovertemplate: '%{text}<extra></extra>',
+      });
+    }
+    if (flagged.length) {
+      traces.push({
+        x: flagged.map((p) => p.ra), y: flagged.map((p) => p.dec),
+        text: flagged.map((p) => p.text), customdata: flagged.map((p) => p.cd),
+        mode: 'markers', type: traceType, name: `Anomaly / Unusual (${flagged.length.toLocaleString()})`,
+        marker: { color: '#F472B6', symbol: flagged.map((p) => p.sym), size: flagged.map((p) => p.sz), opacity: 0.82 },
+        hovertemplate: '%{text}<extra></extra>',
+      });
+    }
+  } else {
+    // Continuous Confidence (top_prob for Rubin, max class prob / p_nonpspl for Roman)
+    const pts = [];
+    for (const a of visLsst) {
+      const p = Number(usePl ? a.top_prob_plasticc : a.top_prob) || 0;
+      pts.push({ ra: Number(a.ra_deg), dec: Number(a.dec_deg), val: p, text: lsstHover(a), cd: { survey: 'lsst', oid: a.dia_object_id }, sym: 'circle', sz: 4.5 + p * 3.5 });
+    }
+    for (const s of visRoman) {
+      const p = Math.max(Number(s.p_nonpspl || 0), Number(s.p_micro || 0));
+      pts.push({ ra: Number(s.ra_deg), dec: Number(s.dec_deg), val: p, text: romanHover(s), cd: { survey: 'roman', oid: s.oid }, sym: 'diamond', sz: 6.5 + p * 5.0 });
+    }
+    traces.push({
+      x: pts.map((p) => p.ra), y: pts.map((p) => p.dec),
+      text: pts.map((p) => p.text), customdata: pts.map((p) => p.cd),
+      mode: 'markers', type: traceType, name: 'Classified Objects',
+      marker: {
+        color: pts.map((p) => p.val),
+        colorscale: [[0, '#2B313E'], [0.45, '#38BDF8'], [0.85, '#F59E0B'], [1, '#FF6B4A']],
+        cmin: 0, cmax: 1,
+        colorbar: { title: { text: 'Confidence', font: PLOTLY_TITLE_FONT }, tickfont: PLOTLY_TICK_FONT, thickness: 10, outlinewidth: 0 },
+        symbol: pts.map((p) => p.sym),
+        size: pts.map((p) => p.sz),
+        opacity: 0.82,
+      },
+      hovertemplate: '%{text}<extra></extra>',
+    });
+  }
+
+  // Dynamic, survey-general sky framing (works for ANY Rubin or Roman sky coordinates, not restricted to any one field)
+  const allRas = [...visLsst.map((a) => Number(a.ra_deg)), ...visRoman.map((s) => Number(s.ra_deg))];
+  const allDecs = [...visLsst.map((a) => Number(a.dec_deg)), ...visRoman.map((s) => Number(s.dec_deg))];
+  const minRa = Math.min(...allRas), maxRa = Math.max(...allRas);
+  const minDec = Math.min(...allDecs), maxDec = Math.max(...allDecs);
+  const raSpan = maxRa - minRa;
+  const isWideSky = raSpan > 35;
+
+  // Only draw WFI reference outlines when localized on those coordinates (never hardcode if Roman points are elsewhere)
+  const shapes = [];
+  const annotations = [];
+  const romanInRefFields = visRoman.length > 0 && visRoman.some((s) => s.ra_deg >= 265 && s.ra_deg <= 270 && s.dec_deg >= -31 && s.dec_deg <= -27);
+  if (!isWideSky && showRoman && romanInRefFields) {
+    for (const f of ROMAN_WFI_FIELDS) {
+      shapes.push({
+        type: 'rect',
+        x0: f.ra - f.w / 2, x1: f.ra + f.w / 2,
+        y0: f.dec - f.h / 2, y1: f.dec + f.h / 2,
+        line: { color: 'rgba(243, 244, 246, 0.2)', width: 1.0, dash: 'dot' },
+        fillcolor: 'rgba(255, 255, 255, 0.015)',
+        layer: 'below',
+      });
+      annotations.push({
+        x: f.ra + f.w / 2 - 0.04, y: f.dec + f.h / 2 - 0.03,
+        text: f.name, showarrow: false, xanchor: 'left', yanchor: 'top',
+        font: { size: 10, color: 'rgba(243, 244, 246, 0.5)', family: 'JetBrains Mono, monospace' },
+      });
+    }
+  } else if (isWideSky && showRoman && visRoman.length) {
+    // Subtle label pointing to the Roman cluster in full-sky view
+    const rRa = visRoman.reduce((a, s) => a + Number(s.ra_deg), 0) / visRoman.length;
+    const rDec = visRoman.reduce((a, s) => a + Number(s.dec_deg), 0) / visRoman.length;
+    annotations.push({
+      x: rRa, y: rDec,
+      text: `Roman (${visRoman.length})`,
+      showarrow: true, arrowhead: 0, ax: 0, ay: -28,
+      arrowcolor: 'rgba(255, 107, 74, 0.6)',
+      font: { size: 10.5, color: '#FF8C73', family: 'JetBrains Mono, monospace' },
+      bgcolor: 'rgba(13, 15, 19, 0.85)',
+      bordercolor: 'rgba(255, 107, 74, 0.35)',
+      borderpad: 4,
+    });
+  }
+
+  const midDec = 0.5 * (minDec + maxDec);
+  const cosDec = Math.max(0.2, Math.cos((midDec * Math.PI) / 180));
+  const xaxisCfg = isWideSky
+    ? makeObsidianAxis('Right Ascension — ICRS (deg, East ←)', { range: [Math.min(365, maxRa + 8), Math.max(-5, minRa - 8)] })
+    : makeObsidianAxis('Right Ascension — ICRS (deg, East ←)', { autorange: 'reversed', scaleanchor: 'y', scaleratio: 1 / cosDec });
+  const yaxisCfg = isWideSky
+    ? makeObsidianAxis('Declination — ICRS (deg)', { range: [Math.max(-90, minDec - 6), Math.min(90, maxDec + 6)] })
+    : makeObsidianAxis('Declination — ICRS (deg)');
+
+  await Plotly.react(el, traces, {
+    paper_bgcolor: 'rgba(0,0,0,0)',
+    plot_bgcolor: 'rgba(0,0,0,0)',
+    font: PLOTLY_FONT,
+    hoverlabel: PLOTLY_HOVERLABEL,
+    margin: { l: 58, r: 22, t: 30, b: 48 },
+    legend: {
+      orientation: 'h',
+      y: 1.08,
+      x: 0,
+      bgcolor: 'rgba(0,0,0,0)',
+      font: { size: 10.5, color: '#9CA3B2', family: 'JetBrains Mono, monospace' },
+      itemsizing: 'constant',
+    },
+    xaxis: xaxisCfg,
+    yaxis: yaxisCfg,
+    shapes,
+    annotations,
+    hovermode: 'closest',
+  }, { responsive: true, displayModeBar: false });
+
+  el.removeAllListeners?.('plotly_click');
+  el.on('plotly_click', (evt) => {
+    const cd = evt.points?.[0]?.customdata;
+    if (!cd || !cd.oid) return;
+    if (cd.survey === 'lsst') {
+      switchView('lsst', { skipLsstAutoSelect: true });
+      selectLsstObject(cd.oid);
+    } else if (cd.survey === 'roman') {
+      switchView('stream');
+      selectStar(cd.oid);
+    }
+  });
+}
+
+/* ---------------------------------------------------------------------- Simulator Lab & CSV Upload (Dual Survey: Rubin/LSST + Roman) */
+async function initSimulatorLab() {
+  if (!state.simPresets || !state.simLsstPresets) {
+    const [romanRes, lsstRes] = await Promise.allSettled([
+      state.simPresets ? Promise.resolve({ presets: state.simPresets }) : apiJson('/api/v1/simulate/presets'),
+      state.simLsstPresets ? Promise.resolve({ presets: state.simLsstPresets }) : apiJson('/api/v1/lsst/simulate/presets'),
+    ]);
+    if (romanRes.status === 'fulfilled') state.simPresets = romanRes.value.presets || {};
+    if (lsstRes.status === 'fulfilled') state.simLsstPresets = lsstRes.value.presets || {};
+    if (!state.simLsstPresets || !Object.keys(state.simLsstPresets).length) {
+      state.simSurvey = 'roman';
+    }
+    syncSimSurveyTabs();
+    renderSimPresetCards();
+    selectSimPreset(state.simSurvey === 'lsst' ? state.simLsstType : state.simType);
+    if (state.simMode === 'presets' && !state.lastSimResult) {
+      await runSimPreview();
+    }
+  } else if (state.lastSimResult) {
+    if (state.lastSimSurvey === 'lsst') renderSimLsstResults(state.lastSimResult);
+    else renderSimLightcurveView();
+  }
+}
+
+function syncSimSurveyTabs() {
+  document.querySelectorAll('#simSurveyTabs .seg-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.simSurvey === state.simSurvey);
+  });
+  document.getElementById('simSeasonFilterRow')?.classList.toggle('hidden', state.simSurvey !== 'lsst');
+  document.querySelectorAll('#simSeasonFilterTabs .seg-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.seasonFilter === (state.simSeasonFilter || 'all'));
+  });
+  const injBtn = document.getElementById('btnSimInject');
+  if (injBtn) {
+    const showInj = state.simSurvey === 'roman' && Boolean(state.status?.replay_enabled);
+    injBtn.classList.toggle('hidden', !showInj);
+  }
+}
+
+function activeSimPresetsMap() {
+  return state.simSurvey === 'lsst' ? (state.simLsstPresets || {}) : (state.simPresets || {});
+}
+
+function activeSimPresetKey() {
+  return state.simSurvey === 'lsst' ? state.simLsstType : state.simType;
+}
+
+function renderSimPresetCards() {
+  const el = document.getElementById('simPresetCards');
+  if (!el) return;
+  const presets = activeSimPresetsMap();
+  const curKey = activeSimPresetKey();
+  const sFilt = state.simSurvey === 'lsst' ? (state.simSeasonFilter || 'all') : 'all';
+  const entries = Object.entries(presets).filter(([, info]) => {
+    if (state.simSurvey !== 'lsst' || sFilt === 'all') return true;
+    const isMulti = Boolean(info.multi_season || Number(info.defaults?.n_seasons || 1) >= 2);
+    return sFilt === 'multi' ? isMulti : !isMulti;
+  });
+  el.innerHTML = entries.map(([key, info]) => {
+    const nSeas = Number(info.defaults?.n_seasons || 1);
+    const seasTag = state.simSurvey === 'lsst'
+      ? `<span class="preset-season-tag mono ${nSeas >= 2 ? 'multi' : ''}">${nSeas >= 2 ? `${nSeas} yr` : '1 yr'}</span>`
+      : '';
+    return `
+      <button class="preset-card ${key === curKey ? 'active' : ''}" data-sim-type="${esc(key)}" style="--preset-accent:${presetAccentFor(key, info.category)}">
+        <div class="preset-head-row">
+          <div class="preset-cat">${esc(info.category)}</div>
+          ${seasTag}
+        </div>
+        <div class="preset-title">${esc(info.title)}</div>
+      </button>`;
+  }).join('');
+  el.querySelectorAll('.preset-card').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      selectSimPreset(btn.dataset.simType);
+      runSimPreview();
+    });
+  });
+}
+
+function selectSimPreset(key) {
+  const presets = activeSimPresetsMap();
+  const fallbackKey = Object.keys(presets)[0];
+  const chosen = (key && presets[key]) ? key : fallbackKey;
+  if (!chosen) return;
+  if (state.simSurvey === 'lsst') state.simLsstType = chosen;
+  else state.simType = chosen;
+  document.querySelectorAll('#simPresetCards .preset-card').forEach((c) => c.classList.toggle('active', c.dataset.simType === chosen));
+  const info = presets[chosen];
+  if (!info) return;
+  document.getElementById('simSelectedTitle').textContent = info.title;
+  document.getElementById('simSelectedDesc').textContent = info.description;
+
+  const grid = document.getElementById('simParamInputs');
+  if (Array.isArray(info.fields) && info.fields.length) {
+    grid.innerHTML = info.fields.map((f) => {
+      const defVal = info.defaults?.[f.key] ?? '';
+      return `
+        <div class="sim-field">
+          <label>${esc(f.label)}</label>
+          <input type="number" step="${f.step ?? 'any'}" min="${f.min ?? ''}" max="${f.max ?? ''}" value="${esc(defVal)}" data-sim-param="${esc(f.key)}" />
+        </div>`;
+    }).join('');
+  } else {
+    grid.innerHTML = Object.entries(info.defaults || {}).map(([k, v]) => {
+      if (typeof v === 'boolean') {
+        return `
+          <div class="sim-field">
+            <label>${esc(k)}</label>
+            <label class="toggle-chip" style="justify-content:space-between">
+              <span>Enabled</span>
+              <input type="checkbox" data-sim-param="${esc(k)}" ${v ? 'checked' : ''} />
+            </label>
+          </div>`;
+      }
+      const step = Number.isInteger(v) ? '1' : '0.01';
+      return `
+        <div class="sim-field">
+          <label>${esc(k)}</label>
+          <input type="number" step="${step}" value="${esc(v)}" data-sim-param="${esc(k)}" />
+        </div>`;
+    }).join('');
+  }
+}
+
+function setSimPlotChromeForSurvey(survey) {
+  const isLsst = survey === 'lsst';
+  document.getElementById('simLcModeTabs')?.classList.toggle('hidden', isLsst);
+  document.getElementById('simMagScale')?.classList.toggle('hidden', isLsst);
+  document.getElementById('simBandToggles')?.classList.toggle('hidden', isLsst);
+  if (isLsst) document.getElementById('simPhaseBar')?.classList.add('hidden');
+}
+
+function renderSimLsstResults(res) {
+  state.lastSimResult = res;
+  state.lastSimSurvey = 'lsst';
+  setSimPlotChromeForSurvey('lsst');
+  document.getElementById('simResultsEmpty')?.classList.add('hidden');
+  document.getElementById('simResultsContent')?.classList.remove('hidden');
+
+  const sc = res.score || res;
+  const topCls = sc.top_class || '—';
+  const topProb = Number(sc.top_prob || 0);
+  const col = LSST_CLASS_COLORS[topCls] || '#38BDF8';
+  const lblEl = document.getElementById('simVerdictLabel');
+  if (lblEl) {
+    lblEl.textContent = `BinML-LSST v2: ${topCls} ${(topProb * 100).toFixed(1)}%`;
+    lblEl.style.color = col;
+    lblEl.classList.remove('hidden');
+  }
+  document.getElementById('simOodBadge')?.classList.toggle('hidden', !sc.is_class99_anomaly_candidate);
+
+  const hint = res.label_hint || res.title || 'Rubin / LSST 6-band ugrizy';
+  const seasInfo = res.seasons || null;
+  const nSeas = Number(seasInfo?.n_seasons || 1);
+  const spanD = Number(seasInfo?.span_days || 0);
+  setText('simVerdictMeta', `${hint} · ${sc.n_valid_obs ?? 0} obs${nSeas >= 2 ? ` · ${nSeas} seasons (${Math.round(spanD)} d)` : ''} · ${Number(sc.latency_ms ?? 0).toFixed(1)} ms`);
+
+  const simDom = document.getElementById('simDomainBadge');
+  if (simDom) {
+    const isGal = LSST_GALACTIC_CLASSES.has(topCls);
+    simDom.textContent = isGal ? 'Galactic' : 'Extragalactic';
+    simDom.className = `domain-pill ${isGal ? 'domain-galactic' : 'domain-extragalactic'}`;
+  }
+  const simSeasEl = document.getElementById('simSeasonBadge');
+  if (simSeasEl) {
+    if (seasInfo) {
+      simSeasEl.textContent = nSeas >= 2 ? `${nSeas} seasons · ${Math.round(spanD)} d` : `1 season · ${Math.round(spanD)} d`;
+      simSeasEl.classList.remove('hidden');
+    } else {
+      simSeasEl.classList.add('hidden');
+    }
+  }
+  setText(
+    'simEvoSubtitle',
+    nSeas >= 2
+      ? `How predictions evolve across ${nSeas} Rubin observing seasons (${Math.round(spanD)} d)`
+      : (spanD > 0 ? `How predictions evolve across the ${Math.round(spanD)}-day Rubin baseline` : 'How predictions evolve across the observing baseline'),
+  );
+
+  // Build subtle Season / Solar-Gap overlays for multi-season simulated events (MJD coordinates)
+  const seasonShapes = [];
+  const seasonAnnotations = [];
+  if (nSeas >= 2 && Array.isArray(seasInfo?.solar_gaps_mjd)) {
+    seasInfo.solar_gaps_mjd.forEach(([g0, g1]) => {
+      seasonShapes.push({
+        type: 'rect', xref: 'x', yref: 'paper',
+        x0: Number(g0), x1: Number(g1), y0: 0, y1: 1,
+        fillcolor: 'rgba(148, 163, 184, 0.075)',
+        line: { width: 1, color: 'rgba(148, 163, 184, 0.16)', dash: 'dot' },
+        layer: 'below',
+      });
+      seasonAnnotations.push({
+        x: 0.5 * (Number(g0) + Number(g1)), y: 0.05, xref: 'x', yref: 'paper',
+        text: 'Solar gap', showarrow: false,
+        font: { size: 9.5, color: 'rgba(156, 163, 178, 0.65)', family: 'JetBrains Mono, monospace' },
+      });
+    });
+    if (Array.isArray(seasInfo.season_windows_mjd)) {
+      seasInfo.season_windows_mjd.forEach(([s0, s1], idx) => {
+        seasonAnnotations.push({
+          x: 0.5 * (Number(s0) + Number(s1)), y: 0.98, xref: 'x', yref: 'paper', yanchor: 'top',
+          text: `Season ${idx + 1}`, showarrow: false,
+          font: { size: 10, color: 'rgba(226, 232, 240, 0.72)', family: 'JetBrains Mono, monospace' },
+          bgcolor: 'rgba(13, 15, 19, 0.72)', borderpad: 3,
+        });
+      });
+    }
+  }
+
+  const cset = sc.conformal_set_95 || [];
+  setText(
+    'simDiagMeta',
+    `95% Conformal: [${cset.join(', ') || 'empty'}] · Maha ${Number(sc.mahalanobis_norm_score ?? 0).toFixed(2)} · JSD ${Number(sc.epistemic_jsd ?? 0).toFixed(4)}`,
+  );
+
+  const pairs = Object.entries(sc.probabilities || {}).sort((a, b) => Number(b[1]) - Number(a[1])).slice(0, 10);
+  const barsEl = document.getElementById('simProbBars');
+  if (barsEl) {
+    barsEl.innerHTML = pairs.map(([cls, p]) => {
+      const pct = Math.max(0, Math.min(100, Number(p) * 100)).toFixed(1);
+      const c = LSST_CLASS_COLORS[cls] || '#38BDF8';
+      return `
+        <div class="pbar-row">
+          <div class="pbar-top"><span style="color:${Number(p) > 0.15 ? '#F3F4F6' : '#7C8494'}">${esc(cls)}</span><strong class="mono" style="color:${c}">${pct}%</strong></div>
+          <div class="pbar-track"><div class="pbar-fill" style="width:${pct}%;background:${c}"></div></div>
+        </div>`;
+    }).join('');
+  }
+
+  // Plot 6-band ugrizy signed DIA flux light curve (bands sorted by observation count)
+  const lcEl = document.getElementById('simLcPlot');
+  const phot = res.photometry || {};
+  const mjds = phot.mjd || [];
+  const bands = phot.band || [];
+  const fluxes = phot.flux_fluxcal || phot.flux || [];
+  const errs = phot.flux_err_fluxcal || phot.flux_err || [];
+  const dets = phot.detected || [];
+  if (lcEl && window.Plotly) {
+    const byBand = {};
+    for (let i = 0; i < mjds.length; i++) {
+      const b = String(bands[i] || '').toLowerCase();
+      if (!byBand[b]) byBand[b] = { dx: [], dy: [], de: [], fx: [], fy: [], fe: [] };
+      const mVal = Number(mjds[i]);
+      const fl = Number(fluxes[i]);
+      const er = Number(errs[i] ?? 0);
+      if (dets[i]) { byBand[b].dx.push(mVal); byBand[b].dy.push(fl); byBand[b].de.push(er); }
+      else { byBand[b].fx.push(mVal); byBand[b].fy.push(fl); byBand[b].fe.push(er); }
+    }
+    const bandOrder = Object.entries(byBand)
+      .sort((a, b) => (b[1].dx.length + b[1].fx.length) - (a[1].dx.length + a[1].fx.length))
+      .map(([b]) => b);
+    const traces = [];
+    for (const b of bandOrder) {
+      const g = byBand[b];
+      const nB = g.dx.length + g.fx.length;
+      const c = LSST_BAND_COLORS[b] || '#38BDF8';
+      if (g.dx.length) {
+        traces.push({
+          type: 'scatter', mode: 'markers', name: `${b} (${nB})`,
+          x: g.dx, y: g.dy,
+          error_y: state.simShowErr ? { type: 'data', array: g.de, visible: true, thickness: 0.9, width: 0, color: `${c}55` } : undefined,
+          marker: { color: c, size: 5.5, opacity: 0.92, line: { color: '#07080A', width: 0.5 } },
+          hovertemplate: `<b>${b}</b> det · MJD <b>%{x:.2f}</b><br>Flux <b>%{y:.1f}</b> FLUXCAL<extra></extra>`,
+        });
+      }
+      if (g.fx.length) {
+        traces.push({
+          type: 'scatter', mode: 'markers', name: `${b} (${nB})`, showlegend: !g.dx.length,
+          x: g.fx, y: g.fy,
+          error_y: state.simShowErr ? { type: 'data', array: g.fe, visible: true, thickness: 0.75, width: 0, color: `${c}38` } : undefined,
+          marker: { color: 'rgba(0,0,0,0)', size: 4.5, opacity: 0.5, symbol: 'circle-open', line: { color: c, width: 1.1 } },
+          hovertemplate: `<b>${b}</b> baseline · MJD <b>%{x:.2f}</b><br>Flux <b>%{y:.1f}</b> FLUXCAL<extra></extra>`,
+        });
+      }
+    }
+    Plotly.react(lcEl, traces, {
+      paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)',
+      font: PLOTLY_FONT, hoverlabel: PLOTLY_HOVERLABEL,
+      margin: { l: 58, r: 16, t: 24, b: 40 },
+      xaxis: makeObsidianAxis(`MJD · Rubin / LSST 6-Band Photometry · ${mjds.length} obs${nSeas >= 2 ? ` · ${nSeas} seasons` : ''}`, { tickformat: '.0f', separatethousands: false }),
+      yaxis: makeObsidianAxis('Signed DIA Flux (FLUXCAL)', { zeroline: true, zerolinecolor: 'rgba(255,255,255,0.16)' }),
+      shapes: seasonShapes,
+      annotations: seasonAnnotations,
+      legend: { orientation: 'h', y: 1.16, x: 0, bgcolor: 'rgba(0,0,0,0)', font: { size: 10.5, color: '#9CA3B2', family: 'JetBrains Mono, monospace' } },
+      hovermode: 'closest',
+    }, { responsive: true, displayModeBar: false });
+  }
+
+  const evoEl = document.getElementById('simEvoPlot');
+  const evo = res.evolution || [];
+  if (evoEl && window.Plotly) {
+    if (evo.length) {
+      const tracked = res.top_classes_tracked || Object.keys(evo[0].probs || {});
+      const evoTraces = tracked.map((cls) => ({
+        type: 'scatter', mode: 'lines+markers', name: cls,
+        x: evo.map((r) => Number(r.mjd)),
+        y: evo.map((r) => Number(r.probs?.[cls] ?? 0)),
+        line: { color: LSST_CLASS_COLORS[cls] || '#38BDF8', width: 2 },
+        marker: { size: 4.5 },
+        hovertemplate: `<b>${cls}</b> · MJD %{x:.1f} · P = <b>%{y:.3f}</b><extra></extra>`,
+      }));
+      Plotly.react(evoEl, evoTraces, {
+        paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)',
+        font: PLOTLY_FONT, hoverlabel: PLOTLY_HOVERLABEL,
+        margin: { l: 54, r: 14, t: 18, b: 36 },
+        xaxis: makeObsidianAxis('Causal Post-Trigger Timeline (MJD)', { tickformat: '.0f', separatethousands: false }),
+        yaxis: makeObsidianAxis('Class Probability', { range: [0, 1.04] }),
+        shapes: seasonShapes,
+        legend: { orientation: 'h', y: 1.18, x: 0, bgcolor: 'rgba(0,0,0,0)', font: { size: 10.5, color: '#9CA3B2', family: 'JetBrains Mono, monospace' } },
+        hovermode: 'x unified',
+      }, { responsive: true, displayModeBar: false });
+    } else {
+      Plotly.react(evoEl, [], {
+        paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)',
+        font: PLOTLY_FONT,
+        annotations: [{ text: 'Full-light-curve BinML-LSST v2 classification complete', showarrow: false, font: { color: '#9CA3B2', size: 12 } }],
+      }, { responsive: true, displayModeBar: false });
+    }
+  }
+}
+
+function collectSimParams() {
+  const params = {};
+  document.querySelectorAll('[data-sim-param]').forEach((inp) => {
+    const k = inp.dataset.simParam;
+    if (inp.type === 'checkbox') params[k] = inp.checked;
+    else {
+      const val = parseFloat(inp.value);
+      if (Number.isFinite(val)) params[k] = val;
+    }
+  });
+  return params;
+}
+
+function renderSimResults(res) {
+  state.lastSimResult = res;
+  state.lastSimSurvey = 'roman';
+  setSimPlotChromeForSurvey('roman');
+  document.getElementById('simDomainBadge')?.classList.add('hidden');
+  document.getElementById('simSeasonBadge')?.classList.add('hidden');
+  setText('simEvoSubtitle', 'How predictions evolve across the 72-day window');
+  state.simPeriodogram = null;
+  document.getElementById('simResultsEmpty')?.classList.add('hidden');
+  document.getElementById('simResultsContent')?.classList.remove('hidden');
+  if (res.params?.period) {
+    state.simPeriod = Number(res.params.period);
+    document.getElementById('simPeriodInput').value = state.simPeriod.toFixed(4);
+  }
+
+  const lblEl = document.getElementById('simVerdictLabel');
+  lblEl.textContent = `BinML: ${res.final_label}`;
+  lblEl.style.color = CLASS_COLORS[res.final_label] || '#f8fafc';
+  lblEl.classList.remove('hidden');
+  document.getElementById('simOodBadge').classList.toggle('hidden', !res.ood_flag);
+
+  const topP = Number(res.final_probabilities?.[res.final_label] || 0);
+  document.getElementById('simVerdictMeta').textContent =
+    `${res.label_hint} · Conf ${(topP * 100).toFixed(1)}% · m_base ${Number(res.m_base_ref).toFixed(2)}`;
+
+  const eStr = res.energy_score != null ? `Logit Energy E = ${Number(res.energy_score).toFixed(2)} (OOD > ${res.ood_energy_threshold})` : '';
+  const hStr = res.entropy_score != null ? ` · H = ${Number(res.entropy_score).toFixed(2)}` : '';
+  document.getElementById('simDiagMeta').textContent = eStr + hStr;
+
+  const pairs = Object.entries(res.final_probabilities || {}).sort((a, b) => b[1] - a[1]);
+  document.getElementById('simProbBars').innerHTML = pairs.map(([cls, p]) => {
+    const pct = (Number(p) * 100).toFixed(1);
+    return `
+      <div class="pbar-row">
+        <div class="pbar-top"><span style="color:${Number(p) > 0.2 ? '#F3F4F6' : '#7C8494'}">${esc(cls)}</span><strong class="mono">${pct}%</strong></div>
+        <div class="pbar-track"><div class="pbar-fill" style="width:${pct}%;background:${CLASS_COLORS[cls] || '#9AA1AE'}"></div></div>
+      </div>`;
+  }).join('');
+
+  renderSimLightcurveView();
+}
+
+async function ensureSimPeriodogram() {
+  if (!state.lastSimResult || state.simPeriodogram) return;
+  const pts = (state.lastSimResult.bands && state.lastSimResult.bands.F146) || [];
+  if (pts.length < 12) return;
+  try {
+    const pg = await apiJson('/api/v1/simulate/periodogram', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        time_days: pts.map((p) => p.day),
+        mag: pts.map((p) => p.mag),
+        mag_err: pts.map((p) => p.mag_err ?? 0.01),
+      }),
+    });
+    state.simPeriodogram = pg;
+    if (pg.best_period) {
+      state.simPeriod = pg.best_period;
+      document.getElementById('simPeriodInput').value = pg.best_period.toFixed(4);
+    }
+    renderPeakChips('simPeakChips', pg.peaks || [], (p) => {
+      state.simPeriod = p;
+      document.getElementById('simPeriodInput').value = p.toFixed(4);
+      setSimLcMode('phase');
+    });
+  } catch (err) {
+    showToast(`Periodogram error: ${err.message}`);
+  }
+}
+
+function setSimLcMode(mode) {
+  state.simLcMode = mode;
+  document.querySelectorAll('#simLcModeTabs .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.simLcMode === mode));
+  document.getElementById('simPhaseBar').classList.toggle('hidden', mode === 'time');
+  renderSimLightcurveView();
+}
+
+async function renderSimLightcurveView() {
+  const res = state.lastSimResult;
+  if (!res) return;
+  const bandsObj = normalizeLcBands(res, 0);
+  if ((state.simLcMode === 'periodogram' || state.simLcMode === 'phase') && !state.simPeriodogram) {
+    await ensureSimPeriodogram();
+  }
+  renderLightcurveShared({
+    lcPlotId: 'simLcPlot',
+    evoPlotId: 'simEvoPlot',
+    bandsObj,
+    mBaseRef: Number(res.m_base_ref),
+    xEnd: 72,
+    originMjd: state.simOriginMjd || LSST_START_MJD,
+    evolution: res.evolution || [],
+    threshold: Number(res.threshold || 0.9563),
+    mode: state.simLcMode,
+    magScale: state.simMagScale,
+    showErr: state.simShowErr,
+    visibleBands: state.simBands,
+    period: state.simPeriod,
+    periodogram: state.simPeriodogram,
+    onPickPeriod: (p) => {
+      state.simPeriod = p;
+      document.getElementById('simPeriodInput').value = p.toFixed(4);
+      setSimLcMode('phase');
+    },
+  });
+}
+
+async function runSimPreview() {
+  const btn = document.getElementById('btnSimPreview');
+  btn.disabled = true;
+  try {
+    if (state.simSurvey === 'lsst') {
+      const res = await apiJson('/api/v1/lsst/simulate/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          event_type: state.simLsstType,
+          params: collectSimParams(),
+          seed: state.simSeed,
+          n_steps: 10,
+        }),
+      });
+      renderSimLsstResults(res);
+    } else {
+      state.simOriginMjd = LSST_START_MJD;
+      const res = await apiJson('/api/v1/simulate/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          event_type: state.simType,
+          params: collectSimParams(),
+          seed: state.simSeed,
+          n_steps: 18,
+        }),
+      });
+      renderSimResults(res);
+    }
+  } catch (err) {
+    showToast(`Simulation error: ${err.message}`);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+const UNSUPPORTED_SURVEY_RE = /(?:^|[^a-z0-9])(ogle|kmtnet|kmt|tess|ztf|kepler|gaia|asas|asassn|crts|moa|panstarrs|ps1|wise)(?:$|[^a-z0-9])/i;
+
+function classifySupportedBand(rawBand) {
+  const tok = String(rawBand ?? '').trim();
+  if (!tok) return null;
+  const upper = tok.toUpperCase();
+  if (upper === 'F146' || upper === 'W146') return { survey: 'Roman', band: 'F146', roman: 'F146' };
+  if (upper === 'F087' || upper === 'Z087') return { survey: 'Roman', band: 'F087', roman: 'F087' };
+  if (upper === 'F213' || upper === 'K213') return { survey: 'Roman', band: 'F213', roman: 'F213' };
+  // Support ALL Roman WFI filters (any Roman survey, not just GBTDS)
+  if (upper === 'F062' || upper === 'R062') return { survey: 'Roman', band: 'F062', roman: 'F087' };
+  if (upper === 'F106' || upper === 'Y106') return { survey: 'Roman', band: 'F106', roman: 'F087' };
+  if (upper === 'F129' || upper === 'J129') return { survey: 'Roman', band: 'F129', roman: 'F146' };
+  if (upper === 'F158' || upper === 'H158') return { survey: 'Roman', band: 'F158', roman: 'F146' };
+  if (upper === 'F184') return { survey: 'Roman', band: 'F184', roman: 'F213' };
+  const lsstPrefixed = tok.match(/^(?:lsst|rubin)[_\-\s]?([ugrizy])$/i);
+  if (lsstPrefixed) return { survey: 'LSST', band: lsstPrefixed[1].toLowerCase(), roman: null };
+  if (/^[ugrizy]$/.test(tok)) return { survey: 'LSST', band: tok, roman: null };
+  return null;
+}
+
+function validateAndPrepareRomanLsstCsv(text, filename = '') {
+  const fnMatch = String(filename || '').match(UNSUPPORTED_SURVEY_RE);
+  if (fnMatch) {
+    return {
+      ok: false,
+      error: `Unsupported survey "${fnMatch[1]}". Only Roman (F146, F087, F213) and LSST (u, g, r, i, z, y) light curves are supported.`,
+    };
+  }
+
+  const rawLines = String(text || '').split(/\r?\n/);
+  const commentLines = rawLines.filter((ln) => ln.trim().startsWith('#'));
+  for (const cl of commentLines) {
+    const cm = cl.match(UNSUPPORTED_SURVEY_RE);
+    if (cm) {
+      return {
+        ok: false,
+        error: `Unsupported survey "${cm[1]}" detected in header. Only Roman (F146, F087, F213) and LSST (u, g, r, i, z, y) are supported.`,
+      };
+    }
+  }
+
+  const lines = rawLines.map((ln) => ln.trim()).filter((ln) => ln && !ln.startsWith('#'));
+  if (!lines.length) return { ok: false, error: 'Uploaded light curve contains no data rows.' };
+
+  const sample = lines[0];
+  const delim = sample.includes(',') ? ',' : (sample.includes('\t') ? '\t' : null);
+  const splitLine = (ln) => (delim ? ln.split(delim) : ln.split(/\s+/)).map((c) => c.trim());
+
+  const firstCols = splitLine(lines[0]);
+  const firstIsNum = firstCols[0] !== '' && Number.isFinite(Number(firstCols[0]));
+  const firstIsBand = !firstIsNum && Boolean(classifySupportedBand(firstCols[0]));
+  const hasHeader = !firstIsNum && !firstIsBand;
+
+  let idxT = 0;
+  let idxM = 1;
+  let idxE = null;
+  let idxB = null;
+  let idxSurvey = null;
+  const dataLines = hasHeader ? lines.slice(1) : lines;
+
+  if (hasHeader) {
+    const lower = firstCols.map((c) => c.toLowerCase());
+    for (const c of ['day_since_season_start', 'day', 'time', 'mjd', 'bjd', 'hjd', 'jd', 't']) {
+      if (lower.includes(c)) { idxT = lower.indexOf(c); break; }
+    }
+    for (const c of ['mag', 'magnitude', 'mag_ab', 'magpsf', 'flux', 'fluxcal', 'psfflux', 'ant_flux', 'm']) {
+      if (lower.includes(c)) { idxM = lower.indexOf(c); break; }
+    }
+    for (const c of ['mag_err', 'flux_err', 'fluxcalerr', 'psffluxerr', 'fluxerr', 'err', 'magerr', 'sigma', 'sigmapsf', 'e']) {
+      if (lower.includes(c)) { idxE = lower.indexOf(c); break; }
+    }
+    for (const c of ['band', 'filter', 'filt', 'fid', 'passband']) {
+      if (lower.includes(c)) { idxB = lower.indexOf(c); break; }
+    }
+    for (const c of ['survey', 'telescope', 'mission', 'instrument']) {
+      if (lower.includes(c)) { idxSurvey = lower.indexOf(c); break; }
+    }
+  } else if (firstIsBand && firstCols.length >= 3) {
+    idxB = 0; idxT = 1; idxM = 2; idxE = firstCols.length >= 4 ? 3 : null;
+  } else if (firstCols.length >= 4 && !Number.isFinite(Number(firstCols[3]))) {
+    idxT = 0; idxM = 1; idxE = 2; idxB = 3;
+  } else if (firstCols.length >= 3 && !Number.isFinite(Number(firstCols[2]))) {
+    idxT = 0; idxM = 1; idxB = 2;
+  }
+
+  if (idxB === null) {
+    return {
+      ok: false,
+      error: 'Missing band column. Only Roman (F146, F087, F213) and LSST (u, g, r, i, z, y) light curves with a band/filter column are accepted.',
+    };
+  }
+
+  const rows = [];
+  const seenSurveys = new Set();
+  const seenBands = new Set();
+  const invalidBands = new Set();
+  const invalidSurveys = new Set();
+
+  for (const ln of dataLines) {
+    const cols = splitLine(ln);
+    if (cols.length <= Math.max(idxT, idxM, idxB)) continue;
+
+    if (idxSurvey !== null && idxSurvey < cols.length && cols[idxSurvey]) {
+      const sv = cols[idxSurvey].trim();
+      if (!/^(roman|wfirst|gbtds|lsst|rubin)$/i.test(sv)) {
+        invalidSurveys.add(sv);
+      }
+    }
+
+    const rawBand = cols[idxB];
+    const parsedBand = classifySupportedBand(rawBand);
+    if (!parsedBand) {
+      if (rawBand) invalidBands.add(rawBand);
+      continue;
+    }
+
+    const t = Number(cols[idxT]);
+    const m = Number(cols[idxM]);
+    if (!Number.isFinite(t) || !Number.isFinite(m)) continue;
+
+    let e = NaN;
+    if (idxE !== null && idxE < cols.length && cols[idxE] !== '') {
+      const ev = Number(cols[idxE]);
+      if (Number.isFinite(ev) && ev >= 0) e = ev;
+    }
+
+    seenSurveys.add(parsedBand.survey);
+    seenBands.add(parsedBand.band);
+    rows.push({ ...parsedBand, t, m, e });
+  }
+
+  if (invalidSurveys.size) {
+    return {
+      ok: false,
+      error: `Unsupported survey (${[...invalidSurveys].slice(0, 4).join(', ')}). Only Roman and LSST are supported.`,
+    };
+  }
+  if (invalidBands.size) {
+    return {
+      ok: false,
+      error: `Unsupported band(s): ${[...invalidBands].slice(0, 5).join(', ')}. Only Roman (F146, F087, F213) and LSST (u, g, r, i, z, y) are supported.`,
+    };
+  }
+  if (rows.length < 5) {
+    return { ok: false, error: 'Need at least 5 finite Roman or LSST photometric observations.' };
+  }
+
+  // Enforce LSST start date (2025-10-25 / MJD 60973.0) floor on graph data
+  const isAbsJd = rows.some((r) => r.t >= 2400000.5);
+  const isAbsMjd = !isAbsJd && rows.some((r) => r.t >= 50000);
+  let filteredRows = rows;
+  let droppedPreLsst = 0;
+  let originMjd = LSST_START_MJD;
+
+  if (isAbsJd || isAbsMjd) {
+    const normalized = rows.map((r) => ({ ...r, t: isAbsJd ? (r.t - 2400000.5) : r.t }));
+    filteredRows = normalized.filter((r) => r.t >= LSST_START_MJD);
+    droppedPreLsst = normalized.length - filteredRows.length;
+    if (filteredRows.length < 5) {
+      return {
+        ok: false,
+        error: `Fewer than 5 observations on or after LSST start date (${LSST_START_DATE} / MJD ${LSST_START_MJD.toFixed(0)}).`,
+      };
+    }
+    originMjd = Math.max(LSST_START_MJD, Math.min(...filteredRows.map((r) => r.t)));
+  } else {
+    filteredRows = rows.filter((r) => r.t >= 0);
+    droppedPreLsst = rows.length - filteredRows.length;
+    if (filteredRows.length < 5) {
+      return { ok: false, error: 'Need at least 5 observations at day >= 0 (from LSST start date).' };
+    }
+    originMjd = LSST_START_MJD;
+  }
+
+  const surveyTag = seenSurveys.size > 1 ? 'Roman + LSST' : [...seenSurveys][0];
+  const bandList = [...seenBands];
+
+  // Pure Roman input with no pre-LSST trimming or JD conversion passes verbatim to the server parser
+  if (seenSurveys.size === 1 && seenSurveys.has('Roman') && droppedPreLsst === 0 && !isAbsJd) {
+    return { ok: true, survey: surveyTag, bands: bandList, count: filteredRows.length, originMjd, droppedPreLsst, text };
+  }
+
+  // Normalize LSST (u/g/r/i/z/y) onto BinML's 3-channel Roman interface:
+  // z (870 nm) -> F087, y (970 nm) -> F213, optical (i/r/g/u) -> F146 (median-aligned so color offsets do not add scatter).
+  const byOptical = new Map();
+  let hasRomanF146 = false;
+  for (const r of filteredRows) {
+    if (r.survey === 'Roman' && r.roman === 'F146') hasRomanF146 = true;
+    if (r.survey === 'LSST' && ['i', 'r', 'g', 'u'].includes(r.band)) {
+      if (!byOptical.has(r.band)) byOptical.set(r.band, []);
+      byOptical.get(r.band).push(r.m);
+    }
+  }
+
+  let primaryOptBand = null;
+  let primaryRefMag = null;
+  if (byOptical.size > 0) {
+    const pref = ['i', 'r', 'g', 'u'];
+    primaryOptBand = [...byOptical.keys()].sort((a, b) => {
+      const diff = byOptical.get(b).length - byOptical.get(a).length;
+      return diff !== 0 ? diff : pref.indexOf(a) - pref.indexOf(b);
+    })[0];
+    primaryRefMag = medianOf(byOptical.get(primaryOptBand));
+  }
+  const optMedians = new Map();
+  for (const [b, mags] of byOptical.entries()) optMedians.set(b, medianOf(mags));
+
+  // If only LSST z and/or y exist (no F146 / optical channel), route the largest band to F146 so BinML can score it
+  let fallbackPrimaryLsst = null;
+  if (!hasRomanF146 && byOptical.size === 0) {
+    const zCnt = filteredRows.filter((r) => r.survey === 'LSST' && r.band === 'z').length;
+    const yCnt = filteredRows.filter((r) => r.survey === 'LSST' && r.band === 'y').length;
+    fallbackPrimaryLsst = zCnt >= yCnt ? 'z' : 'y';
+  }
+
+  const outLines = ['band,day,mag,mag_err'];
+  for (const r of filteredRows) {
+    let outBand = r.roman;
+    let outMag = r.m;
+    if (r.survey === 'LSST') {
+      if (fallbackPrimaryLsst && r.band === fallbackPrimaryLsst) {
+        outBand = 'F146';
+      } else if (r.band === 'z') {
+        outBand = 'F087';
+      } else if (r.band === 'y') {
+        outBand = 'F213';
+      } else {
+        outBand = 'F146';
+        if (primaryRefMag != null && r.band !== primaryOptBand) {
+          outMag = r.m - optMedians.get(r.band) + primaryRefMag;
+        }
+      }
+    }
+    const errStr = Number.isFinite(r.e) ? r.e.toFixed(5) : '';
+    outLines.push(`${outBand},${r.t},${outMag.toFixed(5)},${errStr}`);
+  }
+
+  return {
+    ok: true,
+    survey: surveyTag,
+    bands: bandList,
+    count: filteredRows.length,
+    originMjd,
+    droppedPreLsst,
+    text: outLines.join('\n'),
+  };
+}
+
+async function classifyUploadedCsv() {
+  const text = document.getElementById('csvTextarea').value.trim();
+  const statusEl = document.getElementById('uploadFileStatus');
+  if (!text) { showToast('Paste or drop a Roman or LSST CSV/ASCII light curve first'); return; }
+
+  const check = validateAndPrepareRomanLsstCsv(text, state.uploadFilename || '');
+  if (!check.ok) {
+    statusEl.textContent = check.error;
+    statusEl.classList.add('status-error');
+    showToast(check.error);
+    return;
+  }
+  statusEl.classList.remove('status-error');
+  const trimNote = check.droppedPreLsst > 0 ? ` · trimmed ${check.droppedPreLsst} pre-LSST` : '';
+  statusEl.textContent = `${check.survey} (${check.bands.join(', ')}) · ${check.count} epochs from ${formatUtcDate(check.originMjd)}${trimNote}`;
+
+  const btn = document.getElementById('btnClassifyUpload');
+  btn.disabled = true;
+  try {
+    // Pure Rubin / LSST CSV -> classify NATIVELY with BinML-LSST v2 (20-class 6-band ugrizy ONNX ensemble!)
+    if (check.survey === 'LSST') {
+      const res = await apiJson('/api/v1/lsst/classify/upload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text }),
+      });
+      renderSimLsstResults({
+        survey: 'lsst',
+        label_hint: `Uploaded LSST (${check.bands.join('/')}) · ${state.uploadFilename || 'uploaded.csv'}`,
+        score: res,
+        photometry: res.photometry || {},
+        evolution: [],
+      });
+      showToast(`Classified Rubin/LSST ${state.uploadFilename || 'CSV'} → ${res.top_class} (${(Number(res.top_prob) * 100).toFixed(1)}%)`);
+      return;
+    }
+
+    const mBaseRaw = parseFloat(document.getElementById('uploadMBase').value);
+    const tStartRaw = parseFloat(document.getElementById('uploadTStart').value);
+    const payload = { text: check.text, filename: state.uploadFilename || 'uploaded.csv', n_steps: 18 };
+    if (Number.isFinite(mBaseRaw)) payload.m_base_ref = mBaseRaw;
+    if (Number.isFinite(tStartRaw)) {
+      payload.t_start = tStartRaw >= 50000 ? Math.max(LSST_START_MJD, tStartRaw) : Math.max(0, tStartRaw);
+    }
+
+    state.simOriginMjd = Number.isFinite(tStartRaw) && tStartRaw >= 50000
+      ? Math.max(LSST_START_MJD, tStartRaw)
+      : (check.originMjd || LSST_START_MJD);
+
+    const res = await apiJson('/api/v1/classify/upload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    renderSimResults(res);
+    showToast(`Classified ${check.survey} ${payload.filename} → ${res.final_label}`);
+  } catch (err) {
+    showToast(`Upload classify error: ${err.message}`);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function loadSampleTransitCsv() {
+  const rows = ['band,day,mag,mag_err'];
+  const P = 2.45;
+  for (let d = 0.02; d <= 36.0; d += 0.03) {
+    const phase = ((d - 0.8) % P + P) % P;
+    const inTr = Math.abs(phase - 0.0) < 0.055 || Math.abs(phase - P) < 0.055;
+    const noise = (Math.sin(d * 97.1) * 0.003);
+    const mag = 19.6 + (inTr ? 0.042 : 0.0) + noise;
+    rows.push(`F146,${d.toFixed(4)},${mag.toFixed(4)},0.005`);
+  }
+  state.uploadFilename = 'sample_roman_transit.csv';
+  document.getElementById('csvTextarea').value = rows.join('\n');
+  document.getElementById('uploadFileStatus').textContent = `${rows.length - 1} Roman epochs loaded`;
+  classifyUploadedCsv();
+}
+
+function loadSampleLsstCsv() {
+  const rows = ['band,mjd,mag,mag_err'];
+  const bands = [
+    ['g', 20.6, 0.015],
+    ['r', 19.8, 0.011],
+    ['i', 19.3, 0.010],
+    ['z', 19.0, 0.013],
+  ];
+  for (let d = 0; d <= 68; d += 0.85) {
+    const [b, base, err] = bands[Math.floor(d * 1.7) % bands.length];
+    const u = Math.sqrt(0.18 * 0.18 + Math.pow((d - 32.0) / 14.0, 2));
+    const amp = (u * u + 2) / (u * Math.sqrt(u * u + 4));
+    const dm = -2.5 * Math.log10(amp);
+    const noise = Math.sin(d * 31.3) * err * 0.6;
+    rows.push(`${b},${(LSST_START_MJD + 4 + d).toFixed(4)},${(base + dm + noise).toFixed(4)},${err.toFixed(4)}`);
+  }
+  state.uploadFilename = 'sample_lsst_microlens.csv';
+  document.getElementById('csvTextarea').value = rows.join('\n');
+  document.getElementById('uploadFileStatus').textContent = `${rows.length - 1} LSST epochs loaded`;
+  classifyUploadedCsv();
+}
+
+async function injectSimulatedStar() {
+  const btn = document.getElementById('btnSimInject');
+  btn.disabled = true;
+  try {
+    const res = await apiJson('/api/v1/simulate/inject', {
+      method: 'POST',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ event_type: state.simType, params: collectSimParams(), seed: state.simSeed }),
+    });
+    showToast(`Injected ${res.oid} into classified Roman stream at Day ${Number(res.current_day).toFixed(1)}!`);
+    state.skymapRomanCache = null;
+    setActiveTier('ALL');
+    switchView('stream');
+    await refreshStatus();
+    await refreshAlerts();
+    await selectStar(res.oid);
+  } catch (err) {
+    showToast(`Inject failed: ${err.message}`);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+/* ---------------------------------------------------------------------- Replay, Subscribe & Provenance */
+function openSubscribeModal() {
+  const origin = window.location.origin;
+  const qp = buildFilterQueryParams();
+  const atomUrl = `${origin}/api/v1/feeds/alerts.atom?${qp.toString()}`;
+  const jsonUrl = `${origin}/api/v1/alerts?${qp.toString()}`;
+  document.getElementById('subFilterSummary').textContent = qp.toString();
+  document.getElementById('subAtomUrl').value = atomUrl;
+  document.getElementById('subJsonUrl').value = jsonUrl;
+  document.getElementById('subSlackSnippet').textContent =
+`import requests
+r = requests.get("${jsonUrl}").json()
+for a in r["alerts"][:5]:
+    print(f"[{a['alert_tier']}] {a['oid']} {a['latest_label']} P_anom={a['p_nonpspl']:.3f} E={a.get('energy_score')}")`;
+  document.getElementById('subscribeModal').classList.remove('hidden');
+}
+
+function renderProvenanceAndApi(s) {
+  const prov = s.provenance || {};
+  const origin = window.location.origin;
+
+  document.getElementById('pythonSnippet').textContent =
+`import requests
+
+BASE = "${origin}"
+
+# 1. Live Vera C. Rubin / LSST alerts (20-class ELAsTiCC v2 + OOD, ~6 ms)
+lsst = requests.get(
+    f"{BASE}/api/v1/lsst/alerts",
+    params={"prior_mode": "sky", "limit": 100},
+).json()["alerts"]
+
+# 2. Classify any Rubin alert live via NOIRLab ANTARES v2 or Fink
+live = requests.post(
+    f"{BASE}/api/v1/lsst/classify/antares-live/ANT2026wyszox5d7nsf"
+).json()
+
+# 3. Universal alert classifier (auto-routes ANY Roman GBTDS/HLTDS/HLWAS or Rubin/LSST packet)
+# requests.post(f"{BASE}/api/v1/classify/alert", json={"packet": your_alert_dict}).json()
+
+# 4. Classified Roman alerts, light curve & Lomb-Scargle periodogram
+alerts = requests.get(
+    f"{BASE}/api/v1/alerts", params={"tier": "ALERTS"}
+).json()["alerts"]
+oid = alerts[0]["oid"]
+lc = requests.get(f"{BASE}/api/v1/alerts/{oid}/lightcurve").json()
+pg = requests.get(f"{BASE}/api/v1/alerts/{oid}/periodogram").json()`;
+
+  const rows = [
+    ['BinML Version', esc(prov.binml_version || '1.0.0')],
+    ['Checkpoint / Ensemble', `${esc(prov.weights_name)} (${esc(prov.backend)}, ${prov.n_ensemble || 1}×)`],
+    ['Weights SHA-256', `<span class="mono">${esc((prov.weights_sha256 || '').slice(0, 24))}…</span>`],
+    ['Anomaly Threshold (90% purity)', `<span class="mono">${Number(prov.anomaly_threshold || 0).toFixed(6)}</span>`],
+    ['OOD Energy / Faint Guard', `<span class="mono">E > ${prov.ood_energy_threshold ?? -5.5} · m_base > ${prov.faint_mag_guard ?? 24.5}</span>`],
+    ['Time-Gated Persistence', `${esc(prov.persistence_required)}× updates ≥ ${prov.min_persistence_gap_days ?? 1.5} d apart`],
+    ['Replay Seed / Source', prov.replay_source ? `${esc(prov.replay_source)} (seed ${esc(prov.replay_seed)})` : 'Live Roman Feed'],
+  ];
+  document.getElementById('provenanceDetails').innerHTML = rows.map(
+    ([k, v]) => `<div class="prov-row"><span class="muted">${esc(k)}</span><strong>${v}</strong></div>`
+  ).join('');
+  document.getElementById('scientificNotice').textContent = prov.scientific_notice || '';
+
+  const runs = s.recent_runs || [];
+  const runsTbody = document.getElementById('runsTableBody');
+  if (runsTbody) {
+    runsTbody.innerHTML = runs.length
+      ? runs.map((r) => `
+          <tr>
+            <td class="mono">#${r.run_id}</td>
+            <td class="mono">${esc(r.started_utc)}</td>
+            <td class="mono">${esc(r.source)}</td>
+            <td class="mono">${Number(r.day_lo).toFixed(1)} → ${Number(r.day_hi).toFixed(1)}</td>
+            <td class="num mono">${r.n_events_updated}</td>
+            <td class="num mono">${r.n_new_points}</td>
+            <td class="num mono" style="color:var(--c-nonpspl)">${r.n_confirmed}</td>
+            <td class="num mono">${Number(r.inference_ms).toFixed(1)} ms</td>
+            <td class="mono">${esc(r.backend)}</td>
+          </tr>`).join('')
+      : `<tr><td colspan="9" class="empty-cell">No ingest runs recorded yet.</td></tr>`;
+  }
+
+  const tl = s.roman_timeline || {};
+  const tlItems = [
+    ['Rubin / LSST Survey Start (Graph Origin)', `${LSST_START_DATE} (MJD ${LSST_START_MJD.toFixed(1)})`],
+    ['Roman Launch (Falcon Heavy → L2)', tl.launch_date],
+    ['First Commissioning Images Released', tl.commissioning_first_images],
+    ['Routine Science Operations Begin', tl.science_operations_start],
+    ['Roman Season 1 (High-Cadence)', `${tl.gbtds_season1_start} → ${tl.gbtds_season1_end}`],
+    ['Earliest Live Roman Streaming', tl.gbtds_season1_live_alerts_est],
+    ['Roman Season 2 (Prior Baselines)', `${tl.gbtds_season2_start} → ${tl.gbtds_season2_end}`],
+    ['SOC L2 Prompt Latency', tl.l2_prompt_latency_hours],
+    ['RAPID Kafka Alert Latency after L2', tl.rapid_kafka_latency_after_l2],
+  ];
+  const tlEl = document.getElementById('timelineBody');
+  if (tlEl) {
+    tlEl.innerHTML = tlItems.map(
+      ([k, v]) => `<div class="tl-item"><span>${esc(k)}</span><strong class="mono">${esc(v || '—')}</strong></div>`
+    ).join('');
+  }
+}
+
+/* ---------------------------------------------------------------------- Live Rubin / LSST Co-Hosted View */
+function buildLsstQueryParams(overrideLimit = null) {
+  const L = state.lsst;
+  const qp = new URLSearchParams({
+    prior_mode: L.priorMode,
+    sort: L.sort,
+    limit: String(overrideLimit ?? L.limit ?? 200),
+  });
+  if (L.classFilter) qp.set('top_class', L.classFilter);
+  if (L.domain) qp.set('domain', L.domain);
+  if (L.oodOnly) qp.set('ood_only', 'true');
+  if (L.tnsOnly) qp.set('tns_only', 'true');
+  if (L.search.trim()) {
+    const cone = parseConeSearch(L.search);
+    if (cone) {
+      qp.set('ra', String(cone.ra));
+      qp.set('dec', String(cone.dec));
+      qp.set('radius', String(cone.radius));
+    } else {
+      qp.set('search', L.search.trim());
+    }
+  }
+  return qp;
+}
+
+async function refreshLsstStatus() {
+  const st = await apiJson('/api/v1/lsst/status');
+  state.lsst.status = st;
+  const a = st.alerts || {};
+  const total = Number(a.total_objects ?? 0);
+  setText('lsstKpiTotal', total.toLocaleString());
+  setText('lsstKpiOod', Number(a.class99_ood_candidates ?? 0).toLocaleString());
+  setText('lsstKpiTns', Number(a.tns_crossmatched ?? 0).toLocaleString());
+  if (a.galactic_count != null) setText('lsstKpiGal', Number(a.galactic_count).toLocaleString());
+  if (a.extragalactic_count != null) setText('lsstKpiExgal', Number(a.extragalactic_count).toLocaleString());
+  const pollTime = a.last_poll_utc ? `${String(a.last_poll_utc).slice(11, 16)} UTC` : 'ready';
+  setText('lsstHeaderSync', `${total.toLocaleString()} live · ${pollTime}`);
+  const dot = document.getElementById('lsstOnlineDot');
+  if (dot) dot.classList.toggle('hidden', !st.online);
+  const isV2 = Boolean(st.model?.is_v2 || (st.classes || []).length >= 19);
+  const altBtn = document.getElementById('lsstAltPriorBtn');
+  if (altBtn) altBtn.textContent = isV2 ? 'Balanced' : 'PLAsTiCC';
+  const clsSel = document.getElementById('lsstClassSelect');
+  const clsList = Array.isArray(st.classes) && st.classes.length ? st.classes : null;
+  if (clsSel && clsList && clsSel.options.length - 1 !== clsList.length) {
+    const curVal = clsSel.value;
+    clsSel.innerHTML = `<option value="">All ${clsList.length} classes</option>` +
+      clsList.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+    clsSel.value = curVal;
+  }
+}
+
+async function refreshLsstAlerts({ skipAutoSelect = false, forceSelectFirst = false, preserveScroll = false } = {}) {
+  const listEl = document.getElementById('lsstTableBody');
+  const prevScroll = (preserveScroll && listEl) ? listEl.scrollTop : 0;
+  const qp = buildLsstQueryParams();
+  const csvQp = buildLsstQueryParams(500);
+  const csvBtn = document.getElementById('btnLsstExportCsv');
+  if (csvBtn) csvBtn.href = `/api/v1/lsst/alerts.csv?${csvQp.toString()}`;
+  const wanted = Number(state.lsst.limit || 200);
+  const res = wanted > 500
+    ? await fetchLsstAlertsPaginated(qp, wanted)
+    : await apiJson(`/api/v1/lsst/alerts?${qp.toString()}`);
+  state.lsst.alerts = res.alerts || [];
+  state.lsst.total = Number(res.total ?? state.lsst.alerts.length);
+  setText('lsstTableCount', `${state.lsst.alerts.length.toLocaleString()} / ${state.lsst.total.toLocaleString()}`);
+  renderLsstTable();
+  if (preserveScroll && listEl) {
+    listEl.scrollTop = prevScroll;
+  }
+  if (forceSelectFirst && state.lsst.alerts.length) {
+    selectLsstObject(state.lsst.alerts[0].dia_object_id);
+  } else if (!skipAutoSelect && !state.lsst.currentItem && state.lsst.alerts.length) {
+    selectLsstObject(state.lsst.alerts[0].dia_object_id);
+  }
+}
+
+function resetLsstFilters() {
+  state.lsst.classFilter = '';
+  state.lsst.domain = '';
+  state.lsst.oodOnly = false;
+  state.lsst.tnsOnly = false;
+  state.lsst.search = '';
+  state.lsst.limit = 200;
+  const sInp = document.getElementById('globalLookupInput');
+  if (sInp) sInp.value = '';
+  const clsSel = document.getElementById('lsstClassSelect');
+  if (clsSel) { clsSel.value = ''; clsSel.classList.remove('active'); }
+  document.getElementById('lsstLiveLookupBanner')?.classList.add('hidden');
+  document.querySelectorAll('#lsstClassPills .queue-pill').forEach((p) => {
+    p.classList.remove('active');
+  });
+  document.querySelectorAll('#lsstDomainGroup .seg-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.domain === '');
+  });
+  refreshLsstAlerts({ forceSelectFirst: true });
+}
+
+function renderLsstTable() {
+  const listEl = document.getElementById('lsstTableBody');
+  if (!listEl) return;
+  const rows = state.lsst.alerts;
+  const usePl = state.lsst.priorMode === 'plasticc';
+
+  if (!rows.length) {
+    const q = state.lsst.search.trim();
+    const isIdLike = /^\d{10,24}$/.test(q) || /^ANT[A-Za-z0-9]{6,32}$/i.test(q);
+    const srcName = /^ANT/i.test(q) ? 'ANTARES' : 'Fink';
+    listEl.innerHTML = `
+      <div class="empty-state">
+        <div>No stored Rubin alerts match these filters.</div>
+        ${isIdLike ? `<button class="btn btn-primary btn-sm" id="btnEmptyLiveLookup">Fetch &amp; classify ${esc(q)} from ${srcName}</button>` : ''}
+        <button class="btn btn-ghost btn-sm" id="btnEmptyResetLsst">Reset filters</button>
+      </div>`;
+    document.getElementById('btnEmptyResetLsst')?.addEventListener('click', resetLsstFilters);
+    document.getElementById('btnEmptyLiveLookup')?.addEventListener('click', () => runLsstLiveLookup(q));
+    return;
+  }
+
+  const rowsHtml = rows.map((ev) => {
+    const cls = usePl ? ev.top_class_plasticc : ev.top_class;
+    const prob = Number(usePl ? ev.top_prob_plasticc : ev.top_prob);
+    const col = LSST_CLASS_COLORS[cls] || '#38BDF8';
+    const isSel = ev.dia_object_id === state.lsst.selectedOid;
+
+    let subLeft = '';
+    if (ev.tns_name) {
+      subLeft = `<span class="q-tns">${esc(ev.tns_name)}${ev.tns_type ? ' · ' + esc(ev.tns_type) : ''}</span>`;
+    } else if (ev.simbad_otype) {
+      subLeft = `<span>SIMBAD: ${esc(ev.simbad_otype)}</span>`;
+    } else if (ev.vsx_type) {
+      subLeft = `<span>VSX: ${esc(ev.vsx_type)}</span>`;
+    } else if (ev.fink_tag) {
+      subLeft = `<span>${esc(String(ev.fink_tag).replace(/_/g, ' '))}</span>`;
+    }
+
+    const dateStr = formatShortDate(ev.latest_mjd);
+    const obsStr = `${ev.n_valid_obs ?? 0} obs`;
+    const sepStr = ev.sep_arcsec != null ? `${Number(ev.sep_arcsec) < 120 ? Number(ev.sep_arcsec).toFixed(1) + '″' : (Number(ev.sep_arcsec) / 60).toFixed(1) + '′'} · ` : '';
+
+    return `
+      <button type="button" class="queue-row ${isSel ? 'selected' : ''}" data-loid="${esc(ev.dia_object_id)}" role="option" aria-selected="${isSel ? 'true' : 'false'}">
+        <div class="q-line-1">
+          <span class="q-id mono">${esc(ev.dia_object_id)}</span>
+          <span class="q-class mono"><span class="q-dot" style="background:${col}"></span>${esc(cls)} ${(prob * 100).toFixed(0)}%</span>
+        </div>
+        <div class="q-line-2">
+          <span class="q-sub-left">${subLeft || '<span>Rubin alert</span>'}</span>
+          <span class="q-sub-right mono">${esc(sepStr)}${esc(dateStr)} · ${esc(obsStr)}</span>
+        </div>
+      </button>`;
+  }).join('');
+
+  const remaining = Math.max(0, Number(state.lsst.total || 0) - rows.length);
+  const footerHtml = remaining > 0
+    ? `<div class="queue-footer">
+         <span class="muted">Showing 1–${rows.length.toLocaleString()} of ${state.lsst.total.toLocaleString()} alerts</span>
+         <div class="queue-footer-actions">
+           <button class="btn btn-ghost btn-sm" id="btnLsstLoadMore">Load next 200</button>
+           <button class="btn btn-ghost btn-sm" id="btnLsstLoadAll">Show all ${state.lsst.total.toLocaleString()}</button>
+         </div>
+       </div>`
+    : '';
+  listEl.innerHTML = rowsHtml + footerHtml;
+
+  listEl.querySelectorAll('.queue-row[data-loid]').forEach((row) => {
+    row.addEventListener('click', () => selectLsstObject(row.dataset.loid));
+  });
+  document.getElementById('btnLsstLoadMore')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Loading…';
+    try {
+      state.lsst.limit = Math.min(5000, (state.lsst.limit || 200) + 200);
+      await refreshLsstAlerts({ skipAutoSelect: true, preserveScroll: true });
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = 'Load next 200';
+      showToast(`Load more failed: ${err.message}`);
+    }
+  });
+  document.getElementById('btnLsstLoadAll')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Loading all…';
+    try {
+      state.lsst.limit = Math.min(5000, Math.max(state.lsst.total || 5000, 200));
+      await refreshLsstAlerts({ skipAutoSelect: true, preserveScroll: true });
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = `Show all ${state.lsst.total.toLocaleString()}`;
+      showToast(`Load all failed: ${err.message}`);
+    }
+  });
+}
+
+async function selectLsstObject(oid, { throwOnError = false } = {}) {
+  if (state.lsst.selectAbort) state.lsst.selectAbort.abort();
+  const ctrl = new AbortController();
+  state.lsst.selectAbort = ctrl;
+  state.lsst.selectedOid = oid;
+  document.querySelectorAll('#lsstTableBody [data-loid]').forEach((row) => {
+    const isSel = row.dataset.loid === oid;
+    row.classList.toggle('selected', isSel);
+    row.setAttribute('aria-selected', isSel ? 'true' : 'false');
+  });
+  try {
+    const [detail, lcRes] = await Promise.all([
+      apiJson(`/api/v1/lsst/alerts/${encodeURIComponent(oid)}`, { signal: ctrl.signal }),
+      apiJson(`/api/v1/lsst/alerts/${encodeURIComponent(oid)}/lightcurve`, { signal: ctrl.signal }),
+    ]);
+    if (ctrl.signal.aborted) return;
+    state.lsst.currentItem = detail;
+    state.lsst.currentPhot = lcRes.photometry || {};
+    if (state.activeView === 'lsst') {
+      const u = new URL(window.location.href);
+      u.searchParams.set('view', 'lsst');
+      u.searchParams.set('oid', oid);
+      window.history.replaceState({}, '', u.toString());
+    }
+    renderLsstInspector(detail, lcRes.photometry || {});
+  } catch (err) {
+    if (err.name === 'AbortError') return;
+    if (throwOnError) throw err;
+    showToast(`Could not load Rubin object ${oid}: ${err.message}`);
+  }
+}
+
+function renderLsstInspector(item, phot) {
+  document.getElementById('lsstInspectorEmpty')?.classList.add('hidden');
+  document.getElementById('lsstInspectorContent')?.classList.remove('hidden');
+
+  const usePl = state.lsst.priorMode === 'plasticc';
+  const topCls = usePl ? item.top_class_plasticc : item.top_class;
+  const topProb = Number(usePl ? item.top_prob_plasticc : item.top_prob);
+  const probs = usePl ? (item.probabilities_plasticc || {}) : (item.probabilities || {});
+  const cset = usePl ? (item.conformal_set_95_plasticc || []) : (item.conformal_set_95 || []);
+  const col = LSST_CLASS_COLORS[topCls] || '#38BDF8';
+  const pctStr = `${(topProb * 100).toFixed(1)}%`;
+
+  const domBadge = document.getElementById('lsstGraphDomainBadge');
+  if (domBadge) {
+    const isGal = LSST_GALACTIC_CLASSES.has(topCls);
+    domBadge.textContent = isGal ? 'Galactic' : 'Extragalactic';
+    domBadge.className = `domain-pill ${isGal ? 'domain-galactic' : 'domain-extragalactic'}`;
+  }
+
+  setText('lsstInspOid', item.dia_object_id);
+  const clsEl = document.getElementById('lsstInspClass');
+  if (clsEl) {
+    clsEl.textContent = `${topCls} · ${pctStr}`;
+    clsEl.style.color = col;
+    clsEl.style.borderColor = `${col}44`;
+    clsEl.style.background = `${col}14`;
+  }
+
+  document.getElementById('lsstInspOodBadge')?.classList.toggle('hidden', !item.is_class99_anomaly_candidate);
+  const tnsEl = document.getElementById('lsstInspTnsBadge');
+  if (tnsEl) {
+    if (item.tns_name) {
+      tnsEl.textContent = `${item.tns_name}${item.tns_type ? ' · ' + item.tns_type : ''}`;
+      tnsEl.classList.remove('hidden');
+    } else {
+      tnsEl.classList.add('hidden');
+    }
+  }
+
+  const ra = item.ra_deg, dec = item.dec_deg;
+  setText('lsstInspCoords', (ra != null && dec != null)
+    ? `${raToHms(ra)}  ${decToDms(dec)}  (${Number(ra).toFixed(4)}°, ${Number(dec).toFixed(4)}°)`
+    : 'Coordinates unavailable');
+
+  // Plain-English Verdict Summary
+  const maha = Number(item.mahalanobis_norm_score ?? 0);
+  const jsd = Number(item.epistemic_jsd ?? 0);
+  const spanDays = (item.latest_mjd != null && item.first_mjd != null) ? (Number(item.latest_mjd) - Number(item.first_mjd)) : null;
+  const verdictCard = document.getElementById('lsstVerdictCard');
+  let verdictTone = 'verdict-confident';
+  let verdictTitle = `Likely ${topCls} (${pctStr}) — High model agreement`;
+  let verdictDesc = `95% conformal prediction set narrows to ${topCls}. Ensemble models agree (JSD ${jsd.toFixed(3)} · Mahalanobis ${maha.toFixed(2)}).`;
+
+  if (item.is_ood_99 || cset.length === 0) {
+    verdictTone = 'verdict-unusual';
+    verdictTitle = `Best guess: ${topCls} (${pctStr}) — Outside training data, verify manually`;
+    const spanNote = spanDays !== null && spanDays < 14.0
+      ? ` Short ${spanDays.toFixed(1)}-day baseline causes cadence shift vs 3-year training curves.`
+      : '';
+    verdictDesc = `Curve shape is rarer than 99% of training objects (Mahalanobis ${maha.toFixed(2)}, threshold 1.40 · ensemble JSD ${jsd.toFixed(2)}).${spanNote}`;
+  } else if (cset.length > 1) {
+    verdictTone = 'verdict-ambiguous';
+    verdictTitle = `Best guess: ${topCls} (${pctStr}) — Ambiguous (${cset.length} classes plausible)`;
+    verdictDesc = `95% conformal set also allows ${cset.join(', ')}.`;
+  }
+  if (verdictCard) verdictCard.className = `verdict-card ${verdictTone}`;
+  setText('lsstVerdictHeadline', verdictTitle);
+  setText('lsstVerdictDetail', verdictDesc);
+
+  // Clean Top 4 (or All 14) probability bars
+  const sortedAll = Object.entries(probs).sort((a, b) => Number(b[1]) - Number(a[1]));
+  const visibleProbs = state.lsst.showAllProbs ? sortedAll : sortedAll.slice(0, 4);
+  const toggleBtn = document.getElementById('btnLsstToggleAllProbs');
+  if (toggleBtn) toggleBtn.textContent = state.lsst.showAllProbs ? 'Show top 4' : `Show all ${sortedAll.length}`;
+  const barsEl = document.getElementById('lsstInspProbBars');
+  if (barsEl) {
+    barsEl.innerHTML = visibleProbs.map(([name, val]) => {
+      const pct = Math.max(0, Math.min(100, Number(val) * 100));
+      const c = LSST_CLASS_COLORS[name] || '#38BDF8';
+      return `
+        <div class="pbar-row">
+          <div class="pbar-top">
+            <span style="color:${Number(val) > 0.15 ? 'var(--text-bright)' : 'var(--text-dim)'}">${esc(name)}</span>
+            <strong class="mono" style="color:${c}">${pct.toFixed(1)}%</strong>
+          </div>
+          <div class="pbar-track"><div class="pbar-fill" style="width:${pct.toFixed(1)}%;background:${c}"></div></div>
+        </div>`;
+    }).join('');
+  }
+
+  // Metadata & Diagnostics inside collapsible drawer
+  const chips = [];
+  chips.push(item.hostgal_photoz != null
+    ? `<span class="meta-chip mono">Photo-z ${Number(item.hostgal_photoz).toFixed(3)}${item.hostgal_photoz_err != null ? ' ± ' + Number(item.hostgal_photoz_err).toFixed(3) : ''}</span>`
+    : '<span class="meta-chip mono">Photo-z: none</span>');
+  chips.push(`<span class="meta-chip mono">${item.n_dia_sources ?? 0} det · ${item.n_forced_sources ?? 0} forced</span>`);
+  if (item.simbad_otype) chips.push(`<span class="meta-chip">SIMBAD: ${esc(item.simbad_otype)}</span>`);
+  if (item.vsx_type) chips.push(`<span class="meta-chip">VSX: ${esc(item.vsx_type)}</span>`);
+  if (item.gaia_name) chips.push('<span class="meta-chip mono">Gaia counterpart</span>');
+  if (item.fink_tag) chips.push(`<span class="meta-chip mono">Tag: ${esc(item.fink_tag)}</span>`);
+  const metaEl = document.getElementById('lsstInspMetaChips');
+  if (metaEl) metaEl.innerHTML = chips.join('');
+
+  const isV2 = Boolean(state.lsst.status?.model?.is_v2 || Object.keys(probs).length >= 19);
+  const finkBtn = document.getElementById('lsstBtnFinkPortal');
+  const portalTxt = document.getElementById('lsstBtnPortalText');
+  const antMatch = String(item.fink_main_label || '').startsWith('ANTARES:')
+    ? String(item.fink_main_label).slice(8)
+    : (item.antares_locus_id || '');
+  if (finkBtn) {
+    if (antMatch) {
+      finkBtn.href = `https://antares.noirlab.edu/loci/${encodeURIComponent(antMatch)}`;
+    } else if (ra != null && dec != null) {
+      finkBtn.href = `https://antares.noirlab.edu/loci?cone=${Number(ra).toFixed(5)},${Number(dec).toFixed(5)},5`;
+    } else {
+      finkBtn.href = 'https://antares.noirlab.edu/loci';
+    }
+    if (portalTxt) portalTxt.textContent = 'ANTARES';
+  }
+  setText('lsstInspPriorLabel', usePl ? (isV2 ? 'Balanced ELAsTiCC prior' : 'Balanced PLAsTiCC prior') : 'Rubin sky-rate prior');
+
+  const csetChips = cset.length
+    ? cset.map((c) => `<span class="conformal-chip">${esc(c)}</span>`).join('')
+    : '<span class="ood-badge mono">Empty (outside 95% calibration)</span>';
+  const scGroups = isV2
+    ? {
+        'SN-like': ['SNIa', 'SNIa-91bg', 'SNIax', 'SNIbc', 'SNII'],
+        Fast: ['KN', 'M-dwarf', 'Dwarf-Nova', 'uLens-Single', 'uLens-Binary'],
+        Long: ['SLSN-I', 'TDE', 'ILOT', 'CART', 'PISN'],
+        Periodic: ['Cepheid', 'RRL', 'Delta-Scuti', 'EB'],
+        AGN: ['AGN'],
+      }
+    : {
+        Supernova: ['SNIa', 'SNIa-91bg', 'SNIax', 'SNIbc', 'SNII', 'SLSN-I'],
+        Exotic: ['TDE', 'KN'],
+        AGN: ['AGN'],
+        Galactic: ['muLens-Single', 'M-dwarf', 'EB', 'RRL', 'Mira'],
+      };
+  const sc = {};
+  for (const [grp, members] of Object.entries(scGroups)) {
+    sc[grp] = members.reduce((acc, m) => acc + Number(probs[m] || 0), 0);
+  }
+  const scStr = Object.entries(sc).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${(v * 100).toFixed(0)}%`).join(' · ');
+
+  let cadenceNote = '';
+  if (spanDays !== null && spanDays < 14.0) {
+    cadenceNote = `<div class="lsst-cadence-note"><b>Year-1 Rubin Cadence Note:</b> Observed span is <b>${spanDays.toFixed(1)} days</b> (vs 3-year training curves). Elevated OOD distance often reflects short baseline coverage; confirm against external catalogs.</div>`;
+  }
+  const oodThr = isV2 ? '1.38' : '1.40';
+  const altLbl = isV2 ? 'Rubin-Sky vs Balanced' : 'Rubin-Sky vs PLAsTiCC';
+  const diagEl = document.getElementById('lsstInspDiagnostics');
+  if (diagEl) {
+    diagEl.innerHTML = `
+      <div>
+        <div class="muted" style="margin-bottom:6px">95% Conformal Prediction Set (${cset.length} class${cset.length === 1 ? '' : 'es'})</div>
+        <div class="conformal-chips">${csetChips}</div>
+      </div>
+      <div class="lsst-diag-row"><span class="muted">${isV2 ? '5-Way ELAsTiCC hierarchy' : 'Superclass breakdown'}</span><span class="mono" style="color:var(--text-bright)">${esc(scStr || '—')}</span></div>
+      <div class="lsst-diag-row"><span class="muted">Mahalanobis distance (OOD &gt; ${oodThr})</span><strong class="mono" style="color:${item.is_ood_99 ? 'var(--c-ood)' : (item.is_ood_95 ? 'var(--c-warn)' : 'var(--c-eruptive)')}">${maha.toFixed(3)} ${item.is_ood_99 ? '(>99%)' : (item.is_ood_95 ? '(>95%)' : '(in-dist)')}</strong></div>
+      <div class="lsst-diag-row"><span class="muted">3-model ensemble disagreement (JSD)</span><strong class="mono" style="color:var(--text-bright)">${jsd.toFixed(4)}</strong></div>
+      <div class="lsst-diag-row"><span class="muted">${altLbl}</span><span class="mono" style="color:var(--text)">${esc(item.top_class)} (${(Number(item.top_prob) * 100).toFixed(0)}%) vs ${esc(item.top_class_plasticc)} (${(Number(item.top_prob_plasticc) * 100).toFixed(0)}%)</span></div>
+      ${cadenceNote}
+    `;
+  }
+
+  renderLsstCutout(item);
+  renderLsstActiveGraph();
+}
+
+function renderLsstCutout(item) {
+  const img = document.getElementById('lsstCutoutImg');
+  const fb = document.getElementById('lsstCutoutFallback');
+  const link = document.getElementById('lsstCutoutLink');
+  const cap = document.getElementById('lsstCutoutCaption');
+  if (!img || !item) return;
+
+  const mode = state.lsst.cutoutMode || 'sky';
+  document.querySelectorAll('#lsstCutoutModeTabs .obs-mini-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.cutoutMode === mode);
+  });
+
+  const ra = Number(item.ra_deg);
+  const dec = Number(item.dec_deg);
+  const hasCoords = Number.isFinite(ra) && Number.isFinite(dec);
+  const raS = hasCoords ? ra.toFixed(6) : '';
+  const decS = hasCoords ? dec.toFixed(6) : '';
+
+  if (link && hasCoords) {
+    link.href = `https://www.legacysurvey.org/viewer?ra=${raS}&dec=${decS}&layer=ls-dr10&zoom=15`;
+  }
+
+  const skyFallbacks = hasCoords
+    ? [
+        { label: 'DESI DR10', url: `https://www.legacysurvey.org/viewer/jpeg-cutout?ra=${raS}&dec=${decS}&size=220&layer=ls-dr10&pixscale=0.262`, pixel: false },
+        { label: 'HiPS DR10', url: `https://alasky.cds.unistra.fr/hips-image-services/hips2fits?hips=CDS/P/DESI-Legacy-Surveys/DR10/color&width=220&height=220&fov=0.015&projection=TAN&coordsys=icrs&ra=${raS}&dec=${decS}&format=jpg`, pixel: false },
+        { label: 'DSS2 Color', url: `https://alasky.cds.unistra.fr/hips-image-services/hips2fits?hips=CDS/P/DSS2/color&width=220&height=220&fov=0.02&projection=TAN&coordsys=icrs&ra=${raS}&dec=${decS}&format=jpg`, pixel: false },
+      ]
+    : [];
+
+  const queue = [];
+  if ((mode === 'science' || mode === 'difference') && item.dia_object_id) {
+    queue.push({
+      label: mode === 'science' ? 'Rubin Sci' : 'Rubin Diff',
+      url: `/api/v1/lsst/alerts/${encodeURIComponent(item.dia_object_id)}/cutout?kind=${encodeURIComponent(mode)}`,
+      pixel: true,
+      isStamp: true,
+    });
+  }
+  queue.push(...skyFallbacks);
+
+  if (!queue.length) {
+    img.classList.add('hidden');
+    fb?.classList.remove('hidden');
+    if (cap) cap.textContent = 'No coords';
+    return;
+  }
+
+  let idx = 0;
+  const applyStep = (step) => {
+    img.classList.remove('hidden');
+    img.classList.toggle('pixelated-stamp', Boolean(step.pixel));
+    fb?.classList.add('hidden');
+    if (cap) cap.textContent = step.label;
+    img.src = step.url;
+  };
+  img.onerror = () => {
+    const failed = queue[idx];
+    idx += 1;
+    if (idx < queue.length) {
+      if (failed?.isStamp && state.lsst.cutoutMode === mode) {
+        if (cap) cap.textContent = `${queue[idx].label} (no stamp)`;
+      }
+      applyStep(queue[idx]);
+    } else {
+      img.classList.add('hidden');
+      fb?.classList.remove('hidden');
+    }
+  };
+  applyStep(queue[0]);
+}
+
+function renderLsstActiveGraph(opts = {}) {
+  renderLsstAntaresGraph(state.lsst.currentItem, opts);
+}
+
+async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
+  const plotEl = document.getElementById('lsstLcPlot');
+  if (!item || !plotEl) return;
+
+  const oid = String(item.dia_object_id || '');
+  const refBtn = document.getElementById('btnLsstGraphRefresh');
+
+  if (state.lsst.antaresAbort) state.lsst.antaresAbort.abort();
+  const ctrl = new AbortController();
+  state.lsst.antaresAbort = ctrl;
+
+  if (forceRefresh) {
+    delete state.lsst.antaresCache[oid];
+    refBtn?.classList.add('is-spinning');
+    if (refBtn) refBtn.disabled = true;
+  }
+
+  let data = state.lsst.antaresCache[oid];
+  if (!data) {
+    plotEl.classList.remove('hidden');
+    if (window.Plotly) {
+      Plotly.react(plotEl, [], {
+        paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)', font: PLOTLY_FONT,
+        annotations: [{ text: forceRefresh ? 'Refreshing live NOIRLab ANTARES v2 light curve…' : 'Loading NOIRLab ANTARES v2 light curve…', showarrow: false, font: { color: '#9CA3B2', size: 12.5 } }],
+      }, { displayModeBar: false, responsive: true });
+    }
+    try {
+      const qs = forceRefresh ? '?refresh=1' : '';
+      data = await apiJson(`/api/v1/lsst/alerts/${encodeURIComponent(oid)}/antares-lightcurve${qs}`, { signal: ctrl.signal });
+      if (ctrl.signal.aborted || state.lsst.selectedOid !== oid) return;
+      state.lsst.antaresCache[oid] = data;
+    } catch (err) {
+      if (err.name === 'AbortError') return;
+      if (window.Plotly) {
+        Plotly.react(plotEl, [], {
+          paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)', font: PLOTLY_FONT,
+          annotations: [{ text: `Could not load ANTARES graph (${err.message})`, showarrow: false, font: { color: '#F472B6', size: 12 } }],
+        }, { displayModeBar: false, responsive: true });
+      }
+      return;
+    } finally {
+      refBtn?.classList.remove('is-spinning');
+      if (refBtn) refBtn.disabled = false;
+    }
+  }
+
+  if (state.lsst.selectedOid !== oid) return;
+
+  // Upgrade the ANTARES Portal link directly to the exact ANTARES locus URL once resolved
+  if (data.antares_locus_id) {
+    item.antares_locus_id = data.antares_locus_id;
+    const finkBtn = document.getElementById('lsstBtnFinkPortal');
+    if (finkBtn) finkBtn.href = `https://antares.noirlab.edu/loci/${encodeURIComponent(data.antares_locus_id)}`;
+  }
+
+  plotEl.classList.remove('hidden');
+  if (typeof Plotly === 'undefined') return;
+
+  const mjds = data.mjd || [];
+  const bands = data.band || [];
+  const mags = data.mag || [];
+  const errs = data.mag_err || [];
+  const lims = data.mag_lim || [];
+  const isUls = data.is_upper_limit || [];
+
+  // Apply range window (Full history vs Last 30d) cleanly
+  let maxAllMjd = -Infinity;
+  for (let i = 0; i < mjds.length; i++) {
+    const m = Number(mjds[i]);
+    if (Number.isFinite(m) && m > maxAllMjd) maxAllMjd = m;
+  }
+  const rangeMode = state.lsst.rangeMode || 'full';
+  const minWindowMjd = (rangeMode === '30d' && Number.isFinite(maxAllMjd)) ? (maxAllMjd - 30.0) : -Infinity;
+
+  const byBand = {};
+  let minMjd = Infinity, maxMjd = -Infinity, visPts = 0;
+  for (let i = 0; i < mjds.length; i++) {
+    const m = Number(mjds[i]);
+    if (!Number.isFinite(m) || m < minWindowMjd) continue;
+    const b = String(bands[i] || '').toLowerCase();
+    if (!byBand[b]) byBand[b] = { dx: [], dy: [], de: [], du: [], ux: [], uy: [], uu: [] };
+    const utcStr = formatUtcDate(m);
+    if (m < minMjd) minMjd = m;
+    if (m > maxMjd) maxMjd = m;
+    if (!isUls[i] && mags[i] != null && Number.isFinite(Number(mags[i]))) {
+      byBand[b].dx.push(m);
+      byBand[b].dy.push(Number(mags[i]));
+      byBand[b].de.push(Number(errs[i] ?? 0));
+      byBand[b].du.push(utcStr);
+      visPts += 1;
+    } else if (lims[i] != null && Number.isFinite(Number(lims[i]))) {
+      byBand[b].ux.push(m);
+      byBand[b].uy.push(Number(lims[i]));
+      byBand[b].uu.push(utcStr);
+      visPts += 1;
+    }
+  }
+
+  // Sort band traces by descending number of observations!
+  const sortedBands = Object.entries(byBand)
+    .sort((a, b) => (b[1].dx.length + b[1].ux.length) - (a[1].dx.length + a[1].ux.length))
+    .map(([b]) => b);
+
+  const traces = [];
+  for (const b of sortedBands) {
+    const g = byBand[b];
+    const nB = g.dx.length + g.ux.length;
+    const col = LSST_BAND_COLORS[b] || '#38BDF8';
+    if (g.dx.length) {
+      traces.push({
+        type: 'scatter', mode: 'markers', name: `${b} (${nB})`,
+        x: g.dx, y: g.dy, customdata: g.du,
+        error_y: state.lsst.antaresShowErr ? { type: 'data', array: g.de, visible: true, thickness: 1.0, width: 0, color: `${col}66` } : undefined,
+        marker: { color: col, size: 6.0, opacity: 0.94, line: { color: '#07080A', width: 0.5 } },
+        hovertemplate: `<b>${b}</b> (From ANTARES) · MJD <b>%{x:.3f}</b> (%{customdata})<br>AB Mag <b>%{y:.3f}</b><extra></extra>`,
+      });
+    }
+    if (g.ux.length) {
+      traces.push({
+        type: 'scatter', mode: 'markers', name: `${b} lim`, showlegend: !g.dx.length,
+        x: g.ux, y: g.uy, customdata: g.uu,
+        marker: { color: 'rgba(0,0,0,0)', size: 6.0, opacity: 0.55, symbol: 'triangle-down-open', line: { color: col, width: 1.2 } },
+        hovertemplate: `<b>${b}</b> 5σ limit (From ANTARES) · MJD <b>%{x:.3f}</b> (%{customdata})<br>Mag &gt; <b>%{y:.2f}</b><extra></extra>`,
+      });
+    }
+  }
+
+  setText('lsstObsCountBadge', `${visPts.toLocaleString()} obs · ${sortedBands.length} band${sortedBands.length === 1 ? '' : 's'}`);
+  if (!traces.length) {
+    Plotly.react(plotEl, [], {
+      paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)', font: PLOTLY_FONT,
+      annotations: [{ text: rangeMode === '30d' ? 'No observations in the last 30 days — switch to Full history' : 'No positive AB magnitude detections available from ANTARES for this object', showarrow: false, font: { color: '#9CA3B2', size: 12 } }],
+    }, { displayModeBar: false, responsive: true });
+    return;
+  }
+
+  Plotly.react(plotEl, traces, {
+    paper_bgcolor: 'rgba(0,0,0,0)',
+    plot_bgcolor: 'rgba(0,0,0,0)',
+    margin: { l: 58, r: 16, t: 24, b: 42 },
+    font: PLOTLY_FONT,
+    hoverlabel: PLOTLY_HOVERLABEL,
+    xaxis: makeObsidianAxis(`MJD (${minMjd.toFixed(1)} → ${maxMjd.toFixed(1)}) · ${visPts.toLocaleString()} obs · From ANTARES`, { tickformat: '.1f', separatethousands: false }),
+    yaxis: makeObsidianAxis('AB Magnitude (bright ↑) · From ANTARES', { autorange: 'reversed' }),
+    legend: {
+      orientation: 'h', y: 1.15, x: 0, bgcolor: 'rgba(0,0,0,0)',
+      font: { size: 10.5, color: '#9CA3B2', family: 'JetBrains Mono, monospace' },
+    },
+    hovermode: 'closest',
+  }, { responsive: true, displayModeBar: false, displaylogo: false });
+}
+
+function renderLsstLightcurve(phot) {
+  const el = document.getElementById('lsstLcPlot');
+  const noticeEl = document.getElementById('lsstOutlierNotice');
+  if (!el || typeof Plotly === 'undefined') return;
+
+  const mjds = phot?.mjd || [];
+  const bands = phot?.band || [];
+  const fluxes = phot?.flux_fluxcal || phot?.flux || [];
+  const errs = phot?.flux_err_fluxcal || phot?.flux_err || [];
+  const dets = phot?.detected || [];
+
+  // 1. Keep all Rubin Operations epochs (>= 2025-10-25 / MJD 60973.0)
+  const postLsst = [];
+  let maxAllMjd = -Infinity;
+  for (let i = 0; i < mjds.length; i++) {
+    const m = Number(mjds[i]);
+    if (Number.isFinite(m) && m >= LSST_START_MJD) {
+      postLsst.push(i);
+      if (m > maxAllMjd) maxAllMjd = m;
+    }
+  }
+
+  // 2. Apply user range selection (full / 30d / det) & forced-phot visibility
+  const rangeMode = state.lsst.rangeMode || 'full';
+  const showForced = state.lsst.showForced !== false && rangeMode !== 'det';
+  const minWindowMjd = rangeMode === '30d' && Number.isFinite(maxAllMjd) ? (maxAllMjd - 30.0) : LSST_START_MJD;
+
+  const validIdx = [];
+  let minMjd = Infinity;
+  let maxMjd = -Infinity;
+  const visibleFluxes = [];
+
+  for (const i of postLsst) {
+    const m = Number(mjds[i]);
+    const isDet = Boolean(dets[i]);
+    if (m < minWindowMjd) continue;
+    if (!isDet && !showForced) continue;
+    const fl = Number(fluxes[i]);
+    if (!Number.isFinite(fl)) continue;
+    validIdx.push(i);
+    visibleFluxes.push(fl);
+    if (m < minMjd) minMjd = m;
+    if (m > maxMjd) maxMjd = m;
+  }
+
+  if (!validIdx.length) {
+    noticeEl?.classList.add('hidden');
+    Plotly.react(el, [], {
+      paper_bgcolor: 'rgba(0,0,0,0)',
+      plot_bgcolor: 'rgba(0,0,0,0)',
+      font: PLOTLY_FONT,
+      annotations: [{
+        text: 'No epochs in this range — switch back to Full history',
+        showarrow: false,
+        font: { color: '#9CA3B2', family: 'Plus Jakarta Sans, sans-serif', size: 12 },
+      }],
+    }, { displayModeBar: false, responsive: true });
+    return;
+  }
+
+  // 3. Smart outlier distortion protection (prevents 1–3 extreme noisy spikes from flattening the curve, while keeping real peaks intact)
+  let yRange = null;
+  if (visibleFluxes.length >= 12) {
+    const sortedFl = [...visibleFluxes].sort((a, b) => a - b);
+    const nFl = sortedFl.length;
+    const loRef = nFl >= 22 ? percentile(sortedFl, 0.05) : sortedFl[1];
+    const hiRef = nFl >= 22 ? percentile(sortedFl, 0.95) : sortedFl[nFl - 2];
+    const coreSpan = Math.max(80, hiRef - loRef);
+    const fenceLo = loRef - coreSpan * 2.2;
+    const fenceHi = hiRef + coreSpan * 2.2;
+    const inliers = [];
+    const outliers = [];
+    for (const v of sortedFl) {
+      if (v < fenceLo || v > fenceHi) outliers.push(v);
+      else inliers.push(v);
+    }
+
+    const maxAllowedClip = Math.max(3, Math.floor(nFl * 0.05));
+    if (outliers.length > 0 && outliers.length <= maxAllowedClip && inliers.length >= 8 && state.lsst.clipOutliers) {
+      const inLo = inliers[0];
+      const inHi = inliers[inliers.length - 1];
+      const pad = Math.max(25, (inHi - inLo) * 0.14);
+      const yLo = inLo - pad;
+      const yHi = inHi + pad;
+      const actuallyClipped = sortedFl.filter((v) => v < yLo || v > yHi);
+      if (actuallyClipped.length > 0) {
+        yRange = [yLo, yHi];
+        const peakVal = Math.abs(actuallyClipped[actuallyClipped.length - 1]) >= Math.abs(actuallyClipped[0])
+          ? actuallyClipped[actuallyClipped.length - 1]
+          : actuallyClipped[0];
+        setText('lsstOutlierText', `${actuallyClipped.length} extreme point${actuallyClipped.length === 1 ? '' : 's'} clipped (peak ${peakVal.toFixed(0)} FLUXCAL)`);
+        noticeEl?.classList.remove('hidden');
+      } else {
+        noticeEl?.classList.add('hidden');
+      }
+    } else {
+      noticeEl?.classList.add('hidden');
+    }
+  } else {
+    noticeEl?.classList.add('hidden');
+  }
+
+  // 4. Detect seasonal Sun gaps (> 45 days) and annotate clearly
+  const uniqueDays = [...new Set(validIdx.map((i) => Math.round(Number(mjds[i]) * 2) / 2))].sort((a, b) => a - b);
+  const gapShapes = [];
+  const gapAnnots = [];
+  for (let k = 1; k < uniqueDays.length; k++) {
+    const dt = uniqueDays[k] - uniqueDays[k - 1];
+    if (dt >= 45) {
+      const x0 = mjdToIso(uniqueDays[k - 1]);
+      const x1 = mjdToIso(uniqueDays[k]);
+      const xMid = mjdToIso(0.5 * (uniqueDays[k - 1] + uniqueDays[k]));
+      gapShapes.push({
+        type: 'rect',
+        xref: 'x',
+        yref: 'paper',
+        x0, x1, y0: 0, y1: 1,
+        fillcolor: 'rgba(255, 255, 255, 0.025)',
+        line: { width: 0 },
+        layer: 'below',
+      });
+      gapAnnots.push({
+        x: xMid,
+        y: 0.96,
+        yref: 'paper',
+        text: `Seasonal gap · ${(dt / 30.4).toFixed(1)} mo`,
+        showarrow: false,
+        font: { size: 10, color: '#8D96A6', family: 'JetBrains Mono, monospace' },
+      });
+    }
+  }
+
+  const byBand = {};
+  for (const b of ['u', 'g', 'r', 'i', 'z', 'y']) {
+    byBand[b] = { dx: [], dy: [], de: [], dm: [], fx: [], fy: [], fe: [], fm: [] };
+  }
+  for (const i of validIdx) {
+    const b = String(bands[i]).toLowerCase();
+    if (!byBand[b]) byBand[b] = { dx: [], dy: [], de: [], dm: [], fx: [], fy: [], fe: [], fm: [] };
+    const m = Number(mjds[i]);
+    const iso = mjdToIso(m);
+    const fl = Number(fluxes[i]);
+    const er = Number(errs[i] ?? 0);
+    if (dets[i]) { byBand[b].dx.push(iso); byBand[b].dy.push(fl); byBand[b].de.push(er); byBand[b].dm.push(m.toFixed(2)); }
+    else { byBand[b].fx.push(iso); byBand[b].fy.push(fl); byBand[b].fe.push(er); byBand[b].fm.push(m.toFixed(2)); }
+  }
+
+  // Sort band traces by descending observation count!
+  const sortedBandEntries = Object.entries(byBand)
+    .filter(([, g]) => g.dx.length + g.fx.length > 0)
+    .sort((a, b) => (b[1].dx.length + b[1].fx.length) - (a[1].dx.length + a[1].fx.length));
+
+  setText('lsstObsCountBadge', `${validIdx.length.toLocaleString()} obs · ${sortedBandEntries.length} band${sortedBandEntries.length === 1 ? '' : 's'}`);
+
+  const traces = [];
+  for (const [b, g] of sortedBandEntries) {
+    const nB = g.dx.length + g.fx.length;
+    const col = LSST_BAND_COLORS[b] || '#38BDF8';
+    if (g.dx.length) {
+      traces.push({
+        type: 'scatter', mode: 'markers', name: `${b} (${nB})`,
+        x: g.dx, y: g.dy, customdata: g.dm,
+        error_y: state.lsst.showErr ? { type: 'data', array: g.de, visible: true, thickness: 0.9, width: 0, color: `${col}55` } : undefined,
+        marker: { color: col, size: 5.5, opacity: 0.92, line: { color: '#07080A', width: 0.5 } },
+        hovertemplate: `<b>${b}</b> detection · %{x|%Y-%m-%d %H:%M} UTC (MJD %{customdata})<br>Flux <b>%{y:.1f}</b> FLUXCAL<extra></extra>`,
+      });
+    }
+    if (g.fx.length) {
+      traces.push({
+        type: 'scatter', mode: 'markers', name: `${b} (${nB})`, showlegend: !g.dx.length,
+        x: g.fx, y: g.fy, customdata: g.fm,
+        error_y: state.lsst.showErr ? { type: 'data', array: g.fe, visible: true, thickness: 0.75, width: 0, color: `${col}38` } : undefined,
+        marker: { color: 'rgba(0,0,0,0)', size: 4.8, opacity: 0.52, symbol: 'circle-open', line: { color: col, width: 1.15 } },
+        hovertemplate: `<b>${b}</b> forced phot · %{x|%Y-%m-%d %H:%M} UTC (MJD %{customdata})<br>Flux <b>%{y:.1f}</b> FLUXCAL<extra></extra>`,
+      });
+    }
+  }
+
+  Plotly.react(el, traces, {
+    paper_bgcolor: 'rgba(0,0,0,0)',
+    plot_bgcolor: 'rgba(0,0,0,0)',
+    margin: { l: 58, r: 16, t: 24, b: 42 },
+    font: PLOTLY_FONT,
+    hoverlabel: PLOTLY_HOVERLABEL,
+    xaxis: makeObsidianAxis(`${formatUtcDate(minMjd)} → ${formatUtcDate(maxMjd)} · ${validIdx.length.toLocaleString()} epochs (UTC)`, { type: 'date' }),
+    yaxis: makeObsidianAxis('Signed DIA Flux (FLUXCAL)', {
+      zeroline: true,
+      zerolinecolor: 'rgba(255, 255, 255, 0.16)',
+      ...(yRange ? { range: yRange } : {}),
+    }),
+    legend: {
+      orientation: 'h',
+      y: 1.15,
+      x: 0,
+      bgcolor: 'rgba(0,0,0,0)',
+      font: { size: 10.5, color: '#9CA3B2', family: 'JetBrains Mono, monospace' },
+    },
+    shapes: gapShapes,
+    annotations: gapAnnots,
+    hovermode: 'closest',
+  }, { responsive: true, displayModeBar: false, displaylogo: false });
+}
+
+async function runLsstLiveLookup(explicitOid = null) {
+  const inp = document.getElementById('globalLookupInput');
+  const oid = (explicitOid || inp?.value || '').trim();
+  const isAntares = /^ANT[A-Za-z0-9]{4,32}$/i.test(oid);
+  if (!isAntares && !/^\d{6,24}$/.test(oid)) {
+    showToast('Enter an ANTARES locus (ANT2026…) or numeric Rubin diaObjectId');
+    return;
+  }
+  const btn = document.getElementById('btnLsstLiveLookup');
+  if (btn) { btn.disabled = true; btn.textContent = isAntares ? 'Fetching from ANTARES…' : 'Fetching from Fink…'; }
+  try {
+    const ep = isAntares
+      ? `/api/v1/lsst/classify/antares-live/${encodeURIComponent(oid)}`
+      : `/api/v1/lsst/classify/fink-live/${encodeURIComponent(oid)}`;
+    const res = await apiJson(ep, { method: 'POST' });
+    const lm = res.live_meta || {};
+    const sc = res.score || {};
+    const merged = {
+      dia_object_id: res.dia_object_id,
+      antares_locus_id: res.antares_locus_id || lm.antares_locus_id || '',
+      fink_main_label: lm.fink_main_label || '',
+      ra_deg: lm.ra, dec_deg: lm.dec, latest_mjd: lm.latest_mjd, first_mjd: lm.first_mjd,
+      n_dia_sources: lm.n_dia_sources, n_forced_sources: lm.n_forced_sources,
+      hostgal_photoz: lm.hostgal_photoz, hostgal_photoz_err: lm.hostgal_photoz_err,
+      tns_name: lm.tns_name, tns_type: lm.tns_type,
+      simbad_otype: lm.simbad_otype, vsx_type: lm.vsx_type, gaia_name: lm.gaia_name,
+      fink_tag: isAntares ? 'antares:live_lookup' : 'live_lookup',
+      ...sc,
+    };
+    state.lsst.selectedOid = res.dia_object_id;
+    state.lsst.currentItem = merged;
+    state.lsst.currentPhot = res.photometry || {};
+    document.getElementById('lsstLiveLookupBanner')?.classList.add('hidden');
+    renderLsstInspector(merged, res.photometry || {});
+    showToast(`Classified live Rubin ${res.dia_object_id}: ${sc.top_class} (${(Number(sc.top_prob) * 100).toFixed(1)}%)`);
+  } catch (err) {
+    showToast(`Object ${oid} not found (${err.message})`);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Fetch & classify live'; }
+  }
+}
+
+async function pollLsstFink() {
+  const btn = document.getElementById('btnLsstPoll');
+  if (btn) { btn.disabled = true; btn.textContent = 'Syncing…'; }
+  try {
+    const res = await apiJson('/api/v1/lsst/refresh', { method: 'POST' });
+    state.skymapLsstCache = null;
+    await refreshLsstStatus();
+    await refreshLsstAlerts({ skipAutoSelect: true });
+    const tot = Number(res.total_objects ?? state.lsst.total ?? 0).toLocaleString();
+    if (res.scored > 0) {
+      showToast(`Synced +${res.scored} new Rubin alerts (${tot} total live)`);
+    } else if (res.status === 'polling_in_progress') {
+      showToast(`Background backfill running (${tot} live Rubin alerts loaded)`);
+    } else {
+      showToast(`Rubin stream up to date (${tot} live alerts)`);
+    }
+  } catch (err) {
+    // Always refresh local view even if upstream refresh rate-limited
+    await refreshLsstStatus().catch(() => {});
+    await refreshLsstAlerts({ skipAutoSelect: true }).catch(() => {});
+    showToast(`Refreshed view (${err.message})`);
+  } finally {
+    if (btn) { btn.disabled = false; btn.innerHTML = `${ICON_REFRESH}<span>Sync</span>`; }
+  }
+}
+
+function startLsstStatusHeartbeat() {
+  if (state.lsst.heartbeatTimer) return;
+  state.lsst.heartbeatTimer = setInterval(() => {
+    if (state.activeView === 'lsst' && !document.hidden) {
+      refreshLsstStatus().catch(() => {});
+    }
+  }, 45000);
+}
+
+async function initLsstView({ skipAutoSelect = false } = {}) {
+  try {
+    await refreshLsstStatus();
+    await refreshLsstAlerts({ skipAutoSelect });
+    state.lsst.loaded = true;
+    startLsstStatusHeartbeat();
+  } catch (err) {
+    showToast(`LSST load error: ${err.message}`);
+  }
+}
+
+function switchView(name, { skipLsstAutoSelect = false } = {}) {
+  state.activeView = name;
+  document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.view === name));
+  document.getElementById('view-stream')?.classList.toggle('hidden', name !== 'stream');
+  document.getElementById('view-lsst')?.classList.toggle('hidden', name !== 'lsst');
+  document.getElementById('view-skymap')?.classList.toggle('hidden', name !== 'skymap');
+  document.getElementById('view-simulator')?.classList.toggle('hidden', name !== 'simulator');
+  document.getElementById('view-api')?.classList.toggle('hidden', name !== 'api');
+
+  // Contextual header chrome: Roman live stream is Coming Soon (keep replay scrubber hidden)
+  document.getElementById('lsstHeaderStatus')?.classList.toggle('hidden', name !== 'lsst');
+  document.getElementById('replayControls')?.classList.add('hidden');
+
+  if (name === 'lsst') {
+    if (!state.lsst.loaded) return initLsstView({ skipAutoSelect: skipLsstAutoSelect });
+    if (state.lsst.currentItem) renderLsstActiveGraph();
+    return;
+  }
+  if (name === 'stream') {
+    if (!state.alerts.length) {
+      refreshAlerts().catch(() => {});
+    } else if (!state.selectedOid) {
+      selectStar(state.alerts[0].oid, { silentMissing: true }).catch(() => {});
+    } else if (state.currentDetail && state.currentLc) {
+      renderInspectorLightcurveView();
+    }
+    return;
+  }
+  if (name === 'skymap') renderSkymap();
+  if (name === 'simulator') initSimulatorLab();
+}
+
+async function stepReplay() {
+  if (state.stepping) return;
+  state.stepping = true;
+  const btn = document.getElementById('btnStep');
+  btn.disabled = true;
+  try {
+    const res = await apiJson('/api/v1/replay/step', { method: 'POST', headers: getAuthHeaders() });
+    state.skymapRomanCache = null;
+    await refreshStatus();
+    await refreshAlerts();
+    if (state.activeView === 'skymap') renderSkymap({ forceReload: true }).catch(() => {});
+    if (res.season_complete) {
+      stopAutoPlay();
+      showToast('72-day Roman season complete!');
+    } else {
+      showToast(`Day ${Number(res.day_hi).toFixed(1)}: scored ${res.n_events_updated} stars in ${Number(res.inference_ms).toFixed(0)} ms`);
+    }
+  } catch (err) {
+    stopAutoPlay();
+    showToast(`Step failed: ${err.message}`);
+  } finally {
+    state.stepping = false;
+    btn.disabled = Number(state.status?.current_day || 0) >= 72.0;
+  }
+}
+
+function stopAutoPlay() {
+  state.autoPlayActive = false;
+  if (state.autoPlayTimer) { clearTimeout(state.autoPlayTimer); state.autoPlayTimer = null; }
+  const b = document.getElementById('btnAutoPlay');
+  b.innerHTML = `${ICON_PLAY}<span>Play</span>`;
+  b.classList.remove('btn-active');
+}
+
+async function autoPlayLoop() {
+  if (!state.autoPlayActive) return;
+  await stepReplay();
+  if (state.autoPlayActive && Number(state.status?.current_day || 0) < 72.0) {
+    state.autoPlayTimer = setTimeout(autoPlayLoop, 1800);
+  }
+}
+
+function toggleAutoPlay() {
+  if (state.autoPlayActive) { stopAutoPlay(); return; }
+  state.autoPlayActive = true;
+  const b = document.getElementById('btnAutoPlay');
+  b.innerHTML = `${ICON_PAUSE}<span>Pause</span>`;
+  b.classList.add('btn-active');
+  autoPlayLoop();
+}
+
+async function runLiveXmatch() {
+  const reqOid = state.selectedOid;
+  if (!reqOid) return;
+  const btn = document.getElementById('btnRunXmatch');
+  btn.disabled = true;
+  btn.textContent = 'Querying TAP…';
+  try {
+    const res = await apiJson(`/api/v1/alerts/${encodeURIComponent(reqOid)}/xmatch`, {
+      method: 'POST', headers: getAuthHeaders(),
+    });
+    if (state.selectedOid === reqOid) renderXmatchCards(res.matches || []);
+    showToast(`Cross-match ${res.cached ? '(cached)' : 'complete'} for ${reqOid}: ${res.summary}`);
+    await refreshAlerts();
+  } catch (err) {
+    showToast(`Cross-match failed: ${err.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Run Cross-Match';
+  }
+}
+
+/* ---------------------------------------------------------------------- Wire UI Events */
+function wireEvents() {
+  document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => switchView(t.dataset.view)));
+
+  document.querySelectorAll('#tierPills .queue-pill').forEach((p) => {
+    p.addEventListener('click', () => { setActiveTier(p.dataset.tier); refreshAlerts(); });
+  });
+  document.getElementById('romanClassSelect').addEventListener('change', (e) => {
+    setActiveTier(e.target.value || 'ALERTS');
+    refreshAlerts();
+  });
+
+  document.getElementById('btnUnvettedOnly').addEventListener('click', (e) => {
+    state.vettingFilter = state.vettingFilter === 'UNVETTED' ? 'ALL' : 'UNVETTED';
+    e.currentTarget.classList.toggle('active', state.vettingFilter === 'UNVETTED');
+    refreshAlerts();
+  });
+
+  document.getElementById('sortSelect').addEventListener('change', (e) => {
+    state.sort = e.target.value;
+    refreshAlerts({ forceSelectFirst: true });
+  });
+  document.getElementById('btnBackToLiveLsst')?.addEventListener('click', () => switchView('lsst'));
+  document.getElementById('btnGoRomanSim')?.addEventListener('click', () => {
+    state.simMode = 'presets';
+    state.simSurvey = 'roman';
+    document.querySelectorAll('#simModeTabs .seg-btn').forEach((x) => x.classList.toggle('active', x.dataset.simMode === 'presets'));
+    document.getElementById('simPresetsPane')?.classList.remove('hidden');
+    document.getElementById('simUploadPane')?.classList.add('hidden');
+    switchView('simulator');
+    syncSimSurveyTabs();
+    if (state.simPresets) {
+      renderSimPresetCards();
+      selectSimPreset(state.simType);
+      runSimPreview();
+    }
+  });
+
+  let searchDebounce = null;
+  document.getElementById('searchInput').addEventListener('input', (e) => {
+    state.search = e.target.value;
+    clearTimeout(searchDebounce);
+    searchDebounce = setTimeout(refreshAlerts, 200);
+  });
+
+  let sliderDebounce = null;
+  document.getElementById('minPSlider').addEventListener('input', (e) => {
+    state.minPNonpspl = parseFloat(e.target.value);
+    document.getElementById('minPVal').textContent = state.minPNonpspl.toFixed(2);
+    clearTimeout(sliderDebounce);
+    sliderDebounce = setTimeout(refreshAlerts, 150);
+  });
+
+  document.getElementById('truthToggle').addEventListener('change', (e) => { state.includeTruth = e.target.checked; refreshAlerts(); });
+
+  // Roman inspector plot controls
+  document.querySelectorAll('#inspLcModeTabs .seg-btn').forEach((b) => {
+    b.addEventListener('click', () => setInspLcMode(b.dataset.lcMode));
+  });
+  document.querySelectorAll('#inspMagScale .seg-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.inspMagScale = b.dataset.scale;
+      document.querySelectorAll('#inspMagScale .seg-btn').forEach((x) => x.classList.toggle('active', x.dataset.scale === state.inspMagScale));
+      renderInspectorLightcurveView();
+    });
+  });
+  document.getElementById('btnInspErrBars').addEventListener('click', (e) => {
+    state.inspShowErr = !state.inspShowErr;
+    e.currentTarget.classList.toggle('active', state.inspShowErr);
+    renderInspectorLightcurveView();
+  });
+  document.querySelectorAll('#inspBandToggles .band-chip').forEach((b) => {
+    b.addEventListener('click', () => {
+      const band = b.dataset.band;
+      state.inspBands[band] = !state.inspBands[band];
+      b.classList.toggle('active', state.inspBands[band]);
+      renderInspectorLightcurveView();
+    });
+  });
+  document.getElementById('inspPeriodInput').addEventListener('change', (e) => {
+    const v = parseFloat(e.target.value);
+    if (Number.isFinite(v) && v >= 0.04) { state.inspPeriod = v; renderInspectorLightcurveView(); }
+  });
+  document.getElementById('btnInspHalfP').addEventListener('click', () => {
+    state.inspPeriod = Math.max(0.04, state.inspPeriod * 0.5);
+    document.getElementById('inspPeriodInput').value = state.inspPeriod.toFixed(4);
+    renderInspectorLightcurveView();
+  });
+  document.getElementById('btnInspDoubleP').addEventListener('click', () => {
+    state.inspPeriod = Math.min(72.0, state.inspPeriod * 2.0);
+    document.getElementById('inspPeriodInput').value = state.inspPeriod.toFixed(4);
+    renderInspectorLightcurveView();
+  });
+  document.getElementById('btnRomanCopyCoords').addEventListener('click', async () => {
+    const ev = state.currentDetail?.event;
+    if (!ev || ev.ra_deg == null || ev.dec_deg == null) return;
+    const txt = `${Number(ev.ra_deg).toFixed(6)}, ${Number(ev.dec_deg).toFixed(6)}`;
+    try { await navigator.clipboard.writeText(txt); showToast(`Copied coordinates: ${txt}`); }
+    catch { showToast(txt); }
+  });
+
+  // Collaborator vetting controls
+  const savedRev = localStorage.getItem('roman_binml_reviewer');
+  if (savedRev) document.getElementById('vetReviewerInput').value = savedRev;
+  document.querySelectorAll('#vetDispPills .vet-pill').forEach((p) => {
+    p.addEventListener('click', () => {
+      state.selectedDisp = p.dataset.disp;
+      document.querySelectorAll('#vetDispPills .vet-pill').forEach((x) => x.classList.toggle('active', x.dataset.disp === state.selectedDisp));
+    });
+  });
+  document.getElementById('btnSubmitVet').addEventListener('click', submitVetting);
+
+  // Aladin FOV + Survey + Lazy Drawer Initialization
+  document.getElementById('romanSkyDrawer').addEventListener('toggle', (e) => {
+    if (e.currentTarget.open && state.currentDetail?.event) {
+      renderAladinCutout(state.currentDetail.event.ra_deg, state.currentDetail.event.dec_deg);
+    }
+  });
+  document.querySelectorAll('#aladinFovGroup .seg-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.aladinFov = parseFloat(b.dataset.fov);
+      document.querySelectorAll('#aladinFovGroup .seg-btn').forEach((x) => x.classList.toggle('active', x === b));
+      if (state.currentDetail) renderAladinCutout(state.currentDetail.event.ra_deg, state.currentDetail.event.dec_deg);
+    });
+  });
+  document.getElementById('aladinSurvey').addEventListener('change', () => {
+    if (state.currentDetail) renderAladinCutout(state.currentDetail.event.ra_deg, state.currentDetail.event.dec_deg);
+  });
+
+  // Simulator Lab & CSV Upload controls
+  document.querySelectorAll('#simModeTabs .seg-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.simMode = b.dataset.simMode;
+      document.querySelectorAll('#simModeTabs .seg-btn').forEach((x) => x.classList.toggle('active', x.dataset.simMode === state.simMode));
+      document.getElementById('simPresetsPane').classList.toggle('hidden', state.simMode !== 'presets');
+      document.getElementById('simUploadPane').classList.toggle('hidden', state.simMode !== 'upload');
+      if (state.simMode === 'presets' && (state.simLsstPresets || state.simPresets) && !state.lastSimResult) {
+        runSimPreview();
+      }
+    });
+  });
+  document.querySelectorAll('#simSurveyTabs .seg-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.simSurvey = b.dataset.simSurvey;
+      syncSimSurveyTabs();
+      renderSimPresetCards();
+      selectSimPreset(activeSimPresetKey());
+      runSimPreview();
+    });
+  });
+  document.querySelectorAll('#simSeasonFilterTabs .seg-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.simSeasonFilter = b.dataset.seasonFilter || 'all';
+      syncSimSurveyTabs();
+      renderSimPresetCards();
+      const firstCard = document.querySelector('#simPresetCards .preset-card');
+      const curStillVisible = Boolean(document.querySelector(`#simPresetCards .preset-card[data-sim-type="${CSS.escape(activeSimPresetKey())}"]`));
+      if (!curStillVisible && firstCard) {
+        selectSimPreset(firstCard.dataset.simType);
+        runSimPreview();
+      }
+    });
+  });
+  document.querySelectorAll('#simLcModeTabs .seg-btn').forEach((b) => {
+    b.addEventListener('click', () => setSimLcMode(b.dataset.simLcMode));
+  });
+  document.querySelectorAll('#simMagScale .seg-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.simMagScale = b.dataset.simScale;
+      document.querySelectorAll('#simMagScale .seg-btn').forEach((x) => x.classList.toggle('active', x.dataset.simScale === state.simMagScale));
+      renderSimLightcurveView();
+    });
+  });
+  document.getElementById('btnSimErrBars').addEventListener('click', (e) => {
+    state.simShowErr = !state.simShowErr;
+    e.currentTarget.classList.toggle('active', state.simShowErr);
+    if (state.lastSimSurvey === 'lsst' && state.lastSimResult) renderSimLsstResults(state.lastSimResult);
+    else renderSimLightcurveView();
+  });
+  document.querySelectorAll('#simBandToggles .band-chip').forEach((b) => {
+    b.addEventListener('click', () => {
+      const band = b.dataset.simBand;
+      state.simBands[band] = !state.simBands[band];
+      b.classList.toggle('active', state.simBands[band]);
+      renderSimLightcurveView();
+    });
+  });
+  document.getElementById('simPeriodInput').addEventListener('change', (e) => {
+    const v = parseFloat(e.target.value);
+    if (Number.isFinite(v) && v >= 0.04) { state.simPeriod = v; renderSimLightcurveView(); }
+  });
+  document.getElementById('btnSimHalfP').addEventListener('click', () => {
+    state.simPeriod = Math.max(0.04, state.simPeriod * 0.5);
+    document.getElementById('simPeriodInput').value = state.simPeriod.toFixed(4);
+    renderSimLightcurveView();
+  });
+  document.getElementById('btnSimDoubleP').addEventListener('click', () => {
+    state.simPeriod = Math.min(72.0, state.simPeriod * 2.0);
+    document.getElementById('simPeriodInput').value = state.simPeriod.toFixed(4);
+    renderSimLightcurveView();
+  });
+
+  // Dropzone file loading
+  const dz = document.getElementById('csvDropzone');
+  const readFileObj = (file) => {
+    if (!file) return;
+    state.uploadFilename = file.name;
+    const reader = new FileReader();
+    reader.onload = () => {
+      document.getElementById('csvTextarea').value = String(reader.result || '');
+      document.getElementById('uploadFileStatus').textContent = `Loaded ${file.name}`;
+      classifyUploadedCsv();
+    };
+    reader.readAsText(file);
+  };
+  dz.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('dragover'); });
+  dz.addEventListener('dragleave', () => dz.classList.remove('dragover'));
+  dz.addEventListener('drop', (e) => {
+    e.preventDefault();
+    dz.classList.remove('dragover');
+    if (e.dataTransfer?.files?.length) readFileObj(e.dataTransfer.files[0]);
+  });
+  document.getElementById('csvFileInput').addEventListener('change', (e) => {
+    if (e.target.files?.length) readFileObj(e.target.files[0]);
+  });
+  document.getElementById('csvTextarea').addEventListener('input', () => {
+    state.uploadFilename = 'pasted.csv';
+    document.getElementById('uploadFileStatus').classList.remove('status-error');
+  });
+  document.getElementById('btnLoadSampleCsv').addEventListener('click', loadSampleTransitCsv);
+  document.getElementById('btnLoadSampleLsstCsv').addEventListener('click', loadSampleLsstCsv);
+  document.getElementById('btnClassifyUpload').addEventListener('click', classifyUploadedCsv);
+
+  // Replay & Misc buttons
+  document.getElementById('btnStep').addEventListener('click', stepReplay);
+  document.getElementById('btnAutoPlay').addEventListener('click', toggleAutoPlay);
+  document.getElementById('btnReset').addEventListener('click', async () => {
+    stopAutoPlay();
+    const btn = document.getElementById('btnReset');
+    btn.disabled = true;
+    try {
+      showToast('Resetting 72-day season to Day 16…');
+      await apiJson('/api/v1/replay/reset?bootstrap_days=16', { method: 'POST', headers: getAuthHeaders() });
+      state.skymapRomanCache = null;
+      state.selectedOid = null;
+      const u = new URL(window.location.href);
+      u.searchParams.delete('oid');
+      window.history.replaceState({}, '', u.toString());
+      await refreshStatus();
+      await refreshAlerts();
+    } catch (err) {
+      showToast(`Reset failed: ${err.message}`);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  document.getElementById('btnRunXmatch').addEventListener('click', runLiveXmatch);
+  document.getElementById('skymapColorBy').addEventListener('change', () => renderSkymap());
+  document.getElementById('btnSkymapLsst').addEventListener('click', (e) => {
+    state.skymapShowLsst = !state.skymapShowLsst;
+    e.currentTarget.classList.toggle('active', state.skymapShowLsst);
+    e.currentTarget.setAttribute('aria-pressed', state.skymapShowLsst ? 'true' : 'false');
+    renderSkymap();
+  });
+  document.getElementById('btnSkymapRoman')?.addEventListener('click', (e) => {
+    if (e.currentTarget.disabled) return;
+    state.skymapShowRoman = !state.skymapShowRoman;
+    e.currentTarget.classList.toggle('active', state.skymapShowRoman);
+    e.currentTarget.setAttribute('aria-pressed', state.skymapShowRoman ? 'true' : 'false');
+    renderSkymap();
+  });
+
+  document.getElementById('btnShareLink').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(window.location.href); showToast('Shareable star link copied!'); }
+    catch { showToast(window.location.href); }
+  });
+  document.getElementById('btnCopySnippet').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(document.getElementById('pythonSnippet').textContent); showToast('Python API snippet copied!'); }
+    catch { showToast('Copy failed'); }
+  });
+  document.getElementById('btnCopyAtom').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(document.getElementById('subAtomUrl').value); showToast('Atom/RSS feed URL copied!'); }
+    catch { showToast('Copy failed'); }
+  });
+  document.getElementById('btnCopyJson').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(document.getElementById('subJsonUrl').value); showToast('JSON feed URL copied!'); }
+    catch { showToast('Copy failed'); }
+  });
+
+  document.getElementById('btnSimPreview').addEventListener('click', runSimPreview);
+  document.getElementById('btnSimInject').addEventListener('click', injectSimulatedStar);
+  document.getElementById('btnSimRandomSeed').addEventListener('click', () => {
+    state.simSeed = Math.floor(Math.random() * 900000) + 100000;
+    runSimPreview();
+  });
+
+  // Live Rubin / LSST view controls
+  document.querySelectorAll('#lsstPriorMode .seg-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.lsst.priorMode = b.dataset.prior;
+      document.querySelectorAll('#lsstPriorMode .seg-btn').forEach((x) => x.classList.toggle('active', x.dataset.prior === state.lsst.priorMode));
+      refreshLsstAlerts({ skipAutoSelect: true });
+      if (state.lsst.currentItem) renderLsstInspector(state.lsst.currentItem, state.lsst.currentPhot || {});
+    });
+  });
+
+  document.querySelectorAll('#lsstClassPills .queue-pill').forEach((p) => {
+    p.addEventListener('click', () => {
+      const v = p.dataset.lcls;
+      if (v === '__OOD__') {
+        state.lsst.oodOnly = !state.lsst.oodOnly;
+        state.lsst.tnsOnly = false;
+        p.classList.toggle('active', state.lsst.oodOnly);
+        if (state.lsst.oodOnly) {
+          state.lsst.classFilter = '';
+          const clsSel = document.getElementById('lsstClassSelect');
+          if (clsSel) { clsSel.value = ''; clsSel.classList.remove('active'); }
+        }
+      } else {
+        state.lsst.oodOnly = false;
+        state.lsst.tnsOnly = false;
+        state.lsst.classFilter = (v && !v.startsWith('__')) ? v : '';
+      }
+      state.lsst.limit = 200;
+      refreshLsstAlerts({ forceSelectFirst: true });
+    });
+  });
+
+  document.querySelectorAll('#lsstDomainGroup .seg-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.lsst.domain = b.dataset.domain || '';
+      state.lsst.classFilter = '';
+      const clsSel = document.getElementById('lsstClassSelect');
+      if (clsSel) { clsSel.value = ''; clsSel.classList.remove('active'); }
+      document.querySelectorAll('#lsstDomainGroup .seg-btn').forEach((x) => {
+        x.classList.toggle('active', (x.dataset.domain || '') === state.lsst.domain);
+      });
+      state.lsst.limit = 200;
+      refreshLsstAlerts({ forceSelectFirst: true });
+    });
+  });
+
+  document.getElementById('lsstClassSelect').addEventListener('change', (e) => {
+    const val = e.target.value;
+    e.currentTarget.classList.toggle('active', Boolean(val));
+    state.lsst.classFilter = val;
+    state.lsst.domain = '';
+    state.lsst.oodOnly = false;
+    state.lsst.tnsOnly = false;
+    state.lsst.limit = 200;
+    document.querySelectorAll('#lsstDomainGroup .seg-btn').forEach((x) => {
+      x.classList.toggle('active', (x.dataset.domain || '') === '');
+    });
+    document.querySelectorAll('#lsstClassPills .queue-pill').forEach((x) => {
+      x.classList.remove('active');
+    });
+    refreshLsstAlerts({ forceSelectFirst: true });
+  });
+
+  document.getElementById('lsstSortSelect').addEventListener('change', (e) => {
+    state.lsst.sort = e.target.value;
+    state.lsst.limit = 200;
+    refreshLsstAlerts({ forceSelectFirst: true });
+  });
+
+  document.getElementById('btnLsstLiveLookup')?.addEventListener('click', () => runLsstLiveLookup());
+  document.getElementById('btnLsstPoll')?.addEventListener('click', pollLsstFink);
+
+  // Unified global search pill: live filter + ID lookup + TNS + RA, Dec coordinate search
+  let lsstSearchTimer = null;
+  const globalLookupInp = document.getElementById('globalLookupInput');
+  globalLookupInp?.addEventListener('input', (e) => {
+    const val = e.target.value;
+    state.lsst.search = val;
+    state.lsst.limit = 200;
+    const trimmed = val.trim();
+    const isAnt = /^ANT[A-Za-z0-9]{6,32}$/i.test(trimmed);
+    const isId = isAnt || /^\d{10,24}$/.test(trimmed);
+    const banner = document.getElementById('lsstLiveLookupBanner');
+    if (banner) {
+      banner.classList.toggle('hidden', !isId);
+      if (isId) setText('lsstLiveLookupHint', `Fetch real-time 6-band photometry for ${trimmed} from NOIRLab ANTARES v2:`);
+    }
+    if (state.activeView === 'lsst') {
+      clearTimeout(lsstSearchTimer);
+      lsstSearchTimer = setTimeout(() => refreshLsstAlerts({ skipAutoSelect: true }), 200);
+    }
+  });
+  document.getElementById('globalLookupForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const q = (globalLookupInp?.value || '').trim();
+    if (!q) {
+      state.lsst.search = '';
+      if (state.activeView === 'lsst') await refreshLsstAlerts({ forceSelectFirst: true });
+      return;
+    }
+    if (state.activeView !== 'lsst') {
+      await switchView('lsst', { skipLsstAutoSelect: true });
+    }
+    const isAnt = /^ANT[A-Za-z0-9]{4,32}$/i.test(q);
+    const isNumId = /^\d{6,24}$/.test(q);
+    if (isAnt || isNumId) {
+      try {
+        if (isNumId) {
+          await selectLsstObject(q, { throwOnError: true });
+          showToast(`Opened Rubin object ${q}`);
+          return;
+        }
+        const match = await apiJson(`/api/v1/lsst/alerts?search=${encodeURIComponent(q)}&limit=1`);
+        if (match.alerts?.length) {
+          await selectLsstObject(match.alerts[0].dia_object_id, { throwOnError: true });
+          showToast(`Opened ${q} (${match.alerts[0].dia_object_id})`);
+          return;
+        }
+      } catch (_) {}
+      await runLsstLiveLookup(q);
+      return;
+    }
+    state.lsst.search = q;
+    state.lsst.limit = 200;
+    await refreshLsstAlerts({ forceSelectFirst: true });
+  });
+
+  // In-flow Observation Cutout Mode (Sky / Rubin Sci / Rubin Diff)
+  document.querySelectorAll('#lsstCutoutModeTabs .obs-mini-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.lsst.cutoutMode = b.dataset.cutoutMode || 'sky';
+      if (state.lsst.currentItem) renderLsstCutout(state.lsst.currentItem);
+    });
+  });
+
+  // ANTARES Light Curve controls (Full history / Last 30d, ±1σ, Refresh)
+  document.querySelectorAll('#lsstRangeTabs .seg-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.lsst.rangeMode = b.dataset.lsstRange || 'full';
+      document.querySelectorAll('#lsstRangeTabs .seg-btn').forEach((x) => {
+        x.classList.toggle('active', x.dataset.lsstRange === state.lsst.rangeMode);
+      });
+      if (state.lsst.currentItem) renderLsstAntaresGraph(state.lsst.currentItem);
+    });
+  });
+  document.getElementById('btnLsstAntaresErrBars')?.addEventListener('click', (e) => {
+    state.lsst.antaresShowErr = !state.lsst.antaresShowErr;
+    e.currentTarget.classList.toggle('active', state.lsst.antaresShowErr);
+    if (state.lsst.currentItem) renderLsstAntaresGraph(state.lsst.currentItem);
+  });
+  document.getElementById('btnLsstGraphRefresh')?.addEventListener('click', () => {
+    if (state.lsst.currentItem) renderLsstAntaresGraph(state.lsst.currentItem, { forceRefresh: true });
+  });
+  document.getElementById('btnLsstToggleAllProbs').addEventListener('click', () => {
+    state.lsst.showAllProbs = !state.lsst.showAllProbs;
+    if (state.lsst.currentItem) renderLsstInspector(state.lsst.currentItem, state.lsst.currentPhot || {});
+  });
+  document.getElementById('btnLsstCopyCoords').addEventListener('click', async () => {
+    const it = state.lsst.currentItem;
+    if (!it || it.ra_deg == null || it.dec_deg == null) return;
+    const txt = `${Number(it.ra_deg).toFixed(6)}, ${Number(it.dec_deg).toFixed(6)}`;
+    try { await navigator.clipboard.writeText(txt); showToast(`Copied coordinates: ${txt}`); }
+    catch { showToast(txt); }
+  });
+  document.getElementById('btnLsstShareLink').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(window.location.href); showToast('Direct Rubin object link copied!'); }
+    catch { showToast(window.location.href); }
+  });
+
+  // Modals + Escape handling
+  const tlModal = document.getElementById('timelineModal');
+  const subModal = document.getElementById('subscribeModal');
+  document.getElementById('btnTimeline')?.addEventListener('click', () => tlModal?.classList.remove('hidden'));
+  document.getElementById('btnCloseModal')?.addEventListener('click', () => tlModal?.classList.add('hidden'));
+  tlModal?.addEventListener('click', (e) => { if (e.target === tlModal) tlModal.classList.add('hidden'); });
+
+  document.getElementById('btnSubscribe')?.addEventListener('click', openSubscribeModal);
+  document.getElementById('btnCloseSubModal')?.addEventListener('click', () => subModal?.classList.add('hidden'));
+  subModal?.addEventListener('click', (e) => { if (e.target === subModal) subModal.classList.add('hidden'); });
+
+  // Scoped keyboard shortcuts (both Rubin/LSST & Roman stream queues + global Escape for modals)
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      tlModal?.classList.add('hidden');
+      subModal?.classList.add('hidden');
+      return;
+    }
+    if (e.target && ['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) return;
+
+    if (state.activeView === 'lsst') {
+      if (e.key === '/') {
+        e.preventDefault();
+        document.getElementById('globalLookupInput')?.focus();
+      } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        if (!state.lsst.alerts.length) return;
+        e.preventDefault();
+        const idx = state.lsst.alerts.findIndex((a) => a.dia_object_id === state.lsst.selectedOid);
+        const next = e.key === 'ArrowDown'
+          ? Math.min(state.lsst.alerts.length - 1, idx + 1)
+          : Math.max(0, idx <= 0 ? 0 : idx - 1);
+        const nextId = state.lsst.alerts[next].dia_object_id;
+        selectLsstObject(nextId);
+        const row = document.querySelector(`#lsstTableBody [data-loid="${CSS.escape(nextId)}"]`);
+        row?.scrollIntoView({ block: 'nearest' });
+      }
+      return;
+    }
+
+    if (state.activeView === 'stream') {
+      if (e.key === '/') {
+        e.preventDefault();
+        document.getElementById('searchInput')?.focus();
+      } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        if (!state.alerts.length) return;
+        e.preventDefault();
+        const idx = state.alerts.findIndex((a) => a.oid === state.selectedOid);
+        const next = e.key === 'ArrowDown'
+          ? Math.min(state.alerts.length - 1, idx + 1)
+          : Math.max(0, idx <= 0 ? 0 : idx - 1);
+        const nextOid = state.alerts[next].oid;
+        selectStar(nextOid);
+        const row = document.querySelector(`#alertTableBody [data-oid="${CSS.escape(nextOid)}"]`);
+        row?.scrollIntoView({ block: 'nearest' });
+      } else if (e.key === 'ArrowRight' && state.status?.replay_enabled) {
+        stepReplay();
+      }
+    }
+  });
+}
+
+async function boot() {
+  // Capture URL deep-link parameters BEFORE anything mutates history state
+  const initParams = new URLSearchParams(window.location.search);
+  const rawView = (initParams.get('view') || '').toLowerCase();
+  const initialOid = initParams.get('oid');
+
+  let targetView = 'lsst';
+  if (rawView === 'stream' || rawView === 'roman') {
+    targetView = 'stream';
+  } else if (['skymap', 'simulator', 'api', 'lsst'].includes(rawView)) {
+    targetView = rawView;
+  } else if (initialOid && !/^\d{6,24}$/.test(initialOid)) {
+    // Non-numeric OIDs (e.g. ROMAN-..., SIM-...) belong to the Roman stream
+    targetView = 'stream';
+  }
+
+  wireEvents();
+  setActiveTier(state.tier);
+  const lsstSortEl = document.getElementById('lsstSortSelect');
+  if (lsstSortEl) lsstSortEl.value = state.lsst.sort;
+
+  // Immediately set active tab & panel visibility before any async fetch (zero flash on deep links)
+  state.activeView = targetView;
+  document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.view === targetView));
+  document.getElementById('view-stream')?.classList.toggle('hidden', targetView !== 'stream');
+  document.getElementById('view-lsst')?.classList.toggle('hidden', targetView !== 'lsst');
+  document.getElementById('view-skymap')?.classList.toggle('hidden', targetView !== 'skymap');
+  document.getElementById('view-simulator')?.classList.toggle('hidden', targetView !== 'simulator');
+  document.getElementById('view-api')?.classList.toggle('hidden', targetView !== 'api');
+  document.getElementById('lsstHeaderStatus')?.classList.toggle('hidden', targetView !== 'lsst');
+
+  try {
+    await refreshStatus();
+    if (targetView === 'lsst') {
+      await switchView('lsst', { skipLsstAutoSelect: Boolean(initialOid) });
+      if (initialOid) {
+        selectLsstObject(initialOid, { throwOnError: true }).catch(() => runLsstLiveLookup(initialOid));
+      }
+      refreshAlerts().catch(() => {});
+    } else if (targetView === 'stream') {
+      await switchView('stream');
+      if (initialOid) {
+        selectStar(initialOid, { silentMissing: true }).catch(() => {});
+      }
+    } else {
+      await switchView(targetView);
+      refreshAlerts().catch(() => {});
+    }
+  } catch (err) {
+    showToast(`Startup error: ${err.message}`);
+  }
+}
+
+window.addEventListener('DOMContentLoaded', boot);

@@ -1,0 +1,1145 @@
+"""FastAPI router for Live Vera C. Rubin Observatory / LSST (`BinML-LSST` 3-seed ONNX) endpoints.
+
+Mounted under `/api/v1/lsst/*` inside `broker/api.py`, co-hosted seamlessly alongside Roman GBTDS
+within the same 2 GB RAM AWS Lightsail container (~21 MB static RSS delta, zero PyTorch!).
+
+Endpoints:
+  - `GET  /api/v1/lsst/status` — ONNX ensemble provenance, benchmark metrics, live alert counts
+  - `GET  /api/v1/lsst/alerts` — Filterable live Rubin/LSST alert stream (`sky` or `plasticc` mode)
+  - `GET  /api/v1/lsst/alerts/{dia_object_id}` & `/lightcurve` — Full alert detail & 6-band DIA flux
+  - `GET  /api/v1/lsst/snapshot/tonight-lsst.json` — Exact `Brahmaand` live sky-map feed schema
+  - `POST /api/v1/lsst/classify/fink` — Score raw Fink LSST AVRO or `/sources`+`/fp` JSON packet
+  - `POST /api/v1/lsst/classify/antares` — Score NOIRLab ANTARES locus JSON packet
+  - `POST /api/v1/lsst/classify/dia` — Score Rubin DP1 / Alert Packet v7+ DIA JSON (`nJy`)
+  - `POST /api/v1/lsst/classify/upload` — Score user-uploaded 6-band CSV/TSV light curve
+  - `POST /api/v1/lsst/classify/fink-live/{dia_object_id}` — Fetch & classify ANY live Rubin object!
+  - `POST /api/v1/lsst/ingest/poll` — Admin-guarded live poll of `https://api.lsst.fink-portal.org`
+"""
+from __future__ import annotations
+
+from collections import OrderedDict
+import asyncio
+import csv
+import io
+import logging
+import math
+import os
+from pathlib import Path
+import re
+import threading
+import time
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from urllib.parse import quote
+
+import httpx
+import numpy as np
+from fastapi import APIRouter, Header, HTTPException, Query
+from fastapi.responses import Response, StreamingResponse
+from pydantic import BaseModel, Field
+
+from pipeline.lsst.broker_adapter import (
+    from_antares_locus,
+    from_fink_alert,
+    from_fink_lsst_api,
+    from_lsst_dia_packet,
+)
+from pipeline.lsst.classes_lsst import CLASS_NAMES_LSST
+from pipeline.lsst.features_lsst import (
+    causal_mag_to_lsst_relative_flux,
+    encode_lsst_metadata,
+    tokenize_lsst_lightcurve,
+)
+from pipeline.lsst.features_lsst_v2 import (
+    encode_lsst_metadata_v2,
+    from_fink_lsst_api_v2,
+    map_plasticc_v1_meta8_to_v2_meta15,
+    tokenize_lsst_v2_lightcurve,
+)
+from .lsst_simulator import LSST_SIM_PRESETS, simulate_lsst_event
+from .ingest.antares_lsst import (
+    ANTARES_V2_API_BASE,
+    DEFAULT_ANTARES_LSST_TAGS,
+    fetch_antares_locus_bundle,
+    fetch_antares_magnitude_lightcurve,
+    find_antares_locus_by_coords,
+    poll_live_antares_lsst,
+    tokenize_antares_v2_lsst_locus,
+)
+from .ingest.fink_lsst import (
+    DEFAULT_FINK_LSST_TAGS,
+    FINK_LSST_API_BASE,
+    fetch_fink_object_lightcurve,
+    poll_live_fink_lsst,
+    score_fink_object_payload,
+)
+from .lsst_db import LSSTAlertStore
+from .lsst_scorer import OnnxLSSTEnsembleScorer
+
+log = logging.getLogger(__name__)
+LSST_BAND_TO_FID = {"u": 1, "g": 2, "r": 3, "i": 4, "z": 5, "y": 6}
+LSST_FID_TO_BAND = {v: k for k, v in LSST_BAND_TO_FID.items()}
+
+
+class LSSTPacketRequest(BaseModel):
+    packet: Dict[str, Any] = Field(..., description="Fink AVRO/API dict, ANTARES locus, or Rubin DIA packet")
+    horizon_days: Optional[float] = Field(default=None, ge=0.0, le=2000.0)
+
+
+class LSSTFinkApiRequest(BaseModel):
+    sources: List[Dict[str, Any]] = Field(default_factory=list, max_length=5000)
+    forced_sources: List[Dict[str, Any]] = Field(default_factory=list, max_length=5000)
+    dia_object: Optional[Dict[str, Any]] = Field(default=None)
+    horizon_days: Optional[float] = Field(default=None, ge=0.0, le=2000.0)
+
+
+class LSSTUploadCsvRequest(BaseModel):
+    text: str = Field(..., max_length=2_500_000, description="CSV/TSV with columns mjd, band/passband, flux, flux_err[, detected_bool]")
+    ra_deg: Optional[float] = Field(default=None, ge=0.0, le=360.0)
+    dec_deg: Optional[float] = Field(default=None, ge=-90.0, le=90.0)
+    hostgal_photoz: Optional[float] = Field(default=None, ge=0.0, le=10.0)
+    hostgal_photoz_err: Optional[float] = Field(default=None, ge=0.0, le=5.0)
+    mwebv: Optional[float] = Field(default=None, ge=0.0, le=20.0)
+    hostgal_snsep: Optional[float] = Field(default=None, ge=0.0, le=600.0)
+    hostgal_ddlr: Optional[float] = Field(default=None, ge=0.0, le=50.0)
+    hostgal_mag_g: Optional[float] = Field(default=None, ge=10.0, le=35.0)
+    hostgal_mag_r: Optional[float] = Field(default=None, ge=10.0, le=35.0)
+    ddf_bool: int = Field(default=0, ge=0, le=1)
+    horizon_days: Optional[float] = Field(default=None, ge=0.0, le=2000.0)
+
+
+class LSSTSimulateRequest(BaseModel):
+    event_type: str = Field(..., description="One of LSST_SIM_PRESETS keys (multi-season & single-season Rubin/LSST presets)")
+    params: Dict[str, Any] = Field(default_factory=dict)
+    seed: int = Field(default=20261210)
+    n_steps: int = Field(default=14, ge=4, le=24)
+
+
+class LSSTPollRequest(BaseModel):
+    source: str = Field(default="antares", pattern="^(antares|fink|both)$")
+    tags: Optional[List[str]] = Field(default=None, max_length=16)
+    per_tag: int = Field(default=150, ge=1, le=1000)
+    max_total: int = Field(default=200, ge=1, le=1000)
+    include_fp: bool = Field(default=True)
+    skip_existing: bool = Field(default=True)
+
+
+_SAFE_OID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+_SAFE_TAG_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_NUMERIC_STR_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$")
+
+
+def _is_safe_oid(val: str) -> bool:
+    """Validate Rubin diaObjectId or ANTARES locus_id without path-traversal segments (`..` or leading `.`)."""
+    return bool(val) and bool(_SAFE_OID_RE.match(val)) and (".." not in val) and (not val.startswith("."))
+
+
+def _sanitize_csv_cell(val: Any) -> Any:
+    if not isinstance(val, str):
+        return val
+    if val and val[0] in ("\t", "\r", "\n"):
+        return "'" + val
+    s = val.lstrip(" \t\r\n")
+    if s and s[0] in ("=", "+", "-", "@") and not _NUMERIC_STR_RE.match(s):
+        return "'" + val
+    return val
+
+
+def _parse_lsst_csv(text: str) -> Dict[str, Any]:
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    if len(lines) < 2:
+        raise ValueError("CSV must contain a header row and at least 1 data row")
+    header_line = lines[0]
+    if "," in header_line:
+        rows_iter: Iterator[Dict[str, Any]] = csv.DictReader(io.StringIO("\n".join(lines)), delimiter=",")
+        fieldnames = list(rows_iter.fieldnames or [])
+    elif "\t" in header_line:
+        rows_iter = csv.DictReader(io.StringIO("\n".join(lines)), delimiter="\t")
+        fieldnames = list(rows_iter.fieldnames or [])
+    elif ";" in header_line:
+        rows_iter = csv.DictReader(io.StringIO("\n".join(lines)), delimiter=";")
+        fieldnames = list(rows_iter.fieldnames or [])
+    else:
+        # Multi-whitespace astronomy ASCII tables
+        fieldnames = header_line.split()
+        def _ws_gen() -> Iterator[Dict[str, Any]]:
+            for ln in lines[1:]:
+                parts = ln.split()
+                yield {fieldnames[i]: parts[i] for i in range(min(len(fieldnames), len(parts)))}
+        rows_iter = _ws_gen()
+
+    if not fieldnames:
+        raise ValueError("Missing CSV header columns")
+    norm_cols = {c.strip().lower(): c for c in fieldnames if c}
+
+    def _pick(*names: str) -> Optional[str]:
+        for nm in names:
+            if nm in norm_cols:
+                return norm_cols[nm]
+        return None
+
+    c_t = _pick("mjd", "time", "day", "t", "midpointmjdtai", "ant_mjd")
+    c_b = _pick("band", "passband", "filter", "filtername", "fid")
+    c_f = _pick("flux", "fluxcal", "psfflux", "ant_flux")
+    c_e = _pick("flux_err", "fluxcalerr", "psffluxerr", "fluxerr", "err", "ant_flux_err")
+    c_m = _pick("mag", "magnitude", "mag_ab", "magpsf", "ant_mag")
+    c_me = _pick("mag_err", "magerr", "sigmapsf", "ant_magerr", "err", "sigma")
+    c_d = _pick("detected_bool", "detected", "det")
+    use_mag = (c_f is None) and (c_m is not None)
+    if not (c_t and c_b and ((c_f and c_e) or use_mag)):
+        raise ValueError("CSV must contain columns for mjd/day, band/passband, and flux+flux_err (or mag[, mag_err])")
+
+    is_njy = (c_f is not None) and (c_f.strip().lower() == "psfflux")
+    is_fid_col = c_b.strip().lower() == "fid"
+    mjds, bands, fls, fes, dets = [], [], [], [], []
+    for row in rows_iter:
+        try:
+            tv = float(row[c_t])
+            bv: Any = row[c_b]
+            if use_mag:
+                assert c_m is not None
+                fv = float(row[c_m])
+                ev = float(row[c_me]) if (c_me and row.get(c_me) not in (None, "")) else 0.02
+            else:
+                assert c_f is not None and c_e is not None
+                fv = float(row[c_f])
+                ev = float(row[c_e])
+        except (TypeError, ValueError, KeyError):
+            continue
+        if not (math.isfinite(tv) and math.isfinite(fv) and math.isfinite(ev) and ev > 0.0):
+            continue
+        if is_fid_col:
+            # 1-indexed LSST fid (1..6 -> u..y) mapped explicitly before 0-indexed parse_band_array!
+            try:
+                fid_int = int(float(str(bv).strip()))
+                bv = LSST_FID_TO_BAND.get(fid_int, str(bv))
+            except (TypeError, ValueError):
+                pass
+        mjds.append(tv)
+        bands.append(str(bv).strip().lower())
+        fls.append(fv)
+        fes.append(ev)
+        if c_d and row.get(c_d) not in (None, ""):
+            dets.append(str(row[c_d]).strip().lower() in ("1", "true", "yes", "t"))
+        else:
+            dets.append(True if use_mag else (abs(fv) >= 5.0 * ev))
+        if len(mjds) >= 5000:
+            break
+    if not mjds:
+        raise ValueError("No valid finite photometry rows parsed from CSV")
+    mjd_arr = np.asarray(mjds, dtype=np.float64)
+    if np.max(mjd_arr) < 10000.0:
+        mjd_arr = mjd_arr + 60973.0
+    fl_arr = np.asarray(fls, dtype=np.float64)
+    fe_arr = np.asarray(fes, dtype=np.float64)
+    det_arr = np.asarray(dets, dtype=np.bool_)
+    if use_mag:
+        # Convert AB magnitudes per band causally into signed relative FLUXCAL (ZP=27.5)
+        out_f = np.zeros_like(fl_arr)
+        out_fe = np.zeros_like(fe_arr)
+        out_det = np.zeros_like(det_arr)
+        for b_uniq in sorted(set(bands)):
+            idx_b = np.asarray([i for i, bb in enumerate(bands) if bb == b_uniq], dtype=np.int64)
+            f_b, fe_b, d_b, _ = causal_mag_to_lsst_relative_flux(mjd_arr[idx_b], fl_arr[idx_b], fe_arr[idx_b])
+            out_f[idx_b] = f_b
+            out_fe[idx_b] = fe_b
+            out_det[idx_b] = d_b
+        fl_arr, fe_arr, det_arr = out_f, out_fe, out_det
+    elif is_njy:
+        from pipeline.lsst.features_lsst import nJy_to_fluxcal
+        fl_arr, fe_arr = nJy_to_fluxcal(fl_arr, fe_arr)
+    return {
+        "mjd": mjd_arr,
+        "bands": bands,
+        "flux": fl_arr,
+        "flux_err": fe_arr,
+        "detected": det_arr,
+    }
+
+
+def resolve_default_lsst_bundle_dir() -> Optional[Path]:
+    """Locate the exported 3-seed LSST ONNX bundle (preferring v2 ELAsTiCC2 over v1 PLAsTiCC)."""
+    env_dir = os.environ.get("BINML_LSST_ONNX_DIR", "").strip()
+    candidates: List[Path] = []
+    if env_dir:
+        candidates.append(Path(env_dir))
+    candidates.extend([
+        Path("/data/lsst_v2_onnx"),
+        Path("/data/lsst_v2_onnx/lsst_v2_ens3_onnx"),
+        Path("/app/models/lsst_v2_onnx"),
+        Path("/app/models/lsst_v2_onnx/lsst_v2_ens3_onnx"),
+        Path("models/lsst_v2_onnx/lsst_v2_ens3_onnx"),
+        Path("models/lsst_v2_onnx"),
+        Path("/data/lsst_v1_onnx"),
+        Path("/data/lsst_v1_onnx/lsst_v1_ens3_onnx"),
+        Path("/app/models/lsst_v1_onnx"),
+        Path("/app/models/lsst_v1_onnx/lsst_v1_ens3_onnx"),
+        Path("models/lsst_v1_onnx/lsst_v1_ens3_onnx"),
+        Path("models/lsst_v1_onnx"),
+    ])
+    for c in candidates:
+        if (c / "lsst_v2_ens3_bundle.json").is_file() or (c / "lsst_ens3_bundle.json").is_file():
+            return c
+    return None
+
+
+def _adapt_tok_meta_for_scorer(tok: Dict[str, Any], sc: OnnxLSSTEnsembleScorer) -> Dict[str, Any]:
+    """Ensure tokenized `meta` matches active scorer (`8-D` v1 vs `15-D` v2) seamlessly."""
+    if not sc.is_v2:
+        return tok
+    mt = np.asarray(tok["meta"], dtype=np.float32)
+    if mt.shape == (sc.meta_dim,):
+        return tok
+    if mt.shape == (8,):
+        out = dict(tok)
+        out["meta"] = map_plasticc_v1_meta8_to_v2_meta15(mt[None, :])[0]
+        return out
+    return tok
+
+
+def build_lsst_router(
+    *,
+    db_path: str | Path,
+    bundle_dir: Optional[str | Path],
+    intra_op_threads: int = 1,
+    require_admin: Callable[[Optional[str]], None],
+    compute_sem_getter: Callable[[], asyncio.Semaphore],
+    poll_lock_getter: Optional[Callable[[], asyncio.Lock]] = None,
+    stop_event: Optional[threading.Event] = None,
+    public_url: str = "https://www.bramhaand.com",
+) -> Tuple[APIRouter, Optional[OnnxLSSTEnsembleScorer], LSSTAlertStore]:
+    """Create and return the `/api/v1/lsst` APIRouter, lazily loading the ONNX scorer if bundled."""
+    router = APIRouter(prefix="/api/v1/lsst", tags=["Rubin/LSST Live Broker"])
+    store = LSSTAlertStore(db_path)
+    _fallback_poll_lock: Dict[str, Any] = {"loop": None, "lock": None}
+
+    def _get_poll_lock() -> asyncio.Lock:
+        if poll_lock_getter is not None:
+            return poll_lock_getter()
+        loop = asyncio.get_running_loop()
+        if _fallback_poll_lock["lock"] is None or _fallback_poll_lock["loop"] is not loop:
+            _fallback_poll_lock["lock"] = asyncio.Lock()
+            _fallback_poll_lock["loop"] = loop
+        return _fallback_poll_lock["lock"]
+
+    scorer: Optional[OnnxLSSTEnsembleScorer] = None
+    load_error: Optional[str] = None
+    resolved_dir = Path(bundle_dir) if bundle_dir else resolve_default_lsst_bundle_dir()
+    if resolved_dir is not None:
+        try:
+            scorer = OnnxLSSTEnsembleScorer(resolved_dir, intra_op_threads=intra_op_threads, max_batch_size=4)
+        except Exception as exc:
+            log.warning("Failed to load BinML-LSST ONNX bundle: %s: %s", type(exc).__name__, exc)
+            load_error = "ONNX bundle unavailable"
+
+    def _need_scorer() -> OnnxLSSTEnsembleScorer:
+        if scorer is None:
+            raise HTTPException(
+                status_code=503,
+                detail="BinML-LSST ONNX bundle not loaded",
+            )
+        return scorer
+
+    @router.get("/status")
+    def lsst_status():
+        stats = store.summary_stats()
+        return {
+            "survey": "Vera C. Rubin Observatory / LSST (6-band ugrizy)",
+            "online": scorer is not None,
+            "load_error": load_error,
+            "model": scorer.info() if scorer is not None else None,
+            "classes": list(scorer.class_names) if scorer is not None else list(CLASS_NAMES_LSST),
+            "live_feed_source": f"{ANTARES_V2_API_BASE} (+ {FINK_LSST_API_BASE})",
+            "available_antares_tags": list(DEFAULT_ANTARES_LSST_TAGS),
+            "available_fink_tags": list(DEFAULT_FINK_LSST_TAGS),
+            "public_url": public_url,
+            "alerts": stats,
+            "prospective_tns": store.prospective_tns_summary(),
+        }
+
+    @router.get("/alerts")
+    def lsst_list_alerts(
+        prior_mode: str = Query("sky", pattern="^(sky|plasticc|balanced)$"),
+        top_class: Optional[str] = Query(None),
+        domain: Optional[str] = Query(None, pattern="^(galactic|extragalactic)$"),
+        ood_only: bool = Query(False),
+        tns_only: bool = Query(False),
+        tag: Optional[str] = Query(None),
+        search: Optional[str] = Query(None, max_length=64),
+        ra: Optional[float] = Query(None, ge=-360.0, le=360.0),
+        dec: Optional[float] = Query(None, ge=-90.0, le=90.0),
+        radius: Optional[float] = Query(None, gt=0.0, le=45.0),
+        sort: str = Query("latest_mjd", pattern="^(latest_mjd|n_obs|top_prob|ood|jsd)$"),
+        limit: int = Query(100, ge=1, le=500),
+        offset: int = Query(0, ge=0),
+    ):
+        items = store.list_alerts(
+            prior_mode=prior_mode,
+            top_class=top_class,
+            domain=domain,
+            ood_only=ood_only,
+            tns_only=tns_only,
+            tag=tag,
+            search=search,
+            ra=ra,
+            dec=dec,
+            radius=radius,
+            sort=sort,
+            limit=limit,
+            offset=offset,
+        )
+        total = store.count_alerts(
+            prior_mode=prior_mode,
+            top_class=top_class,
+            domain=domain,
+            ood_only=ood_only,
+            tns_only=tns_only,
+            tag=tag,
+            search=search,
+            ra=ra,
+            dec=dec,
+            radius=radius,
+        )
+        return {"total": total, "count": len(items), "prior_mode": prior_mode, "alerts": items}
+
+    @router.get("/alerts.csv")
+    def lsst_export_alerts_csv(
+        prior_mode: str = Query("sky", pattern="^(sky|plasticc|balanced)$"),
+        top_class: Optional[str] = Query(None),
+        domain: Optional[str] = Query(None, pattern="^(galactic|extragalactic)$"),
+        ood_only: bool = Query(False),
+        tns_only: bool = Query(False),
+        tag: Optional[str] = Query(None),
+        search: Optional[str] = Query(None, max_length=64),
+        ra: Optional[float] = Query(None, ge=-360.0, le=360.0),
+        dec: Optional[float] = Query(None, ge=-90.0, le=90.0),
+        radius: Optional[float] = Query(None, gt=0.0, le=45.0),
+        sort: str = Query("latest_mjd", pattern="^(latest_mjd|n_obs|top_prob|ood|jsd)$"),
+        limit: int = Query(500, ge=1, le=500),
+    ):
+        items = store.list_alerts(
+            prior_mode=prior_mode,
+            top_class=top_class,
+            domain=domain,
+            ood_only=ood_only,
+            tns_only=tns_only,
+            tag=tag,
+            search=search,
+            ra=ra,
+            dec=dec,
+            radius=radius,
+            sort=sort,
+            limit=limit,
+        )
+        cols = [
+            "dia_object_id", "ra_deg", "dec_deg", "latest_mjd", "n_dia_sources", "n_forced_sources",
+            "fink_tag", "tns_name", "tns_type", "simbad_otype", "vsx_type", "hostgal_photoz",
+            "top_class", "top_prob", "top_class_plasticc", "top_prob_plasticc",
+            "conformal_set_size", "mahalanobis_norm_score", "epistemic_jsd", "is_class99_anomaly_candidate",
+        ]
+
+        def _gen() -> Iterator[str]:
+            yield "# BinML-LSST Live Rubin Observatory Alert Export (3-seed ONNX Ensemble)\n"
+            buf = io.StringIO()
+            w = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
+            w.writeheader()
+            yield buf.getvalue()
+            for r in items:
+                buf.seek(0); buf.truncate(0)
+                w.writerow({k: _sanitize_csv_cell(r.get(k)) for k in cols})
+                yield buf.getvalue()
+
+        return StreamingResponse(
+            _gen(),
+            media_type="text/csv",
+            headers={"Content-Disposition": "attachment; filename=binml_lsst_alerts.csv"},
+        )
+
+    @router.get("/alerts/{dia_object_id}")
+    def lsst_get_alert(dia_object_id: str):
+        ev = store.get_alert(dia_object_id)
+        if ev is None:
+            raise HTTPException(status_code=404, detail=f"LSST diaObjectId {dia_object_id!r} not found")
+        return ev
+
+    @router.get("/alerts/{dia_object_id}/lightcurve")
+    def lsst_get_lightcurve(dia_object_id: str):
+        try:
+            lc = store.get_lightcurve(dia_object_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=500, detail=f"Stored light curve failed safety check: {exc}")
+        if lc is None:
+            raise HTTPException(status_code=404, detail=f"Light curve for {dia_object_id!r} not found")
+        return {"dia_object_id": dia_object_id, "photometry": lc}
+
+    # Bounded in-memory LRU caches (OOM-safe on 2 GB Lightsail) for ANTARES curves & Rubin cutout stamps
+    _aux_cache_lock = threading.Lock()
+    _antares_lc_cache: "OrderedDict[str, Tuple[float, Dict[str, Any]]]" = OrderedDict()
+    _cutout_cache: "OrderedDict[Tuple[str, str], Tuple[float, bytes]]" = OrderedDict()
+    _AUX_CACHE_MAX = 256
+    _AUX_CACHE_TTL_S = 1800.0
+    _refresh_cooldown_state: Dict[str, float] = {"last_ts": 0.0}
+
+    def _fluxcal_to_ab_mag_lc(dia_object_id: str, phot: Dict[str, Any]) -> Dict[str, Any]:
+        """Convert stored Rubin FLUXCAL (ZP=27.5) photometry into ANTARES-compatible AB magnitude & 5σ upper limits."""
+        mjds = phot.get("mjd") or []
+        bands = phot.get("band") or []
+        fluxes = phot.get("flux_fluxcal") or phot.get("flux") or []
+        errs = phot.get("flux_err_fluxcal") or phot.get("flux_err") or []
+        dets = phot.get("detected") or []
+        rows: List[Tuple[float, str, Optional[float], Optional[float], Optional[float], bool]] = []
+        for i in range(min(len(mjds), len(bands), len(fluxes))):
+            try:
+                mjd = float(mjds[i])
+                fl = float(fluxes[i])
+                fe = float(errs[i]) if i < len(errs) and errs[i] is not None else 0.0
+            except (TypeError, ValueError):
+                continue
+            if not (math.isfinite(mjd) and math.isfinite(fl)):
+                continue
+            b = str(bands[i]).strip().lower()
+            is_det = bool(dets[i]) if i < len(dets) else (fe > 0 and fl >= 3.0 * fe)
+            if fl > 0.0 and (is_det or (fe > 0.0 and fl >= 3.0 * fe)):
+                mag = 27.5 - 2.5 * math.log10(fl)
+                m_err = min(5.0, 1.0857362047581294 * fe / fl) if fe > 0.0 else None
+                rows.append((mjd, b, mag, m_err, None, False))
+            elif fe > 0.0 and math.isfinite(fe):
+                m_lim = 27.5 - 2.5 * math.log10(5.0 * fe)
+                rows.append((mjd, b, None, None, m_lim, True))
+        rows.sort(key=lambda x: x[0])
+        return {
+            "source": "rubin_converted",
+            "antares_locus_id": None,
+            "portal_url": f"https://lsst.fink-portal.org/{quote(str(dia_object_id), safe='')}",
+            "n_points": len(rows),
+            "mjd": [round(r[0], 6) for r in rows],
+            "band": [r[1] for r in rows],
+            "mag": [round(r[2], 4) if r[2] is not None else None for r in rows],
+            "mag_err": [round(r[3], 4) if r[3] is not None else None for r in rows],
+            "mag_lim": [round(r[4], 4) if r[4] is not None else None for r in rows],
+            "is_upper_limit": [r[5] for r in rows],
+            "survey": ["LSST"] * len(rows),
+        }
+
+    @router.get("/alerts/{dia_object_id}/antares-lightcurve")
+    async def lsst_get_antares_lightcurve(
+        dia_object_id: str,
+        refresh: bool = Query(default=False, description="Bypass server cache and re-fetch live photometry from ANTARES v2"),
+    ):
+        """Return live NOIRLab ANTARES v2 apparent-magnitude light curve (+ 5σ upper limits)."""
+        if not _is_safe_oid(dia_object_id):
+            raise HTTPException(status_code=400, detail="Invalid dia_object_id format")
+        now_m = time.monotonic()
+        if not refresh:
+            with _aux_cache_lock:
+                hit = _antares_lc_cache.get(dia_object_id)
+                if hit is not None and (now_m - hit[0]) < _AUX_CACHE_TTL_S:
+                    _antares_lc_cache.move_to_end(dia_object_id)
+                    return hit[1]
+
+        ev = store.get_alert(dia_object_id)
+        if ev is None:
+            raise HTTPException(status_code=404, detail=f"LSST diaObjectId {dia_object_id!r} not found")
+
+        def _fetch_antares() -> Dict[str, Any]:
+            lbl = str(ev.get("fink_main_label") or "")
+            lid = lbl[8:].strip() if lbl.startswith("ANTARES:") else ""
+            if not lid and ev.get("ra_deg") is not None and ev.get("dec_deg") is not None:
+                found = find_antares_locus_by_coords(float(ev["ra_deg"]), float(ev["dec_deg"]))
+                if found:
+                    lid = found
+                    try:
+                        store.link_antares_locus(dia_object_id, lid)
+                    except Exception:
+                        pass
+            if lid:
+                try:
+                    data = fetch_antares_magnitude_lightcurve(lid)
+                    if data.get("n_points", 0) > 0:
+                        data["dia_object_id"] = dia_object_id
+                        return data
+                except Exception as exc:
+                    log.debug("ANTARES magnitude fetch fallback for %s (%s): %s", dia_object_id, lid, exc)
+            # Clean AB-mag + 5σ upper-limit conversion from stored Rubin photometry if not yet in ANTARES
+            lc = store.get_lightcurve(dia_object_id) or {}
+            fallback = _fluxcal_to_ab_mag_lc(dia_object_id, lc)
+            fallback["dia_object_id"] = dia_object_id
+            if lid:
+                fallback["antares_locus_id"] = lid
+                fallback["portal_url"] = f"https://antares.noirlab.edu/loci/{quote(lid, safe='')}"
+            elif ev.get("ra_deg") is not None and ev.get("dec_deg") is not None:
+                fallback["portal_url"] = f"https://antares.noirlab.edu/loci?cone={float(ev['ra_deg']):.5f},{float(ev['dec_deg']):.5f},5"
+            else:
+                fallback["portal_url"] = "https://antares.noirlab.edu/loci"
+            return fallback
+
+        payload = await asyncio.to_thread(_fetch_antares)
+        with _aux_cache_lock:
+            _antares_lc_cache[dia_object_id] = (time.monotonic(), payload)
+            _antares_lc_cache.move_to_end(dia_object_id)
+            while len(_antares_lc_cache) > _AUX_CACHE_MAX:
+                _antares_lc_cache.popitem(last=False)
+        return payload
+
+    @router.get("/alerts/{dia_object_id}/cutout")
+    async def lsst_get_rubin_cutout(
+        dia_object_id: str,
+        kind: str = Query("science", pattern="^(science|template|difference)$"),
+    ):
+        """Fetch and cache the latest Vera C. Rubin Observatory PNG stamp (Science / Template / Difference) via Fink."""
+        if not _is_safe_oid(dia_object_id):
+            raise HTTPException(status_code=400, detail="Invalid dia_object_id format")
+        cache_key = (dia_object_id, kind)
+        now_m = time.monotonic()
+        with _aux_cache_lock:
+            hit = _cutout_cache.get(cache_key)
+            if hit is not None and (now_m - hit[0]) < 3600.0:
+                _cutout_cache.move_to_end(cache_key)
+                return Response(
+                    content=hit[1],
+                    media_type="image/png",
+                    headers={"Cache-Control": "public, max-age=3600"},
+                )
+
+        if not dia_object_id.isdigit():
+            raise HTTPException(status_code=404, detail="Rubin FITS/PNG stamps require numeric diaObjectId")
+
+        fink_kind = {"science": "Science", "template": "Template", "difference": "Difference"}[kind]
+
+        def _fetch_stamp() -> Optional[bytes]:
+            with httpx.Client(timeout=10.0, follow_redirects=True) as cli:
+                rs = cli.post(
+                    f"{FINK_LSST_API_BASE}/api/v1/sources",
+                    json={"diaObjectId": dia_object_id, "columns": "r:diaSourceId,r:midpointMjdTai"},
+                )
+                if rs.status_code != 200:
+                    return None
+                rows = rs.json()
+                if not isinstance(rows, list) or not rows:
+                    return None
+                rows.sort(key=lambda x: float(x.get("r:midpointMjdTai") or 0.0), reverse=True)
+                dsid = rows[0].get("r:diaSourceId")
+                if not dsid:
+                    return None
+                rc = cli.post(
+                    f"{FINK_LSST_API_BASE}/api/v1/cutouts",
+                    json={"diaSourceId": str(dsid), "kind": fink_kind, "output-format": "PNG"},
+                )
+                if rc.status_code == 200 and rc.content.startswith(b"\x89PNG") and len(rc.content) <= 524_288:
+                    return rc.content
+            return None
+
+        png = await asyncio.to_thread(_fetch_stamp)
+        if not png:
+            raise HTTPException(status_code=404, detail=f"Rubin {fink_kind} stamp unavailable for {dia_object_id}")
+
+        with _aux_cache_lock:
+            _cutout_cache[cache_key] = (time.monotonic(), png)
+            _cutout_cache.move_to_end(cache_key)
+            while len(_cutout_cache) > _AUX_CACHE_MAX:
+                _cutout_cache.popitem(last=False)
+        return Response(
+            content=png,
+            media_type="image/png",
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+
+    @router.post("/refresh")
+    async def lsst_public_refresh():
+        """Public, coalesced live-head sync endpoint for the UI Sync button (no admin token required; 45s cooldown)."""
+        sc = _need_scorer()
+        poll_lock = _get_poll_lock()
+        now_m = time.monotonic()
+        if poll_lock.locked():
+            return {
+                "status": "polling_in_progress",
+                "scored": 0,
+                "total_objects": store.count_alerts(),
+            }
+        if (now_m - _refresh_cooldown_state["last_ts"]) < 45.0:
+            return {
+                "status": "fresh",
+                "scored": 0,
+                "total_objects": store.count_alerts(),
+            }
+        async with poll_lock:
+            _refresh_cooldown_state["last_ts"] = time.monotonic()
+
+            def _run_quick():
+                res_a = poll_live_antares_lsst(
+                    store,
+                    sc,
+                    tags=("young_rubin_transients", "rubin_galactic_vsx", "rubin_dwarf_novae"),
+                    per_tag=15,
+                    max_total=35,
+                    max_scan=250,
+                    stop_event=stop_event,
+                    skip_existing=True,
+                    max_workers=4,
+                )
+                return int(res_a.get("scored", 0))
+
+            scored_now = await asyncio.to_thread(_run_quick)
+        return {
+            "status": "synced",
+            "scored": scored_now,
+            "total_objects": store.count_alerts(),
+        }
+
+    @router.get("/snapshot/tonight-lsst.json")
+    def lsst_brahmaand_snapshot(limit: int = Query(200, ge=1, le=500)):
+        """Brahmaand-compatible JSON snapshot of live scored Rubin/LSST alerts."""
+        items = store.list_alerts(limit=limit, sort="latest_mjd")
+        transients = []
+        for ev in items:
+            transients.append({
+                "id": ev["dia_object_id"],
+                "name": ev["tns_name"] or f"LSST {ev['dia_object_id']}",
+                "survey": "lsst",
+                "broker": "binml-lsst",
+                "ra": ev["ra_deg"],
+                "dec": ev["dec_deg"],
+                "mjd": ev["latest_mjd"],
+                "cls": "CLASS99_OOD" if ev["is_class99_anomaly_candidate"] else ev["top_class"],
+                "top_class": ev["top_class"],
+                "top_prob": ev["top_prob"],
+                "top_class_plasticc": ev["top_class_plasticc"],
+                "conformal_set_95": ev["conformal_set_95"],
+                "mahalanobis_norm_score": ev["mahalanobis_norm_score"],
+                "epistemic_jsd": ev["epistemic_jsd"],
+                "is_class99_anomaly_candidate": ev["is_class99_anomaly_candidate"],
+                "tns_type": ev["tns_type"],
+                "simbad_otype": ev["simbad_otype"],
+                "fink_tag": ev["fink_tag"],
+                "url": f"{public_url.rstrip('/')}/?view=lsst&oid={quote(str(ev['dia_object_id']), safe='')}",
+            })
+        return {
+            "schema": "brahmaand-lsst-v1",
+            "survey": "lsst",
+            "model": scorer.info() if scorer is not None else None,
+            "count": len(transients),
+            "transients": transients,
+        }
+
+    @router.post("/classify/fink")
+    async def lsst_classify_fink(req: LSSTPacketRequest):
+        sc = _need_scorer()
+        async with compute_sem_getter():
+            def _run():
+                try:
+                    tok = from_fink_alert(req.packet, horizon_days=req.horizon_days)
+                except (ValueError, TypeError, KeyError, AttributeError) as exc:
+                    raise HTTPException(status_code=422, detail=f"Invalid Fink packet: {exc}")
+                if int(tok.get("n_valid", 0)) == 0:
+                    raise HTTPException(status_code=422, detail="No valid finite Rubin/LSST ugrizy photometry rows found in Fink packet")
+                return sc.score_one(_adapt_tok_meta_for_scorer(tok, sc))
+            return await asyncio.to_thread(_run)
+
+    @router.post("/classify/fink-api")
+    async def lsst_classify_fink_api(req: LSSTFinkApiRequest):
+        sc = _need_scorer()
+        async with compute_sem_getter():
+            def _run():
+                adapter = from_fink_lsst_api_v2 if sc.is_v2 else from_fink_lsst_api
+                try:
+                    tok = adapter(
+                        req.sources,
+                        fp_rows=req.forced_sources,
+                        object_row=req.dia_object,
+                        horizon_days=req.horizon_days,
+                        include_metadata=True,
+                    )
+                except (ValueError, TypeError, KeyError, AttributeError) as exc:
+                    raise HTTPException(status_code=422, detail=f"Invalid Fink API payload: {exc}")
+                if int(tok.get("n_valid", 0)) == 0:
+                    raise HTTPException(status_code=422, detail="No valid finite Rubin/LSST ugrizy photometry rows found in Fink API payload")
+                return {"score": sc.score_one(tok), "live_meta": tok["live_meta"]}
+            return await asyncio.to_thread(_run)
+
+    @router.post("/classify/antares")
+    async def lsst_classify_antares(req: LSSTPacketRequest):
+        sc = _need_scorer()
+        async with compute_sem_getter():
+            def _run():
+                try:
+                    tok = from_antares_locus(req.packet, horizon_days=req.horizon_days)
+                except (ValueError, TypeError, KeyError, AttributeError) as exc:
+                    raise HTTPException(status_code=422, detail=f"Invalid ANTARES locus: {exc}")
+                if int(tok.get("n_valid", 0)) == 0:
+                    raise HTTPException(status_code=422, detail="No valid finite Rubin/LSST ugrizy photometry rows found in ANTARES locus")
+                return sc.score_one(_adapt_tok_meta_for_scorer(tok, sc))
+            return await asyncio.to_thread(_run)
+
+    @router.post("/classify/dia")
+    async def lsst_classify_dia(req: LSSTPacketRequest):
+        sc = _need_scorer()
+        async with compute_sem_getter():
+            def _run():
+                pkt = req.packet
+                dia_sources = pkt.get("diaSources")
+                if dia_sources is None:
+                    dia_sources = pkt.get("dia_sources")
+                if dia_sources is None and isinstance(pkt.get("diaSource"), dict):
+                    dia_sources = [pkt["diaSource"]]
+                if not isinstance(dia_sources, list):
+                    raise HTTPException(
+                        status_code=422,
+                        detail="DIA packet must include a 'diaSources' (or 'dia_sources') list",
+                    )
+                forced = pkt.get("forcedSources")
+                if forced is None:
+                    forced = pkt.get("forced_sources") or pkt.get("prvDiaForcedSources")
+                if forced is not None and not isinstance(forced, list):
+                    raise HTTPException(status_code=422, detail="'forcedSources' must be a list when provided")
+                dia_obj = pkt.get("diaObject")
+                if dia_obj is None:
+                    dia_obj = pkt.get("dia_object")
+                if dia_obj is not None and not isinstance(dia_obj, dict):
+                    raise HTTPException(status_code=422, detail="'diaObject' must be an object when provided")
+                flux_in_njy = bool(pkt.get("flux_in_nJy", True))
+                try:
+                    tok = from_lsst_dia_packet(
+                        dia_sources,
+                        forced_sources=forced,
+                        dia_object=dia_obj,
+                        flux_in_nJy=flux_in_njy,
+                        horizon_days=req.horizon_days,
+                    )
+                except (ValueError, TypeError, KeyError, AttributeError) as exc:
+                    raise HTTPException(status_code=422, detail=f"Invalid Rubin DIA packet: {exc}")
+                if int(tok.get("n_valid", 0)) == 0:
+                    raise HTTPException(status_code=422, detail="No valid finite Rubin/LSST ugrizy photometry rows found in DIA packet")
+                return sc.score_one(_adapt_tok_meta_for_scorer(tok, sc))
+            return await asyncio.to_thread(_run)
+
+    @router.get("/simulate/presets")
+    def lsst_simulate_presets():
+        """Return interactive 6-band ugrizy Rubin/LSST event simulator presets."""
+        return {"survey": "lsst", "presets": LSST_SIM_PRESETS}
+
+    @router.post("/simulate/preview")
+    async def lsst_simulate_preview(req: LSSTSimulateRequest):
+        """Simulate a 6-band ugrizy Rubin/LSST event and score it live with BinML-LSST v2 (20-class ONNX)."""
+        sc = _need_scorer()
+        if req.event_type not in LSST_SIM_PRESETS:
+            raise HTTPException(status_code=400, detail=f"Unknown LSST preset {req.event_type!r}")
+        async with compute_sem_getter():
+            def _run():
+                sim = simulate_lsst_event(req.event_type, params=req.params, seed=req.seed)
+                mt = sim["meta"]
+                if sc.is_v2:
+                    mag_r = mt["hostgal_mag_r"]
+                    mag_g = (mag_r + mt["hostgal_gr"]) if (mag_r is not None and mt["hostgal_gr"] is not None) else None
+                    meta_vec = encode_lsst_metadata_v2(
+                        hostgal_photoz=mt["hostgal_photoz"],
+                        hostgal_photoz_err=mt["hostgal_photoz_err"],
+                        mwebv=mt["mwebv"],
+                        ra_deg=mt["ra"],
+                        dec_deg=mt["dec"],
+                        hostgal_snsep=mt["hostgal_snsep"],
+                        hostgal_mag_g=mag_g,
+                        hostgal_mag_r=mag_r,
+                    )
+                    tok_fn = tokenize_lsst_v2_lightcurve
+                else:
+                    meta_vec = encode_lsst_metadata(
+                        hostgal_photoz=mt["hostgal_photoz"],
+                        hostgal_photoz_err=mt["hostgal_photoz_err"],
+                        mwebv=mt["mwebv"],
+                        ddf_bool=mt["ddf_bool"],
+                        ra_deg=mt["ra"],
+                        dec_deg=mt["dec"],
+                    )
+                    tok_fn = tokenize_lsst_lightcurve
+
+                tok_full = tok_fn(
+                    mjd=sim["mjd"],
+                    bands=sim["bands"],
+                    flux=sim["flux"],
+                    flux_err=sim["flux_err"],
+                    detected=sim["detected"],
+                    meta_vec=meta_vec,
+                )
+                score_full = sc.score_one(tok_full)
+
+                # Causal probability evolution across observed post-trigger epochs (quantile-spaced so multi-season curves skip empty solar gaps)
+                top4 = [k for k, _ in sorted(score_full["probabilities"].items(), key=lambda kv: -kv[1])[:4]]
+                det_mjds = sim["mjd"][sim["detected"]]
+                t0 = float(det_mjds[0]) if det_mjds.size > 0 else float(sim["mjd"][0])
+                post_mjds = sim["mjd"][sim["mjd"] >= t0]
+                if post_mjds.size >= 2:
+                    q_idx = np.unique(np.linspace(0, post_mjds.size - 1, int(req.n_steps)).round().astype(int))
+                    horizons = [max(0.5, float(post_mjds[i] - t0)) for i in q_idx]
+                else:
+                    max_h = max(6.0, float(sim["mjd"][-1] - t0))
+                    horizons = np.linspace(1.0, max_h, int(req.n_steps)).tolist()
+                evolution: List[Dict[str, Any]] = []
+                for h_d in horizons:
+                    tok_h = tok_fn(
+                        mjd=sim["mjd"],
+                        bands=sim["bands"],
+                        flux=sim["flux"],
+                        flux_err=sim["flux_err"],
+                        detected=sim["detected"],
+                        meta_vec=meta_vec,
+                        horizon_days=float(h_d),
+                    )
+                    if int(tok_h.get("n_valid", 0)) == 0:
+                        continue
+                    sc_h = sc.score_one(tok_h)
+                    evolution.append({
+                        "mjd": round(t0 + float(h_d), 4),
+                        "horizon_d": round(float(h_d), 2),
+                        "top_class": sc_h["top_class"],
+                        "probs": {c: round(float(sc_h["probabilities"].get(c, 0.0)), 4) for c in top4},
+                    })
+
+                phot = {
+                    "mjd": [round(float(x), 5) for x in sim["mjd"].tolist()],
+                    "band": list(sim["bands"]),
+                    "flux_fluxcal": [round(float(x), 4) for x in sim["flux"].tolist()],
+                    "flux_err_fluxcal": [round(float(x), 4) for x in sim["flux_err"].tolist()],
+                    "detected": [bool(x) for x in sim["detected"].tolist()],
+                }
+                return {
+                    "survey": "lsst",
+                    "event_type": sim["event_type"],
+                    "title": sim["title"],
+                    "multi_season": bool(sim.get("multi_season", False)),
+                    "seasons": sim.get("seasons"),
+                    "label_hint": f"Simulated Rubin/LSST {sim['expected_class']}",
+                    "expected_class": sim["expected_class"],
+                    "params": sim["params"],
+                    "meta": mt,
+                    "score": score_full,
+                    "top_classes_tracked": top4,
+                    "evolution": evolution,
+                    "photometry": phot,
+                }
+            return await asyncio.to_thread(_run)
+
+    @router.post("/classify/upload")
+    async def lsst_classify_upload(req: LSSTUploadCsvRequest):
+        sc = _need_scorer()
+        async with compute_sem_getter():
+            def _run():
+                try:
+                    parsed = _parse_lsst_csv(req.text)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc))
+                if sc.is_v2:
+                    meta_vec = encode_lsst_metadata_v2(
+                        hostgal_photoz=req.hostgal_photoz,
+                        hostgal_photoz_err=req.hostgal_photoz_err,
+                        mwebv=req.mwebv,
+                        ra_deg=req.ra_deg,
+                        dec_deg=req.dec_deg,
+                        hostgal_snsep=req.hostgal_snsep,
+                        hostgal_ddlr=req.hostgal_ddlr,
+                        hostgal_mag_g=req.hostgal_mag_g,
+                        hostgal_mag_r=req.hostgal_mag_r,
+                    )
+                    tok = tokenize_lsst_v2_lightcurve(
+                        mjd=parsed["mjd"],
+                        bands=parsed["bands"],
+                        flux=parsed["flux"],
+                        flux_err=parsed["flux_err"],
+                        detected=parsed["detected"],
+                        meta_vec=meta_vec,
+                        horizon_days=req.horizon_days,
+                    )
+                else:
+                    meta_vec = encode_lsst_metadata(
+                        hostgal_photoz=req.hostgal_photoz,
+                        hostgal_photoz_err=req.hostgal_photoz_err,
+                        mwebv=req.mwebv,
+                        ddf_bool=req.ddf_bool,
+                        ra_deg=req.ra_deg,
+                        dec_deg=req.dec_deg,
+                    )
+                    tok = tokenize_lsst_lightcurve(
+                        mjd=parsed["mjd"],
+                        bands=parsed["bands"],
+                        flux=parsed["flux"],
+                        flux_err=parsed["flux_err"],
+                        detected=parsed["detected"],
+                        meta_vec=meta_vec,
+                        horizon_days=req.horizon_days,
+                    )
+                if int(tok.get("n_valid", 0)) == 0:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="No valid ugrizy photometry rows remained after band/finite validation",
+                    )
+                score = sc.score_one(tok)
+                n_pts = min(len(parsed["mjd"]), 2000)
+                phot = {
+                    "mjd": [round(float(x), 5) for x in parsed["mjd"][:n_pts].tolist()],
+                    "band": [str(b).strip().lower() for b in parsed["bands"][:n_pts]],
+                    "flux_fluxcal": [round(float(x), 4) for x in parsed["flux"][:n_pts].tolist()],
+                    "flux_err_fluxcal": [round(float(x), 4) for x in parsed["flux_err"][:n_pts].tolist()],
+                    "detected": [bool(x) for x in parsed["detected"][:n_pts].tolist()],
+                }
+                return {**score, "photometry": phot}
+            return await asyncio.to_thread(_run)
+
+    @router.post("/classify/fink-live/{dia_object_id}")
+    async def lsst_classify_fink_live(
+        dia_object_id: str,
+        save: bool = Query(False),
+        horizon_days: Optional[float] = Query(None, ge=0.0, le=2000.0),
+        authorization: Optional[str] = Header(default=None),
+    ):
+        if not _is_safe_oid(dia_object_id):
+            raise HTTPException(status_code=400, detail="Invalid diaObjectId format")
+        if save:
+            require_admin(authorization)
+        sc = _need_scorer()
+        # Perform external Fink HTTP I/O OUTSIDE `_compute_sem()` so slow network never starves CPU routes!
+        try:
+            src_rows, fp_rows, obj_row = await asyncio.to_thread(fetch_fink_object_lightcurve, dia_object_id, include_fp=True)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Fink LSST API fetch failed ({type(exc).__name__})")
+
+        async with compute_sem_getter():
+            def _score_and_store():
+                try:
+                    res = score_fink_object_payload(
+                        dia_object_id, src_rows, fp_rows, obj_row, sc, horizon_days=horizon_days
+                    )
+                except ValueError as exc:
+                    raise HTTPException(status_code=404, detail=str(exc))
+                if save:
+                    store.upsert_alert(
+                        dia_object_id=dia_object_id,
+                        score=res["score"],
+                        live_meta=res["live_meta"],
+                        raw_photometry=res["raw_photometry"],
+                        fink_tag="live_lookup",
+                    )
+                rp = res["raw_photometry"]
+                n_pts = min(len(rp.get("mjd", [])), 2000)
+                phot = {k: v[:n_pts] for k, v in rp.items() if isinstance(v, list)}
+                return {
+                    "dia_object_id": dia_object_id,
+                    "score": res["score"],
+                    "live_meta": res["live_meta"],
+                    "n_photometry_points": len(rp.get("mjd", [])),
+                    "photometry": phot,
+                }
+            return await asyncio.to_thread(_score_and_store)
+
+    @router.post("/classify/antares-live/{locus_id}")
+    async def lsst_classify_antares_live(
+        locus_id: str,
+        save: bool = Query(False),
+        horizon_days: Optional[float] = Query(None, ge=0.0, le=2000.0),
+        authorization: Optional[str] = Header(default=None),
+    ):
+        if not _is_safe_oid(locus_id):
+            raise HTTPException(status_code=400, detail="Invalid ANTARES locus_id format")
+        if save:
+            require_admin(authorization)
+        sc = _need_scorer()
+        try:
+            loc_data, alerts, cats = await asyncio.to_thread(fetch_antares_locus_bundle, locus_id)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"ANTARES v2 API fetch failed ({type(exc).__name__})")
+
+        async with compute_sem_getter():
+            def _score_and_store():
+                tok = tokenize_antares_v2_lsst_locus(
+                    loc_data, alerts, cats, use_v2_meta=bool(sc.is_v2), horizon_days=horizon_days
+                )
+                if int(tok.get("n_valid", 0)) == 0:
+                    raise HTTPException(status_code=404, detail=f"No Rubin/LSST photometry found for ANTARES locus {locus_id}")
+                score = sc.score_one(tok)
+                oid = tok["live_meta"]["dia_object_id"] or locus_id
+                if save:
+                    store.upsert_alert(
+                        dia_object_id=oid,
+                        score=score,
+                        live_meta=tok["live_meta"],
+                        raw_photometry=tok["raw_photometry"],
+                        fink_tag="antares:live_lookup",
+                    )
+                rp = tok["raw_photometry"]
+                n_pts = min(len(rp.get("mjd", [])), 2000)
+                phot = {k: v[:n_pts] for k, v in rp.items() if isinstance(v, list)}
+                return {
+                    "dia_object_id": oid,
+                    "antares_locus_id": locus_id,
+                    "score": score,
+                    "live_meta": tok["live_meta"],
+                    "n_photometry_points": len(rp.get("mjd", [])),
+                    "photometry": phot,
+                }
+            return await asyncio.to_thread(_score_and_store)
+
+    @router.post("/ingest/poll")
+    async def lsst_ingest_poll(
+        req: Optional[LSSTPollRequest] = None,
+        authorization: Optional[str] = Header(default=None),
+    ):
+        require_admin(authorization)
+        sc = _need_scorer()
+        cfg_req = req or LSSTPollRequest()
+        if cfg_req.tags:
+            for t in cfg_req.tags:
+                if not _SAFE_TAG_RE.match(t):
+                    raise HTTPException(status_code=400, detail=f"Invalid broker tag {t!r}")
+        poll_lock = _get_poll_lock()
+        if poll_lock.locked():
+            raise HTTPException(status_code=409, detail="An LSST live broker poll is already in progress")
+        async with poll_lock:
+            def _run():
+                if cfg_req.source == "fink":
+                    return poll_live_fink_lsst(
+                        store,
+                        sc,
+                        tags=tuple(cfg_req.tags) if cfg_req.tags else DEFAULT_FINK_LSST_TAGS,
+                        per_tag=cfg_req.per_tag,
+                        max_total=cfg_req.max_total,
+                        include_fp=cfg_req.include_fp,
+                        stop_event=stop_event,
+                        skip_existing=cfg_req.skip_existing,
+                    )
+                if cfg_req.source == "antares":
+                    return poll_live_antares_lsst(
+                        store,
+                        sc,
+                        tags=tuple(cfg_req.tags) if cfg_req.tags else DEFAULT_ANTARES_LSST_TAGS,
+                        per_tag=cfg_req.per_tag,
+                        max_total=cfg_req.max_total,
+                        stop_event=stop_event,
+                        skip_existing=cfg_req.skip_existing,
+                    )
+                res_a = poll_live_antares_lsst(
+                    store,
+                    sc,
+                    tags=tuple(cfg_req.tags) if cfg_req.tags else DEFAULT_ANTARES_LSST_TAGS,
+                    per_tag=cfg_req.per_tag,
+                    max_total=cfg_req.max_total,
+                    stop_event=stop_event,
+                    skip_existing=cfg_req.skip_existing,
+                )
+                res_f = poll_live_fink_lsst(
+                    store,
+                    sc,
+                    tags=DEFAULT_FINK_LSST_TAGS,
+                    per_tag=min(40, cfg_req.per_tag),
+                    max_total=min(80, cfg_req.max_total),
+                    include_fp=cfg_req.include_fp,
+                    stop_event=stop_event,
+                    skip_existing=cfg_req.skip_existing,
+                )
+                return {
+                    "source": "antares+fink",
+                    "scored": int(res_a["scored"]) + int(res_f["scored"]),
+                    "errors": int(res_a["errors"]) + int(res_f["errors"]),
+                    "antares": res_a,
+                    "fink": res_f,
+                    "polled_at": res_a["polled_at"],
+                }
+            return await asyncio.to_thread(_run)
+
+    return router, scorer, store

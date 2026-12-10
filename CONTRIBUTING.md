@@ -13,21 +13,11 @@ By participating you agree that your contributions will be released under the pr
 BinML is two things in one repository. Knowing which part your change belongs in makes
 review much faster.
 
-- **`binml/`** — the installable 6-class inference API. It is not currently on PyPI; install it
-  from a checkout or Git URL. The package exposes `classifier.py`, `preprocess.py`, and `cli.py`,
-  bundles the trained weights, and imports the shared network definition from `pipeline/model.py`.
-  The earlier 3-class API and its historical loaders live under **`binml/legacy/`**.
-- **`pipeline/`** — the research pipeline used to produce the models. It is installed because
-  the public package currently imports shared model/preprocessing components from it, but its
-  research interfaces are not part of the stable public API. The current stages are
-  `run_shard.py`/`assemble.py`/`generators.py` (simulation), `cache.py`/`to_memmap.py`,
-  `train.py`, `evaluate.py`, `plots.py`, and the distributed bin/evaluation helpers. Heavier
-  optional dependencies are expected here.
-- **`validation/`** — frozen experiment artifacts plus local and Modal experiment scripts. Do
-  not hand-edit a reported result JSON; regenerate it with its reducer and update the paper
-  manifest.
-- **`paper/`** — manuscript source, frozen evaluation artifacts, generated-number tooling, and a
-  fail-closed build.
+- **`binml/`** — the installable 6-class inference API (`1.0.0`, frozen for [arXiv:2612.04300](https://arxiv.org/abs/2612.04300)). Install from a checkout or Git URL (or PyPI once published). Exposes `classifier.py`, `preprocess.py`, `onnx_export.py`, and `cli.py`, bundles the trained weights, and imports the shared network definition from `pipeline/model.py`. The earlier 3-class API lives under **`binml/legacy/`**.
+- **`broker/`** (`v1.5.0`, branch `feat/roman-broker`) — the live Roman Galactic Bulge alert broker, SQLite WAL store, ONNX engine, GLS periodogram, and Observatory Web UI.
+- **`pipeline/`** & **`pipeline/v2/`** — the v1 research pipeline (`pipeline/`) and the next-generation 10-class `BinMLv6` pipeline (`pipeline/v2/`, `v2.1.0-dev`).
+- **`deploy/`** & **`scripts/`** — 2-stage Auto-ONNX Dockerfile, Nginx/Caddy configs, AWS Lightsail/Spot launchers, local SSD trainer (`scripts/train_v2_local_ssd.py`), and shard verification scripts.
+- **`validation/`** & **`paper/`** — frozen manuscript artifacts and fail-closed paper build. **Do not modify `paper/` or `binml/weights/`** while `ASCOM-D-26-00349` is under review!
 
 Supporting directories: `docs/`, `paper/`, `examples/`, `tests/`, `data/`, `results/`.
 
@@ -37,14 +27,13 @@ scale, it goes in `pipeline/`.
 
 ## Development setup
 
-BinML targets Python >= 3.9 and PyTorch. We recommend a fresh virtual environment.
+BinML CI tests Python **3.10** and **3.11** (full suite) plus **3.12** and **3.14** (preflight). We recommend a fresh virtual environment.
 
 ```bash
 git clone https://github.com/kunalb541/BinML.git
 cd BinML
 python -m venv .venv && source .venv/bin/activate
-pip install -e ".[all]"     # editable install with plotting + analysis extras
-pip install pytest          # for running the test suite
+pip install -e ".[dev,broker,onnx]"   # full test, broker, ONNX & packaging suite
 ```
 
 The `[all]` extra pulls in `matplotlib`, `h5py`, `scipy`, `scikit-learn`, and
@@ -63,9 +52,9 @@ python -m pytest tests/ -q
 The suite covers the public API and CLI, numerical/input invariants, artifact integrity,
 deterministic reducers, and clean-build behaviour. Some clean-archive integration tests are marked
 `slow`. Please make sure the suite passes before opening a pull request, and add a test when you
-fix a bug or add a feature. Continuous integration runs the package tests on Python 3.9, 3.10,
-and 3.11, exercises the paper dependency preflight on newer interpreters, and builds/checks the
-wheel and source distribution on Python 3.11.
+fix a bug or add a feature. Continuous integration runs the package, broker, and ONNX tests on Python 3.10 and
+3.11, exercises the paper dependency preflight on 3.12 and 3.14, and builds/checks the
+wheel and source distribution (`twine check --strict`) on Python 3.11.
 
 ## Code style
 
@@ -94,7 +83,7 @@ For feature requests, describe the use case and, where relevant, which part of t
 
 ## Pull requests
 
-1. Fork the repository and create a branch from `main` with a descriptive name.
+1. Fork the repository and create a branch from `feat/roman-broker` for broker/v2 work (keep `main` untouched while `ASCOM-D-26-00349` is under review).
 2. Make your change, keeping it scoped to a single concern.
 3. Add or update tests and documentation as needed.
 4. Run `python -m pytest tests/ -q` and confirm it passes.

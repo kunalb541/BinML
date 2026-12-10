@@ -7,12 +7,18 @@
 </p>
 
 <p align="center">
+  <a href="https://www.bramhaand.com"><img src="https://img.shields.io/badge/Live_Dashboard-bramhaand.com-0ea5e9.svg" alt="Live Dashboard: bramhaand.com"></a>
   <a href="https://arxiv.org/abs/2612.04300"><img src="https://img.shields.io/badge/arXiv-2612.04300-b31b1b.svg" alt="arXiv:2612.04300"></a>
   <img src="https://img.shields.io/badge/python-3.10%2B-blue.svg" alt="Python 3.10+">
   <img src="https://img.shields.io/badge/pytorch-2.0%2B-orange.svg" alt="PyTorch">
   <a href="https://github.com/kunalb541/BinML/actions"><img src="https://github.com/kunalb541/BinML/actions/workflows/tests.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="MIT"></a>
 </p>
+
+> [!IMPORTANT]
+> **Paper Provenance Firewall (`ASCOM-D-26-00349` / [arXiv:2612.04300](https://arxiv.org/abs/2612.04300)):**
+> - **Frozen Manuscript Tags (`BinML 1.0.0`, under review at *Astronomy and Computing*):** The archival tags [`submitted-ac-2026-08-15`](https://github.com/kunalb541/BinML/releases/tag/submitted-ac-2026-08-15) (`08337ed`) and [`resubmitted-ac-2026-09-15`](https://github.com/kunalb541/BinML/releases/tag/resubmitted-ac-2026-09-15) (`fd29a01`) are immutable. All `paper/` manuscript sources & results, `binml/weights/`, `pipeline/photometry.py`, and `binml.__version__ == "1.0.0"` remain untouched on `main`.
+> - **Multi-Survey Live Broker & Post-v1.0 Pipelines (Merged on `main`):** Alongside frozen `binml` `1.0.0`, this repository hosts the live **[Bramhaand](https://www.bramhaand.com)** multi-survey observatory broker (**Rubin/LSST + Roman**, `broker/`), the **20-Class `BinML-LSST v2`** continuous-time Rubin/LSST classifier (`pipeline/lsst/`), and the **10-Class `BinML v2.2`** Roman GBTDS pipeline (`pipeline/v2/`).
 
 ---
 
@@ -160,11 +166,12 @@ Command line: `binml classify lc.csv --m-base 22.1` (`--m-base` is required; see
 ```bash
 # one shard of simulated data (all 6 classes) -> cache -> train -> evaluate
 python -m pipeline.run_shard --shard 0 --n-shards 1 --out data/raw
+mkdir -p data/cache
 python -c "from pipeline.cache import build_cache; import glob; \
 build_cache(sorted(glob.glob('data/raw/*.h5')), 'data/cache/shard_00000.h5')"
 python -m pipeline.to_memmap --in-dir data/cache --out data/mm
 python -m pipeline.train    --cache data/mm --out runs/binml.pt --epochs 6 --device mps
-python -m pipeline.evaluate  --ckpt runs/binml.pt --cache data/mm_test --out eval/
+python -m pipeline.evaluate --ckpt runs/binml.pt --cache data/mm --out eval/ --device cpu  # use a disjoint test memmap for final scoring
 ```
 File-by-file walkthrough: [`docs/pipeline.md`](docs/pipeline.md).
 
@@ -197,16 +204,67 @@ The `aws/` launch scripts are account-specific infra (hard-coded bucket/region/I
 out of the public tree; the `pipeline` modules underneath them are what run. See
 [`docs/pipeline.md`](docs/pipeline.md).
 
+## Post-v1.0 Development (`feat/lsst-extension`)
+
+Everything below lives strictly on `feat/lsst-extension` (branched cleanly from `feat/roman-broker` @ `2be53a4`) and does **not** alter the frozen `BinML 1.0.0` checkpoints, thresholds, or manuscript on `main`.
+
+### 1. Bramhaand ([`https://www.bramhaand.com`](https://www.bramhaand.com), Powered by BinML) — Co-Hosted Multi-Survey Live Broker (`broker/`)
+A low-cost, zero-PyTorch live time-domain broker & Observatory UI (**`v3.3` Obsidian Precision UI**, co-hosted on a single **\$12/mo AWS Lightsail `small_3_0`** in `us-east-1`, **`~115 MiB` combined ONNX RSS**, zero PyTorch or SciPy at runtime):
+- **Live Vera C. Rubin Observatory / LSST Stream (`/api/v1/lsst/*`):** Streams live 6-band `ugrizy` Rubin alerts continuously via **NOIRLab ANTARES v2** (`young_rubin_transients`, `10,000+` pure-Rubin loci) + **Fink LSST** (`lsst.v11_2` forced photometry & TNS/SIMBAD/Gaia/VSX enrichment) with concurrent incremental auto-backfill (`500+` initial alerts, `+150` ANTARES / `+40` Fink per cycle), scored in real time by the 3-seed **`BinML-LSST v2`** 20-class ONNX ensemble. Includes sky cutout stamps, an **Our DIA Flux / ANTARES** light-curve graph toggle, **`sort=n_obs` ("Most observations")** alongside recency/probability/OOD/JSD sorts, dual `Rubin-Sky` / `Balanced` priors, finite 95% Mondrian conformal sets, 128-D Mahalanobis + 3-seed JSD Class-99 OOD flags, and live on-demand lookup for any ANTARES locus or Rubin `diaObjectId`.
+- **Co-Hosted Roman Stream & Universal Alerting (`/api/v1/*`):** Tracks all 6 Galactic Bulge stellar classes + Logit Energy `OOD_NOVELTY` (`E > -5.5`) across Roman's 72-day GBTDS replay (`synthetic` / `rmdc26` / `hybrid`), with `Δmag Aligned | Raw AB Mag` toggle, `±1σ` error bars, shaded ~6.2 h station-keeping pauses, GLS periodogram + 2-cycle phase fold, Aladin Lite sky cutouts + `DECaPS2` + 6 WFI footprints, Collaborator Vetting Bar + CSV export, Atom 1.0 feeds, **14 interactive simulator presets** (10 GBTDS Galactic Bulge + 4 non-GBTDS `HLTDS` SN Ia / TDE / ToO Kilonova & `HLWAS/GAS` DRW AGN), and survey-agnostic alerting via **`POST /api/v1/classify/roman`** (all 8 Roman WFI filters `F062`–`F213` across **GBTDS/HLTDS/HLWAS/GAS**) and **`POST /api/v1/classify/alert`** (auto-routing any Rubin/LSST or Roman packet).
+
+Quick local launch:
+```bash
+pip install -e ".[broker,onnx]"   # add `pip install onnx` if running `binml-broker export-onnx` locally
+binml-broker serve --source synthetic --n-events 120 --bootstrap-days 32 --port 8080
+```
+Full architecture, API reference, and AWS Lightsail deployment guide: [`docs/broker.md`](docs/broker.md).
+
+### 2. `BinML-LSST v2` (`pipeline/lsst/`) — 20-Class Continuous-Time Rubin / LSST Classifier
+Continuous-time 6-band (`ugrizy`) signed-flux Fourier Transformer (`BinMLv6LSST`, `d_model=192`, `6` heads, `5` layers, 128-D Mahalanobis bottleneck, `fp32` LogitNorm) trained on the full official **ELAsTiCC v2** corpus (`1.545M` objects across 32 SNANA models, zero-leakage SHA-256 `70/10/10/10` split):
+- **20-Class Taxonomy & 15-D Observation-Time Metadata:** Exact superset of the official 19-class ELAsTiCC v2 taxonomy splitting `uLens` cleanly into **`uLens-Single`** and **`uLens-Binary`** (exact probability marginalization to 19-class, 5-broad, and 2-top hierarchies), paired with strictly observation-time 15-D metadata (`(Q080 - Q020) / 1.6832` photo-z uncertainty with echo guard, Galactic `|b|, cos(l), sin(l)`, `mwebv`, explicit `has_host_offset` mask, `hostgal_snsep`, `hostgal_ddlr`, host `r` mag & `g - r` color; zero `SIM_*`/`SPECZ` leakage).
+- **3-Seed `H100:2` DDP Ensemble & Verified Benchmark 1 Results (`models/lsst_v2_onnx/lsst_v2_ens3_bundle.json`, `21.43 MB` total opset-17 ONNX, `< 6.7e-6` logit parity vs PyTorch):**
+  - **20-Class Rubin-Sky:** Accuracy **`87.77%`**, Macro-F1 **`0.8637`**, ECE **`0.00123`**
+  - **Official 19-Class (`uLens` merged):** Accuracy **`88.08%`**, Macro-F1 **`0.9007`**
+  - **5-Broad / 2-Top Hierarchy:** **`98.55%`** (5-way broad) / **`99.996%`** (Non-Recurring vs Recurring)
+  - **20-Class Balanced Prior:** Macro-F1 **`0.8205`**, Balanced Log-Loss **`0.2512`**
+  - Benchmarks 2–5 (causal early-alert horizons, metadata ablations & Year-1 Rubin short-baseline stress test, zero-shot PLAsTiCC + unseen Mira OOD, and zero-shot Zenodo-ML single-band `uLens-Single` vs `uLens-Binary`) and diagnostic figures are in progress; full architecture, `v1` PLAsTiCC record, and `v2` deployment details are documented in [`docs/lsst_architecture.md`](docs/lsst_architecture.md).
+
+### 3. `BinML v2.2` (`pipeline/v2/`, `v2.2.0`) — 10-Class Uncertainty-Aware Roman GBTDS Pipeline
+Completed extension of the 6-class legacy benchmark to **10 Galactic Bulge time-domain classes** (`0: Flat`, `1: PSPL`, **`2: FFP`**, `3: NonPSPL`, **`4: Transit`**, **`5: EclipsingBinary`**, **`6: Pulsator`**, `7: LongPeriodVar`, `8: Eruptive`, **`9: StellarFlare`**) under audited **ROTAC 2025** 66-s photometry (`12.1 min` F146, exact filter-wheel slot replacement, Nishiyama extinction, non-grey bulge SEDs, RMDC26 6–12 h pauses, `5.04M`-event / `504`-shard S3 corpus):
+- **`BinMLv6` (`1.065M` params, `IN_CH=9`):** Adds per-bin measured-flux SNR (`z_mean, z_min, z_max`) + dimensionless `intra_chi2`, `1024 → 256` F146 tokens (`6.75 h/token`), per-timestep `_ChannelLayerNorm1d` (zero temporal prefix leakage), empty-patch masking, 4 non-learned extrema carry lanes, `LogitNorm` loss + post-calibrated 3-seed ensemble (`T_ens = 0.8655`) + 128-D Mahalanobis OOD + exact finite-sample 95% Mondrian Split Conformal sets.
+- **Verified Generalization & 5-Dataset Zero-Shot Validation ([`docs/scientific_verification_v2.md`](docs/scientific_verification_v2.md)):**
+  - **Untouched 80k Test (`shards 0136..0143`):** `0.9745` Top-1 Acc, `0.9736` Macro-F1, `ECE = 0.00197`, `95.14%` Mondrian coverage, **`10.6×`** higher epistemic JSD on errors.
+  - **`3.6M` Strictly Unseen Stress Test (`shards 0144..0503`):** `0.9747` Acc, `0.9738` Macro-F1, `ECE = 0.00130`, Roman Bulge 96%-Flat Sky-Prior **`0.9960` Acc / `0.9323` Macro-F1**, and **`0 / 349,138`** `Flat → NonPSPL` false alarms at `p >= 0.99`.
+  - **All 5 Public Roman / WFIRST Datasets Zero-Shot (`149,997` star-seasons):** On all `56,975` matched `RGES-PIT/MachineLearning` GULLS events cuts `1S1L` false alarms @ `0.9042` from `35.61%` (shipped v1) / `6.25%` (v1 gap-aware) to **`1.26%`** (`1.36%` weighted) with `1S2L` ROC-AUC **`0.9062`** (`0.9113` cond), recovers **`93.79%`** (`98.42%` weighted) of `33,277` sub-day FFPs with **`0 / 33,277`** `NonPSPL` FA, and validates zero-shot on `RGES-PIT/FalsePositives` (`7,449` real OGLE/UKIRT/TESS stars / `44,406` seasons), the `2018 WFIRST Data Challenge` (`293` events / `1,759` 2-band seasons), and active blind RMDC26 `Beginner` + `Experienced` (`13,518` seasons, `0 / 11,252` off-peak FA).
+
+### 4. Branch & Tag Provenance Map
+
+| Git Ref | Scope | Paper (`arXiv:2612.04300` / `ASCOM-D-26-00349`) Status |
+|---|---|---|
+| Tag `submitted-ac-2026-08-15` (`08337ed`) | Initial *Astronomy and Computing* submission | Immutable archival tag |
+| Tag `resubmitted-ac-2026-09-15` (`fd29a01`) | Revised submission with RMDC26 & `binml-gapaware.pt` | Immutable archival tag |
+| Branch `main` (`d1561bb`) | `BinML 1.0.0` (6-class paper release + `arXiv:2612.04300` README/CITATION/CI maintenance) | Science code, `paper/paper.tex`, `paper/results/` & `binml/weights/` bit-exact since `fd29a01` |
+| Tag `broker-v1.5.0-v2.1-data` (`5ccb75a`) | Verified v1.5 Lightsail broker + audited 1.44M v2.1 dataset & local SSD trainer | Historical milestone on `feat/roman-broker` |
+| Branch `feat/roman-broker` (`2be53a4`) | Completed `BinML v2.2` 3-seed ensemble (`5.04M` corpus, `3.6M` stress test, 5-dataset Roman zero-shot) + `broker v1.5.0` | Zero edits to `paper/` or `binml/weights/` |
+| Branch `feat/lsst-extension` *(current)* | **Bramhaand** (`www.bramhaand.com`) co-hosted Rubin/LSST + Roman live broker + `BinML-LSST v1/v2` (20-class ELAsTiCC v2, NOIRLab ANTARES v2 + Fink) | Active post-v1.0 development (zero edits to `paper/` or `binml/weights/`) |
+
 ## Repository layout
 
 ```
-binml/             pip package — the 6-class inference API (Classifier, predict, CLI) + weights
+binml/             pip package — frozen BinML 1.0.0 6-class inference API + paper weights
 binml/legacy/      the earlier 3-class (Flat/PSPL/Binary) model, preserved for provenance
-pipeline/          simulation, training & evaluation modules (run via `python -m pipeline.<mod>`)
-docs/              architecture, pipeline, evaluation, data format, usage, model card, leakage audit
-paper/             software paper + references
-examples/, tests/  usage examples and smoke tests
-aws/               (local, gitignored) account-specific fleet-launch scripts
+broker/            Bramhaand multi-survey live alert broker (Rubin/LSST + Roman), SQLite WAL, ONNX scorers & v3.3 Obsidian UI
+pipeline/          BinML v1 simulation, training & evaluation modules (`python -m pipeline.<mod>`)
+pipeline/v2/       BinML v2.2 10-class audited Roman simulator, BinMLv6 model, calibration/OOD/conformal
+pipeline/lsst/     BinML-LSST v1 (14-class PLAsTiCC) & v2 (20-class ELAsTiCC v2, 15-D meta, DDP, ONNX export)
+scripts/           training, 3.6M stress-testing, audit, local v2 evaluation & plotting utilities
+deploy/            2-stage ONNX Dockerfile, AWS Lightsail/Spot launchers, Nginx/Caddy configs, Modal H100/A100 trainers
+docs/              architecture, pipeline, evaluation, broker, LSST architecture, ops/security, scientific verification v2
+models/            exported ONNX bundles & manifests (binary `.onnx` gitignored; `lsst_v2_ens3_bundle.json` committed)
+results/           committed evaluation artifacts (`results/v22/`, `results/lsst_v1/`)
+paper/             frozen software paper + references (unmodified vs `main`)
+examples/, tests/  usage examples, notebooks, and automated unit, security & invariant tests
 ```
 
 ## Limitations & intended use
@@ -276,8 +334,9 @@ aws/               (local, gitignored) account-specific fleet-launch scripts
 
 ## Documentation
 
-- [Usage](docs/usage.md) · [Pipeline](docs/pipeline.md) · [Architecture](docs/architecture.md)
-- [Evaluation](docs/evaluation.md) · [Data format](docs/data_format.md) · [Model card](docs/model_card.md)
+- [Usage](docs/usage.md) · [Pipeline](docs/pipeline.md) · [Architecture](docs/architecture.md) · [Changelog](CHANGELOG.md) · [Releasing & PyPI](docs/releasing.md)
+- **[Bramhaand Multi-Survey Live Broker (`Rubin/LSST + Roman`)](docs/broker.md)** · **[`BinML-LSST` Architecture & `v1`/`v2` Benchmarks](docs/lsst_architecture.md)** · **[Operations, Security, Cost & Scaling](docs/operations_security_scaling.md)** · **[BinML v2.2 Scientific Verification & Literature Audit](docs/scientific_verification_v2.md)** · [System Proposal](docs/proposal.md)
+- [Evaluation](docs/evaluation.md) · [Data format](docs/data_format.md) · [Model card](docs/model_card.md) · [AWS & Training Plan](docs/aws_v2_credits_plan.md)
 - [Glossary](docs/glossary.md) · [Leakage audit](docs/leakage_audit.md) · [Legacy 3-class model](docs/legacy_3class.md)
 - Runnable example: [`examples/quickstart.py`](examples/quickstart.py)
 - Notebooks (executed, with plots; run by the test suite):
