@@ -1740,7 +1740,7 @@ function renderSimLsstResults(res) {
   const col = LSST_CLASS_COLORS[topCls] || '#38BDF8';
   const lblEl = document.getElementById('simVerdictLabel');
   if (lblEl) {
-    lblEl.textContent = isFlat ? 'Flat' : `BinML-LSST v2.1: ${topCls} ${(topProb * 100).toFixed(1)}%`;
+    lblEl.textContent = isFlat ? 'Flat' : `BinML-LSST v5: ${topCls} ${(topProb * 100).toFixed(1)}%`;
     lblEl.style.color = col;
     lblEl.classList.remove('hidden');
   }
@@ -2920,6 +2920,8 @@ function renderLsstInspector(item, phot) {
   const metaEl = document.getElementById('lsstInspMetaChips');
   if (metaEl) metaEl.innerHTML = chips.join('');
 
+  renderLsstKnownCatalogs(item);
+
   const isV2 = Boolean(state.lsst.status?.model?.is_v2 || Object.keys(probs).length >= 19);
   const finkBtn = document.getElementById('lsstBtnFinkPortal');
   const portalTxt = document.getElementById('lsstBtnPortalText');
@@ -3058,6 +3060,152 @@ function renderLsstCutout(item) {
   applyStep(queue[0]);
 }
 
+function renderLsstKnownCatalogs(item) {
+  const grid = document.getElementById('lsstXmatchGrid');
+  if (!grid || !item) return;
+  const oid = String(item.dia_object_id || '');
+  state.lsst.xmatchCache = state.lsst.xmatchCache || {};
+  const cached = state.lsst.xmatchCache[oid];
+  if (cached) {
+    renderLsstXmatchCards(cached);
+    return;
+  }
+  const cards = [];
+  if (item.tns_name) {
+    cards.push(`
+      <div class="lsst-xm-card matched">
+        <div class="lsst-xm-top"><span class="lsst-xm-cat">TNS</span><span class="lsst-xm-sep mono">Known</span></div>
+        <div class="lsst-xm-name mono">${esc(item.tns_name)}</div>
+        <div class="lsst-xm-sub">${esc(item.tns_type || 'Unclassified AT report')}</div>
+      </div>`);
+  }
+  if (item.vsx_type) {
+    cards.push(`
+      <div class="lsst-xm-card matched">
+        <div class="lsst-xm-top"><span class="lsst-xm-cat">AAVSO VSX</span><span class="lsst-xm-sep mono">Known</span></div>
+        <div class="lsst-xm-name">${esc(item.vsx_type)}</div>
+        <div class="lsst-xm-sub">Cataloged variable star</div>
+      </div>`);
+  }
+  if (item.simbad_otype) {
+    cards.push(`
+      <div class="lsst-xm-card matched">
+        <div class="lsst-xm-top"><span class="lsst-xm-cat">SIMBAD</span><span class="lsst-xm-sep mono">Known</span></div>
+        <div class="lsst-xm-name">${esc(item.simbad_otype)}</div>
+        <div class="lsst-xm-sub">Astronomical database match</div>
+      </div>`);
+  }
+  if (item.gaia_name) {
+    cards.push(`
+      <div class="lsst-xm-card matched">
+        <div class="lsst-xm-top"><span class="lsst-xm-cat">Gaia DR3</span><span class="lsst-xm-sep mono">Known</span></div>
+        <div class="lsst-xm-name mono">${esc(item.gaia_name)}</div>
+        <div class="lsst-xm-sub">Astrometric counterpart</div>
+      </div>`);
+  }
+  setText('lsstXmatchSummary', cards.length ? `${cards.length} known catalog match${cards.length === 1 ? '' : 'es'} · click Cross-Match for live SIMBAD / VSX / Gaia` : 'Click Cross-Match to query SIMBAD · AAVSO VSX · Gaia DR3 · ANTARES');
+  grid.innerHTML = cards.length
+    ? cards.join('')
+    : '<div class="muted" style="font-size:12px">No stored catalog match yet — click <strong>Cross-Match</strong> to query SIMBAD, AAVSO VSX, Gaia DR3, and ANTARES catalogs live.</div>';
+}
+
+function renderLsstXmatchCards(data) {
+  const grid = document.getElementById('lsstXmatchGrid');
+  if (!grid || !data) return;
+  const cards = [];
+  const matches = data.matches || [];
+  for (const m of matches) {
+    const cat = String(m.catalog || '').replace('GAIA_DR3', 'Gaia DR3');
+    const sep = m.sep_arcsec != null ? `${Number(m.sep_arcsec).toFixed(2)}″` : '';
+    if (m.matched) {
+      const subParts = [];
+      if (m.otype) subParts.push(m.otype);
+      if (m.period_days != null) subParts.push(`P=${Number(m.period_days).toFixed(3)}d`);
+      if (m.mag_g != null) subParts.push(`G=${Number(m.mag_g).toFixed(2)}`);
+      if (m.parallax_mas != null) subParts.push(`π=${Number(m.parallax_mas).toFixed(2)} mas`);
+      cards.push(`
+        <div class="lsst-xm-card matched">
+          <div class="lsst-xm-top"><span class="lsst-xm-cat">${esc(cat)}</span><span class="lsst-xm-sep mono">${esc(sep)}</span></div>
+          <div class="lsst-xm-name">${esc(m.match_name || m.otype || 'Matched')}</div>
+          <div class="lsst-xm-sub">${esc(subParts.join(' · ') || 'Catalog counterpart')}</div>
+        </div>`);
+    } else {
+      cards.push(`
+        <div class="lsst-xm-card">
+          <div class="lsst-xm-top"><span class="lsst-xm-cat">${esc(cat)}</span><span class="lsst-xm-sep mono">${m.status === 'error' ? 'Timeout' : 'No match'}</span></div>
+          <div class="lsst-xm-sub">${m.status === 'error' ? 'Upstream catalog unavailable' : 'No source within cone radius'}</div>
+        </div>`);
+    }
+  }
+  const antCats = data.antares_catalogs || [];
+  for (const ac of antCats) {
+    const sep = ac.sep_arcsec != null ? `${Number(ac.sep_arcsec).toFixed(2)}″` : '';
+    const extraParts = [];
+    if (ac.otype) extraParts.push(ac.otype);
+    if (ac.extra?.discovery_date) extraParts.push(`disc ${ac.extra.discovery_date}`);
+    if (ac.extra?.redshift != null) extraParts.push(`z=${ac.extra.redshift}`);
+    if (ac.extra?.photo_z != null) extraParts.push(`z_phot=${Number(ac.extra.photo_z).toFixed(3)}`);
+    cards.push(`
+      <div class="lsst-xm-card matched">
+        <div class="lsst-xm-top"><span class="lsst-xm-cat">${esc(String(ac.catalog || '').replace(/_/g, ' '))}</span><span class="lsst-xm-sep mono">${esc(sep)}</span></div>
+        <div class="lsst-xm-name">${esc(ac.match_name || ac.catalog)}</div>
+        <div class="lsst-xm-sub">${esc(extraParts.join(' · ') || 'ANTARES catalog match')}</div>
+      </div>`);
+  }
+  const nHit = matches.filter((m) => m.matched).length + antCats.length;
+  setText('lsstXmatchSummary', nHit > 0 ? `${data.summary || 'Matched'} · ${nHit} catalog hit${nHit === 1 ? '' : 's'}` : 'No catalog match within search cone');
+
+  const mm = data.v5_cutout_refined || data.v32_refined;
+  if (mm && mm.top_class) {
+    const pct = mm.top_prob != null ? `${(Number(mm.top_prob) * 100).toFixed(1)}%` : '';
+    const mods = ['LC'];
+    const catsUsed = mm.catalogs_used || data.v32_refined?.catalogs_used || [];
+    for (const c of catsUsed) mods.push(c);
+    if (data.v5_cutout_refined) mods.push('3-ch Cutout');
+    const cset = Array.isArray(mm.conformal_set_95) && mm.conformal_set_95.length
+      ? `95% set: {${mm.conformal_set_95.slice(0, 4).join(', ')}${mm.conformal_set_95.length > 4 ? ', …' : ''}}`
+      : '';
+    const mInfo = data.v5_cutout_refined?.morphology;
+    const morphParts = [];
+    if (mInfo) {
+      if (mInfo.tpl_peak_offset_px != null) morphParts.push(`host offset ${Number(mInfo.tpl_peak_offset_px).toFixed(1)} px`);
+      if (mInfo.tpl_concentration != null) morphParts.push(`conc ${Number(mInfo.tpl_concentration).toFixed(2)}`);
+      if (mInfo.diff_dipole_ratio != null) morphParts.push(`dipole ${Number(mInfo.diff_dipole_ratio).toFixed(2)}`);
+    }
+    const subLine = [cset, morphParts.join(' · ')].filter(Boolean).join(' · ');
+    cards.unshift(`
+      <div class="lsst-xm-card matched" style="grid-column:1 / -1;border-color:rgba(99,179,237,0.45)">
+        <div class="lsst-xm-top">
+          <span class="lsst-xm-cat">${data.v5_cutout_refined ? 'BinML v5 Multimodal Refined' : 'BinML v3.2 Catalog Refined'}</span>
+          <span class="lsst-xm-sep mono">${esc(mods.join(' + '))}</span>
+        </div>
+        <div class="lsst-xm-name">${esc(mm.top_class)} <span class="mono" style="opacity:.85">${esc(pct)}</span></div>
+        <div class="lsst-xm-sub">${esc(subLine || 'Multimodal context refinement')}</div>
+      </div>`);
+  }
+  grid.innerHTML = cards.join('');
+}
+
+async function runLsstXmatch() {
+  const item = state.lsst.currentItem;
+  if (!item?.dia_object_id) return;
+  const oid = String(item.dia_object_id);
+  const btn = document.getElementById('btnLsstRunXmatch');
+  const grid = document.getElementById('lsstXmatchGrid');
+  if (btn) { btn.disabled = true; btn.textContent = 'Querying…'; }
+  if (grid) grid.innerHTML = '<div class="muted" style="font-size:12px">Querying SIMBAD, AAVSO VSX, Gaia DR3, and ANTARES catalogs…</div>';
+  try {
+    const res = await apiJson(`/api/v1/lsst/alerts/${encodeURIComponent(oid)}/xmatch`, { method: 'POST' });
+    state.lsst.xmatchCache = state.lsst.xmatchCache || {};
+    state.lsst.xmatchCache[oid] = res;
+    if (state.lsst.selectedOid === oid) renderLsstXmatchCards(res);
+  } catch (err) {
+    if (grid) grid.innerHTML = `<div class="muted" style="font-size:12px">Cross-match failed: ${esc(err.message)}</div>`;
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Cross-Match'; }
+  }
+}
+
 function resetLsstEpochCutout() {
   state.lsst.selectedEpochIdx = -1;
   document.getElementById('lsstEpochCutoutStrip')?.classList.add('hidden');
@@ -3103,14 +3251,17 @@ function renderLsstEpochCutout(epochIdx) {
 
   const qsDsid = pt.dsid ? `&dia_source_id=${encodeURIComponent(pt.dsid)}` : '';
   const specs = [
-    { kind: 'science', imgId: 'lsstEpochImgSci', fbId: 'lsstEpochFbSci' },
-    { kind: 'template', imgId: 'lsstEpochImgTmp', fbId: 'lsstEpochFbTmp' },
-    { kind: 'difference', imgId: 'lsstEpochImgDiff', fbId: 'lsstEpochFbDiff' },
+    { kind: 'science', imgId: 'lsstEpochImgSci', fbId: 'lsstEpochFbSci', linkId: 'lsstEpochLinkSci' },
+    { kind: 'template', imgId: 'lsstEpochImgTmp', fbId: 'lsstEpochFbTmp', linkId: 'lsstEpochLinkTmp' },
+    { kind: 'difference', imgId: 'lsstEpochImgDiff', fbId: 'lsstEpochFbDiff', linkId: 'lsstEpochLinkDiff' },
   ];
   for (const s of specs) {
     const im = document.getElementById(s.imgId);
     const fb = document.getElementById(s.fbId);
+    const lk = document.getElementById(s.linkId);
     if (!im) continue;
+    const url = `/api/v1/lsst/alerts/${encodeURIComponent(oid)}/cutout?kind=${s.kind}${qsDsid}`;
+    if (lk) lk.href = url;
     im.classList.remove('hidden');
     fb?.classList.add('hidden');
     im.onerror = () => {
@@ -3120,7 +3271,7 @@ function renderLsstEpochCutout(epochIdx) {
         fb.classList.remove('hidden');
       }
     };
-    im.src = `/api/v1/lsst/alerts/${encodeURIComponent(oid)}/cutout?kind=${s.kind}${qsDsid}`;
+    im.src = url;
   }
 
   // Draw crisp vertical epoch cursor line on the ANTARES Plotly chart (without re-fetching!)
@@ -3141,6 +3292,100 @@ function renderLsstActiveGraph(opts = {}) {
   renderLsstAntaresGraph(state.lsst.currentItem, opts);
 }
 
+async function renderLsstProbCurve(item) {
+  const plotEl = document.getElementById('lsstProbCurvePlot');
+  const metaEl = document.getElementById('lsstProbCurveMeta');
+  if (!item || !plotEl || !window.Plotly) return;
+  const oid = String(item.dia_object_id || '');
+  if (!oid) return;
+
+  if (state.lsst.probCurveAbort) state.lsst.probCurveAbort.abort();
+  const ctrl = new AbortController();
+  state.lsst.probCurveAbort = ctrl;
+  state.lsst.probCurveCache = state.lsst.probCurveCache || {};
+
+  let data = state.lsst.probCurveCache[oid];
+  if (!data) {
+    if (metaEl) metaEl.textContent = 'Computing causal probability curve…';
+    Plotly.react(plotEl, [], {
+      paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)', font: PLOTLY_FONT,
+      margin: { t: 12, r: 16, b: 28, l: 42 },
+      annotations: [{ text: 'Computing causal P(class | t ≤ tₖ)…', showarrow: false, font: { color: '#9CA3B2', size: 12 } }],
+    }, { displayModeBar: false, responsive: true });
+    try {
+      data = await apiJson(`/api/v1/lsst/alerts/${encodeURIComponent(oid)}/prob-curve`, { signal: ctrl.signal });
+      if (ctrl.signal.aborted || state.lsst.selectedOid !== oid) return;
+      state.lsst.probCurveCache[oid] = data;
+    } catch (err) {
+      if (err.name === 'AbortError') return;
+      if (metaEl) metaEl.textContent = 'Probability curve unavailable';
+      Plotly.react(plotEl, [], {
+        paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)', font: PLOTLY_FONT,
+        annotations: [{ text: 'Causal probability curve unavailable for this alert', showarrow: false, font: { color: '#9CA3B2', size: 11.5 } }],
+      }, { displayModeBar: false, responsive: true });
+      return;
+    }
+  }
+
+  const pts = data.points || [];
+  const tracked = data.tracked_classes || [];
+  if (!pts.length || !tracked.length) {
+    if (metaEl) metaEl.textContent = 'Not enough epochs yet';
+    Plotly.react(plotEl, [], {
+      paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)', font: PLOTLY_FONT,
+      margin: { t: 12, r: 16, b: 28, l: 42 },
+      annotations: [{ text: 'Not enough epochs yet for probability curve', showarrow: false, font: { color: '#9CA3B2', size: 11.5 } }],
+    }, { displayModeBar: false, responsive: true });
+    return;
+  }
+
+  const palette = ['#38BDF8', '#F59E0B', '#A78BFA'];
+  const xs = pts.map((p) => p.mjd);
+  const traces = tracked.map((cls, idx) => ({
+    x: xs,
+    y: pts.map((p) => +(Number(p.probs?.[cls] || 0) * 100).toFixed(1)),
+    customdata: pts.map((p) => [p.n_obs, p.dt_days]),
+    name: cls,
+    type: 'scatter',
+    mode: 'lines+markers',
+    line: { color: palette[idx % palette.length], width: idx === 0 ? 2.6 : 1.7, shape: 'spline', smoothing: 0.4 },
+    marker: { size: idx === 0 ? 5.5 : 4, color: palette[idx % palette.length] },
+    fill: idx === 0 ? 'tozeroy' : 'none',
+    fillcolor: idx === 0 ? 'rgba(56, 189, 248, 0.10)' : undefined,
+    hovertemplate: `<b>${esc(cls)}</b>: %{y:.1f}%<br>MJD %{x:.2f} (Δt=%{customdata[1]}d, n=%{customdata[0]})<extra></extra>`,
+  }));
+
+  const lead = tracked[0];
+  const pStart = (Number(pts[0].probs?.[lead] || 0) * 100).toFixed(1);
+  const pEnd = (Number(pts[pts.length - 1].probs?.[lead] || 0) * 100).toFixed(1);
+  if (metaEl) metaEl.textContent = `${lead}: ${pStart}% → ${pEnd}% (${pts.length} causal epochs)`;
+
+  Plotly.react(plotEl, traces, {
+    paper_bgcolor: 'rgba(0,0,0,0)',
+    plot_bgcolor: 'rgba(15,23,42,0.28)',
+    font: PLOTLY_FONT,
+    margin: { t: 24, r: 14, b: 32, l: 44 },
+    hovermode: 'x unified',
+    legend: { orientation: 'h', y: 1.18, x: 0, font: { size: 11 } },
+    xaxis: {
+      title: { text: 'MJD', font: { size: 10.5, color: '#9CA3B2' } },
+      gridcolor: 'rgba(148,163,184,0.10)',
+      tickfont: { size: 10, color: '#9CA3B2' },
+    },
+    yaxis: {
+      title: { text: 'P (%)', font: { size: 10.5, color: '#9CA3B2' } },
+      range: [0, 104],
+      dtick: 25,
+      gridcolor: 'rgba(148,163,184,0.12)',
+      tickfont: { size: 10, color: '#9CA3B2' },
+    },
+    shapes: [{
+      type: 'line', xref: 'paper', x0: 0, x1: 1, y0: 85, y1: 85,
+      line: { color: 'rgba(52, 211, 153, 0.45)', width: 1, dash: 'dot' },
+    }],
+  }, { displayModeBar: false, responsive: true });
+}
+
 async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
   const plotEl = document.getElementById('lsstLcPlot');
   if (!item || !plotEl) return;
@@ -3149,6 +3394,7 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
   const refBtn = document.getElementById('btnLsstGraphRefresh');
   state.lsst.epochPoints = [];
   resetLsstEpochCutout();
+  renderLsstProbCurve(item);
 
   if (state.lsst.antaresAbort) state.lsst.antaresAbort.abort();
   const ctrl = new AbortController();
@@ -4201,6 +4447,15 @@ function wireEvents() {
   document.getElementById('btnLsstGraphRefresh')?.addEventListener('click', () => {
     if (state.lsst.currentItem) renderLsstAntaresGraph(state.lsst.currentItem, { forceRefresh: true });
   });
+  document.getElementById('btnLsstOpenEpochCutouts')?.addEventListener('click', () => {
+    const pts = state.lsst.epochPoints || [];
+    if (pts.length > 0) {
+      renderLsstEpochCutout(pts.length - 1);
+    } else if (state.lsst.currentItem) {
+      showToast('No detection epochs available yet for cutouts');
+    }
+  });
+  document.getElementById('btnLsstRunXmatch')?.addEventListener('click', () => runLsstXmatch());
   document.getElementById('btnLsstEpochPrev')?.addEventListener('click', () => {
     if (state.lsst.selectedEpochIdx > 0) renderLsstEpochCutout(state.lsst.selectedEpochIdx - 1);
   });

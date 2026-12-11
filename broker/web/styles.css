@@ -1880,37 +1880,6 @@ input[type="range"]::-webkit-slider-thumb {
   color: var(--text-dim);
   letter-spacing: 0.01em;
 }
-/* Prominent Streaming Accuracy Callout (Non-Floating, In-Flow) */
-.accuracy-callout {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px 14px;
-  padding: 10px 15px;
-  margin-bottom: 14px;
-  border-radius: 9px;
-  border: 1px solid rgba(56, 189, 248, 0.32);
-  background: linear-gradient(90deg, rgba(56, 189, 248, 0.10), rgba(52, 211, 153, 0.06) 65%, rgba(20, 23, 31, 0.92));
-}
-.accuracy-callout-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  font-weight: 700;
-  color: #F3F4F6;
-  letter-spacing: -0.01em;
-  white-space: nowrap;
-}
-.accuracy-callout-text {
-  font-size: 12.5px;
-  color: #CBD5E1;
-  line-height: 1.45;
-}
-.accuracy-callout-text strong {
-  color: #7DD3FC;
-  font-weight: 600;
-}
 
 .preset-title { font-size: 13px; font-weight: 600; color: var(--text-bright); margin-top: 3px; }
 
@@ -2084,16 +2053,75 @@ input[type="range"]::-webkit-slider-thumb {
    Per-Epoch Clickable Rubin Cutout Strip (In-Flow, Zero Floating)
    ========================================================================== */
 .epoch-cutout-hint {
-  margin-top: 8px;
-  padding: 7px 12px;
+  margin-top: 10px;
+  padding: 8px 12px;
   border-radius: 8px;
-  border: 1px dashed rgba(255, 255, 255, 0.11);
+  border: 1px dashed rgba(255, 255, 255, 0.12);
   background: rgba(255, 255, 255, 0.02);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.epoch-cutout-hint-note {
   color: var(--text-dim);
   font-size: 11.5px;
   line-height: 1.4;
 }
-.epoch-cutout-hint strong { color: var(--text-muted); font-weight: 600; }
+.epoch-cutout-hint-note strong { color: var(--text-muted); font-weight: 600; }
+a.epoch-stamp-frame {
+  display: block;
+  cursor: zoom-in;
+  transition: border-color 0.14s ease;
+}
+a.epoch-stamp-frame:hover {
+  border-color: #38BDF8;
+}
+.lsst-xmatch-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+  gap: 8px;
+}
+.lsst-xm-card {
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.lsst-xm-card.matched {
+  border-color: rgba(52, 211, 153, 0.34);
+  background: rgba(52, 211, 153, 0.055);
+}
+.lsst-xm-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.lsst-xm-cat {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.lsst-xm-sep {
+  font-size: 10px;
+  color: var(--text-dim);
+}
+.lsst-xm-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-bright);
+  word-break: break-word;
+}
+.lsst-xm-sub {
+  font-size: 11px;
+  color: var(--text-dim);
+}
 
 .epoch-cutout-strip {
   margin-top: 10px;
