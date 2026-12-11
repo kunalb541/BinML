@@ -3387,7 +3387,12 @@ async function renderLsstProbCurve(item) {
       && Number(tnsRep.lastmodified_mjd) > tMjd + 0.5
       && (Number(tnsRep.lastmodified_mjd) - lastObsMjd) <= 90
     );
-    const tAnchorRight = !hasTypedLine && tMjd >= lastObsMjd;
+    const firstObsMjd = Number(pts[0].mjd);
+    const mMjdVal = hasTypedLine ? Number(tnsRep.lastmodified_mjd) : null;
+    const xMinMjd = Math.min(firstObsMjd, tMjd);
+    const xMaxMjd = Math.max(lastObsMjd, tMjd, mMjdVal != null ? mMjdVal : lastObsMjd);
+    const xSpan = Math.max(xMaxMjd - xMinMjd, 1e-6);
+    const tAnchorRight = (tMjd - xMinMjd) / xSpan > 0.72;
     shapes.push({
       type: 'line', xref: 'x', yref: 'paper', x0: tIso, x1: tIso, y0: 0, y1: 1,
       line: { color: '#FBBF24', width: 1.8, dash: 'dash' },
@@ -3405,9 +3410,10 @@ async function renderLsstProbCurve(item) {
       borderwidth: 1, borderpad: 3,
     });
     if (hasTypedLine) {
-      const mMjd = Number(tnsRep.lastmodified_mjd);
+      const mMjd = mMjdVal;
       const mIso = mjdToIso(mMjd);
       const mDate = tnsRep.lastmodified_utc ? fmtShortDate(tnsRep.lastmodified_utc) : `MJD ${mMjd.toFixed(1)}`;
+      const mAnchorRight = (mMjd - xMinMjd) / xSpan > 0.72;
       shapes.push({
         type: 'line', xref: 'x', yref: 'paper', x0: mIso, x1: mIso, y0: 0, y1: 1,
         line: { color: '#34D399', width: 1.6, dash: 'dash' },
@@ -3416,7 +3422,9 @@ async function renderLsstProbCurve(item) {
         x: mIso, y: 0.78, xref: 'x', yref: 'paper',
         text: esc(`Typed ${tnsRep.type} · ${mDate}`),
         showarrow: false,
-        xanchor: 'right', yanchor: 'top', xshift: -5,
+        xanchor: mAnchorRight ? 'right' : 'left',
+        yanchor: 'top',
+        xshift: mAnchorRight ? -5 : 5,
         font: { size: 10, color: '#A7F3D0' },
         bgcolor: 'rgba(15, 23, 42, 0.88)',
         bordercolor: 'rgba(52, 211, 153, 0.55)',

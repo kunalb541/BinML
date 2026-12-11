@@ -52,17 +52,19 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 COPY pyproject.toml README.md LICENSE ./
+RUN pip install --upgrade pip "setuptools>=77.0.3" wheel && \
+    pip install numpy onnxruntime fastapi uvicorn httpx duckdb pyarrow pandas && \
+    useradd -r -u 10001 -m broker && \
+    mkdir -p /data /data/lsst_v2_onnx /data/lsst_v1_onnx /app/models/lsst_v2_onnx /app/models/lsst_v1_onnx && \
+    chown -R broker:broker /data
+
 COPY binml ./binml
 COPY pipeline ./pipeline
 COPY broker ./broker
 COPY --from=exporter /build/binml-gapaware.onnx /app/models/binml-gapaware.onnx
 
-RUN pip install --upgrade pip "setuptools>=77.0.3" wheel && \
-    pip install numpy onnxruntime fastapi uvicorn httpx duckdb pyarrow pandas && \
-    pip install --no-deps --no-build-isolation -e . && \
-    useradd -r -u 10001 -m broker && \
-    mkdir -p /data /data/lsst_v2_onnx /data/lsst_v1_onnx /app/models/lsst_v2_onnx /app/models/lsst_v1_onnx && \
-    chown -R broker:broker /data && chown -R root:root /app
+RUN pip install --no-deps --no-build-isolation -e . && \
+    chown -R root:root /app
 
 USER broker
 # Pre-install DuckDB httpfs extension into broker user's home so runtime works offline/read-only
