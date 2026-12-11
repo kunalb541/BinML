@@ -17,7 +17,12 @@ import httpx
 
 from .db import angular_sep_deg
 
-SIMBAD_TAP_URL = "https://simbad.cds.unistra.fr/simbad/sim-tap/sync"
+SIMBAD_TAP_URLS = (
+    "https://simbad.cfa.harvard.edu/simbad/sim-tap/sync",
+    "https://simbad.idia.ac.za/simbad/sim-tap/sync",
+    "https://simbad.cds.unistra.fr/simbad/sim-tap/sync",
+)
+SIMBAD_TAP_URL = SIMBAD_TAP_URLS[0]
 VSX_API_URL = "https://vsx.aavso.org/index.php"
 GAIA_TAP_URL = "https://gea.esac.esa.int/tap-server/tap/sync"
 
@@ -100,40 +105,44 @@ class CatalogMatcher:
             f"WHERE 1 = CONTAINS(POINT('ICRS', ra, dec), CIRCLE('ICRS', {ra_deg:.7f}, {dec_deg:.7f}, {sr_deg:.7f})) "
             "ORDER BY dist_deg ASC"
         )
-        try:
-            if sem is not None:
-                async with sem:
+        last_exc: Optional[Exception] = None
+        for tap_url in SIMBAD_TAP_URLS:
+            try:
+                if sem is not None:
+                    async with sem:
+                        resp = await client.post(
+                            tap_url,
+                            data={"request": "doQuery", "lang": "adql", "format": "json", "query": adql},
+                            timeout=self.timeout_s,
+                        )
+                else:
                     resp = await client.post(
-                        SIMBAD_TAP_URL,
+                        tap_url,
                         data={"request": "doQuery", "lang": "adql", "format": "json", "query": adql},
                         timeout=self.timeout_s,
                     )
-            else:
-                resp = await client.post(
-                    SIMBAD_TAP_URL,
-                    data={"request": "doQuery", "lang": "adql", "format": "json", "query": adql},
-                    timeout=self.timeout_s,
+                resp.raise_for_status()
+                payload = resp.json()
+                rows = payload.get("data") or []
+                if not rows:
+                    return {"catalog": "SIMBAD", "matched": False, "status": "ok", "raw": {"count": 0, "mirror": tap_url}}
+                main_id, otype, ra_m, dec_m, dist_deg = rows[0]
+                sep = float(dist_deg) * 3600.0 if dist_deg is not None else (
+                    angular_sep_deg(ra_deg, dec_deg, float(ra_m), float(dec_m)) * 3600.0
                 )
-            resp.raise_for_status()
-            payload = resp.json()
-            rows = payload.get("data") or []
-            if not rows:
-                return {"catalog": "SIMBAD", "matched": False, "status": "ok", "raw": {"count": 0}}
-            main_id, otype, ra_m, dec_m, dist_deg = rows[0]
-            sep = float(dist_deg) * 3600.0 if dist_deg is not None else (
-                angular_sep_deg(ra_deg, dec_deg, float(ra_m), float(dec_m)) * 3600.0
-            )
-            return {
-                "catalog": "SIMBAD",
-                "matched": True,
-                "match_name": str(main_id).strip(),
-                "otype": str(otype).strip() if otype else None,
-                "sep_arcsec": round(sep, 3),
-                "status": "ok",
-                "raw": {"ra": ra_m, "dec": dec_m, "n_within_radius": len(rows)},
-            }
-        except Exception as exc:
-            return {"catalog": "SIMBAD", "matched": False, "status": "error", "raw": {"error": str(exc)}}
+                return {
+                    "catalog": "SIMBAD",
+                    "matched": True,
+                    "match_name": str(main_id).strip(),
+                    "otype": str(otype).strip() if otype else None,
+                    "sep_arcsec": round(sep, 3),
+                    "status": "ok",
+                    "raw": {"ra": ra_m, "dec": dec_m, "n_within_radius": len(rows), "mirror": tap_url},
+                }
+            except Exception as exc:
+                last_exc = exc
+                continue
+        return {"catalog": "SIMBAD", "matched": False, "status": "error", "raw": {"error": str(last_exc)}}
 
     async def query_vsx(
         self, client: httpx.AsyncClient, ra_deg: float, dec_deg: float, radius_arcsec: float = 5.0,
@@ -211,7 +220,8 @@ class CatalogMatcher:
         self._validate_coords(ra_deg, dec_deg, radius_arcsec)
         sr_deg = radius_arcsec / 3600.0
         adql = (
-            "SELECT TOP 3 source_id, ra, dec, phot_g_mean_mag, bp_rp, parallax, pmra, pmdec, "
+            "SELECT TOP 3 source_id, ra, dec, phot_g_mean_mag, bp_rp, parallax, parallax_over_error, pm, pmra, pmdec, "
+            "ruwe, classprob_dsc_combmod_star, classprob_dsc_combmod_galaxy, classprob_dsc_combmod_quasar, phot_variable_flag, "
             f"DISTANCE(POINT('ICRS', ra, dec), POINT('ICRS', {ra_deg:.7f}, {dec_deg:.7f})) AS dist_deg "
             "FROM gaiadr3.gaia_source "
             f"WHERE 1 = CONTAINS(POINT('ICRS', ra, dec), CIRCLE('ICRS', {ra_deg:.7f}, {dec_deg:.7f}, {sr_deg:.7f})) "
@@ -236,7 +246,10 @@ class CatalogMatcher:
             rows = payload.get("data") or []
             if not rows:
                 return {"catalog": "GAIA_DR3", "matched": False, "status": "ok", "raw": {"count": 0}}
-            src_id, ra_g, dec_g, mag_g, bp_rp, plx, pmra, pmdec, dist_deg = rows[0]
+            (
+                src_id, ra_g, dec_g, mag_g, bp_rp, plx, plx_snr, pm, pmra, pmdec,
+                ruwe, p_star, p_gal, p_qso, var_flag, dist_deg,
+            ) = rows[0]
             sep = float(dist_deg) * 3600.0 if dist_deg is not None else (
                 angular_sep_deg(ra_deg, dec_deg, float(ra_g), float(dec_g)) * 3600.0
             )
@@ -244,13 +257,21 @@ class CatalogMatcher:
                 "catalog": "GAIA_DR3",
                 "matched": True,
                 "match_name": f"Gaia DR3 {src_id}",
-                "otype": "Star",
+                "otype": "QSO" if (p_qso is not None and float(p_qso) > 0.7) else ("Galaxy" if (p_gal is not None and float(p_gal) > 0.7) else "Star"),
                 "sep_arcsec": round(sep, 3),
                 "mag_g": None if mag_g is None else round(float(mag_g), 3),
+                "g_mag": None if mag_g is None else round(float(mag_g), 3),
                 "bp_rp": None if bp_rp is None else round(float(bp_rp), 3),
                 "parallax_mas": None if plx is None else round(float(plx), 4),
+                "plx_snr": None if plx_snr is None else round(float(plx_snr), 3),
+                "pm": None if pm is None else round(float(pm), 3),
                 "pmra": None if pmra is None else round(float(pmra), 3),
                 "pmdec": None if pmdec is None else round(float(pmdec), 3),
+                "ruwe": None if ruwe is None else round(float(ruwe), 3),
+                "p_star": None if p_star is None else round(float(p_star), 4),
+                "p_gal": None if p_gal is None else round(float(p_gal), 4),
+                "p_qso": None if p_qso is None else round(float(p_qso), 4),
+                "is_var": str(var_flag or "").strip().upper() == "VARIABLE",
                 "status": "ok",
                 "raw": {"source_id": str(src_id), "n_within_radius": len(rows)},
             }

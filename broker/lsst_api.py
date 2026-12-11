@@ -776,6 +776,13 @@ def build_lsst_router(
                         extra["discovery_date"] = str(props["discoverydate"])[:10]
                     if props.get("redshift") not in (None, "", -999, -9999):
                         extra["redshift"] = props["redshift"]
+                elif cn == "allwise":
+                    for wk, dstk in (("w1mpro", "w1"), ("w2mpro", "w2"), ("w3mpro", "w3"), ("ext_flg", "ext_flg")):
+                        if props.get(wk) not in (None, "", -999, -9999):
+                            try:
+                                extra[dstk] = float(props[wk])
+                            except Exception:
+                                pass
                 elif props.get("z") not in (None, "", -999, -9999):
                     extra["redshift"] = props["z"]
                 elif props.get("z_phot_median") not in (None, "", -999, -9999):
@@ -804,6 +811,34 @@ def build_lsst_router(
             "gaia_name": row.get("gaia_name"),
             "hostgal_photoz": row.get("hostgal_photoz"),
         }
+        # Optional v3.2 Factored Gaia DR3 + AllWISE residual refinement (pure NumPy, < 0.5 ms)
+        v32_refined = None
+        if scorer is not None and hasattr(scorer, "refine_with_catalogs"):
+            try:
+                probs_raw = row.get("probabilities_json") or row.get("probabilities")
+                if isinstance(probs_raw, str):
+                    probs_raw = json.loads(probs_raw)
+                if isinstance(probs_raw, dict) and "Flat" not in probs_raw:
+                    gaia_m = next((m for m in matches if m.get("catalog") == "GAIA_DR3" and m.get("matched")), None)
+                    wise_c = next((c for c in antares_cats if c.get("catalog") == "allwise"), None)
+                    wise_m = None
+                    if wise_c and isinstance(wise_c.get("extra"), dict) and wise_c.get("sep_arcsec") is not None:
+                        wise_m = {"sep_arcsec": wise_c["sep_arcsec"], **wise_c["extra"]}
+                    # Approximate |sin(gal_b)| from (ra, dec)
+                    ra_r, dec_r = math.radians(ra_f), math.radians(dec_f)
+                    sin_b = math.sin(math.radians(27.12825)) * math.sin(dec_r) + math.cos(math.radians(27.12825)) * math.cos(dec_r) * math.cos(ra_r - math.radians(192.85948))
+                    v32_refined = scorer.refine_with_catalogs(
+                        probs_raw,
+                        gaia=gaia_m,
+                        wise=wise_m,
+                        n_obs=int(row.get("n_valid_obs") or 10),
+                        jsd=float(row.get("epistemic_jsd") or 0.0),
+                        maha_norm=float(row.get("mahalanobis_norm_score") or 0.6),
+                        abs_sin_b=abs(sin_b),
+                    )
+            except Exception:
+                v32_refined = None
+
         payload = {
             "dia_object_id": str(dia_object_id),
             "ra_deg": ra_f,
@@ -812,6 +847,7 @@ def build_lsst_router(
             "matches": matches,
             "antares_catalogs": antares_cats,
             "known_stored": known_stored,
+            "v32_refined": v32_refined,
         }
         _xmatch_cache[cache_key] = payload
         while len(_xmatch_cache) > 512:

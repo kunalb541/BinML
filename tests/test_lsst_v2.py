@@ -1094,6 +1094,152 @@ def test_stage0_hierarchical_flat_detectability_gate(tmp_path):
     assert len(res_sn["probabilities"]) == N_CLASSES_LSST_V2
 
 
+def test_lsst_v21_fixconf_and_v32_catalog_fusion_parity_and_edge_cases(tmp_path):
+    """Verify FixConf bundle loading, exact PyTorch parity, and edge-case hardening of v3.2 `refine_with_catalogs`."""
+    pytest.importorskip("onnx")
+    pytest.importorskip("onnxruntime")
+    import json
+    import math
+    from pathlib import Path
+    import torch.nn as nn
+    from broker.lsst_scorer import OnnxLSSTEnsembleScorer
+    from pipeline.lsst.classes_lsst import CLASS_NAMES_LSST, N_CLASSES_LSST
+    from pipeline.lsst.model_lsst import BinMLv6LSST
+    from pipeline.lsst.onnx_export import export_lsst_model_to_onnx
+
+    # 1. Build a tiny v2 bundle WITHOUT gaia_wise_fusion_v32.json -> refine_with_catalogs returns None
+    bdir = tmp_path / "v2_v32_test"
+    bdir.mkdir()
+    torch.manual_seed(32)
+    m_v2 = build_binml_lsst_v2(d_model=32, n_heads=2, n_layers=1, embed_dim=16).eval()
+    export_lsst_model_to_onnx(m_v2, bdir / "m1.onnx", opset=17, verify=False)
+    pi = (np.ones(N_CLASSES_LSST_V2) / N_CLASSES_LSST_V2).tolist()
+    bundle = {
+        "bundle_version": "binml-lsst-v2.1-fixconf-v32-onnx",
+        "taxonomy": "elasticc2-20class",
+        "meta_dim": 15,
+        "class_names": list(CLASS_NAMES_LSST_V2),
+        "n_members": 1,
+        "members": [{
+            "seed": 1,
+            "onnx_file": "m1.onnx",
+            "calibration": {"temperature": 1.0, "prior_bias": [0.0] * N_CLASSES_LSST_V2, "nll_before": 1.0, "nll_after": 1.0, "ece_before": 0.05, "ece_after": 0.01, "normalize_logits": True},
+            "train_effective_prior": pi,
+            "mahalanobis": {"class_means": np.zeros((N_CLASSES_LSST_V2, 16)).tolist(), "precision": np.eye(16).tolist(), "threshold_95": 10.0, "threshold_99": 20.0},
+        }],
+        "ens_calibration": {"temperature": 1.0, "prior_bias": [0.0] * N_CLASSES_LSST_V2, "nll_before": 1.0, "nll_after": 1.0, "ece_before": 0.05, "ece_after": 0.01, "normalize_logits": False},
+        "balanced_prior": pi,
+        "sky_prior": pi,
+        "ens_maha_thresholds": [1.0, 1.4],
+        "conformal_q95_balanced": [0.95] * N_CLASSES_LSST_V2,
+        "conformal_q95_sky": [0.96] * N_CLASSES_LSST_V2,
+    }
+    (bdir / "lsst_v2_ens3_bundle.json").write_text(json.dumps(bundle))
+    sc_no_v32 = OnnxLSSTEnsembleScorer(bdir)
+    assert sc_no_v32.v32_fusion is None
+    probs_ok = {c: 1.0 / N_CLASSES_LSST_V2 for c in CLASS_NAMES_LSST_V2}
+    probs_ok["SNIa"] = 0.5
+    assert sc_no_v32.refine_with_catalogs(probs_ok, gaia={"sep_arcsec": 0.4}) is None
+
+    # 2. Build PyTorch reference g_net/w_net, serialize to gaia_wise_fusion_v32.json, and check exact parity!
+    torch.manual_seed(600)
+    g_net = nn.Sequential(
+        nn.Linear(16, 48), nn.LayerNorm(48), nn.GELU(approximate="tanh"), nn.Identity(),
+        nn.Linear(48, 32), nn.GELU(approximate="tanh"), nn.Identity(), nn.Linear(32, N_CLASSES_LSST_V2),
+    ).eval()
+    w_net = nn.Sequential(
+        nn.Linear(12, 24), nn.LayerNorm(24), nn.GELU(approximate="tanh"), nn.Identity(),
+        nn.Linear(24, N_CLASSES_LSST_V2),
+    ).eval()
+    temp = 0.88
+    state_dict = {f"g_net.{k}": v.detach().cpu().numpy().tolist() for k, v in g_net.state_dict().items()}
+    state_dict.update({f"w_net.{k}": v.detach().cpu().numpy().tolist() for k, v in w_net.state_dict().items()})
+    (bdir / "gaia_wise_fusion_v32.json").write_text(json.dumps({
+        "version": "binml-lsst-v3.2-factored-gaia-wise-test",
+        "gaia_max_sep": 2.0,
+        "wise_max_sep": 3.0,
+        "members": [{"seed": 600, "temp": temp, "state": state_dict}],
+    }))
+    sc = OnnxLSSTEnsembleScorer(bdir)
+    assert sc.v32_fusion is not None and len(sc.v32_fusion["members"]) == 1
+
+    gaia_in = {"sep_arcsec": 0.4, "g_mag": 19.5, "bp_rp": 0.8, "plx_snr": 2.1, "pm": 5.0, "ruwe": 1.1, "p_star": 0.1, "p_gal": 0.8, "p_qso": 0.1, "is_var": False}
+    wise_in = {"sep_arcsec": 1.1, "w1": 15.2, "w2": 14.5, "w3": 12.0, "ext_flg": 1}
+    res_np = sc.refine_with_catalogs(probs_ok, gaia=gaia_in, wise=wise_in, n_obs=15, jsd=0.02, maha_norm=0.7, abs_sin_b=0.45)
+    assert res_np is not None and res_np["catalogs_used"] == ["GAIA_DR3", "ALLWISE"]
+
+    with torch.no_grad():
+        p_t = torch.tensor([probs_ok[c] for c in CLASS_NAMES_LSST_V2], dtype=torch.float32)
+        p_t = p_t / p_t.sum()
+        log_p_t = torch.log(p_t.clamp(1e-7, 1.0))
+        g_t = torch.tensor([1.0, 0.4 / 2.0, 1.0, (19.5 - 19.0) / 3.0, 0.8 / 2.0, 2.1 / 10.0, math.log1p(5.0) / 4.0, 0.1, 0.1, 0.8, 0.1, 0.0], dtype=torch.float32)
+        w_t = torch.tensor([1.0, 1.1 / 3.0, (15.2 - 15.0) / 3.0, 0.7, (14.5 - 12.0) / 3.0, 1.0, 1.0, (19.5 - 15.2 - 3.0) / 2.0], dtype=torch.float32)
+        s_t = torch.tensor([math.log1p(15.0) / 4.0, 0.02, 0.7, 0.45], dtype=torch.float32)
+        z_t = (log_p_t + g_net(torch.cat([g_t, s_t])) + w_net(torch.cat([w_t, s_t]))) / temp
+        p_ref = torch.softmax(z_t.double(), dim=-1).numpy()
+    p_got = np.array([res_np["probabilities"][c] for c in CLASS_NAMES_LSST_V2], dtype=np.float64)
+    np.testing.assert_allclose(p_got, p_ref, atol=2e-5)
+
+    # 3. Edge-case hardening: NaN/Inf, negative n_obs/sep, boundary sep, missing keys, zero probs, string values, no g_mag leak
+    assert sc.refine_with_catalogs(probs_ok, gaia={"sep_arcsec": 5.0}, wise={"sep_arcsec": 5.0}) is None
+    assert sc.refine_with_catalogs(probs_ok, gaia={"sep_arcsec": -0.5}, wise={"sep_arcsec": -1.0}) is None
+    assert sc.refine_with_catalogs(probs_ok, gaia={}, wise={}) is None
+    assert sc.refine_with_catalogs({c: 0.0 for c in CLASS_NAMES_LSST_V2}, gaia={"sep_arcsec": 0.5}) is None
+    assert sc.refine_with_catalogs(probs_ok, gaia={"sep_arcsec": "bad"}, wise={"sep_arcsec": "N/A"}) is None
+
+    for kw in [
+        dict(probs_sky=probs_ok, gaia={"sep_arcsec": 0.0}, wise={"sep_arcsec": 0.0}),
+        dict(probs_sky=probs_ok, gaia={"sep_arcsec": 2.0}),
+        dict(probs_sky=probs_ok, gaia={"sep_arcsec": 0.5}, n_obs=-10),
+        dict(probs_sky=probs_ok, gaia={"sep_arcsec": 0.5, "g_mag": float("nan"), "bp_rp": float("inf"), "p_star": float("nan"), "p_gal": float("inf")}),
+        dict(probs_sky=probs_ok, wise={"sep_arcsec": 0.5, "w1": float("nan"), "w2": float("inf"), "ext_flg": float("nan")}),
+        dict(probs_sky=probs_ok, gaia={"sep_arcsec": 0.5}, jsd=float("nan"), maha_norm=float("inf"), abs_sin_b=float("nan")),
+        dict(probs_sky={**probs_ok, "SNIa": float("nan"), "SNII": -0.5}, gaia={"sep_arcsec": 0.5}),
+        dict(probs_sky=probs_ok, gaia={"sep_arcsec": "0.5", "g_mag": "bad", "is_var": "false"}, wise={"sep_arcsec": "1.0", "w1": "15.1", "ext_flg": "1"}),
+    ]:
+        out = sc.refine_with_catalogs(**kw)
+        assert out is not None
+        pvals = list(out["probabilities"].values())
+        assert all(math.isfinite(v) for v in pvals) and abs(sum(pvals) - 1.0) < 1e-3
+
+    # Unmatched Gaia (sep=5.0) must NOT leak g_mag into AllWISE G - W1 feature!
+    r_leak = sc.refine_with_catalogs(probs_ok, gaia={"sep_arcsec": 5.0, "g_mag": 18.0}, wise={"sep_arcsec": 1.0, "w1": 15.0})
+    r_wise = sc.refine_with_catalogs(probs_ok, gaia=None, wise={"sep_arcsec": 1.0, "w1": 15.0})
+    assert r_leak is not None and r_wise is not None and r_leak["probabilities"] == r_wise["probabilities"]
+
+    # 4. v1 scorer returns None from refine_with_catalogs even if a v32 file is present
+    bdir_v1 = tmp_path / "v1_test"
+    bdir_v1.mkdir()
+    m_v1 = BinMLv6LSST(n_classes=N_CLASSES_LSST, meta_dim=8, d_model=32, n_heads=2, n_layers=1, embed_dim=16).eval()
+    export_lsst_model_to_onnx(m_v1, bdir_v1 / "m1.onnx", opset=17, verify=False)
+    pi1 = (np.ones(N_CLASSES_LSST) / N_CLASSES_LSST).tolist()
+    (bdir_v1 / "lsst_ens3_bundle.json").write_text(json.dumps({
+        "bundle_version": "binml-lsst-v1-onnx", "taxonomy": "plasticc-14class", "meta_dim": 8,
+        "class_names": list(CLASS_NAMES_LSST), "n_members": 1,
+        "members": [{"seed": 1, "onnx_file": "m1.onnx",
+                     "calibration": {"temperature": 1.0, "prior_bias": [0.0] * N_CLASSES_LSST, "nll_before": 1.0, "nll_after": 1.0, "ece_before": 0.1, "ece_after": 0.1, "normalize_logits": True},
+                     "train_effective_prior": pi1,
+                     "mahalanobis": {"class_means": np.zeros((N_CLASSES_LSST, 16)).tolist(), "precision": np.eye(16).tolist(), "threshold_95": 10.0, "threshold_99": 20.0}}],
+        "ens_calibration": {"temperature": 1.0, "prior_bias": [0.0] * N_CLASSES_LSST, "nll_before": 1.0, "nll_after": 1.0, "ece_before": 0.1, "ece_after": 0.1, "normalize_logits": False},
+        "plasticc_prior": pi1, "sky_prior": pi1, "ens_maha_thresholds": [1.0, 1.4],
+        "conformal_q95_plasticc": [0.95] * N_CLASSES_LSST, "conformal_q95_sky": [0.95] * N_CLASSES_LSST,
+    }))
+    (bdir_v1 / "gaia_wise_fusion_v32.json").write_text((bdir / "gaia_wise_fusion_v32.json").read_text())
+    sc_v1 = OnnxLSSTEnsembleScorer(bdir_v1)
+    assert sc_v1.is_v2 is False
+    assert sc_v1.refine_with_catalogs({c: 1.0 / N_CLASSES_LSST for c in CLASS_NAMES_LSST}, gaia={"sep_arcsec": 0.5}) is None
+
+    # 5. If real local FixConf + v3.2 production bundle exists, verify finite conformal thresholds & live load
+    prod_dir = Path(__file__).resolve().parents[1] / "models" / "lsst_v21_onnx"
+    if (prod_dir / "lsst_v2_ens3_bundle.json").is_file() and (prod_dir / "lsst_v2_s1.onnx").is_file():
+        sc_prod = OnnxLSSTEnsembleScorer(prod_dir)
+        assert sc_prod.is_v2 is True and sc_prod.v32_fusion is not None
+        assert np.all(np.isfinite(sc_prod.q95_sky)) and np.all(np.isfinite(sc_prod.q95_plasticc))
+        r_prod = sc_prod.refine_with_catalogs(probs_ok, gaia=gaia_in, wise=wise_in)
+        assert r_prod is not None and r_prod["conformal_set_size"] >= 1
+
+
+
 
 
 

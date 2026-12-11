@@ -714,7 +714,7 @@ class LSSTAlertStore:
             return ("SNII", "SNIbc")
         if re.search(r"\bsn\s*ib\b|\bsn\s*ic\b|\bib/c\b|\bibc\b|\bic-bl\b|^snibc$", s):
             return ("SNIbc",)
-        if re.search(r"\bsn\s*ii\b|\bsnii[npbl]?\b|^ii[npbl]?$", s):
+        if re.search(r"\bsn\s*ii[npbl]?\b|^ii[npbl]?$", s):
             return ("SNII",)
         if re.search(r"\btde\b|tidal\s+disruption", s):
             return ("TDE",)

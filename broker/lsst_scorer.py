@@ -205,6 +205,27 @@ class OnnxLSSTEnsembleScorer:
                 threshold_95=float(md["threshold_95"]),
                 threshold_99=float(md["threshold_99"]),
             ))
+        # Optional v3.2 Factored Gaia DR3 + AllWISE residual catalog fusion (pure NumPy, < 0.5 ms CPU)
+        self.v32_fusion: Optional[Dict[str, Any]] = None
+        v32_path = self.bundle_dir / "gaia_wise_fusion_v32.json"
+        if v32_path.is_file():
+            try:
+                raw_v32 = json.loads(v32_path.read_text(encoding="utf-8"))
+                parsed_members = []
+                for mem in raw_v32.get("members", []):
+                    st = {k: np.asarray(v, dtype=np.float32) for k, v in mem["state"].items()}
+                    t_mem = float(mem["temp"])
+                    if math.isfinite(t_mem) and t_mem > 0.0:
+                        parsed_members.append({"temp": t_mem, "state": st})
+                if parsed_members:
+                    self.v32_fusion = {
+                        "version": raw_v32.get("version", "binml-lsst-v3.2-factored-gaia-wise"),
+                        "gaia_max_sep": float(raw_v32.get("gaia_max_sep", 2.0)),
+                        "wise_max_sep": float(raw_v32.get("wise_max_sep", 3.0)),
+                        "members": parsed_members,
+                    }
+            except Exception:
+                self.v32_fusion = None
 
     @property
     def n_members(self) -> int:
@@ -369,3 +390,154 @@ class OnnxLSSTEnsembleScorer:
 
     def score_one(self, tok: Dict[str, np.ndarray]) -> Dict[str, Any]:
         return self.score_batch([tok])[0]
+
+    def refine_with_catalogs(
+        self,
+        probs_sky: Dict[str, float],
+        *,
+        gaia: Optional[Dict[str, Any]] = None,
+        wise: Optional[Dict[str, Any]] = None,
+        n_obs: int = 10,
+        jsd: float = 0.0,
+        maha_norm: float = 0.6,
+        abs_sin_b: float = 0.5,
+    ) -> Optional[Dict[str, Any]]:
+        """Apply v3.2 Factored Gaia DR3 + AllWISE residual fusion (pure NumPy, exact PyTorch parity).
+
+        Returns None if v3.2 weights aren't loaded or neither Gaia (<=2") nor AllWISE (<=3") matched.
+        """
+        if not self.v32_fusion or not self.is_v2 or not isinstance(probs_sky, dict):
+            return None
+        g_max = self.v32_fusion["gaia_max_sep"]
+        w_max = self.v32_fusion["wise_max_sep"]
+
+        def _finite_float(val: Any) -> Optional[float]:
+            if val is None or isinstance(val, bool):
+                return None
+            try:
+                fv = float(val)
+            except (TypeError, ValueError):
+                return None
+            return fv if math.isfinite(fv) else None
+
+        def _to_bool(val: Any) -> bool:
+            if isinstance(val, bool):
+                return val
+            if isinstance(val, (int, float)):
+                return bool(math.isfinite(val) and val != 0)
+            if isinstance(val, str):
+                return val.strip().lower() in ("1", "true", "yes", "variable")
+            return False
+
+        g_vec = np.zeros((12,), dtype=np.float32)
+        used: List[str] = []
+        g_sep = _finite_float(gaia.get("sep_arcsec")) if isinstance(gaia, dict) else None
+        g_mag_val: Optional[float] = None
+        if isinstance(gaia, dict) and g_sep is not None and 0.0 <= g_sep <= g_max:
+            g_vec[0] = 1.0
+            g_vec[1] = g_sep / max(g_max, 1e-6)
+            g_vec[2] = 1.0 if g_sep < 1.0 else 0.0
+            g_mag_val = _finite_float(gaia.get("g_mag"))
+            if g_mag_val is not None: g_vec[3] = float(np.clip((g_mag_val - 19.0) / 3.0, -3.0, 3.0))
+            bp_rp_v = _finite_float(gaia.get("bp_rp"))
+            if bp_rp_v is not None: g_vec[4] = float(np.clip(bp_rp_v / 2.0, -2.0, 3.0))
+            plx_v = _finite_float(gaia.get("plx_snr"))
+            if plx_v is not None: g_vec[5] = float(np.clip(plx_v / 10.0, -2.0, 5.0))
+            pm_v = _finite_float(gaia.get("pm"))
+            if pm_v is not None: g_vec[6] = float(np.clip(np.log1p(max(pm_v, 0.0)) / 4.0, 0.0, 2.0))
+            ruwe_v = _finite_float(gaia.get("ruwe"))
+            if ruwe_v is not None: g_vec[7] = float(np.clip(ruwe_v - 1.0, -0.5, 5.0))
+            p_star_v = _finite_float(gaia.get("p_star"))
+            if p_star_v is not None: g_vec[8] = float(np.clip(p_star_v, 0.0, 1.0))
+            p_gal_v = _finite_float(gaia.get("p_gal"))
+            if p_gal_v is not None: g_vec[9] = float(np.clip(p_gal_v, 0.0, 1.0))
+            p_qso_v = _finite_float(gaia.get("p_qso"))
+            if p_qso_v is not None: g_vec[10] = float(np.clip(p_qso_v, 0.0, 1.0))
+            g_vec[11] = 1.0 if _to_bool(gaia.get("is_var")) else 0.0
+            used.append("GAIA_DR3")
+
+        w_vec = np.zeros((8,), dtype=np.float32)
+        w_sep = _finite_float(wise.get("sep_arcsec")) if isinstance(wise, dict) else None
+        if isinstance(wise, dict) and w_sep is not None and 0.0 <= w_sep <= w_max:
+            w_vec[0] = 1.0
+            w_vec[1] = min(w_sep / max(w_max, 1e-6), 1.0)
+            w1_v = _finite_float(wise.get("w1"))
+            w2_v = _finite_float(wise.get("w2"))
+            w3_v = _finite_float(wise.get("w3"))
+            if w1_v is not None: w_vec[2] = float(np.clip((w1_v - 15.0) / 3.0, -3.0, 3.0))
+            if w1_v is not None and w2_v is not None:
+                w12 = w1_v - w2_v
+                w_vec[3] = float(np.clip(w12, -1.0, 2.5))
+                w_vec[5] = 1.0 if w12 > 0.6 else 0.0
+            if w2_v is not None and w3_v is not None:
+                w_vec[4] = float(np.clip((w2_v - w3_v) / 3.0, -1.0, 3.0))
+            ext_v = _finite_float(wise.get("ext_flg"))
+            w_vec[6] = 1.0 if (ext_v is not None and ext_v > 0.0) else 0.0
+            if g_vec[0] > 0.5 and g_mag_val is not None and w1_v is not None:
+                w_vec[7] = float(np.clip((g_mag_val - w1_v - 3.0) / 2.0, -3.0, 3.0))
+            used.append("ALLWISE")
+
+        if not used:
+            return None
+
+        p_list: List[float] = []
+        for c in self.class_names:
+            pv = _finite_float(probs_sky.get(c, 0.0))
+            p_list.append(pv if (pv is not None and pv > 0.0) else 0.0)
+        p_arr = np.asarray(p_list, dtype=np.float32)
+        p_sum = float(p_arr.sum())
+        if not math.isfinite(p_sum) or p_sum <= 1e-6:
+            return None
+        p_arr /= p_sum
+        log_p = np.log(np.clip(p_arr, 1e-7, 1.0))
+        n_obs_v = _finite_float(n_obs)
+        jsd_v = _finite_float(jsd)
+        maha_v = _finite_float(maha_norm)
+        sinb_v = _finite_float(abs_sin_b)
+        s_vec = np.asarray([
+            np.log1p(max(n_obs_v if n_obs_v is not None else 10.0, 0.0)) / 4.0,
+            float(np.clip(jsd_v, 0.0, 5.0)) if jsd_v is not None else 0.0,
+            float(np.clip(maha_v, 0.0, 20.0)) if maha_v is not None else 0.6,
+            float(np.clip(abs(sinb_v), 0.0, 1.0)) if sinb_v is not None else 0.5,
+        ], dtype=np.float32)
+        g_in = np.concatenate([g_vec, s_vec])
+        w_in = np.concatenate([w_vec, s_vec])
+
+        def _gelu(x: np.ndarray) -> np.ndarray:
+            return 0.5 * x * (1.0 + np.tanh(np.sqrt(2.0 / np.pi) * (x + 0.044715 * (x ** 3))))
+
+        def _ln(x: np.ndarray, w: np.ndarray, b: np.ndarray, eps: float = 1e-5) -> np.ndarray:
+            m = x.mean()
+            v = ((x - m) ** 2).mean()
+            return (x - m) / np.sqrt(v + eps) * w + b
+
+        ens_p = np.zeros((self.n_classes,), dtype=np.float64)
+        for mem in self.v32_fusion["members"]:
+            st = mem["state"]
+            dg = np.zeros((self.n_classes,), dtype=np.float32)
+            if g_vec[0] > 0.5:
+                h = _gelu(_ln(g_in @ st["g_net.0.weight"].T + st["g_net.0.bias"], st["g_net.1.weight"], st["g_net.1.bias"]))
+                h = _gelu(h @ st["g_net.4.weight"].T + st["g_net.4.bias"])
+                dg = h @ st["g_net.7.weight"].T + st["g_net.7.bias"]
+            dw = np.zeros((self.n_classes,), dtype=np.float32)
+            if w_vec[0] > 0.5:
+                h = _gelu(_ln(w_in @ st["w_net.0.weight"].T + st["w_net.0.bias"], st["w_net.1.weight"], st["w_net.1.bias"]))
+                dw = h @ st["w_net.4.weight"].T + st["w_net.4.bias"]
+            z = (log_p + dg + dw).astype(np.float64) / max(float(mem["temp"]), 1e-6)
+            z -= z.max()
+            ez = np.exp(z)
+            ens_p += ez / ez.sum()
+        ens_p /= len(self.v32_fusion["members"])
+        if not np.all(np.isfinite(ens_p)):
+            return None
+        top_idx = int(np.argmax(ens_p))
+        cset_sky, _ = _build_conformal_set(ens_p, self.q95_sky, self.class_names)
+        return {
+            "version": self.v32_fusion["version"],
+            "catalogs_used": used,
+            "top_class": self.class_names[top_idx],
+            "top_prob": round(float(ens_p[top_idx]), 5),
+            "probabilities": {self.class_names[c]: round(float(ens_p[c]), 5) for c in range(self.n_classes)},
+            "conformal_set_95": cset_sky,
+            "conformal_set_size": len(cset_sky),
+        }
