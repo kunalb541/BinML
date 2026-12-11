@@ -3342,11 +3342,19 @@ async function renderLsstProbCurve(item) {
   }
 
   const palette = ['#38BDF8', '#F59E0B', '#A78BFA'];
-  const xs = pts.map((p) => p.mjd);
+  const mjdToIso = (mjd) => new Date((Number(mjd) - 40587.0) * 86400000).toISOString();
+  const fmtShortDate = (iso) => {
+    if (!iso) return '—';
+    const d = new Date(iso.endsWith('Z') ? iso : `${iso}Z`);
+    if (Number.isNaN(d.getTime())) return String(iso).slice(0, 10);
+    return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  };
+  const xs = pts.map((p) => mjdToIso(p.mjd));
+  const lastObsMjd = Number(pts[pts.length - 1].mjd);
   const traces = tracked.map((cls, idx) => ({
     x: xs,
     y: pts.map((p) => +(Number(p.probs?.[cls] || 0) * 100).toFixed(1)),
-    customdata: pts.map((p) => [p.n_obs, p.dt_days]),
+    customdata: pts.map((p) => [p.n_obs, p.dt_days, Number(p.mjd).toFixed(2)]),
     name: cls,
     type: 'scatter',
     mode: 'lines+markers',
@@ -3354,7 +3362,7 @@ async function renderLsstProbCurve(item) {
     marker: { size: idx === 0 ? 5.5 : 4, color: palette[idx % palette.length] },
     fill: idx === 0 ? 'tozeroy' : 'none',
     fillcolor: idx === 0 ? 'rgba(56, 189, 248, 0.10)' : undefined,
-    hovertemplate: `<b>${esc(cls)}</b>: %{y:.1f}%<br>MJD %{x:.2f} (Δt=%{customdata[1]}d, n=%{customdata[0]})<extra></extra>`,
+    hovertemplate: `<b>${esc(cls)}</b>: %{y:.1f}%<br>%{x|%b %d, %Y %H:%M} UTC · MJD %{customdata[2]} (Δt=%{customdata[1]}d, n=%{customdata[0]})<extra></extra>`,
   }));
 
   const lead = tracked[0];
@@ -3370,38 +3378,49 @@ async function renderLsstProbCurve(item) {
   const annotations = [];
   if (tnsRep && tnsRep.added_mjd != null && Number.isFinite(Number(tnsRep.added_mjd))) {
     const tMjd = Number(tnsRep.added_mjd);
-    const tDate = tnsRep.added_utc ? String(tnsRep.added_utc).slice(0, 10) : `MJD ${tMjd.toFixed(1)}`;
-    const tLbl = tnsRep.name ? `TNS ${tnsRep.name} (${tDate})` : `Added to TNS (${tDate})`;
+    const tIso = mjdToIso(tMjd);
+    const tDate = tnsRep.added_utc ? fmtShortDate(tnsRep.added_utc) : `MJD ${tMjd.toFixed(1)}`;
+    const tLbl = tnsRep.name ? `TNS ${tnsRep.name} · ${tDate}` : `Added to TNS · ${tDate}`;
+    const hasTypedLine = (
+      tnsRep.lastmodified_mjd != null
+      && tnsRep.type
+      && Number(tnsRep.lastmodified_mjd) > tMjd + 0.5
+      && (Number(tnsRep.lastmodified_mjd) - lastObsMjd) <= 90
+    );
+    const tAnchorRight = !hasTypedLine && tMjd >= lastObsMjd;
     shapes.push({
-      type: 'line', xref: 'x', yref: 'paper', x0: tMjd, x1: tMjd, y0: 0, y1: 1,
+      type: 'line', xref: 'x', yref: 'paper', x0: tIso, x1: tIso, y0: 0, y1: 1,
       line: { color: '#FBBF24', width: 1.8, dash: 'dash' },
     });
     annotations.push({
-      x: tMjd, y: 1.0, xref: 'x', yref: 'paper',
+      x: tIso, y: 1.0, xref: 'x', yref: 'paper',
       text: esc(tLbl),
       showarrow: false,
-      xanchor: 'left', yanchor: 'top', xshift: 4,
+      xanchor: tAnchorRight ? 'right' : 'left',
+      yanchor: 'top',
+      xshift: tAnchorRight ? -5 : 5,
       font: { size: 10, color: '#FDE68A' },
-      bgcolor: 'rgba(15, 23, 42, 0.85)',
+      bgcolor: 'rgba(15, 23, 42, 0.88)',
       bordercolor: 'rgba(251, 191, 36, 0.55)',
-      borderwidth: 1, borderpad: 2,
+      borderwidth: 1, borderpad: 3,
     });
-    if (tnsRep.lastmodified_mjd != null && tnsRep.type && Number(tnsRep.lastmodified_mjd) > tMjd + 0.5) {
+    if (hasTypedLine) {
       const mMjd = Number(tnsRep.lastmodified_mjd);
-      const mDate = tnsRep.lastmodified_utc ? String(tnsRep.lastmodified_utc).slice(0, 10) : `MJD ${mMjd.toFixed(1)}`;
+      const mIso = mjdToIso(mMjd);
+      const mDate = tnsRep.lastmodified_utc ? fmtShortDate(tnsRep.lastmodified_utc) : `MJD ${mMjd.toFixed(1)}`;
       shapes.push({
-        type: 'line', xref: 'x', yref: 'paper', x0: mMjd, x1: mMjd, y0: 0, y1: 1,
+        type: 'line', xref: 'x', yref: 'paper', x0: mIso, x1: mIso, y0: 0, y1: 1,
         line: { color: '#34D399', width: 1.6, dash: 'dash' },
       });
       annotations.push({
-        x: mMjd, y: 0.80, xref: 'x', yref: 'paper',
-        text: esc(`Typed ${tnsRep.type} (${mDate})`),
+        x: mIso, y: 0.78, xref: 'x', yref: 'paper',
+        text: esc(`Typed ${tnsRep.type} · ${mDate}`),
         showarrow: false,
-        xanchor: 'left', yanchor: 'top', xshift: 4,
+        xanchor: 'right', yanchor: 'top', xshift: -5,
         font: { size: 10, color: '#A7F3D0' },
-        bgcolor: 'rgba(15, 23, 42, 0.85)',
+        bgcolor: 'rgba(15, 23, 42, 0.88)',
         bordercolor: 'rgba(52, 211, 153, 0.55)',
-        borderwidth: 1, borderpad: 2,
+        borderwidth: 1, borderpad: 3,
       });
     }
     if (tnsRep.lead_days != null && Number(tnsRep.lead_days) > 0) {
@@ -3416,12 +3435,13 @@ async function renderLsstProbCurve(item) {
     paper_bgcolor: 'rgba(0,0,0,0)',
     plot_bgcolor: 'rgba(15,23,42,0.28)',
     font: PLOTLY_FONT,
-    margin: { t: 24, r: 14, b: 32, l: 44 },
+    margin: { t: 24, r: 16, b: 34, l: 44 },
     hovermode: 'x unified',
     legend: { orientation: 'h', y: 1.18, x: 0, font: { size: 11 } },
     xaxis: {
-      title: { text: 'MJD', font: { size: 10.5, color: '#9CA3B2' } },
-      tickformat: '.0f',
+      type: 'date',
+      title: { text: 'UTC Date', font: { size: 10.5, color: '#9CA3B2' } },
+      hoverformat: '%b %d, %Y',
       gridcolor: 'rgba(148,163,184,0.10)',
       tickfont: { size: 10, color: '#9CA3B2' },
     },
@@ -3453,8 +3473,9 @@ async function renderLsstProbCurve(item) {
     const t0Mjd = ms.first_obs_mjd != null ? Number(ms.first_obs_mjd) : null;
     if (ms.first_obs_utc) {
       steps.push({
-        color: '#94A3B8', bg: 'rgba(148,163,184,0.10)', border: 'rgba(148,163,184,0.28)',
+        color: '#94A3B8', bg: 'rgba(148,163,184,0.08)', border: 'rgba(148,163,184,0.24)',
         title: '1st Rubin Detection',
+        badge: 't₀',
         date: fmtDate(ms.first_obs_utc),
         sub: `${fmtTime(ms.first_obs_utc)} · MJD ${Number(ms.first_obs_mjd).toFixed(1)}`,
       });
@@ -3462,56 +3483,64 @@ async function renderLsstProbCurve(item) {
     if (ms.first_call_utc && ms.first_call_class) {
       const dt0 = t0Mjd != null ? Math.max(0, Number(ms.first_call_mjd) - t0Mjd) : null;
       steps.push({
-        color: '#38BDF8', bg: 'rgba(56,189,248,0.10)', border: 'rgba(56,189,248,0.35)',
-        title: `BinML First Call`,
+        color: '#38BDF8', bg: 'rgba(56,189,248,0.09)', border: 'rgba(56,189,248,0.32)',
+        title: 'BinML First Call',
+        badge: dt0 != null ? `+${dt0.toFixed(1)}d` : '',
         date: fmtDate(ms.first_call_utc),
-        sub: `${ms.first_call_class} ${(Number(ms.first_call_prob || 0) * 100).toFixed(1)}%${dt0 != null ? ` · +${dt0.toFixed(1)}d` : ''}`,
+        sub: `${ms.first_call_class} · ${(Number(ms.first_call_prob || 0) * 100).toFixed(1)}% · ${fmtTime(ms.first_call_utc)}`,
       });
     }
     if (ms.high_conf_utc && ms.high_conf_class && (!ms.first_call_mjd || Math.abs(Number(ms.high_conf_mjd) - Number(ms.first_call_mjd)) >= 0.4)) {
       const dt0 = t0Mjd != null ? Math.max(0, Number(ms.high_conf_mjd) - t0Mjd) : null;
       steps.push({
-        color: '#818CF8', bg: 'rgba(129,140,248,0.10)', border: 'rgba(129,140,248,0.35)',
-        title: 'High Confidence (≥85%)',
+        color: '#818CF8', bg: 'rgba(129,140,248,0.09)', border: 'rgba(129,140,248,0.32)',
+        title: 'High Confidence ≥85%',
+        badge: dt0 != null ? `+${dt0.toFixed(1)}d` : '',
         date: fmtDate(ms.high_conf_utc),
-        sub: `${ms.high_conf_class} ${(Number(ms.high_conf_prob || 0) * 100).toFixed(1)}%${dt0 != null ? ` · +${dt0.toFixed(1)}d` : ''}`,
+        sub: `${ms.high_conf_class} · ${(Number(ms.high_conf_prob || 0) * 100).toFixed(1)}% · ${fmtTime(ms.high_conf_utc)}`,
       });
     }
     if (tnsRep && tnsRep.added_utc) {
       const ld = tnsRep.lead_days != null ? Number(tnsRep.lead_days) : null;
-      const leadTag = ld != null && ld > 0.05 ? `+${ld.toFixed(1)}d after BinML` : (ld != null && ld < -0.05 ? `${Math.abs(ld).toFixed(1)}d before BinML` : 'Same day');
+      const leadBadge = ld != null && ld > 0.05 ? `+${ld.toFixed(1)}d lead` : (ld != null && ld < -0.05 ? `${Math.abs(ld).toFixed(1)}d prior` : 'Same day');
       steps.push({
-        color: '#FBBF24', bg: 'rgba(251,191,36,0.10)', border: 'rgba(251,191,36,0.40)',
+        color: '#FBBF24', bg: 'rgba(251,191,36,0.09)', border: 'rgba(251,191,36,0.38)',
         title: `Added to TNS${tnsRep.reporting_group ? ` (${tnsRep.reporting_group})` : ''}`,
+        badge: leadBadge,
         date: fmtDate(tnsRep.added_utc),
-        sub: `${tnsRep.name || 'TNS'} · ${leadTag}`,
+        sub: `${tnsRep.name || 'TNS'} · ${fmtTime(tnsRep.added_utc)}`,
       });
       if (tnsRep.type && tnsRep.lastmodified_utc) {
-        const tld = tnsRep.typed_lead_days != null && Number(tnsRep.typed_lead_days) > 0.5 ? ` · +${Number(tnsRep.typed_lead_days).toFixed(1)}d` : '';
+        const tld = tnsRep.typed_lead_days != null && Number(tnsRep.typed_lead_days) > 0.5 ? `+${Number(tnsRep.typed_lead_days).toFixed(1)}d` : 'Confirmed';
         steps.push({
-          color: '#34D399', bg: 'rgba(52,211,153,0.10)', border: 'rgba(52,211,153,0.40)',
+          color: '#34D399', bg: 'rgba(52,211,153,0.09)', border: 'rgba(52,211,153,0.38)',
           title: 'TNS Typed / Updated',
+          badge: tld,
           date: fmtDate(tnsRep.lastmodified_utc),
-          sub: `${tnsRep.type}${tnsRep.redshift != null ? ` (z=${tnsRep.redshift})` : ''}${tld}`,
+          sub: `${tnsRep.type}${tnsRep.redshift != null ? ` · z = ${tnsRep.redshift}` : ''}`,
         });
       }
     } else if (steps.length > 0) {
       steps.push({
-        color: '#64748B', bg: 'rgba(100,116,139,0.08)', border: 'rgba(100,116,139,0.25)',
+        color: '#64748B', bg: 'rgba(100,116,139,0.07)', border: 'rgba(100,116,139,0.24)',
         title: 'TNS Status',
+        badge: 'Uncatalogued',
         date: 'Not yet reported',
-        sub: 'Uncatalogued in ANTARES TNS',
+        sub: 'No match in ANTARES TNS',
       });
     }
     tlEl.innerHTML = steps.length ? `
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;">
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(148px,1fr));gap:8px;">
         ${steps.map((s) => `
-          <div style="padding:8px 10px;border-radius:8px;background:${s.bg};border:1px solid ${s.border};">
-            <div style="display:flex;align-items:center;gap:6px;font-size:10.5px;text-transform:uppercase;letter-spacing:.04em;color:#CBD5E1;font-weight:600;">
-              <span style="width:7px;height:7px;border-radius:999px;background:${s.color};flex:none;"></span>
-              <span>${esc(s.title)}</span>
+          <div style="padding:8px 10px;border-radius:8px;background:${s.bg};border:1px solid ${s.border};border-top:2px solid ${s.color};">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+              <div style="display:flex;align-items:center;gap:5px;font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:#CBD5E1;font-weight:600;min-width:0;">
+                <span style="width:6px;height:6px;border-radius:999px;background:${s.color};flex:none;"></span>
+                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(s.title)}</span>
+              </div>
+              ${s.badge ? `<span class="mono" style="font-size:9.5px;padding:1px 5px;border-radius:999px;background:rgba(15,23,42,0.55);color:${s.color};border:1px solid ${s.border};white-space:nowrap;flex:none;">${esc(s.badge)}</span>` : ''}
             </div>
-            <div class="mono" style="margin-top:3px;font-size:12.5px;font-weight:600;color:#F8FAFC;">${esc(s.date)}</div>
+            <div class="mono" style="margin-top:4px;font-size:13px;font-weight:600;color:#F8FAFC;">${esc(s.date)}</div>
             <div style="margin-top:2px;font-size:11px;color:#94A3B8;line-height:1.3;">${esc(s.sub)}</div>
           </div>
         `).join('')}
