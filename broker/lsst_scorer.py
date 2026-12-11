@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from pathlib import Path
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -226,6 +227,41 @@ class OnnxLSSTEnsembleScorer:
                     }
             except Exception:
                 self.v32_fusion = None
+
+        # Optional v5 Cutout Morphology Residual Fusion (pure NumPy, 343 KB, < 0.5 ms CPU)
+        self.v5_cutout_fusion: Optional[Dict[str, Any]] = None
+        v5_path = self.bundle_dir / "cutout_morph_fusion_v5.json"
+        if os.environ.get("BINML_V5_CUTOUT_ENABLED", "1") != "0" and v5_path.is_file():
+            try:
+                raw_v5 = json.loads(v5_path.read_text(encoding="utf-8"))
+                sc_mean = np.asarray(raw_v5["scalar_mean"], dtype=np.float32)
+                sc_std = np.asarray(raw_v5["scalar_std"], dtype=np.float32)
+                q95_v5 = np.asarray(raw_v5["conformal_q95"], dtype=np.float64)
+                parsed_v5 = []
+                for mem in raw_v5.get("members", []):
+                    st = {k: np.asarray(v, dtype=np.float32) for k, v in mem["state"].items()}
+                    if all(np.all(np.isfinite(arr)) for arr in st.values()):
+                        parsed_v5.append({"state": st})
+                if (
+                    parsed_v5
+                    and sc_mean.shape == (10,)
+                    and sc_std.shape == (10,)
+                    and np.all(np.isfinite(sc_mean))
+                    and np.all(np.isfinite(sc_std))
+                    and np.all(sc_std > 0.0)
+                    and q95_v5.shape == (self.n_classes,)
+                    and np.all(np.isfinite(q95_v5))
+                ):
+                    self.v5_cutout_fusion = {
+                        "version": raw_v5.get("version", "binml-lsst-v5-morph_kl05-numpy"),
+                        "img_size": int(raw_v5.get("img_size", 32)),
+                        "scalar_mean": sc_mean,
+                        "scalar_std": sc_std,
+                        "conformal_q95": q95_v5,
+                        "members": parsed_v5,
+                    }
+            except Exception:
+                self.v5_cutout_fusion = None
 
     @property
     def n_members(self) -> int:
@@ -540,4 +576,193 @@ class OnnxLSSTEnsembleScorer:
             "probabilities": {self.class_names[c]: round(float(ens_p[c]), 5) for c in range(self.n_classes)},
             "conformal_set_95": cset_sky,
             "conformal_set_size": len(cset_sky),
+        }
+
+    @staticmethod
+    def extract_cutout_morphology_scalars(
+        science: Any,
+        template: Any,
+        difference: Any,
+        *,
+        target_size: int = 32,
+    ) -> Optional[np.ndarray]:
+        """Extract the 10 rotation-invariant physics morphology features from 2D [Science, Template, Difference] stamps.
+
+        Returns None if any stamp is malformed, non-2D, empty, or contains no finite pixels.
+        """
+        def _prep(arr: Any) -> Optional[np.ndarray]:
+            try:
+                a = np.asarray(arr, dtype=np.float32)
+            except Exception:
+                return None
+            if a.ndim != 2 or a.shape[0] < 8 or a.shape[1] < 8:
+                return None
+            fin = a[np.isfinite(a)]
+            if fin.size == 0:
+                return None
+            fill = float(np.median(fin))
+            a = np.where(np.isfinite(a), a, fill)
+            h, w = a.shape
+            out = np.full((target_size, target_size), fill, dtype=np.float32)
+            sy = max(0, (h - target_size) // 2)
+            sx = max(0, (w - target_size) // 2)
+            dy = max(0, (target_size - h) // 2)
+            dx = max(0, (target_size - w) // 2)
+            ch = min(h, target_size)
+            cw = min(w, target_size)
+            out[dy:dy + ch, dx:dx + cw] = a[sy:sy + ch, sx:sx + cw]
+            return out
+
+        sci = _prep(science)
+        tpl = _prep(template)
+        dif = _prep(difference)
+        if sci is None or tpl is None or dif is None:
+            return None
+        # Reject completely flat/all-zero dummy stamps across all 3 channels
+        if float(np.ptp(sci)) == 0.0 and float(np.ptp(tpl)) == 0.0 and float(np.ptp(dif)) == 0.0:
+            return None
+
+        h = w = target_size
+        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+        cy, cx = (h - 1) / 2.0, (w - 1) / 2.0
+        rr = np.sqrt((yy - cy) ** 2 + (xx - cx) ** 2)
+        m_c3 = rr <= 1.8
+        m_c25 = rr <= 2.5
+        m_c5 = rr <= 5.0
+        m_c6 = rr <= 6.0
+        m_c7 = rr <= 7.0
+        m_c10 = rr <= 10.0
+        m_ann = (rr >= 3.0) & (rr <= 9.0)
+        m_bg = rr >= 10.0
+
+        def _bg_mad(a: np.ndarray) -> Tuple[float, float]:
+            med = float(np.median(a))
+            bg = a[m_bg]
+            bg_med = float(np.median(bg)) if bg.size > 0 else med
+            mad = float(1.4826 * np.median(np.abs(bg - bg_med)))
+            if not math.isfinite(mad) or mad < 1e-3:
+                mad = float(1.4826 * np.median(np.abs(a - med)))
+            return bg_med, max(mad, 1e-3)
+
+        med_s, mad_s = _bg_mad(sci)
+        med_t, mad_t = _bg_mad(tpl)
+        med_d, mad_d = _bg_mad(dif)
+
+        d_sub_raw = dif - med_d
+        t_sub = tpl - med_t
+        s_sub = sci - med_s
+
+        d_pos_max = float(np.max(d_sub_raw[m_c3]))
+        d_neg_min = float(np.min(d_sub_raw[m_c25]))
+        f1 = float(np.clip(np.arcsinh(d_pos_max / (2.0 * mad_d)), -5.0, 5.0))
+        f2 = float(np.clip(abs(min(d_neg_min, 0.0)) / (max(d_pos_max, 0.0) + mad_d), 0.0, 5.0))
+        t_c3 = float(np.mean(t_sub[m_c3]))
+        f3 = float(np.clip(np.arcsinh(t_c3 / (2.0 * mad_t)), -5.0, 5.0))
+        t_pos = np.maximum(t_sub, 0.0)
+        f4 = float(np.clip(float(np.sum(t_pos[m_c25])) / (float(np.sum(t_pos[m_c7])) + 1e-3), 0.0, 1.0))
+        f5 = float(np.clip(np.arcsinh(float(np.mean(t_sub[m_ann])) / (2.0 * mad_t)), -5.0, 5.0))
+        t_masked = np.where(m_c10, t_sub, -1e9)
+        py, px = np.unravel_index(int(np.argmax(t_masked)), (h, w))
+        offset_px = math.sqrt((py - cy) ** 2 + (px - cx) ** 2)
+        if t_masked[py, px] < 2.0 * mad_t:
+            offset_px = 0.0
+        f6 = float(np.clip(offset_px / 8.0, 0.0, 1.5))
+        s_c3 = float(np.mean(s_sub[m_c3]))
+        f7 = float(np.clip(np.arcsinh((s_c3 - t_c3) / (abs(t_c3) + mad_t)), -5.0, 5.0))
+        d_pos = np.maximum(d_sub_raw, 0.0)
+        f8 = float(np.clip(float(np.sum(d_pos[m_c25])) / (float(np.sum(d_pos[m_c6])) + 1e-3), 0.0, 1.0))
+
+        w_m = np.maximum(t_sub, 0.0) * m_c5
+        w_sum = float(np.sum(w_m))
+        if w_sum > 5.0 * mad_t:
+            my = float(np.sum(w_m * yy) / w_sum)
+            mx = float(np.sum(w_m * xx) / w_sum)
+            r2 = float(np.sum(w_m * ((yy - my) ** 2 + (xx - mx) ** 2)) / w_sum)
+            f9 = float(np.clip(math.sqrt(max(r2, 0.0)) / 5.0, 0.0, 1.5))
+            f10 = float(np.clip(math.sqrt((my - cy) ** 2 + (mx - cx) ** 2) / 5.0, 0.0, 1.5))
+        else:
+            f9 = 0.0
+            f10 = 0.0
+
+        vec = np.asarray([f1, f2, f3, f4, f5, f6, f7, f8, f9, f10], dtype=np.float32)
+        return vec if np.all(np.isfinite(vec)) else None
+
+    def refine_with_cutout(
+        self,
+        probs_base: Dict[str, float],
+        *,
+        science: Any,
+        template: Any,
+        difference: Any,
+    ) -> Optional[Dict[str, Any]]:
+        """Apply v5 Prior-Preserving Cutout Morphology residual fusion on top of v3.2 (or v2.1) probabilities.
+
+        Pure NumPy (< 0.5 ms CPU). Returns None if v5 weights aren't loaded or stamps are invalid.
+        """
+        if not self.v5_cutout_fusion or not self.is_v2 or not isinstance(probs_base, dict):
+            return None
+
+        raw_sc = self.extract_cutout_morphology_scalars(
+            science, template, difference, target_size=self.v5_cutout_fusion["img_size"]
+        )
+        if raw_sc is None:
+            return None
+
+        p_vals = []
+        for c in self.class_names:
+            raw_v = probs_base.get(c, 0.0)
+            try:
+                fv = float(raw_v) if not isinstance(raw_v, bool) else 0.0
+            except (TypeError, ValueError):
+                fv = 0.0
+            p_vals.append(fv if (math.isfinite(fv) and fv > 0.0) else 0.0)
+        p_arr = np.asarray(p_vals, dtype=np.float32)
+        if float(p_arr.sum()) <= 0.0:
+            return None
+        p_arr = np.clip(p_arr / float(p_arr.sum()), 1e-6, 1.0)
+        p_arr = p_arr / float(p_arr.sum())
+        log_p = np.log(p_arr)
+
+        x_sc = np.clip(
+            (raw_sc - self.v5_cutout_fusion["scalar_mean"]) / self.v5_cutout_fusion["scalar_std"],
+            -5.0,
+            5.0,
+        ).astype(np.float32)
+
+        def _gelu(x: np.ndarray) -> np.ndarray:
+            return 0.5 * x * (1.0 + np.tanh(np.sqrt(2.0 / np.pi) * (x + 0.044715 * (x ** 3))))
+
+        def _ln(x: np.ndarray, w: np.ndarray, b: np.ndarray, eps: float = 1e-5) -> np.ndarray:
+            m = x.mean()
+            v = ((x - m) ** 2).mean()
+            return (x - m) / np.sqrt(v + eps) * w + b
+
+        ens_p = np.zeros((self.n_classes,), dtype=np.float64)
+        for mem in self.v5_cutout_fusion["members"]:
+            st = mem["state"]
+            h = _gelu(_ln(x_sc @ st["fc1.weight"].T + st["fc1.bias"], st["ln1.weight"], st["ln1.bias"]))
+            delta = float(st["scale"]) * (h @ st["fc2.weight"].T)
+            z = (log_p + delta).astype(np.float64)
+            z -= z.max()
+            ez = np.exp(z)
+            ens_p += ez / ez.sum()
+        ens_p /= len(self.v5_cutout_fusion["members"])
+        if not np.all(np.isfinite(ens_p)):
+            return None
+        top_idx = int(np.argmax(ens_p))
+        cset_v5, _ = _build_conformal_set(ens_p, self.v5_cutout_fusion["conformal_q95"], self.class_names)
+        return {
+            "version": self.v5_cutout_fusion["version"],
+            "top_class": self.class_names[top_idx],
+            "top_prob": round(float(ens_p[top_idx]), 5),
+            "probabilities": {self.class_names[c]: round(float(ens_p[c]), 5) for c in range(self.n_classes)},
+            "conformal_set_95": cset_v5,
+            "conformal_set_size": len(cset_v5),
+            "morphology": {
+                "diff_peak_snr_asinh": round(float(raw_sc[0]), 3),
+                "diff_dipole_ratio": round(float(raw_sc[1]), 3),
+                "tpl_concentration": round(float(raw_sc[3]), 3),
+                "tpl_peak_offset_px": round(float(raw_sc[5] * 8.0), 2),
+                "tpl_second_moment_px": round(float(raw_sc[8] * 5.0), 2),
+            },
         }
