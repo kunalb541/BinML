@@ -1740,7 +1740,7 @@ function renderSimLsstResults(res) {
   const col = LSST_CLASS_COLORS[topCls] || '#38BDF8';
   const lblEl = document.getElementById('simVerdictLabel');
   if (lblEl) {
-    lblEl.textContent = isFlat ? 'Flat' : `BinML-LSST v2.1: ${topCls} ${(topProb * 100).toFixed(1)}%`;
+    lblEl.textContent = isFlat ? 'Flat' : `BinML-LSST v5: ${topCls} ${(topProb * 100).toFixed(1)}%`;
     lblEl.style.color = col;
     lblEl.classList.remove('hidden');
   }

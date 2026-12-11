@@ -268,8 +268,13 @@ class OnnxLSSTEnsembleScorer:
         return len(self.sessions)
 
     def info(self) -> Dict[str, Any]:
+        bv = str(self.meta.get("bundle_version", "binml-lsst-v2-elasticc2-onnx" if self.is_v2 else "binml-lsst-v1-onnx"))
+        if self.v5_cutout_fusion and "v5" not in bv:
+            bv = bv.replace("-onnx", "-v5-onnx") if bv.endswith("-onnx") else f"{bv}-v5"
         return {
-            "bundle_version": self.meta.get("bundle_version", "binml-lsst-v2-elasticc2-onnx" if self.is_v2 else "binml-lsst-v1-onnx"),
+            "bundle_version": bv,
+            "v32_catalog_fusion": self.v32_fusion["version"] if self.v32_fusion else None,
+            "v5_cutout_fusion": self.v5_cutout_fusion["version"] if self.v5_cutout_fusion else None,
             "taxonomy": self.taxonomy,
             "is_v2": self.is_v2,
             "n_classes": self.n_classes,

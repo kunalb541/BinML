@@ -389,6 +389,8 @@ def build_lsst_router(
         limit: int = Query(100, ge=1, le=500),
         offset: int = Query(0, ge=0),
     ):
+        clean_search = search.strip(" \t\r\n()[].,;:") if isinstance(search, str) else None
+        clean_search = clean_search or None
         items = store.list_alerts(
             prior_mode=prior_mode,
             top_class=top_class,
@@ -396,7 +398,7 @@ def build_lsst_router(
             ood_only=ood_only,
             tns_only=tns_only,
             tag=tag,
-            search=search,
+            search=clean_search,
             ra=ra,
             dec=dec,
             radius=radius,
@@ -411,7 +413,7 @@ def build_lsst_router(
             ood_only=ood_only,
             tns_only=tns_only,
             tag=tag,
-            search=search,
+            search=clean_search,
             ra=ra,
             dec=dec,
             radius=radius,
