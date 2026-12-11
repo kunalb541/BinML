@@ -149,3 +149,182 @@ def test_v5_cutout_exact_benchmark_parity():
     mf1_tns = float(f1_score(y[idx_tns], preds_tns, labels=np.unique(y[idx_tns]), average="macro", zero_division=0))
     assert abs(acc_tns - 0.4878) < 0.005, f"FutureTNS Acc mismatch: {acc_tns:.4f}"
     assert abs(mf1_tns - 0.2241) < 0.005, f"FutureTNS MacroF1 mismatch: {mf1_tns:.4f}"
+
+
+def _dummy_score_record(top_class: str = "SNIa", top_prob: float = 0.82) -> dict:
+    return {
+        "taxonomy": "elasticc2-20class",
+        "alt_prior_name": "balanced",
+        "top_class": top_class,
+        "top_prob": top_prob,
+        "top_class_plasticc": top_class,
+        "top_prob_plasticc": top_prob,
+        "hierarchical_label": top_class,
+        "suppress_probabilities": top_class == "Flat",
+        "n_valid_obs": 10,
+        "probabilities": {"Flat": 0.98, "Active": 0.02} if top_class == "Flat" else {top_class: top_prob, "SNII": round(1.0 - top_prob, 4)},
+        "probabilities_plasticc": {"Flat": 0.98, "Active": 0.02} if top_class == "Flat" else {top_class: top_prob, "SNII": round(1.0 - top_prob, 4)},
+        "superclass_probabilities": {"Flat": 0.98, "Active": 0.02} if top_class == "Flat" else {"SN-like": 0.95},
+        "superclass_probabilities_plasticc": {"Flat": 0.98, "Active": 0.02} if top_class == "Flat" else {"SN-like": 0.95},
+        "conformal_set_95": [top_class],
+        "conformal_set_size": 1,
+        "conformal_set_95_plasticc": [top_class],
+        "mahalanobis_norm_score": 0.65,
+        "is_ood_95": False,
+        "is_ood_99": False,
+        "epistemic_jsd": 0.01,
+        "is_class99_anomaly_candidate": False,
+        "latency_ms": 1.2,
+    }
+
+
+def test_lsst_prob_curve_edge_cases_and_search_punctuation(tmp_path):
+    """FastAPI TestClient tests for /prob-curve edge cases and search punctuation stripping."""
+    pytest.importorskip("fastapi")
+    import asyncio
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from broker.lsst_api import build_lsst_router
+
+    has_real_bundle = (BUNDLE_DIR / "lsst_v2_ens3_bundle.json").is_file()
+    sem = asyncio.Semaphore(2)
+    router, scorer, store = build_lsst_router(
+        db_path=tmp_path / "lsst_prob_curve.db",
+        bundle_dir=BUNDLE_DIR if has_real_bundle else None,
+        require_admin=lambda _auth: None,
+        compute_sem_getter=lambda: sem,
+    )
+    app = FastAPI()
+    app.include_router(router)
+
+    # 1. Seed a realistic multi-epoch active SNIa-like alert with the exact EDFS candidate ID
+    oid_active = "171172017820139611"
+    mjds_active = [61360.0 + i * 2.5 for i in range(14)]
+    bands_active = ["g", "r", "i", "z", "r", "g", "i", "r", "g", "i", "z", "r", "i", "g"]
+    flux_active = [15.0, 45.0, 95.0, 140.0, 210.0, 260.0, 290.0, 275.0, 230.0, 190.0, 150.0, 120.0, 95.0, 72.0]
+    err_active = [5.0] * 14
+    det_active = [True] * 14
+    store.upsert_alert(
+        dia_object_id=oid_active,
+        score=_dummy_score_record("SNIa", 0.92),
+        live_meta={"ra_deg": 59.895, "dec_deg": -48.621, "latest_mjd": mjds_active[-1], "n_dia_sources": 14, "n_forced_sources": 0},
+        raw_photometry={"mjd": mjds_active, "band": bands_active, "flux_fluxcal": flux_active, "flux_err_fluxcal": err_active, "detected": det_active},
+        fink_tag="young_rubin_transients",
+    )
+
+    # 2. Single-epoch alert
+    oid_single = "171172017820139612"
+    store.upsert_alert(
+        dia_object_id=oid_single,
+        score=_dummy_score_record("Flat", 0.95),
+        live_meta={"ra_deg": 60.1, "dec_deg": -48.5, "latest_mjd": 61370.0, "n_dia_sources": 1, "n_forced_sources": 0},
+        raw_photometry={"mjd": [61370.0], "band": ["r"], "flux_fluxcal": [85.0], "flux_err_fluxcal": [6.0], "detected": [True]},
+    )
+
+    # 3. 0-epoch alert
+    oid_zero = "171172017820139613"
+    store.upsert_alert(
+        dia_object_id=oid_zero,
+        score=_dummy_score_record("Flat", 0.99),
+        live_meta={"ra_deg": 60.2, "dec_deg": -48.4, "latest_mjd": 61370.0, "n_dia_sources": 0, "n_forced_sources": 0},
+        raw_photometry={"mjd": [], "band": [], "flux_fluxcal": [], "flux_err_fluxcal": [], "detected": []},
+    )
+
+    # 4. Alert with NaN / Inf / zero-error fluxes mixed with valid points
+    oid_nan = "171172017820139614"
+    store.upsert_alert(
+        dia_object_id=oid_nan,
+        score=_dummy_score_record("SNII", 0.71),
+        live_meta={"ra_deg": 60.3, "dec_deg": -48.3, "latest_mjd": 61380.0, "n_dia_sources": 5, "n_forced_sources": 0},
+        raw_photometry={
+            "mjd": [61360.0, 61362.0, 61365.0, 61368.0, 61372.0],
+            "band": ["g", "r", "i", "r", "z"],
+            "flux_fluxcal": [float("nan"), float("inf"), 110.0, 180.0, 140.0],
+            "flux_err_fluxcal": [5.0, 5.0, 0.0, 6.0, 5.5],
+            "detected": [False, False, True, True, True],
+        },
+    )
+
+    # 5. Stage-0 Flat alert (all sub-threshold noise)
+    oid_flat = "171172017820139615"
+    store.upsert_alert(
+        dia_object_id=oid_flat,
+        score=_dummy_score_record("Flat", 0.97),
+        live_meta={"ra_deg": 60.4, "dec_deg": -48.2, "latest_mjd": 61380.0, "n_dia_sources": 0, "n_forced_sources": 5},
+        raw_photometry={
+            "mjd": [61360.0, 61363.0, 61366.0, 61369.0, 61372.0],
+            "band": ["g", "r", "i", "g", "r"],
+            "flux_fluxcal": [0.4, -0.3, 0.5, -0.2, 0.1],
+            "flux_err_fluxcal": [5.0, 5.0, 5.0, 5.0, 5.0],
+            "detected": [False, False, False, False, False],
+        },
+    )
+
+    with TestClient(app) as client:
+        # Search punctuation stripping on /alerts and /alerts.csv
+        for raw_q in (f"{oid_active})", f"({oid_active}),", f"  [{oid_active}]; "):
+            r_s = client.get("/api/v1/lsst/alerts", params={"search": raw_q})
+            assert r_s.status_code == 200
+            body = r_s.json()
+            assert body["total"] == 1
+            assert body["alerts"][0]["dia_object_id"] == oid_active
+
+        r_csv = client.get("/api/v1/lsst/alerts.csv", params={"search": f"{oid_active})"})
+        assert r_csv.status_code == 200
+        assert oid_active in r_csv.text
+
+        # Malformed dia_object_id -> 400; unknown valid ID -> 404
+        assert client.get("/api/v1/lsst/alerts/..evil/prob-curve").status_code == 400
+        assert client.get("/api/v1/lsst/alerts/bad$id!/prob-curve").status_code == 400
+        assert client.get("/api/v1/lsst/alerts/999999999999999999/prob-curve").status_code == 404
+
+        if scorer is None:
+            pytest.skip("ONNX bundle not present locally; skipped scorer-backed /prob-curve assertions")
+
+        # Multi-epoch active alert: strictly causal, finite probs, no Flat/Active leakage, max_points cache isolation
+        r_p4 = client.get(f"/api/v1/lsst/alerts/{oid_active}/prob-curve", params={"max_points": 4})
+        assert r_p4.status_code == 200
+        j4 = r_p4.json()
+        assert j4["dia_object_id"] == oid_active
+        assert 1 <= len(j4["tracked_classes"]) <= 3
+        assert "Flat" not in j4["tracked_classes"] and "Active" not in j4["tracked_classes"]
+        assert len(j4["points"]) == 4
+
+        r_p10 = client.get(f"/api/v1/lsst/alerts/{oid_active}/prob-curve", params={"max_points": 10})
+        assert r_p10.status_code == 200
+        j10 = r_p10.json()
+        assert len(j10["points"]) == 10
+        mjds_out = [p["mjd"] for p in j10["points"]]
+        nobs_out = [p["n_obs"] for p in j10["points"]]
+        assert mjds_out == sorted(mjds_out)
+        assert nobs_out == sorted(nobs_out) and nobs_out[-1] == 14
+        for pt in j10["points"]:
+            assert all(np.isfinite(v) and 0.0 <= v <= 1.0 for v in pt["probs"].values())
+
+        # Single-epoch alert
+        r_1 = client.get(f"/api/v1/lsst/alerts/{oid_single}/prob-curve")
+        assert r_1.status_code == 200
+        j1 = r_1.json()
+        assert len(j1["points"]) == 1
+        assert j1["points"][0]["n_obs"] == 1
+
+        # 0-epoch alert
+        r_0 = client.get(f"/api/v1/lsst/alerts/{oid_zero}/prob-curve")
+        assert r_0.status_code == 200
+        assert r_0.json() == {"dia_object_id": oid_zero, "tracked_classes": [], "points": []}
+
+        # NaN / Inf / zero-error alert -> filters invalid rows cleanly (2 finite positive-error epochs remain)
+        r_nan = client.get(f"/api/v1/lsst/alerts/{oid_nan}/prob-curve")
+        assert r_nan.status_code == 200
+        jnan = r_nan.json()
+        assert len(jnan["points"]) == 2
+        assert jnan["points"][-1]["n_obs"] == 2
+
+        # Flat alert -> tracks ["Flat", "Active"] cleanly with is_flat=True
+        r_fl = client.get(f"/api/v1/lsst/alerts/{oid_flat}/prob-curve")
+        assert r_fl.status_code == 200
+        jfl = r_fl.json()
+        assert jfl["tracked_classes"] == ["Flat", "Active"]
+        assert len(jfl["points"]) == 5
+        assert all(p["is_flat"] for p in jfl["points"])
+        assert all(p["probs"]["Flat"] >= 0.5 for p in jfl["points"])

@@ -21,6 +21,7 @@ from collections import OrderedDict
 import asyncio
 import csv
 import io
+import json
 import logging
 import math
 import os
@@ -435,6 +436,8 @@ def build_lsst_router(
         sort: str = Query("latest_mjd", pattern="^(latest_mjd|n_obs|top_prob|ood|jsd)$"),
         limit: int = Query(500, ge=1, le=500),
     ):
+        clean_search = search.strip(" \t\r\n()[].,;:") if isinstance(search, str) else None
+        clean_search = clean_search or None
         items = store.list_alerts(
             prior_mode=prior_mode,
             top_class=top_class,
@@ -442,7 +445,7 @@ def build_lsst_router(
             ood_only=ood_only,
             tns_only=tns_only,
             tag=tag,
-            search=search,
+            search=clean_search,
             ra=ra,
             dec=dec,
             radius=radius,
@@ -494,7 +497,7 @@ def build_lsst_router(
     _aux_cache_lock = threading.Lock()
     _antares_lc_cache: "OrderedDict[str, Tuple[float, Dict[str, Any]]]" = OrderedDict()
     _cutout_cache: "OrderedDict[Tuple[str, str], Tuple[float, bytes]]" = OrderedDict()
-    _prob_curve_cache: "OrderedDict[str, Tuple[float, Dict[str, Any]]]" = OrderedDict()
+    _prob_curve_cache: "OrderedDict[Tuple[str, int], Tuple[float, Dict[str, Any]]]" = OrderedDict()
     _AUX_CACHE_MAX = 256
     _AUX_CACHE_TTL_S = 1800.0
     _refresh_cooldown_state: Dict[str, float] = {"last_ts": 0.0}
@@ -507,15 +510,19 @@ def build_lsst_router(
         """Compute strictly causal probability evolution P(class | t <= t_k) across observing epochs."""
         if not _is_safe_oid(dia_object_id):
             raise HTTPException(status_code=400, detail="Invalid dia_object_id format")
+        cache_key = (dia_object_id, int(max_points))
         now_m = time.monotonic()
         with _aux_cache_lock:
-            hit = _prob_curve_cache.get(dia_object_id)
+            hit = _prob_curve_cache.get(cache_key)
             if hit is not None and (now_m - hit[0]) < _AUX_CACHE_TTL_S:
-                _prob_curve_cache.move_to_end(dia_object_id)
+                _prob_curve_cache.move_to_end(cache_key)
                 return hit[1]
 
         ev = store.get_alert(dia_object_id)
-        lc = store.get_lightcurve(dia_object_id)
+        try:
+            lc = store.get_lightcurve(dia_object_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=500, detail=f"Stored light curve failed safety check: {exc}")
         if ev is None or not isinstance(lc, dict):
             raise HTTPException(status_code=404, detail=f"Alert or light curve for {dia_object_id!r} not found")
         sc = _need_scorer()
@@ -538,9 +545,9 @@ def build_lsst_router(
                 e_f = float(errs[i])
             except (TypeError, ValueError):
                 continue
-            if not (math.isfinite(m_f) and math.isfinite(f_f) and math.isfinite(e_f)):
+            if not (math.isfinite(m_f) and math.isfinite(f_f) and math.isfinite(e_f) and e_f > 0.0):
                 continue
-            d_b = bool(dets[i]) if i < len(dets) else (e_f > 0 and f_f >= 3.0 * e_f)
+            d_b = bool(dets[i]) if i < len(dets) else (abs(f_f) >= 3.0 * e_f)
             rows_lc.append((m_f, str(bands[i]), f_f, e_f, d_b))
         rows_lc.sort(key=lambda x: x[0])
         if not rows_lc:
@@ -561,11 +568,37 @@ def build_lsst_router(
             idxs = np.unique(np.linspace(0, len(uniq_t) - 1, max_points, dtype=int))
             cut_ts = [float(uniq_t[k]) for k in idxs]
 
-        ra_f = float(ev.get("ra_deg") or 0.0)
-        dec_f = float(ev.get("dec_deg") or 0.0)
-        mwebv_f = float(ev["mwebv"]) if ev.get("mwebv") is not None else None
-        pz_f = float(ev["hostgal_photoz"]) if ev.get("hostgal_photoz") is not None else None
-        pze_f = float(ev["hostgal_photoz_err"]) if ev.get("hostgal_photoz_err") is not None else None
+        def _opt_finite(v: Any) -> Optional[float]:
+            if v is None:
+                return None
+            try:
+                fv = float(v)
+                return fv if math.isfinite(fv) else None
+            except (TypeError, ValueError):
+                return None
+
+        ra_f = _opt_finite(ev.get("ra_deg"))
+        dec_f = _opt_finite(ev.get("dec_deg"))
+        mwebv_f = _opt_finite(ev.get("mwebv"))
+        pz_f = _opt_finite(ev.get("hostgal_photoz"))
+        pze_f = _opt_finite(ev.get("hostgal_photoz_err"))
+
+        if sc.is_v2:
+            meta_vec = encode_lsst_metadata_v2(
+                hostgal_photoz=pz_f,
+                hostgal_photoz_err=pze_f,
+                mwebv=mwebv_f,
+                ra_deg=ra_f,
+                dec_deg=dec_f,
+            )
+        else:
+            meta_vec = encode_lsst_metadata(
+                hostgal_photoz=pz_f,
+                hostgal_photoz_err=pze_f,
+                mwebv=mwebv_f,
+                ra_deg=ra_f,
+                dec_deg=dec_f,
+            )
 
         def _compute_curve() -> Dict[str, Any]:
             toks = []
@@ -581,11 +614,7 @@ def build_lsst_router(
                         flux=flux_a[mask],
                         flux_err=err_a[mask],
                         detected=det_a[mask],
-                        ra_deg=ra_f,
-                        dec_deg=dec_f,
-                        mwebv=mwebv_f,
-                        hostgal_photoz=pz_f,
-                        hostgal_photoz_err=pze_f,
+                        meta_vec=meta_vec,
                     )
                 else:
                     tok = tokenize_lsst_lightcurve(
@@ -594,12 +623,10 @@ def build_lsst_router(
                         flux=flux_a[mask],
                         flux_err=err_a[mask],
                         detected=det_a[mask],
-                        ra_deg=ra_f,
-                        dec_deg=dec_f,
-                        mwebv=mwebv_f,
-                        hostgal_photoz=pz_f,
-                        hostgal_photoz_err=pze_f,
+                        meta_vec=meta_vec,
                     )
+                if int(tok.get("n_valid", 0)) == 0:
+                    continue
                 tok = _adapt_tok_meta_for_scorer(tok, sc)
                 toks.append(tok)
                 meta_pts.append((float(mjd_a[mask][-1]), int(np.sum(mask))))
@@ -607,26 +634,29 @@ def build_lsst_router(
             if not toks:
                 return {"dia_object_id": dia_object_id, "tracked_classes": [], "points": []}
             scored = sc.score_batch(toks)
-            # Pick top 3 classes by max probability across the causal trajectory (always including final top class)
+            # Pick top 3 active classes by max probability across the causal trajectory (always including final top class)
             max_p: Dict[str, float] = {}
             for s in scored:
                 pm = s.get("probs_sky_prior") or s.get("probabilities") or {}
                 for c, v in pm.items():
-                    if c == "Flat":
+                    if c in ("Flat", "Active"):
                         continue
                     fv = float(v)
-                    if fv > max_p.get(c, 0.0):
+                    if math.isfinite(fv) and fv > max_p.get(c, 0.0):
                         max_p[c] = fv
             final_top = str(scored[-1].get("top_class_sky") or scored[-1].get("top_class") or "")
             ranked = [c for c, _ in sorted(max_p.items(), key=lambda kv: kv[1], reverse=True)]
             tracked: List[str] = []
-            if final_top and final_top != "Flat" and final_top in max_p:
+            if final_top and final_top not in ("Flat", "Active") and final_top in max_p:
                 tracked.append(final_top)
             for c in ranked:
                 if c not in tracked:
                     tracked.append(c)
                 if len(tracked) >= 3:
                     break
+            if not tracked:
+                # All prefixes were Stage-0 Flat -> track Flat vs Active cleanly
+                tracked = ["Flat", "Active"]
 
             pts = []
             for (m_end, n_o), s in zip(meta_pts, scored):
@@ -639,7 +669,7 @@ def build_lsst_router(
                     "n_obs": n_o,
                     "top_class": top_c,
                     "top_prob": round(top_p, 4),
-                    "is_flat": bool(s.get("is_flat", False) or top_c == "Flat"),
+                    "is_flat": bool(s.get("suppress_probabilities", False) or s.get("is_flat", False) or top_c == "Flat"),
                     "probs": {c: round(float(pm.get(c, 0.0)), 4) for c in tracked},
                 })
             return {
@@ -648,10 +678,11 @@ def build_lsst_router(
                 "points": pts,
             }
 
-        res = await asyncio.to_thread(_compute_curve)
+        async with compute_sem_getter():
+            res = await asyncio.to_thread(_compute_curve)
         with _aux_cache_lock:
-            _prob_curve_cache[dia_object_id] = (time.monotonic(), res)
-            _prob_curve_cache.move_to_end(dia_object_id)
+            _prob_curve_cache[cache_key] = (time.monotonic(), res)
+            _prob_curve_cache.move_to_end(cache_key)
             while len(_prob_curve_cache) > _AUX_CACHE_MAX:
                 _prob_curve_cache.popitem(last=False)
         return res

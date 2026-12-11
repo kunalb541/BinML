@@ -3331,6 +3331,11 @@ async function renderLsstProbCurve(item) {
   const tracked = data.tracked_classes || [];
   if (!pts.length || !tracked.length) {
     if (metaEl) metaEl.textContent = 'Not enough epochs yet';
+    Plotly.react(plotEl, [], {
+      paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)', font: PLOTLY_FONT,
+      margin: { t: 12, r: 16, b: 28, l: 42 },
+      annotations: [{ text: 'Not enough epochs yet for probability curve', showarrow: false, font: { color: '#9CA3B2', size: 11.5 } }],
+    }, { displayModeBar: false, responsive: true });
     return;
   }
 
@@ -3347,7 +3352,7 @@ async function renderLsstProbCurve(item) {
     marker: { size: idx === 0 ? 5.5 : 4, color: palette[idx % palette.length] },
     fill: idx === 0 ? 'tozeroy' : 'none',
     fillcolor: idx === 0 ? 'rgba(56, 189, 248, 0.10)' : undefined,
-    hovertemplate: `<b>${cls}</b>: %{y:.1f}%<br>MJD %{x:.2f} (Δt=%{customdata[1]}d, n=%{customdata[0]})<extra></extra>`,
+    hovertemplate: `<b>${esc(cls)}</b>: %{y:.1f}%<br>MJD %{x:.2f} (Δt=%{customdata[1]}d, n=%{customdata[0]})<extra></extra>`,
   }));
 
   const lead = tracked[0];
