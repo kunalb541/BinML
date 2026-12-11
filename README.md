@@ -237,7 +237,8 @@ Continuous-time 6-band (`ugrizy`) signed-flux Fourier Transformer (`BinMLv6LSST`
   |---|---|---|---|---|---|---|---|
   | `BinML-LSST v2.1 + FixConf` *(photometry + 15-D meta, live)* | **69.8%** | 0.272 | **93.8%** | **46.3%** | **87.5%** *(87.2% 20c)* | **0.861** | **16/16** |
   | `+ v3.2` Factored Gaia DR3 + AllWISE Fusion *(live xmatch)* | **79.1%** *(78.2% val-cal)* | **0.313** *(0.337)* | **94.4%** *(96.9%)* | **48.8%** *(F1 0.180)* | — *(catalog head)* | — | — |
-  | **`+ v5` Cutout Morphology Fusion** *(3-ch Sci/Tpl/Diff, 343 KB NumPy, live xmatch)* | **80.1%** *(ValSel 81.4%)* | 0.306 *(ValSel 0.375)* | **94.7%** *(sz 3.40)* | **48.8%** *(**F1 0.224**)* | — *(cutout head)* | — | — |
+  | `+ v5` Cutout Morphology Fusion *(3-ch Sci/Tpl/Diff, 343 KB NumPy, live xmatch)* | **80.1%** *(ValSel 81.4%)* | 0.306 *(ValSel 0.375)* | **94.7%** *(sz 3.40)* | **48.8%** *(**F1 0.224**)* | — *(cutout head)* | — | — |
+  | **`+ v6` Full Physics Multimodal** *(+ DIA ext/flux + 18 LC phys + Forced Phot & Lomb-Scargle, 0 CNN)* | **81.0%** *(ValSel **81.7%**)* | **0.322** *(ValSel **0.376**)* | **95.0%** *(sz **3.31**)* | **51.2%** *(**F1 0.234**)* | — *(physics head)* | — | — |
   | `v4` ZTF BTS Transfer *(exploratory OOD/transfer)* | — | — | — | — | — | **0.914** | — |
 
 ### 3. `BinML v2.2` (`pipeline/v2/`, `v2.2.0`) — 10-Class Uncertainty-Aware Roman GBTDS Pipeline

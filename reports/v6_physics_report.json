@@ -1,0 +1,28 @@
+{
+  "version": "binml-lsst-v6-physics-multimodal-numpy",
+  "elapsed_sec": 8.1,
+  "val_select": {
+    "n": 377,
+    "acc": 0.817,
+    "macro_f1": 0.3757,
+    "broad5": 0.8355,
+    "c95": 0.9761,
+    "c95_size": 3.2
+  },
+  "real_test": {
+    "n": 321,
+    "acc": 0.81,
+    "macro_f1": 0.3217,
+    "broad5": 0.8287,
+    "c95": 0.9502,
+    "c95_size": 3.31
+  },
+  "future_tns": {
+    "n": 41,
+    "acc": 0.5122,
+    "macro_f1": 0.2338,
+    "broad5": 0.561,
+    "c95": 0.878,
+    "c95_size": 3.44
+  }
+}
