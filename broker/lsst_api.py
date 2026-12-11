@@ -799,9 +799,52 @@ def build_lsst_router(
                     break
             return out_cats
 
-        (matches, summary), antares_cats = await asyncio.gather(
+        async def _fetch_fink_cutout_arrays() -> Optional[Dict[str, Any]]:
+            if scorer is None or not getattr(scorer, "v5_cutout_fusion", None):
+                return None
+            oid_str = str(dia_object_id)
+            if not oid_str.isdigit():
+                return None
+            try:
+                async with httpx.AsyncClient(timeout=6.0, follow_redirects=True) as cli:
+                    rs = await cli.post(
+                        f"{FINK_LSST_API_BASE}/api/v1/sources",
+                        json={"diaObjectId": oid_str, "columns": "r:diaSourceId,r:snr,r:midpointMjdTai"},
+                    )
+                    if rs.status_code != 200:
+                        return None
+                    srows = rs.json()
+                    if not isinstance(srows, list) or not srows:
+                        return None
+                    valid_s = [x for x in srows if x.get("r:diaSourceId") is not None]
+                    if not valid_s:
+                        return None
+                    best_s = max(valid_s, key=lambda x: abs(float(x.get("r:snr") or 0.0)))
+                    dsid = str(best_s["r:diaSourceId"])
+                    rc = await cli.post(
+                        f"{FINK_LSST_API_BASE}/api/v1/cutouts",
+                        json={"diaSourceId": dsid, "kind": "All", "output-format": "array"},
+                    )
+                    if rc.status_code != 200:
+                        return None
+                    cj = rc.json()
+                    if not isinstance(cj, dict):
+                        return None
+                    if cj.get("b:cutoutScience") is not None and cj.get("b:cutoutTemplate") is not None and cj.get("b:cutoutDifference") is not None:
+                        return {
+                            "dia_source_id": dsid,
+                            "science": cj["b:cutoutScience"],
+                            "template": cj["b:cutoutTemplate"],
+                            "difference": cj["b:cutoutDifference"],
+                        }
+            except Exception:
+                return None
+            return None
+
+        (matches, summary), antares_cats, cutout_arrs = await asyncio.gather(
             _cat_matcher.crossmatch_all(ra_f, dec_f),
             _fetch_antares_cats(),
+            _fetch_fink_cutout_arrays(),
         )
         known_stored = {
             "tns_name": row.get("tns_name"),
@@ -812,12 +855,15 @@ def build_lsst_router(
             "hostgal_photoz": row.get("hostgal_photoz"),
         }
         # Optional v3.2 Factored Gaia DR3 + AllWISE residual refinement (pure NumPy, < 0.5 ms)
+        probs_raw = row.get("probabilities_json") or row.get("probabilities")
+        if isinstance(probs_raw, str):
+            try:
+                probs_raw = json.loads(probs_raw)
+            except Exception:
+                probs_raw = None
         v32_refined = None
         if scorer is not None and hasattr(scorer, "refine_with_catalogs"):
             try:
-                probs_raw = row.get("probabilities_json") or row.get("probabilities")
-                if isinstance(probs_raw, str):
-                    probs_raw = json.loads(probs_raw)
                 if isinstance(probs_raw, dict) and "Flat" not in probs_raw:
                     gaia_m = next((m for m in matches if m.get("catalog") == "GAIA_DR3" and m.get("matched")), None)
                     wise_c = next((c for c in antares_cats if c.get("catalog") == "allwise"), None)
@@ -839,6 +885,28 @@ def build_lsst_router(
             except Exception:
                 v32_refined = None
 
+        # Optional v5 Cutout Morphology residual fusion stacked on v3.2 (or v2.1) (pure NumPy, < 0.5 ms)
+        v5_cutout_refined = None
+        if scorer is not None and hasattr(scorer, "refine_with_cutout") and cutout_arrs is not None:
+            try:
+                base_probs = (
+                    v32_refined["probabilities"]
+                    if isinstance(v32_refined, dict) and isinstance(v32_refined.get("probabilities"), dict)
+                    else probs_raw
+                )
+                if isinstance(base_probs, dict) and "Flat" not in base_probs:
+                    v5_cutout_refined = scorer.refine_with_cutout(
+                        base_probs,
+                        science=cutout_arrs["science"],
+                        template=cutout_arrs["template"],
+                        difference=cutout_arrs["difference"],
+                    )
+                    if isinstance(v5_cutout_refined, dict):
+                        v5_cutout_refined["dia_source_id"] = cutout_arrs["dia_source_id"]
+                        v5_cutout_refined["catalogs_used"] = list((v32_refined or {}).get("catalogs_used") or [])
+            except Exception:
+                v5_cutout_refined = None
+
         payload = {
             "dia_object_id": str(dia_object_id),
             "ra_deg": ra_f,
@@ -848,6 +916,7 @@ def build_lsst_router(
             "antares_catalogs": antares_cats,
             "known_stored": known_stored,
             "v32_refined": v32_refined,
+            "v5_cutout_refined": v5_cutout_refined,
         }
         _xmatch_cache[cache_key] = payload
         while len(_xmatch_cache) > 512:
