@@ -678,8 +678,76 @@ def build_lsst_router(
                 "points": pts,
             }
 
-        async with compute_sem_getter():
-            res = await asyncio.to_thread(_compute_curve)
+        def _iso_to_mjd(ts_str: Any) -> Optional[float]:
+            if not ts_str or not isinstance(ts_str, str):
+                return None
+            from datetime import datetime, timezone
+            s = ts_str.strip().replace("Z", "+00:00").replace(" ", "T")
+            try:
+                dt = datetime.fromisoformat(s)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                mjd_epoch = datetime(1858, 11, 17, 0, 0, 0, tzinfo=timezone.utc)
+                return round((dt - mjd_epoch).total_seconds() / 86400.0, 5)
+            except Exception:
+                return None
+
+        async def _fetch_tns_timeline() -> Optional[Dict[str, Any]]:
+            fink_lbl = str(ev.get("fink_main_label") or "")
+            locus_id = fink_lbl.split("ANTARES:", 1)[1].strip() if fink_lbl.startswith("ANTARES:") else None
+            if not locus_id and not ev.get("tns_name"):
+                return None
+            if not locus_id:
+                return None
+            try:
+                async with httpx.AsyncClient(timeout=3.5, follow_redirects=False) as cli:
+                    r = await cli.get(f"{ANTARES_V2_API_BASE}/loci/{quote(locus_id, safe='')}/catalog-matches")
+                    if r.status_code != 200:
+                        return None
+                    items = r.json().get("data") or []
+            except Exception:
+                return None
+            for it in items:
+                cn = str(it.get("catalog_name") or (it.get("attributes") or {}).get("catalog_name") or "").strip()
+                if cn != "tns_public_objects":
+                    continue
+                props = it.get("properties") or (it.get("attributes") or {}).get("properties") or {}
+                added_str = props.get("time_received") or props.get("creationdate") or props.get("discoverydate")
+                disc_str = props.get("discoverydate")
+                added_mjd = _iso_to_mjd(added_str)
+                disc_mjd = _iso_to_mjd(disc_str)
+                if added_mjd is None and disc_mjd is None:
+                    return None
+                prefix = str(props.get("name_prefix") or "").strip()
+                raw_name = str(props.get("name") or ev.get("tns_name") or "").strip()
+                full_name = f"{prefix} {raw_name}".strip() if (prefix and raw_name and not raw_name.startswith(prefix)) else raw_name
+                return {
+                    "name": full_name or None,
+                    "type": str(props.get("type") or ev.get("tns_type") or "").strip() or None,
+                    "added_utc": str(added_str)[:19] if added_str else None,
+                    "added_mjd": added_mjd if added_mjd is not None else disc_mjd,
+                    "discovery_utc": str(disc_str)[:19] if disc_str else None,
+                    "discovery_mjd": disc_mjd,
+                }
+            return None
+
+        async def _run_curve_guarded() -> Dict[str, Any]:
+            async with compute_sem_getter():
+                return await asyncio.to_thread(_compute_curve)
+
+        res, tns_report = await asyncio.gather(_run_curve_guarded(), _fetch_tns_timeline())
+        if isinstance(tns_report, dict) and tns_report.get("added_mjd") is not None:
+            added_mjd = float(tns_report["added_mjd"])
+            pts_list = res.get("points") or []
+            # Compute causal lead time: first active (non-Flat) epoch with top_prob >= 0.50 prior to TNS addition
+            first_call = next(
+                (p for p in pts_list if (not p.get("is_flat")) and float(p.get("top_prob") or 0.0) >= 0.50),
+                None,
+            )
+            if first_call is not None:
+                tns_report["lead_days"] = round(added_mjd - float(first_call["mjd"]), 2)
+                tns_report["first_call_class"] = first_call.get("top_class")
+        res["tns_report"] = tns_report
         with _aux_cache_lock:
             _prob_curve_cache[cache_key] = (time.monotonic(), res)
             _prob_curve_cache.move_to_end(cache_key)

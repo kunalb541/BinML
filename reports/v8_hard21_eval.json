@@ -1,0 +1,327 @@
+{
+  "real_benchmarks": {
+    "val_select": {
+      "n": 377,
+      "acc20": 0.6897,
+      "macro_f1": 0.4251,
+      "flat_call_rate": 0.0
+    },
+    "real_test": {
+      "n": 321,
+      "acc20": 0.6604,
+      "macro_f1": 0.2437,
+      "flat_call_rate": 0.0
+    },
+    "future_tns": {
+      "n": 41,
+      "acc20": 0.3171,
+      "macro_f1": 0.143,
+      "flat_call_rate": 0.0
+    }
+  },
+  "elasticc_test_10k": {
+    "acc20": 0.8805,
+    "flat_rate": 0.0
+  },
+  "simulator_16": {
+    "passed": 16,
+    "detail": {
+      "agn": {
+        "expected": "AGN",
+        "pred": "AGN",
+        "p": 0.999,
+        "ok": true
+      },
+      "cepheid": {
+        "expected": "Cepheid",
+        "pred": "Cepheid",
+        "p": 0.701,
+        "ok": true
+      },
+      "dwarf_nova": {
+        "expected": "Dwarf-Nova",
+        "pred": "Dwarf-Nova",
+        "p": 0.996,
+        "ok": true
+      },
+      "eb": {
+        "expected": "EB",
+        "pred": "EB",
+        "p": 0.999,
+        "ok": true
+      },
+      "flat": {
+        "expected": "Flat",
+        "pred": "Flat",
+        "p": 0.908,
+        "ok": true
+      },
+      "kn": {
+        "expected": "KN",
+        "pred": "KN",
+        "p": 0.999,
+        "ok": true
+      },
+      "mdwarf_flare": {
+        "expected": "M-dwarf",
+        "pred": "M-dwarf",
+        "p": 0.999,
+        "ok": true
+      },
+      "pisn": {
+        "expected": "PISN",
+        "pred": "PISN",
+        "p": 1.0,
+        "ok": true
+      },
+      "rrl": {
+        "expected": "RRL",
+        "pred": "RRL",
+        "p": 0.997,
+        "ok": true
+      },
+      "slsn": {
+        "expected": "SLSN-I",
+        "pred": "SLSN-I",
+        "p": 1.0,
+        "ok": true
+      },
+      "snia": {
+        "expected": "SNIa",
+        "pred": "SNIa",
+        "p": 1.0,
+        "ok": true
+      },
+      "snii": {
+        "expected": "SNII",
+        "pred": "SNII",
+        "p": 0.999,
+        "ok": true
+      },
+      "tde": {
+        "expected": "TDE",
+        "pred": "TDE",
+        "p": 1.0,
+        "ok": true
+      },
+      "ulens_binary": {
+        "expected": "uLens-Binary",
+        "pred": "uLens-Binary",
+        "p": 0.941,
+        "ok": true
+      },
+      "ulens_long": {
+        "expected": "uLens-Single",
+        "pred": "uLens-Single",
+        "p": 0.976,
+        "ok": true
+      },
+      "ulens_single": {
+        "expected": "uLens-Single",
+        "pred": "uLens-Single",
+        "p": 0.885,
+        "ok": true
+      }
+    }
+  },
+  "hard_case_14_regimes": {
+    "1. Early SNIa (7d, no pz)": {
+      "flat": 0,
+      "top3": [
+        [
+          "SNIa",
+          24
+        ],
+        [
+          "M-dwarf",
+          2
+        ],
+        [
+          "SNIa-91bg",
+          1
+        ]
+      ]
+    },
+    "2. Faint Early SNIa (10d, 3x noise)": {
+      "flat": 6,
+      "top3": [
+        [
+          "SNIa",
+          19
+        ],
+        [
+          "Flat",
+          6
+        ],
+        [
+          "SNII",
+          4
+        ]
+      ]
+    },
+    "3. Early SNII (10d, no pz)": {
+      "flat": 0,
+      "top3": [
+        [
+          "SNII",
+          24
+        ],
+        [
+          "SNIa",
+          6
+        ]
+      ]
+    },
+    "4. Faint SNII (14d, 3x noise)": {
+      "flat": 2,
+      "top3": [
+        [
+          "SNII",
+          24
+        ],
+        [
+          "SNIa",
+          4
+        ],
+        [
+          "Flat",
+          2
+        ]
+      ]
+    },
+    "5. Fast Kilonova (5d, 2x noise)": {
+      "flat": 0,
+      "top3": [
+        [
+          "KN",
+          30
+        ]
+      ]
+    },
+    "6. Early TDE (15d, no pz)": {
+      "flat": 0,
+      "top3": [
+        [
+          "TDE",
+          29
+        ],
+        [
+          "SLSN-I",
+          1
+        ]
+      ]
+    },
+    "7. Early SLSN-I (20d, no pz)": {
+      "flat": 0,
+      "top3": [
+        [
+          "SLSN-I",
+          28
+        ],
+        [
+          "TDE",
+          1
+        ],
+        [
+          "AGN",
+          1
+        ]
+      ]
+    },
+    "8. Sparse EB (15d, 2x noise)": {
+      "flat": 2,
+      "top3": [
+        [
+          "EB",
+          28
+        ],
+        [
+          "Flat",
+          2
+        ]
+      ]
+    },
+    "9. Sparse RRL (15d, 2x noise)": {
+      "flat": 0,
+      "top3": [
+        [
+          "RRL",
+          26
+        ],
+        [
+          "Dwarf-Nova",
+          2
+        ],
+        [
+          "SNIa",
+          1
+        ]
+      ]
+    },
+    "10. Dwarf-Nova (10d, 2x noise)": {
+      "flat": 0,
+      "top3": [
+        [
+          "Dwarf-Nova",
+          30
+        ]
+      ]
+    },
+    "11. Sparse uLens-Single (20d, 2x n)": {
+      "flat": 4,
+      "top3": [
+        [
+          "uLens-Binary",
+          17
+        ],
+        [
+          "uLens-Single",
+          9
+        ],
+        [
+          "Flat",
+          4
+        ]
+      ]
+    },
+    "12. Sparse uLens-Binary (20d, 2x n)": {
+      "flat": 1,
+      "top3": [
+        [
+          "uLens-Binary",
+          28
+        ],
+        [
+          "Flat",
+          1
+        ],
+        [
+          "uLens-Single",
+          1
+        ]
+      ]
+    },
+    "13. Pure Flat / Undetectable noise": {
+      "flat": 30,
+      "top3": [
+        [
+          "Flat",
+          30
+        ]
+      ]
+    },
+    "14. Flat + 1 Bogus 6.5-sigma Spike!": {
+      "flat": 29,
+      "top3": [
+        [
+          "Flat",
+          29
+        ],
+        [
+          "M-dwarf",
+          1
+        ]
+      ]
+    }
+  }
+}

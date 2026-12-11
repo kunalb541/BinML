@@ -263,6 +263,15 @@ class OnnxLSSTEnsembleScorer:
             except Exception:
                 self.v5_cutout_fusion = None
 
+        # Optional v8-Hard21 21-Class Learned Undetectable/Flat Guard & Hard-Case Sidecar (~7 MB ONNX, +10 MB RAM)
+        self.v8_hard21_session: Optional[Any] = None
+        v8_path = self.bundle_dir / "lsst_v8_hard21_s1.onnx"
+        if self.is_v2 and os.environ.get("BINML_V8_HARD21_ENABLED", "1") != "0" and v8_path.is_file():
+            try:
+                self.v8_hard21_session = ort.InferenceSession(str(v8_path), sess_options=opts, providers=["CPUExecutionProvider"])
+            except Exception:
+                self.v8_hard21_session = None
+
     @property
     def n_members(self) -> int:
         return len(self.sessions)
@@ -271,10 +280,13 @@ class OnnxLSSTEnsembleScorer:
         bv = str(self.meta.get("bundle_version", "binml-lsst-v2-elasticc2-onnx" if self.is_v2 else "binml-lsst-v1-onnx"))
         if self.v5_cutout_fusion and "v5" not in bv:
             bv = bv.replace("-onnx", "-v5-onnx") if bv.endswith("-onnx") else f"{bv}-v5"
+        if self.v8_hard21_session is not None and "v8" not in bv:
+            bv = bv.replace("-onnx", "-v8-onnx") if bv.endswith("-onnx") else f"{bv}-v8"
         return {
             "bundle_version": bv,
             "v32_catalog_fusion": self.v32_fusion["version"] if self.v32_fusion else None,
             "v5_cutout_fusion": self.v5_cutout_fusion["version"] if self.v5_cutout_fusion else None,
+            "v8_hard21_guard": "binml-lsst-v8-hard21-onnx" if self.v8_hard21_session is not None else None,
             "taxonomy": self.taxonomy,
             "is_v2": self.is_v2,
             "n_classes": self.n_classes,
@@ -339,25 +351,75 @@ class OnnxLSSTEnsembleScorer:
             probs_sky = apply_ensemble_prior_mode_probs(lp_unif, self.ens_cal, target_prior=self.sky_prior)
             probs_alt = apply_ensemble_prior_mode_probs(lp_unif, self.ens_cal, target_prior=self.plasticc_prior)
             md_ens = np.mean(md_norm_list, axis=0)
+
+            # Optional v8-Hard21 21-Class Learned Undetectable/Flat Guard & Hard-Case Sidecar
+            p21_v8_batch: Optional[np.ndarray] = None
+            if self.v8_hard21_session is not None:
+                try:
+                    lg21_v8, _ = self.v8_hard21_session.run(None, feed)
+                    z21 = np.asarray(lg21_v8, dtype=np.float64)
+                    z21 = z21 - z21.max(axis=1, keepdims=True)
+                    ez21 = np.exp(z21)
+                    p21_v8_batch = ez21 / np.maximum(ez21.sum(axis=1, keepdims=True), 1e-12)
+                except Exception:
+                    p21_v8_batch = None
+
             lat_ms = (time.perf_counter() - t0) * 1000.0 / max(len(chunk), 1)
 
             for i, tok in enumerate(chunk):
                 p_sky = probs_sky[i]
                 p_alt = probs_alt[i]
+                p_undet_v8: Optional[float] = None
+                if p21_v8_batch is not None and p21_v8_batch.shape[1] == self.n_classes + 1 and np.all(np.isfinite(p21_v8_batch[i])):
+                    p_undet_v8 = float(p21_v8_batch[i, self.n_classes])
+                    p20_v8 = p21_v8_batch[i, : self.n_classes]
+                    s20 = float(p20_v8.sum())
+                    if s20 > 1e-8:
+                        p20_v8 = np.clip(p20_v8 / s20, 1e-6, 1.0)
+                        # Gentle 0.10 logit blend boosts rare sparse classes while preserving 16/16 simulator presets
+                        zb = 0.90 * np.log(np.clip(p_sky, 1e-6, 1.0)) + 0.10 * np.log(p20_v8)
+                        zb -= zb.max()
+                        ezb = np.exp(zb)
+                        p_sky = ezb / ezb.sum()
                 top_sky = int(np.argmax(p_sky))
                 top_alt = int(np.argmax(p_alt))
                 md_v = float(md_ens[i])
                 jsd_v = float(jsd_arr[i])
                 det_info = _detectability_from_tok(tok, obs[i], tms[i], bds[i], vld[i])
+                if p_undet_v8 is not None:
+                    det_info = dict(det_info)
+                    det_info["p_undetectable_v8"] = round(p_undet_v8, 5)
                 is_flat = bool(det_info.get("is_flat", False))
+                n_v_det = int(det_info.get("n_valid", int(vld[i].sum())))
+                n_ni_det = int(det_info.get("n_nights", 0))
+                pk_snr_det = float(det_info.get("peak_abs_snr", 0.0))
+                # Learned v8-Hard21 rescue of coherent early SNe falsely gated by heuristic Stage-0
+                if is_flat and p_undet_v8 is not None and p_undet_v8 < 0.25 and n_v_det >= 4 and pk_snr_det >= 3.5:
+                    is_flat = False
+                    det_info = dict(det_info)
+                    det_info.update({
+                        "stage0_label": "Active",
+                        "is_flat": False,
+                        "gate_reason": "v8_hard21_rescued_early_transient",
+                        "p_flat": round(p_undet_v8, 5),
+                        "p_active": round(1.0 - p_undet_v8, 5),
+                    })
+                # Learned v8-Hard21 catch of bogus single-blip spikes / undetectable noise missed by heuristic Stage-0
+                if (not is_flat) and p_undet_v8 is not None and p_undet_v8 >= 0.50:
+                    is_flat = True
+                    det_info = dict(det_info)
+                    det_info.update({
+                        "stage0_label": "Flat",
+                        "is_flat": True,
+                        "gate_reason": "v8_hard21_learned_undetectable",
+                        "p_flat": round(p_undet_v8, 5),
+                        "p_active": round(1.0 - p_undet_v8, 5),
+                    })
                 cset_sky_raw, empty_sky_raw = (["Flat"], False) if is_flat else _build_conformal_set(p_sky, self.q95_sky, self.class_names)
                 cset_alt_raw, _ = (["Flat"], False) if is_flat else _build_conformal_set(p_alt, self.q95_plasticc, self.class_names)
                 # Stage-0.5 Smart Sparse-Ambiguity Gate: when an alert has too few observations/nights AND the
                 # calibrated ensemble itself cannot narrow down the class (>=5 plausible classes, top_prob < 0.45,
                 # modest SNR < 30), defer cleanly as Flat ("Needs more data points") instead of guessing randomly!
-                n_v_det = int(det_info.get("n_valid", int(vld[i].sum())))
-                n_ni_det = int(det_info.get("n_nights", 0))
-                pk_snr_det = float(det_info.get("peak_abs_snr", 0.0))
                 if (
                     (not is_flat)
                     and (n_v_det <= 6)

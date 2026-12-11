@@ -3358,7 +3358,38 @@ async function renderLsstProbCurve(item) {
   const lead = tracked[0];
   const pStart = (Number(pts[0].probs?.[lead] || 0) * 100).toFixed(1);
   const pEnd = (Number(pts[pts.length - 1].probs?.[lead] || 0) * 100).toFixed(1);
-  if (metaEl) metaEl.textContent = `${lead}: ${pStart}% → ${pEnd}% (${pts.length} causal epochs)`;
+  const tnsRep = data.tns_report;
+  let metaText = `${lead}: ${pStart}% → ${pEnd}% (${pts.length} causal epochs)`;
+  const shapes = [{
+    type: 'line', xref: 'paper', x0: 0, x1: 1, y0: 85, y1: 85,
+    line: { color: 'rgba(52, 211, 153, 0.45)', width: 1, dash: 'dot' },
+  }];
+  const annotations = [];
+  if (tnsRep && tnsRep.added_mjd != null && Number.isFinite(Number(tnsRep.added_mjd))) {
+    const tMjd = Number(tnsRep.added_mjd);
+    const tDate = tnsRep.added_utc ? String(tnsRep.added_utc).slice(0, 10) : `MJD ${tMjd.toFixed(1)}`;
+    const tLbl = tnsRep.name ? `TNS ${tnsRep.name} (${tDate})` : `Added to TNS (${tDate})`;
+    shapes.push({
+      type: 'line', xref: 'x', yref: 'paper', x0: tMjd, x1: tMjd, y0: 0, y1: 1,
+      line: { color: '#FBBF24', width: 1.8, dash: 'dash' },
+    });
+    annotations.push({
+      x: tMjd, y: 1.0, xref: 'x', yref: 'paper',
+      text: esc(tLbl),
+      showarrow: false,
+      xanchor: 'left', yanchor: 'top', xshift: 4,
+      font: { size: 10, color: '#FDE68A' },
+      bgcolor: 'rgba(15, 23, 42, 0.80)',
+      bordercolor: 'rgba(251, 191, 36, 0.55)',
+      borderwidth: 1, borderpad: 2,
+    });
+    if (tnsRep.lead_days != null && Number(tnsRep.lead_days) > 0) {
+      metaText += ` · TNS added ${tDate} (+${Number(tnsRep.lead_days).toFixed(1)}d lead)`;
+    } else {
+      metaText += ` · TNS added ${tDate}`;
+    }
+  }
+  if (metaEl) metaEl.textContent = metaText;
 
   Plotly.react(plotEl, traces, {
     paper_bgcolor: 'rgba(0,0,0,0)',
@@ -3379,10 +3410,8 @@ async function renderLsstProbCurve(item) {
       gridcolor: 'rgba(148,163,184,0.12)',
       tickfont: { size: 10, color: '#9CA3B2' },
     },
-    shapes: [{
-      type: 'line', xref: 'paper', x0: 0, x1: 1, y0: 85, y1: 85,
-      line: { color: 'rgba(52, 211, 153, 0.45)', width: 1, dash: 'dot' },
-    }],
+    shapes,
+    annotations,
   }, { displayModeBar: false, responsive: true });
 }
 
