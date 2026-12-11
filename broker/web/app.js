@@ -3376,61 +3376,101 @@ async function renderLsstProbCurve(item) {
     line: { color: 'rgba(52, 211, 153, 0.45)', width: 1, dash: 'dot' },
   }];
   const annotations = [];
+  const firstObsMjd = Number(pts[0].mjd);
+  const obsSpan = Math.max(lastObsMjd - firstObsMjd, 1.0);
+  const inWinPad = Math.max(obsSpan * 0.25, 2.0);
+  let rightEdgeCount = 0;
+  let leftEdgeCount = 0;
+  const addEdgePill = (side, text, color, borderColor) => {
+    const isRight = side === 'right';
+    const slot = isRight ? rightEdgeCount++ : leftEdgeCount++;
+    annotations.push({
+      x: isRight ? 0.992 : 0.008,
+      y: Math.max(0.15, (isRight ? 0.76 : 0.96) - slot * 0.22),
+      xref: 'paper', yref: 'paper',
+      text: esc(text),
+      showarrow: false,
+      xanchor: isRight ? 'right' : 'left',
+      yanchor: 'top',
+      font: { size: 10, color },
+      bgcolor: 'rgba(15, 23, 42, 0.90)',
+      bordercolor: borderColor,
+      borderwidth: 1, borderpad: 3,
+    });
+  };
+
   if (tnsRep && tnsRep.added_mjd != null && Number.isFinite(Number(tnsRep.added_mjd))) {
     const tMjd = Number(tnsRep.added_mjd);
     const tIso = mjdToIso(tMjd);
     const tDate = tnsRep.added_utc ? fmtShortDate(tnsRep.added_utc) : `MJD ${tMjd.toFixed(1)}`;
-    const tLbl = tnsRep.name ? `TNS ${tnsRep.name} · ${tDate}` : `Added to TNS · ${tDate}`;
-    const hasTypedLine = (
+    const tName = tnsRep.name ? `TNS ${tnsRep.name}` : 'Added to TNS';
+    const tInWin = tMjd >= (firstObsMjd - inWinPad) && tMjd <= (lastObsMjd + inWinPad);
+    const hasTyped = Boolean(
       tnsRep.lastmodified_mjd != null
       && tnsRep.type
       && Number(tnsRep.lastmodified_mjd) > tMjd + 0.5
-      && (Number(tnsRep.lastmodified_mjd) - lastObsMjd) <= 90
     );
-    const firstObsMjd = Number(pts[0].mjd);
-    const mMjdVal = hasTypedLine ? Number(tnsRep.lastmodified_mjd) : null;
-    const xMinMjd = Math.min(firstObsMjd, tMjd);
-    const xMaxMjd = Math.max(lastObsMjd, tMjd, mMjdVal != null ? mMjdVal : lastObsMjd);
+    const mMjd = hasTyped ? Number(tnsRep.lastmodified_mjd) : null;
+    const mInWin = hasTyped && mMjd >= (firstObsMjd - inWinPad) && mMjd <= (lastObsMjd + inWinPad);
+    const xMinMjd = Math.min(firstObsMjd, tInWin ? tMjd : firstObsMjd);
+    const xMaxMjd = Math.max(lastObsMjd, tInWin ? tMjd : lastObsMjd, mInWin ? mMjd : lastObsMjd);
     const xSpan = Math.max(xMaxMjd - xMinMjd, 1e-6);
-    const tAnchorRight = (tMjd - xMinMjd) / xSpan > 0.72;
-    shapes.push({
-      type: 'line', xref: 'x', yref: 'paper', x0: tIso, x1: tIso, y0: 0, y1: 1,
-      line: { color: '#FBBF24', width: 1.8, dash: 'dash' },
-    });
-    annotations.push({
-      x: tIso, y: 1.0, xref: 'x', yref: 'paper',
-      text: esc(tLbl),
-      showarrow: false,
-      xanchor: tAnchorRight ? 'right' : 'left',
-      yanchor: 'top',
-      xshift: tAnchorRight ? -5 : 5,
-      font: { size: 10, color: '#FDE68A' },
-      bgcolor: 'rgba(15, 23, 42, 0.88)',
-      bordercolor: 'rgba(251, 191, 36, 0.55)',
-      borderwidth: 1, borderpad: 3,
-    });
-    if (hasTypedLine) {
-      const mMjd = mMjdVal;
-      const mIso = mjdToIso(mMjd);
-      const mDate = tnsRep.lastmodified_utc ? fmtShortDate(tnsRep.lastmodified_utc) : `MJD ${mMjd.toFixed(1)}`;
-      const mAnchorRight = (mMjd - xMinMjd) / xSpan > 0.72;
+
+    if (tInWin) {
+      const tAnchorRight = (tMjd - xMinMjd) / xSpan > 0.70;
       shapes.push({
-        type: 'line', xref: 'x', yref: 'paper', x0: mIso, x1: mIso, y0: 0, y1: 1,
-        line: { color: '#34D399', width: 1.6, dash: 'dash' },
+        type: 'line', xref: 'x', yref: 'paper', x0: tIso, x1: tIso, y0: 0, y1: 1,
+        line: { color: '#FBBF24', width: 1.8, dash: 'dash' },
       });
       annotations.push({
-        x: mIso, y: 0.78, xref: 'x', yref: 'paper',
-        text: esc(`Typed ${tnsRep.type} · ${mDate}`),
+        x: tIso, y: 1.0, xref: 'x', yref: 'paper',
+        text: esc(`${tName} · ${tDate}`),
         showarrow: false,
-        xanchor: mAnchorRight ? 'right' : 'left',
+        xanchor: tAnchorRight ? 'right' : 'left',
         yanchor: 'top',
-        xshift: mAnchorRight ? -5 : 5,
-        font: { size: 10, color: '#A7F3D0' },
+        xshift: tAnchorRight ? -5 : 5,
+        font: { size: 10, color: '#FDE68A' },
         bgcolor: 'rgba(15, 23, 42, 0.88)',
-        bordercolor: 'rgba(52, 211, 153, 0.55)',
+        bordercolor: 'rgba(251, 191, 36, 0.55)',
         borderwidth: 1, borderpad: 3,
       });
+    } else if (tMjd > lastObsMjd + inWinPad) {
+      const ld = tnsRep.lead_days != null && Number(tnsRep.lead_days) > 0 ? ` (+${Number(tnsRep.lead_days).toFixed(1)}d)` : '';
+      addEdgePill('right', `${tName} · ${tDate}${ld} →`, '#FDE68A', 'rgba(251, 191, 36, 0.55)');
+    } else {
+      const grp = tnsRep.reporting_group ? ` (${tnsRep.reporting_group})` : '';
+      addEdgePill('left', `← ${tName}${grp} · ${tDate}`, '#FDE68A', 'rgba(251, 191, 36, 0.55)');
     }
+
+    if (hasTyped) {
+      const mIso = mjdToIso(mMjd);
+      const mDate = tnsRep.lastmodified_utc ? fmtShortDate(tnsRep.lastmodified_utc) : `MJD ${mMjd.toFixed(1)}`;
+      if (mInWin) {
+        const mAnchorRight = (mMjd - xMinMjd) / xSpan > 0.70;
+        shapes.push({
+          type: 'line', xref: 'x', yref: 'paper', x0: mIso, x1: mIso, y0: 0, y1: 1,
+          line: { color: '#34D399', width: 1.6, dash: 'dash' },
+        });
+        annotations.push({
+          x: mIso, y: 0.78, xref: 'x', yref: 'paper',
+          text: esc(`Typed ${tnsRep.type} · ${mDate}`),
+          showarrow: false,
+          xanchor: mAnchorRight ? 'right' : 'left',
+          yanchor: 'top',
+          xshift: mAnchorRight ? -5 : 5,
+          font: { size: 10, color: '#A7F3D0' },
+          bgcolor: 'rgba(15, 23, 42, 0.88)',
+          bordercolor: 'rgba(52, 211, 153, 0.55)',
+          borderwidth: 1, borderpad: 3,
+        });
+      } else if (mMjd > lastObsMjd + inWinPad) {
+        const tld = tnsRep.typed_lead_days != null && Number(tnsRep.typed_lead_days) > 0.5 ? ` (+${Number(tnsRep.typed_lead_days).toFixed(1)}d)` : '';
+        addEdgePill('right', `Typed ${tnsRep.type} · ${mDate}${tld} →`, '#A7F3D0', 'rgba(52, 211, 153, 0.55)');
+      } else {
+        addEdgePill('left', `← Typed ${tnsRep.type} · ${mDate}`, '#A7F3D0', 'rgba(52, 211, 153, 0.55)');
+      }
+    }
+
     if (tnsRep.lead_days != null && Number(tnsRep.lead_days) > 0) {
       metaText += ` · TNS added ${tDate} (+${Number(tnsRep.lead_days).toFixed(1)}d lead)`;
     } else {
