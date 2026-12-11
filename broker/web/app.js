@@ -3155,32 +3155,49 @@ function renderLsstXmatchCards(data) {
   const nHit = matches.filter((m) => m.matched).length + antCats.length;
   setText('lsstXmatchSummary', nHit > 0 ? `${data.summary || 'Matched'} · ${nHit} catalog hit${nHit === 1 ? '' : 's'}` : 'No catalog match within search cone');
 
-  const mm = data.v5_cutout_refined || data.v32_refined;
+  const mm = data.v91_physics_refined || data.v5_cutout_refined || data.v32_refined;
   if (mm && mm.top_class) {
     const pct = mm.top_prob != null ? `${(Number(mm.top_prob) * 100).toFixed(1)}%` : '';
-    const mods = ['LC'];
-    const catsUsed = mm.catalogs_used || data.v32_refined?.catalogs_used || [];
-    for (const c of catsUsed) mods.push(c);
-    if (data.v5_cutout_refined) mods.push('3-ch Cutout');
+    const mods = Array.isArray(mm.modalities_used) && mm.modalities_used.length
+      ? mm.modalities_used
+      : (() => {
+          const arr = ['LC'];
+          const catsUsed = mm.catalogs_used || data.v32_refined?.catalogs_used || [];
+          for (const c of catsUsed) arr.push(c);
+          if (data.v5_cutout_refined) arr.push('3-ch Cutout');
+          return arr;
+        })();
     const cset = Array.isArray(mm.conformal_set_95) && mm.conformal_set_95.length
       ? `95% set: {${mm.conformal_set_95.slice(0, 4).join(', ')}${mm.conformal_set_95.length > 4 ? ', …' : ''}}`
       : '';
-    const mInfo = data.v5_cutout_refined?.morphology;
-    const morphParts = [];
-    if (mInfo) {
-      if (mInfo.tpl_peak_offset_px != null) morphParts.push(`host offset ${Number(mInfo.tpl_peak_offset_px).toFixed(1)} px`);
-      if (mInfo.tpl_concentration != null) morphParts.push(`conc ${Number(mInfo.tpl_concentration).toFixed(2)}`);
-      if (mInfo.diff_dipole_ratio != null) morphParts.push(`dipole ${Number(mInfo.diff_dipole_ratio).toFixed(2)}`);
+    const diagParts = [];
+    const pInfo = data.v91_physics_refined?.physics;
+    if (pInfo) {
+      if (pInfo.i_minus_w1 != null) diagParts.push(`i−W1 ${Number(pInfo.i_minus_w1).toFixed(2)}`);
+      else if (pInfo.r_minus_w1 != null) diagParts.push(`r−W1 ${Number(pInfo.r_minus_w1).toFixed(2)}`);
+      if (pInfo.host_g_minus_r != null) diagParts.push(`host g−r ${Number(pInfo.host_g_minus_r).toFixed(2)}`);
+      if (pInfo.dr8_zphot != null) diagParts.push(`z_phot ${Number(pInfo.dr8_zphot).toFixed(3)}`);
+      if (pInfo.tpl_peak_offset_px != null) diagParts.push(`offset ${Number(pInfo.tpl_peak_offset_px).toFixed(1)} px`);
+      if (pInfo.psf_size_ratio != null) diagParts.push(`PSF ${Number(pInfo.psf_size_ratio).toFixed(2)}×`);
+      if (pInfo.gal_b_deg != null) diagParts.push(`|b| ${Number(pInfo.gal_b_deg).toFixed(0)}°`);
+    } else if (data.v5_cutout_refined?.morphology) {
+      const mInfo = data.v5_cutout_refined.morphology;
+      if (mInfo.tpl_peak_offset_px != null) diagParts.push(`host offset ${Number(mInfo.tpl_peak_offset_px).toFixed(1)} px`);
+      if (mInfo.tpl_concentration != null) diagParts.push(`conc ${Number(mInfo.tpl_concentration).toFixed(2)}`);
+      if (mInfo.diff_dipole_ratio != null) diagParts.push(`dipole ${Number(mInfo.diff_dipole_ratio).toFixed(2)}`);
     }
-    const subLine = [cset, morphParts.join(' · ')].filter(Boolean).join(' · ');
+    const subLine = [cset, diagParts.join(' · ')].filter(Boolean).join(' · ');
+    const badgeTitle = data.v91_physics_refined
+      ? 'BinML v9.1 Multimodal Physics'
+      : (data.v5_cutout_refined ? 'BinML v5 Multimodal Refined' : 'BinML v3.2 Catalog Refined');
     cards.unshift(`
-      <div class="lsst-xm-card matched" style="grid-column:1 / -1;border-color:rgba(99,179,237,0.45)">
+      <div class="lsst-xm-card matched" style="grid-column:1 / -1;border-color:rgba(56,189,248,0.50)">
         <div class="lsst-xm-top">
-          <span class="lsst-xm-cat">${data.v5_cutout_refined ? 'BinML v5 Multimodal Refined' : 'BinML v3.2 Catalog Refined'}</span>
+          <span class="lsst-xm-cat">${esc(badgeTitle)}</span>
           <span class="lsst-xm-sep mono">${esc(mods.join(' + '))}</span>
         </div>
         <div class="lsst-xm-name">${esc(mm.top_class)} <span class="mono" style="opacity:.85">${esc(pct)}</span></div>
-        <div class="lsst-xm-sub">${esc(subLine || 'Multimodal context refinement')}</div>
+        <div class="lsst-xm-sub">${esc(subLine || 'Multimodal physics refinement')}</div>
       </div>`);
   }
   grid.innerHTML = cards.join('');

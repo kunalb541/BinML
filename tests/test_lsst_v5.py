@@ -328,3 +328,80 @@ def test_lsst_prob_curve_edge_cases_and_search_punctuation(tmp_path):
         assert len(jfl["points"]) == 5
         assert all(p["is_flat"] for p in jfl["points"])
         assert all(p["probs"]["Flat"] >= 0.5 for p in jfl["points"])
+
+
+@pytest.mark.skipif(
+    not (BUNDLE_DIR / "physics_multimodal_v91.json").is_file(),
+    reason="v9.1 physics_multimodal_v91.json not present in bundle",
+)
+def test_v91_physics_fusion_inference_and_edge_cases(monkeypatch):
+    """Verify v9.1 sky-invariant pure-physics Residual LightGBM pure-NumPy scorer & edge cases."""
+    scorer = OnnxLSSTEnsembleScorer(BUNDLE_DIR)
+    assert scorer.v91_physics_fusion is not None
+    info = scorer.info()
+    assert info["v91_physics_fusion"] == "binml-lsst-v9.1-physics-lgbm-numpy"
+    assert "v91" in info["bundle_version"]
+
+    base_probs = {c: 0.01 for c in scorer.class_names}
+    base_probs["SNIa"] = 0.72
+    base_probs["SNII"] = 0.09
+
+    yy, xx = np.mgrid[0:32, 0:32].astype(np.float32)
+    tpl = 5.0 * np.exp(-((yy - 18.0) ** 2 + (xx - 16.0) ** 2) / 10.0)
+    dif = 15.0 * np.exp(-((yy - 15.5) ** 2 + (xx - 15.5) ** 2) / 2.2)
+    sci = tpl + dif
+
+    phot = {
+        "mjd": [61090.0 + k * 1.5 for k in range(10)],
+        "band": ["g", "r", "i", "z", "g", "r", "i", "z", "r", "i"],
+        "flux_fluxcal": [12.0, 25.0, 40.0, 48.0, 62.0, 58.0, 50.0, 44.0, 32.0, 26.0],
+        "flux_err_fluxcal": [3.0] * 10,
+        "detected": [True] * 10,
+    }
+    dia_sources = [
+        {
+            "r:extendedness": 0.15, "r:reliability": 0.96, "r:apFlux": 5400.0, "r:psfFlux": 5200.0,
+            "r:templateFlux": 1800.0, "r:templateFluxErr": 120.0, "r:scienceFlux": 7000.0, "r:scienceFluxErr": 150.0,
+            "r:ixx": 4.2, "r:iyy": 4.0, "r:ixxPSF": 3.8, "r:iyyPSF": 3.8, "r:psfChi2": 120.0, "r:psfNdata": 100,
+            "r:isDipole": False, "f:xm_legacydr8_zphot": 0.28, "f:xm_legacydr8_e_zphot": 0.04, "f:xm_legacydr8_pstar": 0.02,
+        }
+    ]
+    dia_object = {
+        "r:g_scienceFluxMean": 4200.0, "r:r_scienceFluxMean": 6900.0, "r:i_scienceFluxMean": 8100.0,
+        "r:g_psfFluxMean": 3000.0, "r:r_psfFluxMean": 4800.0, "r:i_psfFluxMean": 5400.0,
+        "r:g_psfFluxSigma": 1200.0, "r:r_psfFluxSigma": 1500.0, "r:i_psfFluxSigma": 1600.0,
+        "r:r_psfFluxMax": 7200.0, "r:r_psfFluxMin": 900.0, "r:r_psfFluxNdata": 12,
+    }
+    wise = {"sep_arcsec": 0.8, "w1": 18.2, "w2": 18.0, "ext_flg": 1}
+
+    res = scorer.refine_with_physics_v91(
+        base_probs,
+        science=sci, template=tpl, difference=dif,
+        photometry=phot, dia_sources=dia_sources, dia_object=dia_object,
+        gaia=None, wise=wise, ra_deg=53.1, dec_deg=-28.1,
+    )
+    assert res is not None
+    assert res["version"] == "binml-lsst-v9.1-physics-lgbm-numpy"
+    assert abs(sum(res["probabilities"].values()) - 1.0) < 1e-3
+    assert all(np.isfinite(v) and 0.0 <= v <= 1.0 for v in res["probabilities"].values())
+    assert len(res["conformal_set_95"]) >= 1
+    assert res["physics"]["i_minus_w1"] is not None
+    assert res["physics"]["host_g_minus_r"] is not None
+    assert res["physics"]["dr8_zphot"] == 0.28
+    assert res["physics"]["gal_b_deg"] > 40.0
+
+    # Partial / missing / dirty inputs must never raise or emit NaNs
+    res_sparse = scorer.refine_with_physics_v91(
+        {"SNIa": 0.8, "SNII": float("nan"), "AGN": -1.0},
+        dia_object={"r:r_scienceFluxMean": float("inf")},
+        ra_deg=float("nan"), dec_deg=None,
+    )
+    assert res_sparse is not None
+    assert all(np.isfinite(v) for v in res_sparse["probabilities"].values())
+    assert abs(sum(res_sparse["probabilities"].values()) - 1.0) < 1e-3
+
+    # Feature flag disable
+    monkeypatch.setenv("BINML_V91_PHYSICS_ENABLED", "0")
+    scorer_off = OnnxLSSTEnsembleScorer(BUNDLE_DIR)
+    assert scorer_off.v91_physics_fusion is None
+    assert scorer_off.refine_with_physics_v91(base_probs, dia_object=dia_object) is None

@@ -1099,16 +1099,23 @@ def build_lsst_router(
             return out_cats
 
         async def _fetch_fink_cutout_arrays() -> Optional[Dict[str, Any]]:
-            if scorer is None or not getattr(scorer, "v5_cutout_fusion", None):
+            if scorer is None or not (getattr(scorer, "v5_cutout_fusion", None) or getattr(scorer, "v91_physics_fusion", None)):
                 return None
             oid_str = str(dia_object_id)
             if not oid_str.isdigit():
                 return None
             try:
+                src_cols = (
+                    "r:diaSourceId,r:snr,r:midpointMjdTai,"
+                    "r:extendedness,r:reliability,r:apFlux,r:psfFlux,r:psfFluxErr,"
+                    "r:templateFlux,r:templateFluxErr,r:scienceFlux,r:scienceFluxErr,"
+                    "r:ixx,r:iyy,r:ixxPSF,r:iyyPSF,r:psfChi2,r:psfNdata,r:isDipole,"
+                    "f:xm_legacydr8_zphot,f:xm_legacydr8_e_zphot,f:xm_legacydr8_pstar,f:xm_mangrove_lum_dist"
+                )
                 async with httpx.AsyncClient(timeout=6.0, follow_redirects=True) as cli:
                     rs = await cli.post(
                         f"{FINK_LSST_API_BASE}/api/v1/sources",
-                        json={"diaObjectId": oid_str, "columns": "r:diaSourceId,r:snr,r:midpointMjdTai"},
+                        json={"diaObjectId": oid_str, "columns": src_cols},
                     )
                     if rs.status_code != 200:
                         return None
@@ -1117,33 +1124,57 @@ def build_lsst_router(
                         return None
                     valid_s = [x for x in srows if x.get("r:diaSourceId") is not None]
                     if not valid_s:
-                        return None
+                        return {"dia_sources": srows}
                     best_s = max(valid_s, key=lambda x: abs(float(x.get("r:snr") or 0.0)))
                     dsid = str(best_s["r:diaSourceId"])
+                    out_d: Dict[str, Any] = {"dia_source_id": dsid, "dia_sources": srows}
                     rc = await cli.post(
                         f"{FINK_LSST_API_BASE}/api/v1/cutouts",
                         json={"diaSourceId": dsid, "kind": "All", "output-format": "array"},
                     )
-                    if rc.status_code != 200:
+                    if rc.status_code == 200:
+                        cj = rc.json()
+                        if (
+                            isinstance(cj, dict)
+                            and cj.get("b:cutoutScience") is not None
+                            and cj.get("b:cutoutTemplate") is not None
+                            and cj.get("b:cutoutDifference") is not None
+                        ):
+                            out_d["science"] = cj["b:cutoutScience"]
+                            out_d["template"] = cj["b:cutoutTemplate"]
+                            out_d["difference"] = cj["b:cutoutDifference"]
+                    return out_d
+            except Exception:
+                return None
+
+        async def _fetch_fink_diaobject() -> Optional[Dict[str, Any]]:
+            if scorer is None or not getattr(scorer, "v91_physics_fusion", None):
+                return None
+            oid_str = str(dia_object_id)
+            if not oid_str.isdigit():
+                return None
+            try:
+                sufs = ("psfFluxMean", "psfFluxSigma", "psfFluxMax", "psfFluxMin", "psfFluxMaxSlope", "psfFluxErrMean", "psfFluxNdata", "scienceFluxMean")
+                cols = "r:diaObjectId," + ",".join(f"r:{b}_{s}" for b in ("u", "g", "r", "i", "z", "y") for s in sufs)
+                async with httpx.AsyncClient(timeout=4.5, follow_redirects=True) as cli:
+                    ro = await cli.post(
+                        f"{FINK_LSST_API_BASE}/api/v1/objects",
+                        json={"diaObjectId": oid_str, "columns": cols, "output-format": "json"},
+                    )
+                    if ro.status_code != 200:
                         return None
-                    cj = rc.json()
-                    if not isinstance(cj, dict):
-                        return None
-                    if cj.get("b:cutoutScience") is not None and cj.get("b:cutoutTemplate") is not None and cj.get("b:cutoutDifference") is not None:
-                        return {
-                            "dia_source_id": dsid,
-                            "science": cj["b:cutoutScience"],
-                            "template": cj["b:cutoutTemplate"],
-                            "difference": cj["b:cutoutDifference"],
-                        }
+                    rows_o = ro.json()
+                    if isinstance(rows_o, list) and rows_o and isinstance(rows_o[0], dict):
+                        return rows_o[0]
             except Exception:
                 return None
             return None
 
-        (matches, summary), antares_cats, cutout_arrs = await asyncio.gather(
+        (matches, summary), antares_cats, cutout_arrs, fink_diaobj = await asyncio.gather(
             _cat_matcher.crossmatch_all(ra_f, dec_f),
             _fetch_antares_cats(),
             _fetch_fink_cutout_arrays(),
+            _fetch_fink_diaobject(),
         )
         known_stored = {
             "tns_name": row.get("tns_name"),
@@ -1160,15 +1191,15 @@ def build_lsst_router(
                 probs_raw = json.loads(probs_raw)
             except Exception:
                 probs_raw = None
+        gaia_m = next((m for m in matches if m.get("catalog") == "GAIA_DR3" and m.get("matched")), None)
+        wise_c = next((c for c in antares_cats if c.get("catalog") == "allwise"), None)
+        wise_m = None
+        if wise_c and isinstance(wise_c.get("extra"), dict) and wise_c.get("sep_arcsec") is not None:
+            wise_m = {"sep_arcsec": wise_c["sep_arcsec"], **wise_c["extra"]}
         v32_refined = None
         if scorer is not None and hasattr(scorer, "refine_with_catalogs"):
             try:
                 if isinstance(probs_raw, dict) and "Flat" not in probs_raw:
-                    gaia_m = next((m for m in matches if m.get("catalog") == "GAIA_DR3" and m.get("matched")), None)
-                    wise_c = next((c for c in antares_cats if c.get("catalog") == "allwise"), None)
-                    wise_m = None
-                    if wise_c and isinstance(wise_c.get("extra"), dict) and wise_c.get("sep_arcsec") is not None:
-                        wise_m = {"sep_arcsec": wise_c["sep_arcsec"], **wise_c["extra"]}
                     # Approximate |sin(gal_b)| from (ra, dec)
                     ra_r, dec_r = math.radians(ra_f), math.radians(dec_f)
                     sin_b = math.sin(math.radians(27.12825)) * math.sin(dec_r) + math.cos(math.radians(27.12825)) * math.cos(dec_r) * math.cos(ra_r - math.radians(192.85948))
@@ -1184,15 +1215,17 @@ def build_lsst_router(
             except Exception:
                 v32_refined = None
 
+        base_probs = (
+            v32_refined["probabilities"]
+            if isinstance(v32_refined, dict) and isinstance(v32_refined.get("probabilities"), dict)
+            else probs_raw
+        )
+
         # Optional v5 Cutout Morphology residual fusion stacked on v3.2 (or v2.1) (pure NumPy, < 0.5 ms)
         v5_cutout_refined = None
-        if scorer is not None and hasattr(scorer, "refine_with_cutout") and cutout_arrs is not None:
+        has_stamps = isinstance(cutout_arrs, dict) and cutout_arrs.get("science") is not None
+        if scorer is not None and hasattr(scorer, "refine_with_cutout") and has_stamps:
             try:
-                base_probs = (
-                    v32_refined["probabilities"]
-                    if isinstance(v32_refined, dict) and isinstance(v32_refined.get("probabilities"), dict)
-                    else probs_raw
-                )
                 if isinstance(base_probs, dict) and "Flat" not in base_probs:
                     v5_cutout_refined = scorer.refine_with_cutout(
                         base_probs,
@@ -1206,6 +1239,36 @@ def build_lsst_router(
             except Exception:
                 v5_cutout_refined = None
 
+        # Optional v9.1 Sky-Invariant, Zero-Leakage Pure-Physics Residual LightGBM fusion (pure NumPy, ~3.5 ms)
+        v91_physics_refined = None
+        if scorer is not None and hasattr(scorer, "refine_with_physics_v91") and getattr(scorer, "v91_physics_fusion", None):
+            try:
+                if isinstance(base_probs, dict) and "Flat" not in base_probs and (has_stamps or fink_diaobj or (cutout_arrs and cutout_arrs.get("dia_sources"))):
+                    phot_raw = row.get("photometry_json") or row.get("photometry")
+                    if isinstance(phot_raw, str):
+                        try:
+                            phot_raw = json.loads(phot_raw)
+                        except Exception:
+                            phot_raw = None
+                    v91_physics_refined = scorer.refine_with_physics_v91(
+                        base_probs,
+                        science=cutout_arrs.get("science") if has_stamps else None,
+                        template=cutout_arrs.get("template") if has_stamps else None,
+                        difference=cutout_arrs.get("difference") if has_stamps else None,
+                        photometry=phot_raw if isinstance(phot_raw, dict) else None,
+                        dia_sources=(cutout_arrs or {}).get("dia_sources"),
+                        dia_object=fink_diaobj,
+                        gaia=gaia_m,
+                        wise=wise_m,
+                        ra_deg=ra_f,
+                        dec_deg=dec_f,
+                    )
+                    if isinstance(v91_physics_refined, dict):
+                        v91_physics_refined["dia_source_id"] = (cutout_arrs or {}).get("dia_source_id")
+                        v91_physics_refined["catalogs_used"] = list((v32_refined or {}).get("catalogs_used") or [])
+            except Exception:
+                v91_physics_refined = None
+
         payload = {
             "dia_object_id": str(dia_object_id),
             "ra_deg": ra_f,
@@ -1216,6 +1279,7 @@ def build_lsst_router(
             "known_stored": known_stored,
             "v32_refined": v32_refined,
             "v5_cutout_refined": v5_cutout_refined,
+            "v91_physics_refined": v91_physics_refined,
         }
         _xmatch_cache[cache_key] = payload
         while len(_xmatch_cache) > 512:
