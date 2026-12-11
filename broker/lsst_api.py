@@ -494,9 +494,167 @@ def build_lsst_router(
     _aux_cache_lock = threading.Lock()
     _antares_lc_cache: "OrderedDict[str, Tuple[float, Dict[str, Any]]]" = OrderedDict()
     _cutout_cache: "OrderedDict[Tuple[str, str], Tuple[float, bytes]]" = OrderedDict()
+    _prob_curve_cache: "OrderedDict[str, Tuple[float, Dict[str, Any]]]" = OrderedDict()
     _AUX_CACHE_MAX = 256
     _AUX_CACHE_TTL_S = 1800.0
     _refresh_cooldown_state: Dict[str, float] = {"last_ts": 0.0}
+
+    @router.get("/alerts/{dia_object_id}/prob-curve")
+    async def lsst_get_prob_curve(
+        dia_object_id: str,
+        max_points: int = Query(default=12, ge=3, le=20),
+    ):
+        """Compute strictly causal probability evolution P(class | t <= t_k) across observing epochs."""
+        if not _is_safe_oid(dia_object_id):
+            raise HTTPException(status_code=400, detail="Invalid dia_object_id format")
+        now_m = time.monotonic()
+        with _aux_cache_lock:
+            hit = _prob_curve_cache.get(dia_object_id)
+            if hit is not None and (now_m - hit[0]) < _AUX_CACHE_TTL_S:
+                _prob_curve_cache.move_to_end(dia_object_id)
+                return hit[1]
+
+        ev = store.get_alert(dia_object_id)
+        lc = store.get_lightcurve(dia_object_id)
+        if ev is None or not isinstance(lc, dict):
+            raise HTTPException(status_code=404, detail=f"Alert or light curve for {dia_object_id!r} not found")
+        sc = _need_scorer()
+
+        mjds = lc.get("mjd") or []
+        bands = lc.get("band") or []
+        fluxes = lc.get("flux_fluxcal") or lc.get("flux") or []
+        errs = lc.get("flux_err_fluxcal") or lc.get("flux_err") or []
+        dets = lc.get("detected") or []
+        n_raw = min(len(mjds), len(bands), len(fluxes), len(errs))
+        if n_raw == 0:
+            return {"dia_object_id": dia_object_id, "tracked_classes": [], "points": []}
+
+        # Sort strictly chronologically by MJD
+        rows_lc = []
+        for i in range(n_raw):
+            try:
+                m_f = float(mjds[i])
+                f_f = float(fluxes[i])
+                e_f = float(errs[i])
+            except (TypeError, ValueError):
+                continue
+            if not (math.isfinite(m_f) and math.isfinite(f_f) and math.isfinite(e_f)):
+                continue
+            d_b = bool(dets[i]) if i < len(dets) else (e_f > 0 and f_f >= 3.0 * e_f)
+            rows_lc.append((m_f, str(bands[i]), f_f, e_f, d_b))
+        rows_lc.sort(key=lambda x: x[0])
+        if not rows_lc:
+            return {"dia_object_id": dia_object_id, "tracked_classes": [], "points": []}
+
+        mjd_a = np.asarray([r[0] for r in rows_lc], dtype=np.float64)
+        band_a = [r[1] for r in rows_lc]
+        flux_a = np.asarray([r[2] for r in rows_lc], dtype=np.float64)
+        err_a = np.asarray([r[3] for r in rows_lc], dtype=np.float64)
+        det_a = np.asarray([r[4] for r in rows_lc], dtype=bool)
+        t0 = float(mjd_a[0])
+
+        # Select up to max_points strictly increasing causal prefix cutoffs (always including first and last)
+        uniq_t = np.unique(np.round(mjd_a, 4))
+        if len(uniq_t) <= max_points:
+            cut_ts = [float(x) for x in uniq_t]
+        else:
+            idxs = np.unique(np.linspace(0, len(uniq_t) - 1, max_points, dtype=int))
+            cut_ts = [float(uniq_t[k]) for k in idxs]
+
+        ra_f = float(ev.get("ra_deg") or 0.0)
+        dec_f = float(ev.get("dec_deg") or 0.0)
+        mwebv_f = float(ev["mwebv"]) if ev.get("mwebv") is not None else None
+        pz_f = float(ev["hostgal_photoz"]) if ev.get("hostgal_photoz") is not None else None
+        pze_f = float(ev["hostgal_photoz_err"]) if ev.get("hostgal_photoz_err") is not None else None
+
+        def _compute_curve() -> Dict[str, Any]:
+            toks = []
+            meta_pts = []
+            for tc in cut_ts:
+                mask = mjd_a <= tc + 1e-3
+                if not np.any(mask):
+                    continue
+                if sc.is_v2:
+                    tok = tokenize_lsst_v2_lightcurve(
+                        mjd=mjd_a[mask],
+                        bands=[band_a[j] for j in range(len(band_a)) if mask[j]],
+                        flux=flux_a[mask],
+                        flux_err=err_a[mask],
+                        detected=det_a[mask],
+                        ra_deg=ra_f,
+                        dec_deg=dec_f,
+                        mwebv=mwebv_f,
+                        hostgal_photoz=pz_f,
+                        hostgal_photoz_err=pze_f,
+                    )
+                else:
+                    tok = tokenize_lsst_lightcurve(
+                        mjd=mjd_a[mask],
+                        bands=[band_a[j] for j in range(len(band_a)) if mask[j]],
+                        flux=flux_a[mask],
+                        flux_err=err_a[mask],
+                        detected=det_a[mask],
+                        ra_deg=ra_f,
+                        dec_deg=dec_f,
+                        mwebv=mwebv_f,
+                        hostgal_photoz=pz_f,
+                        hostgal_photoz_err=pze_f,
+                    )
+                tok = _adapt_tok_meta_for_scorer(tok, sc)
+                toks.append(tok)
+                meta_pts.append((float(mjd_a[mask][-1]), int(np.sum(mask))))
+
+            if not toks:
+                return {"dia_object_id": dia_object_id, "tracked_classes": [], "points": []}
+            scored = sc.score_batch(toks)
+            # Pick top 3 classes by max probability across the causal trajectory (always including final top class)
+            max_p: Dict[str, float] = {}
+            for s in scored:
+                pm = s.get("probs_sky_prior") or s.get("probabilities") or {}
+                for c, v in pm.items():
+                    if c == "Flat":
+                        continue
+                    fv = float(v)
+                    if fv > max_p.get(c, 0.0):
+                        max_p[c] = fv
+            final_top = str(scored[-1].get("top_class_sky") or scored[-1].get("top_class") or "")
+            ranked = [c for c, _ in sorted(max_p.items(), key=lambda kv: kv[1], reverse=True)]
+            tracked: List[str] = []
+            if final_top and final_top != "Flat" and final_top in max_p:
+                tracked.append(final_top)
+            for c in ranked:
+                if c not in tracked:
+                    tracked.append(c)
+                if len(tracked) >= 3:
+                    break
+
+            pts = []
+            for (m_end, n_o), s in zip(meta_pts, scored):
+                pm = s.get("probs_sky_prior") or s.get("probabilities") or {}
+                top_c = str(s.get("top_class_sky") or s.get("top_class") or "")
+                top_p = float(s.get("top_prob_sky") if s.get("top_prob_sky") is not None else (s.get("top_prob") or 0.0))
+                pts.append({
+                    "mjd": round(m_end, 5),
+                    "dt_days": round(m_end - t0, 2),
+                    "n_obs": n_o,
+                    "top_class": top_c,
+                    "top_prob": round(top_p, 4),
+                    "is_flat": bool(s.get("is_flat", False) or top_c == "Flat"),
+                    "probs": {c: round(float(pm.get(c, 0.0)), 4) for c in tracked},
+                })
+            return {
+                "dia_object_id": dia_object_id,
+                "tracked_classes": tracked,
+                "points": pts,
+            }
+
+        res = await asyncio.to_thread(_compute_curve)
+        with _aux_cache_lock:
+            _prob_curve_cache[dia_object_id] = (time.monotonic(), res)
+            _prob_curve_cache.move_to_end(dia_object_id)
+            while len(_prob_curve_cache) > _AUX_CACHE_MAX:
+                _prob_curve_cache.popitem(last=False)
+        return res
 
     def _fluxcal_to_ab_mag_lc(dia_object_id: str, phot: Dict[str, Any]) -> Dict[str, Any]:
         """Convert stored Rubin FLUXCAL (ZP=27.5) photometry into ANTARES-compatible AB magnitude & 5σ upper limits."""

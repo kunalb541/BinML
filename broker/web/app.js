@@ -3292,6 +3292,95 @@ function renderLsstActiveGraph(opts = {}) {
   renderLsstAntaresGraph(state.lsst.currentItem, opts);
 }
 
+async function renderLsstProbCurve(item) {
+  const plotEl = document.getElementById('lsstProbCurvePlot');
+  const metaEl = document.getElementById('lsstProbCurveMeta');
+  if (!item || !plotEl || !window.Plotly) return;
+  const oid = String(item.dia_object_id || '');
+  if (!oid) return;
+
+  if (state.lsst.probCurveAbort) state.lsst.probCurveAbort.abort();
+  const ctrl = new AbortController();
+  state.lsst.probCurveAbort = ctrl;
+  state.lsst.probCurveCache = state.lsst.probCurveCache || {};
+
+  let data = state.lsst.probCurveCache[oid];
+  if (!data) {
+    if (metaEl) metaEl.textContent = 'Computing causal probability curve…';
+    Plotly.react(plotEl, [], {
+      paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)', font: PLOTLY_FONT,
+      margin: { t: 12, r: 16, b: 28, l: 42 },
+      annotations: [{ text: 'Computing causal P(class | t ≤ tₖ)…', showarrow: false, font: { color: '#9CA3B2', size: 12 } }],
+    }, { displayModeBar: false, responsive: true });
+    try {
+      data = await apiJson(`/api/v1/lsst/alerts/${encodeURIComponent(oid)}/prob-curve`, { signal: ctrl.signal });
+      if (ctrl.signal.aborted || state.lsst.selectedOid !== oid) return;
+      state.lsst.probCurveCache[oid] = data;
+    } catch (err) {
+      if (err.name === 'AbortError') return;
+      if (metaEl) metaEl.textContent = 'Probability curve unavailable';
+      Plotly.react(plotEl, [], {
+        paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)', font: PLOTLY_FONT,
+        annotations: [{ text: 'Causal probability curve unavailable for this alert', showarrow: false, font: { color: '#9CA3B2', size: 11.5 } }],
+      }, { displayModeBar: false, responsive: true });
+      return;
+    }
+  }
+
+  const pts = data.points || [];
+  const tracked = data.tracked_classes || [];
+  if (!pts.length || !tracked.length) {
+    if (metaEl) metaEl.textContent = 'Not enough epochs yet';
+    return;
+  }
+
+  const palette = ['#38BDF8', '#F59E0B', '#A78BFA'];
+  const xs = pts.map((p) => p.mjd);
+  const traces = tracked.map((cls, idx) => ({
+    x: xs,
+    y: pts.map((p) => +(Number(p.probs?.[cls] || 0) * 100).toFixed(1)),
+    customdata: pts.map((p) => [p.n_obs, p.dt_days]),
+    name: cls,
+    type: 'scatter',
+    mode: 'lines+markers',
+    line: { color: palette[idx % palette.length], width: idx === 0 ? 2.6 : 1.7, shape: 'spline', smoothing: 0.4 },
+    marker: { size: idx === 0 ? 5.5 : 4, color: palette[idx % palette.length] },
+    fill: idx === 0 ? 'tozeroy' : 'none',
+    fillcolor: idx === 0 ? 'rgba(56, 189, 248, 0.10)' : undefined,
+    hovertemplate: `<b>${cls}</b>: %{y:.1f}%<br>MJD %{x:.2f} (Δt=%{customdata[1]}d, n=%{customdata[0]})<extra></extra>`,
+  }));
+
+  const lead = tracked[0];
+  const pStart = (Number(pts[0].probs?.[lead] || 0) * 100).toFixed(1);
+  const pEnd = (Number(pts[pts.length - 1].probs?.[lead] || 0) * 100).toFixed(1);
+  if (metaEl) metaEl.textContent = `${lead}: ${pStart}% → ${pEnd}% (${pts.length} causal epochs)`;
+
+  Plotly.react(plotEl, traces, {
+    paper_bgcolor: 'rgba(0,0,0,0)',
+    plot_bgcolor: 'rgba(15,23,42,0.28)',
+    font: PLOTLY_FONT,
+    margin: { t: 24, r: 14, b: 32, l: 44 },
+    hovermode: 'x unified',
+    legend: { orientation: 'h', y: 1.18, x: 0, font: { size: 11 } },
+    xaxis: {
+      title: { text: 'MJD', font: { size: 10.5, color: '#9CA3B2' } },
+      gridcolor: 'rgba(148,163,184,0.10)',
+      tickfont: { size: 10, color: '#9CA3B2' },
+    },
+    yaxis: {
+      title: { text: 'P (%)', font: { size: 10.5, color: '#9CA3B2' } },
+      range: [0, 104],
+      dtick: 25,
+      gridcolor: 'rgba(148,163,184,0.12)',
+      tickfont: { size: 10, color: '#9CA3B2' },
+    },
+    shapes: [{
+      type: 'line', xref: 'paper', x0: 0, x1: 1, y0: 85, y1: 85,
+      line: { color: 'rgba(52, 211, 153, 0.45)', width: 1, dash: 'dot' },
+    }],
+  }, { displayModeBar: false, responsive: true });
+}
+
 async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
   const plotEl = document.getElementById('lsstLcPlot');
   if (!item || !plotEl) return;
@@ -3300,6 +3389,7 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
   const refBtn = document.getElementById('btnLsstGraphRefresh');
   state.lsst.epochPoints = [];
   resetLsstEpochCutout();
+  renderLsstProbCurve(item);
 
   if (state.lsst.antaresAbort) state.lsst.antaresAbort.abort();
   const ctrl = new AbortController();
