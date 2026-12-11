@@ -678,6 +678,16 @@ def build_lsst_router(
                 "points": pts,
             }
 
+        def _mjd_to_iso(mjd_val: Optional[float]) -> Optional[str]:
+            if mjd_val is None or not math.isfinite(float(mjd_val)):
+                return None
+            from datetime import datetime, timedelta, timezone
+            try:
+                dt = datetime(1858, 11, 17, 0, 0, 0, tzinfo=timezone.utc) + timedelta(days=float(mjd_val))
+                return dt.strftime("%Y-%m-%dT%H:%M:%S")
+            except Exception:
+                return None
+
         def _iso_to_mjd(ts_str: Any) -> Optional[float]:
             if not ts_str or not isinstance(ts_str, str):
                 return None
@@ -714,20 +724,31 @@ def build_lsst_router(
                 props = it.get("properties") or (it.get("attributes") or {}).get("properties") or {}
                 added_str = props.get("time_received") or props.get("creationdate") or props.get("discoverydate")
                 disc_str = props.get("discoverydate")
+                mod_str = props.get("lastmodified")
                 added_mjd = _iso_to_mjd(added_str)
                 disc_mjd = _iso_to_mjd(disc_str)
+                mod_mjd = _iso_to_mjd(mod_str)
                 if added_mjd is None and disc_mjd is None:
                     return None
                 prefix = str(props.get("name_prefix") or "").strip()
                 raw_name = str(props.get("name") or ev.get("tns_name") or "").strip()
                 full_name = f"{prefix} {raw_name}".strip() if (prefix and raw_name and not raw_name.startswith(prefix)) else raw_name
+                z_val = props.get("redshift")
+                try:
+                    z_clean = round(float(z_val), 4) if z_val not in (None, "", -999, -9999) and math.isfinite(float(z_val)) else None
+                except (TypeError, ValueError):
+                    z_clean = None
                 return {
                     "name": full_name or None,
                     "type": str(props.get("type") or ev.get("tns_type") or "").strip() or None,
+                    "redshift": z_clean,
+                    "reporting_group": str(props.get("reporting_group") or "").strip() or None,
                     "added_utc": str(added_str)[:19] if added_str else None,
                     "added_mjd": added_mjd if added_mjd is not None else disc_mjd,
                     "discovery_utc": str(disc_str)[:19] if disc_str else None,
                     "discovery_mjd": disc_mjd,
+                    "lastmodified_utc": str(mod_str)[:19] if mod_str else None,
+                    "lastmodified_mjd": mod_mjd,
                 }
             return None
 
@@ -736,17 +757,36 @@ def build_lsst_router(
                 return await asyncio.to_thread(_compute_curve)
 
         res, tns_report = await asyncio.gather(_run_curve_guarded(), _fetch_tns_timeline())
+        pts_list = res.get("points") or []
+        first_call = next(
+            (p for p in pts_list if (not p.get("is_flat")) and float(p.get("top_prob") or 0.0) >= 0.50),
+            None,
+        )
+        high_conf = next(
+            (p for p in pts_list if (not p.get("is_flat")) and float(p.get("top_prob") or 0.0) >= 0.85),
+            None,
+        )
+        res["milestones"] = {
+            "first_obs_mjd": pts_list[0]["mjd"] if pts_list else None,
+            "first_obs_utc": _mjd_to_iso(pts_list[0]["mjd"]) if pts_list else None,
+            "latest_obs_mjd": pts_list[-1]["mjd"] if pts_list else None,
+            "latest_obs_utc": _mjd_to_iso(pts_list[-1]["mjd"]) if pts_list else None,
+            "first_call_mjd": first_call["mjd"] if first_call else None,
+            "first_call_utc": _mjd_to_iso(first_call["mjd"]) if first_call else None,
+            "first_call_class": first_call.get("top_class") if first_call else None,
+            "first_call_prob": first_call.get("top_prob") if first_call else None,
+            "high_conf_mjd": high_conf["mjd"] if high_conf else None,
+            "high_conf_utc": _mjd_to_iso(high_conf["mjd"]) if high_conf else None,
+            "high_conf_class": high_conf.get("top_class") if high_conf else None,
+            "high_conf_prob": high_conf.get("top_prob") if high_conf else None,
+        }
         if isinstance(tns_report, dict) and tns_report.get("added_mjd") is not None:
             added_mjd = float(tns_report["added_mjd"])
-            pts_list = res.get("points") or []
-            # Compute causal lead time: first active (non-Flat) epoch with top_prob >= 0.50 prior to TNS addition
-            first_call = next(
-                (p for p in pts_list if (not p.get("is_flat")) and float(p.get("top_prob") or 0.0) >= 0.50),
-                None,
-            )
             if first_call is not None:
                 tns_report["lead_days"] = round(added_mjd - float(first_call["mjd"]), 2)
                 tns_report["first_call_class"] = first_call.get("top_class")
+                if tns_report.get("lastmodified_mjd") is not None and tns_report.get("type"):
+                    tns_report["typed_lead_days"] = round(float(tns_report["lastmodified_mjd"]) - float(first_call["mjd"]), 2)
         res["tns_report"] = tns_report
         with _aux_cache_lock:
             _prob_curve_cache[cache_key] = (time.monotonic(), res)

@@ -3305,7 +3305,9 @@ async function renderLsstProbCurve(item) {
   state.lsst.probCurveCache = state.lsst.probCurveCache || {};
 
   let data = state.lsst.probCurveCache[oid];
+  const tlResetEl = document.getElementById('lsstProbTimeline');
   if (!data) {
+    if (tlResetEl) tlResetEl.innerHTML = '';
     if (metaEl) metaEl.textContent = 'Computing causal probability curve…';
     Plotly.react(plotEl, [], {
       paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)', font: PLOTLY_FONT,
@@ -3359,6 +3361,7 @@ async function renderLsstProbCurve(item) {
   const pStart = (Number(pts[0].probs?.[lead] || 0) * 100).toFixed(1);
   const pEnd = (Number(pts[pts.length - 1].probs?.[lead] || 0) * 100).toFixed(1);
   const tnsRep = data.tns_report;
+  const ms = data.milestones || {};
   let metaText = `${lead}: ${pStart}% → ${pEnd}% (${pts.length} causal epochs)`;
   const shapes = [{
     type: 'line', xref: 'paper', x0: 0, x1: 1, y0: 85, y1: 85,
@@ -3379,10 +3382,28 @@ async function renderLsstProbCurve(item) {
       showarrow: false,
       xanchor: 'left', yanchor: 'top', xshift: 4,
       font: { size: 10, color: '#FDE68A' },
-      bgcolor: 'rgba(15, 23, 42, 0.80)',
+      bgcolor: 'rgba(15, 23, 42, 0.85)',
       bordercolor: 'rgba(251, 191, 36, 0.55)',
       borderwidth: 1, borderpad: 2,
     });
+    if (tnsRep.lastmodified_mjd != null && tnsRep.type && Number(tnsRep.lastmodified_mjd) > tMjd + 0.5) {
+      const mMjd = Number(tnsRep.lastmodified_mjd);
+      const mDate = tnsRep.lastmodified_utc ? String(tnsRep.lastmodified_utc).slice(0, 10) : `MJD ${mMjd.toFixed(1)}`;
+      shapes.push({
+        type: 'line', xref: 'x', yref: 'paper', x0: mMjd, x1: mMjd, y0: 0, y1: 1,
+        line: { color: '#34D399', width: 1.6, dash: 'dash' },
+      });
+      annotations.push({
+        x: mMjd, y: 0.80, xref: 'x', yref: 'paper',
+        text: esc(`Typed ${tnsRep.type} (${mDate})`),
+        showarrow: false,
+        xanchor: 'left', yanchor: 'top', xshift: 4,
+        font: { size: 10, color: '#A7F3D0' },
+        bgcolor: 'rgba(15, 23, 42, 0.85)',
+        bordercolor: 'rgba(52, 211, 153, 0.55)',
+        borderwidth: 1, borderpad: 2,
+      });
+    }
     if (tnsRep.lead_days != null && Number(tnsRep.lead_days) > 0) {
       metaText += ` · TNS added ${tDate} (+${Number(tnsRep.lead_days).toFixed(1)}d lead)`;
     } else {
@@ -3400,6 +3421,7 @@ async function renderLsstProbCurve(item) {
     legend: { orientation: 'h', y: 1.18, x: 0, font: { size: 11 } },
     xaxis: {
       title: { text: 'MJD', font: { size: 10.5, color: '#9CA3B2' } },
+      tickformat: '.0f',
       gridcolor: 'rgba(148,163,184,0.10)',
       tickfont: { size: 10, color: '#9CA3B2' },
     },
@@ -3413,6 +3435,88 @@ async function renderLsstProbCurve(item) {
     shapes,
     annotations,
   }, { displayModeBar: false, responsive: true });
+
+  // Render clean horizontal chronological milestone strip below chart
+  const tlEl = document.getElementById('lsstProbTimeline');
+  if (tlEl) {
+    const fmtDate = (iso) => {
+      if (!iso) return '—';
+      const d = new Date(iso.endsWith('Z') ? iso : `${iso}Z`);
+      if (Number.isNaN(d.getTime())) return String(iso).slice(0, 10);
+      return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+    };
+    const fmtTime = (iso) => {
+      if (!iso || String(iso).length < 16) return '';
+      return `${String(iso).slice(11, 16)} UTC`;
+    };
+    const steps = [];
+    const t0Mjd = ms.first_obs_mjd != null ? Number(ms.first_obs_mjd) : null;
+    if (ms.first_obs_utc) {
+      steps.push({
+        color: '#94A3B8', bg: 'rgba(148,163,184,0.10)', border: 'rgba(148,163,184,0.28)',
+        title: '1st Rubin Detection',
+        date: fmtDate(ms.first_obs_utc),
+        sub: `${fmtTime(ms.first_obs_utc)} · MJD ${Number(ms.first_obs_mjd).toFixed(1)}`,
+      });
+    }
+    if (ms.first_call_utc && ms.first_call_class) {
+      const dt0 = t0Mjd != null ? Math.max(0, Number(ms.first_call_mjd) - t0Mjd) : null;
+      steps.push({
+        color: '#38BDF8', bg: 'rgba(56,189,248,0.10)', border: 'rgba(56,189,248,0.35)',
+        title: `BinML First Call`,
+        date: fmtDate(ms.first_call_utc),
+        sub: `${ms.first_call_class} ${(Number(ms.first_call_prob || 0) * 100).toFixed(1)}%${dt0 != null ? ` · +${dt0.toFixed(1)}d` : ''}`,
+      });
+    }
+    if (ms.high_conf_utc && ms.high_conf_class && (!ms.first_call_mjd || Math.abs(Number(ms.high_conf_mjd) - Number(ms.first_call_mjd)) >= 0.4)) {
+      const dt0 = t0Mjd != null ? Math.max(0, Number(ms.high_conf_mjd) - t0Mjd) : null;
+      steps.push({
+        color: '#818CF8', bg: 'rgba(129,140,248,0.10)', border: 'rgba(129,140,248,0.35)',
+        title: 'High Confidence (≥85%)',
+        date: fmtDate(ms.high_conf_utc),
+        sub: `${ms.high_conf_class} ${(Number(ms.high_conf_prob || 0) * 100).toFixed(1)}%${dt0 != null ? ` · +${dt0.toFixed(1)}d` : ''}`,
+      });
+    }
+    if (tnsRep && tnsRep.added_utc) {
+      const ld = tnsRep.lead_days != null ? Number(tnsRep.lead_days) : null;
+      const leadTag = ld != null && ld > 0.05 ? `+${ld.toFixed(1)}d after BinML` : (ld != null && ld < -0.05 ? `${Math.abs(ld).toFixed(1)}d before BinML` : 'Same day');
+      steps.push({
+        color: '#FBBF24', bg: 'rgba(251,191,36,0.10)', border: 'rgba(251,191,36,0.40)',
+        title: `Added to TNS${tnsRep.reporting_group ? ` (${tnsRep.reporting_group})` : ''}`,
+        date: fmtDate(tnsRep.added_utc),
+        sub: `${tnsRep.name || 'TNS'} · ${leadTag}`,
+      });
+      if (tnsRep.type && tnsRep.lastmodified_utc) {
+        const tld = tnsRep.typed_lead_days != null && Number(tnsRep.typed_lead_days) > 0.5 ? ` · +${Number(tnsRep.typed_lead_days).toFixed(1)}d` : '';
+        steps.push({
+          color: '#34D399', bg: 'rgba(52,211,153,0.10)', border: 'rgba(52,211,153,0.40)',
+          title: 'TNS Typed / Updated',
+          date: fmtDate(tnsRep.lastmodified_utc),
+          sub: `${tnsRep.type}${tnsRep.redshift != null ? ` (z=${tnsRep.redshift})` : ''}${tld}`,
+        });
+      }
+    } else if (steps.length > 0) {
+      steps.push({
+        color: '#64748B', bg: 'rgba(100,116,139,0.08)', border: 'rgba(100,116,139,0.25)',
+        title: 'TNS Status',
+        date: 'Not yet reported',
+        sub: 'Uncatalogued in ANTARES TNS',
+      });
+    }
+    tlEl.innerHTML = steps.length ? `
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;">
+        ${steps.map((s) => `
+          <div style="padding:8px 10px;border-radius:8px;background:${s.bg};border:1px solid ${s.border};">
+            <div style="display:flex;align-items:center;gap:6px;font-size:10.5px;text-transform:uppercase;letter-spacing:.04em;color:#CBD5E1;font-weight:600;">
+              <span style="width:7px;height:7px;border-radius:999px;background:${s.color};flex:none;"></span>
+              <span>${esc(s.title)}</span>
+            </div>
+            <div class="mono" style="margin-top:3px;font-size:12.5px;font-weight:600;color:#F8FAFC;">${esc(s.date)}</div>
+            <div style="margin-top:2px;font-size:11px;color:#94A3B8;line-height:1.3;">${esc(s.sub)}</div>
+          </div>
+        `).join('')}
+      </div>` : '';
+  }
 }
 
 async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
