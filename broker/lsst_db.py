@@ -533,6 +533,9 @@ class LSSTAlertStore:
         domain: Optional[str] = None,
         ood_only: bool = False,
         tns_only: bool = False,
+        sn_only: bool = False,
+        uncatalogued_only: bool = False,
+        min_prob: Optional[float] = None,
         tag: Optional[str] = None,
         search: Optional[str] = None,
         ra: Optional[float] = None,
@@ -540,6 +543,7 @@ class LSSTAlertStore:
         radius: Optional[float] = None,
     ) -> Tuple[str, List[Any], Optional[Tuple[float, float, float]]]:
         cls_col = "top_class_pl" if prior_mode in ("plasticc", "balanced") else "top_class_sky"
+        prob_col = "top_prob_pl" if prior_mode in ("plasticc", "balanced") else "top_prob_sky"
         clauses = ["1=1"]
         params: List[Any] = []
         cone: Optional[Tuple[float, float, float]] = None
@@ -555,6 +559,11 @@ class LSSTAlertStore:
         if top_class:
             clauses.append(f"{cls_col} = ?")
             params.append(top_class)
+        if sn_only:
+            sn_classes = ("SNIa", "SNIa-91bg", "SNIax", "SNIbc", "SNII", "SLSN-I")
+            ph_sn = ",".join("?" for _ in sn_classes)
+            clauses.append(f"{cls_col} IN ({ph_sn})")
+            params.extend(sn_classes)
         if domain == "galactic":
             ph = ",".join("?" for _ in LSST_GALACTIC_CLASSES)
             clauses.append(f"{cls_col} IN ({ph})")
@@ -567,6 +576,15 @@ class LSSTAlertStore:
             clauses.append("is_class99_anomaly = 1")
         if tns_only:
             clauses.append("tns_name IS NOT NULL AND tns_name != ''")
+        if uncatalogued_only:
+            clauses.append(
+                "(tns_name IS NULL OR tns_name = '') "
+                "AND (vsx_type IS NULL OR vsx_type = '') "
+                "AND (gaia_name IS NULL OR gaia_name = '')"
+            )
+        if min_prob is not None and math.isfinite(float(min_prob)) and float(min_prob) > 0.0:
+            clauses.append(f"{prob_col} >= ?")
+            params.append(max(0.0, min(1.0, float(min_prob))))
         if tag:
             clauses.append("fink_tag = ?")
             params.append(tag)
@@ -602,6 +620,9 @@ class LSSTAlertStore:
         domain: Optional[str] = None,
         ood_only: bool = False,
         tns_only: bool = False,
+        sn_only: bool = False,
+        uncatalogued_only: bool = False,
+        min_prob: Optional[float] = None,
         tag: Optional[str] = None,
         search: Optional[str] = None,
         ra: Optional[float] = None,
@@ -614,8 +635,9 @@ class LSSTAlertStore:
         prob_col = "top_prob_pl" if prior_mode in ("plasticc", "balanced") else "top_prob_sky"
         where_sql, params, cone = self._build_filter_sql(
             prior_mode=prior_mode, top_class=top_class, domain=domain,
-            ood_only=ood_only, tns_only=tns_only, tag=tag, search=search,
-            ra=ra, dec=dec, radius=radius,
+            ood_only=ood_only, tns_only=tns_only, sn_only=sn_only,
+            uncatalogued_only=uncatalogued_only, min_prob=min_prob,
+            tag=tag, search=search, ra=ra, dec=dec, radius=radius,
         )
         sort_map = {
             "latest_mjd": "latest_mjd DESC",
@@ -652,6 +674,9 @@ class LSSTAlertStore:
         domain: Optional[str] = None,
         ood_only: bool = False,
         tns_only: bool = False,
+        sn_only: bool = False,
+        uncatalogued_only: bool = False,
+        min_prob: Optional[float] = None,
         tag: Optional[str] = None,
         search: Optional[str] = None,
         ra: Optional[float] = None,
@@ -660,8 +685,9 @@ class LSSTAlertStore:
     ) -> int:
         where_sql, params, cone = self._build_filter_sql(
             prior_mode=prior_mode, top_class=top_class, domain=domain,
-            ood_only=ood_only, tns_only=tns_only, tag=tag, search=search,
-            ra=ra, dec=dec, radius=radius,
+            ood_only=ood_only, tns_only=tns_only, sn_only=sn_only,
+            uncatalogued_only=uncatalogued_only, min_prob=min_prob,
+            tag=tag, search=search, ra=ra, dec=dec, radius=radius,
         )
         if cone is not None:
             c_ra, c_dec, c_rad = cone

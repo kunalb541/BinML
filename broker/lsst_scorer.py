@@ -299,6 +299,16 @@ class OnnxLSSTEnsembleScorer:
                             break
                         parsed_std[k] = (mu_k, sd_k)
                     if ok_std:
+                        compact_mems = []
+                        for mem in mems:
+                            c_trees = [
+                                (tuple(tr["f"]), tuple(tr["t"]), tuple(tr["l"]), tuple(tr["r"]), tuple(tr["v"]))
+                                for tr in mem["trees"]
+                            ]
+                            compact_mems.append({
+                                "mean_shift": np.asarray(mem["mean_shift"], dtype=np.float64),
+                                "trees": c_trees,
+                            })
                         self.v91_physics_fusion = {
                             "version": str(raw_v91.get("version", "binml-lsst-v9.1-physics-lgbm-numpy")),
                             "n_features": int(raw_v91.get("n_features", 117)),
@@ -306,7 +316,7 @@ class OnnxLSSTEnsembleScorer:
                             "shrink": float(raw_v91.get("shrink", 0.85)),
                             "std": parsed_std,
                             "conformal_q95": q95_v91,
-                            "members": mems,
+                            "members": compact_mems,
                         }
             except Exception:
                 self.v91_physics_fusion = None
@@ -1312,14 +1322,13 @@ class OnnxLSSTEnsembleScorer:
         x_list = x_tab.tolist()
         for mem in cfg["members"]:
             d_loc = np.zeros((K,), dtype=np.float64)
-            for ti, tr in enumerate(mem["trees"]):
-                f_arr, t_arr, l_arr, r_arr, v_arr = tr["f"], tr["t"], tr["l"], tr["r"], tr["v"]
+            for ti, (f_arr, t_arr, l_arr, r_arr, v_arr) in enumerate(mem["trees"]):
                 nd = 0
                 while f_arr[nd] >= 0:
                     nd = l_arr[nd] if x_list[f_arr[nd]] <= t_arr[nd] else r_arr[nd]
                 d_loc[ti % K] += v_arr[nd]
             d_loc -= d_loc.mean()
-            d_loc = shrink * (d_loc - np.asarray(mem["mean_shift"], dtype=np.float64))
+            d_loc = shrink * (d_loc - mem["mean_shift"])
             fl = log_p.copy()
             for li, oc in enumerate(present_cls):
                 fl[oc] += d_loc[li]

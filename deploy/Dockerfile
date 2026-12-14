@@ -36,6 +36,7 @@ FROM python:3.11-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
+    MALLOC_ARENA_MAX=2 \
     BINML_BROKER_DB=/data/roman_broker.db \
     BINML_BROKER_REPLAY_CACHE=/data/rmdc26_replay.parquet \
     BINML_BROKER_BACKEND=onnx \

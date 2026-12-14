@@ -564,6 +564,18 @@ def create_app(engine: BrokerEngine) -> FastAPI:
                         raise
                     except Exception as exc:
                         log.warning("LSST live background poll failed: %s", exc)
+                    finally:
+                        # Reclaim freed Python/ONNX heap pages back to Linux glibc after each poll cycle
+                        try:
+                            import ctypes, gc
+                            gc.collect()
+                            if hasattr(ctypes, "CDLL"):
+                                try:
+                                    ctypes.CDLL("libc.so.6").malloc_trim(0)
+                                except OSError:
+                                    pass
+                        except Exception:
+                            pass
                     await asyncio.sleep(next_sleep_s)
 
             poll_task = asyncio.create_task(_lsst_poll_loop())

@@ -405,3 +405,73 @@ def test_v91_physics_fusion_inference_and_edge_cases(monkeypatch):
     scorer_off = OnnxLSSTEnsembleScorer(BUNDLE_DIR)
     assert scorer_off.v91_physics_fusion is None
     assert scorer_off.refine_with_physics_v91(base_probs, dia_object=dia_object) is None
+
+
+def test_lsst_fresh_sn_filter_atom_feed_and_photometry_csv(tmp_path):
+    """Verify sn_only + uncatalogued_only + min_prob filters, RFC 4287 Atom feed, and photometry CSV."""
+    pytest.importorskip("fastapi")
+    import asyncio
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from broker.lsst_api import build_lsst_router
+
+    sem = asyncio.Semaphore(2)
+    router, _scorer, store = build_lsst_router(
+        db_path=tmp_path / "lsst_retention.db",
+        bundle_dir=None,
+        require_admin=lambda _auth: None,
+        compute_sem_getter=lambda: sem,
+    )
+    app = FastAPI()
+    app.include_router(router)
+
+    # Seed 3 alerts: 1 fresh uncatalogued high-conf SNIa, 1 catalogued TNS SNIa, 1 RRL variable
+    phot = {
+        "mjd": [61090.1, 61091.2, 61093.5],
+        "band": ["g", "r", "i"],
+        "flux_fluxcal": [30.0, 55.0, 48.0],
+        "flux_err_fluxcal": [4.0, 4.5, 4.2],
+        "detected": [True, True, True],
+    }
+    store.upsert_alert(
+        "171172017820139611",
+        _dummy_score_record("SNIa", 0.96),
+        {"ra_deg": 61.2, "dec_deg": -47.9, "latest_mjd": 61093.5, "first_mjd": 61090.1, "n_dia_sources": 3},
+        phot,
+    )
+    store.upsert_alert(
+        "170028526486945858",
+        _dummy_score_record("SNIa", 0.98),
+        {"ra_deg": 186.1, "dec_deg": 6.5, "latest_mjd": 61098.2, "first_mjd": 61090.2, "n_dia_sources": 3, "tns_name": "SN 2026fgt", "tns_type": "SN Ia"},
+        phot,
+    )
+    store.upsert_alert(
+        "170653060228448419",
+        _dummy_score_record("RRL", 0.92),
+        {"ra_deg": 120.0, "dec_deg": -20.0, "latest_mjd": 61095.0, "first_mjd": 61090.0, "n_dia_sources": 3},
+        phot,
+    )
+
+    with TestClient(app) as client:
+        # 1. Fresh uncatalogued high-conf SNe returns ONLY the uncatalogued SNIa
+        r = client.get("/api/v1/lsst/alerts?sn_only=true&uncatalogued_only=true&min_prob=0.80")
+        assert r.status_code == 200
+        j = r.json()
+        assert j["total"] == 1
+        assert j["alerts"][0]["dia_object_id"] == "171172017820139611"
+
+        # 2. Atom RSS feed returns valid Atom XML with matching entry
+        ra = client.get("/api/v1/lsst/feeds/alerts.atom?sn_only=true&uncatalogued_only=true&min_prob=0.80")
+        assert ra.status_code == 200
+        assert "application/atom+xml" in ra.headers["content-type"]
+        assert "<feed xmlns=\"http://www.w3.org/2005/Atom\">" in ra.text
+        assert "171172017820139611" in ra.text
+        assert "170028526486945858" not in ra.text
+
+        # 3. 1-click Photometry CSV download
+        rc = client.get("/api/v1/lsst/alerts/171172017820139611/photometry.csv")
+        assert rc.status_code == 200
+        assert "text/csv" in rc.headers["content-type"]
+        lines = [ln for ln in rc.text.splitlines() if ln and not ln.startswith("#")]
+        assert lines[0] == "mjd,utc,band,flux_fluxcal,flux_err_fluxcal,ab_mag,ab_mag_err,detected"
+        assert len(lines) == 4  # header + 3 epochs

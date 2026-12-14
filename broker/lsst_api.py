@@ -381,6 +381,9 @@ def build_lsst_router(
         domain: Optional[str] = Query(None, pattern="^(galactic|extragalactic)$"),
         ood_only: bool = Query(False),
         tns_only: bool = Query(False),
+        sn_only: bool = Query(False),
+        uncatalogued_only: bool = Query(False),
+        min_prob: Optional[float] = Query(None, ge=0.0, le=1.0),
         tag: Optional[str] = Query(None),
         search: Optional[str] = Query(None, max_length=64),
         ra: Optional[float] = Query(None, ge=-360.0, le=360.0),
@@ -398,6 +401,9 @@ def build_lsst_router(
             domain=domain,
             ood_only=ood_only,
             tns_only=tns_only,
+            sn_only=sn_only,
+            uncatalogued_only=uncatalogued_only,
+            min_prob=min_prob,
             tag=tag,
             search=clean_search,
             ra=ra,
@@ -413,6 +419,9 @@ def build_lsst_router(
             domain=domain,
             ood_only=ood_only,
             tns_only=tns_only,
+            sn_only=sn_only,
+            uncatalogued_only=uncatalogued_only,
+            min_prob=min_prob,
             tag=tag,
             search=clean_search,
             ra=ra,
@@ -428,6 +437,9 @@ def build_lsst_router(
         domain: Optional[str] = Query(None, pattern="^(galactic|extragalactic)$"),
         ood_only: bool = Query(False),
         tns_only: bool = Query(False),
+        sn_only: bool = Query(False),
+        uncatalogued_only: bool = Query(False),
+        min_prob: Optional[float] = Query(None, ge=0.0, le=1.0),
         tag: Optional[str] = Query(None),
         search: Optional[str] = Query(None, max_length=64),
         ra: Optional[float] = Query(None, ge=-360.0, le=360.0),
@@ -444,6 +456,9 @@ def build_lsst_router(
             domain=domain,
             ood_only=ood_only,
             tns_only=tns_only,
+            sn_only=sn_only,
+            uncatalogued_only=uncatalogued_only,
+            min_prob=min_prob,
             tag=tag,
             search=clean_search,
             ra=ra,
@@ -476,6 +491,76 @@ def build_lsst_router(
             headers={"Content-Disposition": "attachment; filename=binml_lsst_alerts.csv"},
         )
 
+    @router.get("/feeds/alerts.atom")
+    def lsst_atom_feed(
+        prior_mode: str = Query("sky", pattern="^(sky|plasticc|balanced)$"),
+        top_class: Optional[str] = Query(None),
+        domain: Optional[str] = Query(None, pattern="^(galactic|extragalactic)$"),
+        ood_only: bool = Query(False),
+        tns_only: bool = Query(False),
+        sn_only: bool = Query(False),
+        uncatalogued_only: bool = Query(False),
+        min_prob: Optional[float] = Query(None, ge=0.0, le=1.0),
+        limit: int = Query(50, ge=1, le=100),
+    ):
+        """RFC 4287 Atom watchlist feed for live Vera C. Rubin Observatory (LSST) alerts."""
+        from datetime import datetime, timezone
+        from xml.sax.saxutils import escape as xml_esc
+        from fastapi.responses import Response
+
+        items = store.list_alerts(
+            prior_mode=prior_mode, top_class=top_class, domain=domain,
+            ood_only=ood_only, tns_only=tns_only, sn_only=sn_only,
+            uncatalogued_only=uncatalogued_only, min_prob=min_prob,
+            sort="latest_mjd", limit=limit,
+        )
+        base_u = public_url.rstrip("/")
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        flt_bits = []
+        if sn_only: flt_bits.append("Supernovae")
+        if uncatalogued_only: flt_bits.append("Uncatalogued")
+        if top_class: flt_bits.append(top_class)
+        if min_prob is not None: flt_bits.append(f"P≥{int(round(min_prob * 100))}%")
+        if ood_only: flt_bits.append("Class-99 OOD")
+        feed_title = "Bramhaand Rubin/LSST Alerts" + (f" ({', '.join(flt_bits)})" if flt_bits else "")
+        updated = (items[0].get("updated_at") or now_iso) if items else now_iso
+        entries = []
+        for ev in items:
+            oid = str(ev["dia_object_id"])
+            cls_v = ev["top_class_plasticc"] if prior_mode in ("plasticc", "balanced") else ev["top_class"]
+            prob_v = float(ev["top_prob_plasticc"] if prior_mode in ("plasticc", "balanced") else ev["top_prob"]) * 100.0
+            cset = ev.get("conformal_set_95") or []
+            ra_s = f"{float(ev['ra_deg']):.5f}" if ev.get("ra_deg") is not None else "—"
+            dec_s = f"{float(ev['dec_deg']):+.5f}" if ev.get("dec_deg") is not None else "—"
+            tns_tag = f" · TNS {ev['tns_name']}" + (f" ({ev['tns_type']})" if ev.get("tns_type") else "") if ev.get("tns_name") else " · Uncatalogued"
+            link_u = f"{base_u}/?view=lsst&oid={quote(oid, safe='')}"
+            title = f"[{cls_v} {prob_v:.1f}%] LSST {oid}{tns_tag}"
+            summary = (
+                f"RA={ra_s}, Dec={dec_s} · MJD {float(ev.get('latest_mjd') or 0):.2f} · "
+                f"{int(ev.get('n_valid_obs') or 0)} obs · 95% Conformal Set: {{{', '.join(cset[:5])}}}"
+            )
+            ev_upd = str(ev.get("updated_at") or now_iso)
+            entries.append(
+                f"  <entry>\n"
+                f"    <id>urn:bramhaand:lsst:{xml_esc(oid)}</id>\n"
+                f"    <title>{xml_esc(title)}</title>\n"
+                f"    <link href=\"{xml_esc(link_u)}\"/>\n"
+                f"    <updated>{xml_esc(ev_upd)}</updated>\n"
+                f"    <summary>{xml_esc(summary)}</summary>\n"
+                f"  </entry>"
+            )
+        xml_body = (
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+            "<feed xmlns=\"http://www.w3.org/2005/Atom\">\n"
+            f"  <id>{xml_esc(base_u)}/api/v1/lsst/feeds/alerts.atom</id>\n"
+            f"  <title>{xml_esc(feed_title)}</title>\n"
+            f"  <link href=\"{xml_esc(base_u)}/?view=lsst\"/>\n"
+            f"  <updated>{xml_esc(str(updated))}</updated>\n"
+            + "\n".join(entries)
+            + "\n</feed>\n"
+        )
+        return Response(content=xml_body, media_type="application/atom+xml; charset=utf-8")
+
     @router.get("/alerts/{dia_object_id}")
     def lsst_get_alert(dia_object_id: str):
         ev = store.get_alert(dia_object_id)
@@ -493,12 +578,69 @@ def build_lsst_router(
             raise HTTPException(status_code=404, detail=f"Light curve for {dia_object_id!r} not found")
         return {"dia_object_id": dia_object_id, "photometry": lc}
 
+    @router.get("/alerts/{dia_object_id}/photometry.csv")
+    def lsst_export_photometry_csv(dia_object_id: str):
+        """Download full Rubin/LSST multi-band photometry as CSV for follow-up & analysis."""
+        from datetime import datetime, timedelta, timezone
+
+        ev = store.get_alert(dia_object_id)
+        if ev is None:
+            raise HTTPException(status_code=404, detail=f"LSST diaObjectId {dia_object_id!r} not found")
+        try:
+            lc = store.get_lightcurve(dia_object_id) or {}
+        except ValueError as exc:
+            raise HTTPException(status_code=500, detail=f"Stored light curve failed safety check: {exc}")
+        mjds = lc.get("mjd") or []
+        bands = lc.get("band") or []
+        fluxes = lc.get("flux_fluxcal") or lc.get("flux") or []
+        errs = lc.get("flux_err_fluxcal") or lc.get("flux_err") or []
+        dets = lc.get("detected") or []
+        mjd_ep = datetime(1858, 11, 17, 0, 0, 0, tzinfo=timezone.utc)
+        safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(dia_object_id))[:64]
+
+        def _mjd_sort_key(idx: int) -> float:
+            try:
+                v = float(mjds[idx])
+                return v if math.isfinite(v) else 0.0
+            except (TypeError, ValueError):
+                return 0.0
+
+        def _gen() -> Iterator[str]:
+            yield f"# Bramhaand / BinML-LSST Photometry for diaObjectId={safe_id} RA={ev.get('ra_deg')} Dec={ev.get('dec_deg')} Class={ev.get('top_class')} ({ev.get('top_prob')})\n"
+            yield "mjd,utc,band,flux_fluxcal,flux_err_fluxcal,ab_mag,ab_mag_err,detected\n"
+            n_rows = min(len(mjds), len(bands), len(fluxes))
+            order = sorted(range(n_rows), key=_mjd_sort_key)
+            for k in order:
+                try:
+                    m = float(mjds[k])
+                    fl = float(fluxes[k])
+                    fe = float(errs[k]) if k < len(errs) and errs[k] is not None else 0.0
+                except (TypeError, ValueError):
+                    continue
+                if not (math.isfinite(m) and math.isfinite(fl)):
+                    continue
+                utc_s = (mjd_ep + timedelta(days=m)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                b = _sanitize_csv_cell(str(bands[k]).strip().lower())
+                det = bool(dets[k]) if k < len(dets) else (fe > 0 and fl >= 3.0 * fe)
+                if fl > 0.0 and det:
+                    mag_s = f"{27.5 - 2.5 * math.log10(fl):.4f}"
+                    merr_s = f"{min(5.0, 1.0857362047581294 * fe / fl):.4f}" if fe > 0 else ""
+                else:
+                    mag_s, merr_s = "", ""
+                yield f"{m:.5f},{utc_s},{b},{fl:.4f},{fe:.4f},{mag_s},{merr_s},{1 if det else 0}\n"
+
+        return StreamingResponse(
+            _gen(),
+            media_type="text/csv",
+            headers={"Content-Disposition": f"attachment; filename=lsst_{safe_id}_photometry.csv"},
+        )
+
     # Bounded in-memory LRU caches (OOM-safe on 2 GB Lightsail) for ANTARES curves & Rubin cutout stamps
     _aux_cache_lock = threading.Lock()
     _antares_lc_cache: "OrderedDict[str, Tuple[float, Dict[str, Any]]]" = OrderedDict()
     _cutout_cache: "OrderedDict[Tuple[str, str], Tuple[float, bytes]]" = OrderedDict()
     _prob_curve_cache: "OrderedDict[Tuple[str, int], Tuple[float, Dict[str, Any]]]" = OrderedDict()
-    _AUX_CACHE_MAX = 256
+    _AUX_CACHE_MAX = 96
     _AUX_CACHE_TTL_S = 1800.0
     _refresh_cooldown_state: Dict[str, float] = {"last_ts": 0.0}
 
@@ -1282,7 +1424,7 @@ def build_lsst_router(
             "v91_physics_refined": v91_physics_refined,
         }
         _xmatch_cache[cache_key] = payload
-        while len(_xmatch_cache) > 512:
+        while len(_xmatch_cache) > 128:
             _xmatch_cache.popitem(last=False)
         return payload
 

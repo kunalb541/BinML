@@ -2578,6 +2578,11 @@ function buildLsstQueryParams(overrideLimit = null) {
   if (L.domain) qp.set('domain', L.domain);
   if (L.oodOnly) qp.set('ood_only', 'true');
   if (L.tnsOnly) qp.set('tns_only', 'true');
+  if (L.freshSnOnly) {
+    qp.set('sn_only', 'true');
+    qp.set('uncatalogued_only', 'true');
+    qp.set('min_prob', '0.8');
+  }
   if (L.search.trim()) {
     const cone = parseConeSearch(L.search);
     if (cone) {
@@ -2625,6 +2630,12 @@ async function refreshLsstAlerts({ skipAutoSelect = false, forceSelectFirst = fa
   const csvQp = buildLsstQueryParams(500);
   const csvBtn = document.getElementById('btnLsstExportCsv');
   if (csvBtn) csvBtn.href = `/api/v1/lsst/alerts.csv?${csvQp.toString()}`;
+  const atomBtn = document.getElementById('btnLsstAtomFeed');
+  if (atomBtn) {
+    const atomQp = buildLsstQueryParams(50);
+    atomQp.delete('sort');
+    atomBtn.href = `/api/v1/lsst/feeds/alerts.atom?${atomQp.toString()}`;
+  }
   const wanted = Number(state.lsst.limit || 200);
   const res = wanted > 500
     ? await fetchLsstAlertsPaginated(qp, wanted)
@@ -2648,6 +2659,7 @@ function resetLsstFilters() {
   state.lsst.domain = '';
   state.lsst.oodOnly = false;
   state.lsst.tnsOnly = false;
+  state.lsst.freshSnOnly = false;
   state.lsst.search = '';
   state.lsst.limit = 200;
   const sInp = document.getElementById('globalLookupInput');
@@ -2821,6 +2833,10 @@ function renderLsstInspector(item, phot) {
   }
 
   setText('lsstInspOid', item.dia_object_id);
+  const photCsvEl = document.getElementById('btnLsstPhotCsv');
+  if (photCsvEl) {
+    photCsvEl.href = `/api/v1/lsst/alerts/${encodeURIComponent(String(item.dia_object_id || ''))}/photometry.csv`;
+  }
   const clsEl = document.getElementById('lsstInspClass');
   if (clsEl) {
     clsEl.textContent = isFlat ? 'Flat' : `${topCls} · ${pctStr}`;
@@ -3103,10 +3119,20 @@ function renderLsstKnownCatalogs(item) {
         <div class="lsst-xm-sub">Astrometric counterpart</div>
       </div>`);
   }
-  setText('lsstXmatchSummary', cards.length ? `${cards.length} known catalog match${cards.length === 1 ? '' : 'es'} · click Cross-Match for live SIMBAD / VSX / Gaia` : 'Click Cross-Match to query SIMBAD · AAVSO VSX · Gaia DR3 · ANTARES');
+  setText('lsstXmatchSummary', cards.length ? `${cards.length} known catalog match${cards.length === 1 ? '' : 'es'} · running v9.1 multimodal physics & live cross-match…` : 'Running BinML v9.1 multimodal physics & live catalog cross-match…');
   grid.innerHTML = cards.length
     ? cards.join('')
-    : '<div class="muted" style="font-size:12px">No stored catalog match yet — click <strong>Cross-Match</strong> to query SIMBAD, AAVSO VSX, Gaia DR3, and ANTARES catalogs live.</div>';
+    : '<div class="muted" style="font-size:12px">Running <strong>BinML v9.1</strong> multimodal physics + live SIMBAD / AAVSO VSX / Gaia DR3 / ANTARES cross-match…</div>';
+
+  // Auto-run v9.1 multimodal physics + catalog cross-match after a brief settle delay (cancelable on fast scroll)
+  if (state.lsst.autoXmatchTimer) clearTimeout(state.lsst.autoXmatchTimer);
+  if (oid && /^\d{6,24}$/.test(oid)) {
+    state.lsst.autoXmatchTimer = setTimeout(() => {
+      if (state.activeView === 'lsst' && state.lsst.selectedOid === oid && !(state.lsst.xmatchCache || {})[oid]) {
+        runLsstXmatch({ silent: true });
+      }
+    }, 450);
+  }
 }
 
 function renderLsstXmatchCards(data) {
@@ -3203,22 +3229,25 @@ function renderLsstXmatchCards(data) {
   grid.innerHTML = cards.join('');
 }
 
-async function runLsstXmatch() {
+async function runLsstXmatch({ silent = false } = {}) {
   const item = state.lsst.currentItem;
   if (!item?.dia_object_id) return;
   const oid = String(item.dia_object_id);
+  if (state.lsst.xmatchInFlight === oid) return;
+  state.lsst.xmatchInFlight = oid;
   const btn = document.getElementById('btnLsstRunXmatch');
   const grid = document.getElementById('lsstXmatchGrid');
   if (btn) { btn.disabled = true; btn.textContent = 'Querying…'; }
-  if (grid) grid.innerHTML = '<div class="muted" style="font-size:12px">Querying SIMBAD, AAVSO VSX, Gaia DR3, and ANTARES catalogs…</div>';
+  if (!silent && grid) grid.innerHTML = '<div class="muted" style="font-size:12px">Querying BinML v9.1 physics + SIMBAD, AAVSO VSX, Gaia DR3, and ANTARES catalogs…</div>';
   try {
     const res = await apiJson(`/api/v1/lsst/alerts/${encodeURIComponent(oid)}/xmatch`, { method: 'POST' });
     state.lsst.xmatchCache = state.lsst.xmatchCache || {};
     state.lsst.xmatchCache[oid] = res;
     if (state.lsst.selectedOid === oid) renderLsstXmatchCards(res);
   } catch (err) {
-    if (grid) grid.innerHTML = `<div class="muted" style="font-size:12px">Cross-match failed: ${esc(err.message)}</div>`;
+    if (!silent && grid) grid.innerHTML = `<div class="muted" style="font-size:12px">Cross-match failed: ${esc(err.message)}</div>`;
   } finally {
+    if (state.lsst.xmatchInFlight === oid) state.lsst.xmatchInFlight = null;
     if (btn) { btn.disabled = false; btn.textContent = 'Cross-Match'; }
   }
 }
@@ -4524,10 +4553,32 @@ function wireEvents() {
   document.querySelectorAll('#lsstClassPills .queue-pill').forEach((p) => {
     p.addEventListener('click', () => {
       const v = p.dataset.lcls;
-      if (v === '__OOD__') {
+      if (v === '__FRESH_SN__') {
+        state.lsst.freshSnOnly = !state.lsst.freshSnOnly;
+        state.lsst.oodOnly = false;
+        state.lsst.tnsOnly = false;
+        document.querySelectorAll('#lsstClassPills .queue-pill').forEach((x) => {
+          x.classList.toggle('active', x.dataset.lcls === '__FRESH_SN__' && state.lsst.freshSnOnly);
+        });
+        if (state.lsst.freshSnOnly) {
+          state.lsst.classFilter = '';
+          state.lsst.domain = '';
+          state.lsst.sort = 'latest_mjd';
+          const clsSel = document.getElementById('lsstClassSelect');
+          if (clsSel) { clsSel.value = ''; clsSel.classList.remove('active'); }
+          const sortSel = document.getElementById('lsstSortSelect');
+          if (sortSel) sortSel.value = 'latest_mjd';
+          document.querySelectorAll('#lsstDomainGroup .seg-btn').forEach((x) => {
+            x.classList.toggle('active', (x.dataset.domain || '') === '');
+          });
+        }
+      } else if (v === '__OOD__') {
         state.lsst.oodOnly = !state.lsst.oodOnly;
         state.lsst.tnsOnly = false;
-        p.classList.toggle('active', state.lsst.oodOnly);
+        state.lsst.freshSnOnly = false;
+        document.querySelectorAll('#lsstClassPills .queue-pill').forEach((x) => {
+          x.classList.toggle('active', x.dataset.lcls === '__OOD__' && state.lsst.oodOnly);
+        });
         if (state.lsst.oodOnly) {
           state.lsst.classFilter = '';
           const clsSel = document.getElementById('lsstClassSelect');
@@ -4536,6 +4587,7 @@ function wireEvents() {
       } else {
         state.lsst.oodOnly = false;
         state.lsst.tnsOnly = false;
+        state.lsst.freshSnOnly = false;
         state.lsst.classFilter = (v && !v.startsWith('__')) ? v : '';
       }
       state.lsst.limit = 200;
@@ -4548,6 +4600,8 @@ function wireEvents() {
     b.addEventListener('click', () => {
       state.lsst.domain = b.dataset.domain || '';
       state.lsst.classFilter = '';
+      state.lsst.freshSnOnly = false;
+      document.querySelectorAll('#lsstClassPills .queue-pill[data-lcls="__FRESH_SN__"]').forEach((x) => x.classList.remove('active'));
       const clsSel = document.getElementById('lsstClassSelect');
       if (clsSel) { clsSel.value = ''; clsSel.classList.remove('active'); }
       document.querySelectorAll('#lsstDomainGroup .seg-btn').forEach((x) => {
@@ -4566,6 +4620,7 @@ function wireEvents() {
     state.lsst.domain = '';
     state.lsst.oodOnly = false;
     state.lsst.tnsOnly = false;
+    state.lsst.freshSnOnly = false;
     state.lsst.limit = 200;
     document.querySelectorAll('#lsstDomainGroup .seg-btn').forEach((x) => {
       x.classList.toggle('active', (x.dataset.domain || '') === '');
@@ -4710,6 +4765,31 @@ function wireEvents() {
     const txt = `${Number(it.ra_deg).toFixed(6)}, ${Number(it.dec_deg).toFixed(6)}`;
     try { await navigator.clipboard.writeText(txt); showToast(`Copied coordinates: ${txt}`); }
     catch { showToast(txt); }
+  });
+  document.getElementById('btnLsstCopyReport')?.addEventListener('click', async () => {
+    const it = state.lsst.currentItem;
+    if (!it) return;
+    const oid = String(it.dia_object_id || '');
+    const xm = (state.lsst.xmatchCache || {})[oid];
+    const mm = xm?.v91_physics_refined || xm?.v5_cutout_refined || xm?.v32_refined;
+    const mmTag = xm?.v91_physics_refined ? 'BinML v9.1' : (xm?.v5_cutout_refined ? 'BinML v5' : 'BinML v3.2');
+    const raStr = it.ra_deg != null ? `${Number(it.ra_deg).toFixed(6)} (${raToHms(it.ra_deg)})` : 'N/A';
+    const decStr = it.dec_deg != null ? `${Number(it.dec_deg).toFixed(6)} (${decToDms(it.dec_deg)})` : 'N/A';
+    const clsLine = mm
+      ? `${mm.top_class} (${(Number(mm.top_prob) * 100).toFixed(1)}%, ${mmTag}; LC-only: ${it.top_class} ${(Number(it.top_prob) * 100).toFixed(1)}%)`
+      : `${it.top_class} (${(Number(it.top_prob) * 100).toFixed(1)}%, BinML-LSST v2.1)`;
+    const cset = (mm?.conformal_set_95 || it.conformal_set_95 || []).join(', ');
+    const tnsLine = it.tns_name ? `${it.tns_name}${it.tns_type ? ` (${it.tns_type})` : ''}` : 'Uncatalogued in TNS/VSX';
+    const report = [
+      `Rubin/LSST Transient Candidate — LSST diaObjectId ${oid}`,
+      `RA (J2000): ${raStr} | Dec (J2000): ${decStr}`,
+      `Observations: ${it.n_valid_obs ?? '—'} epochs | MJD ${it.first_mjd != null ? Number(it.first_mjd).toFixed(2) : '—'} -> ${it.latest_mjd != null ? Number(it.latest_mjd).toFixed(2) : '—'}`,
+      `BinML Classification: ${clsLine} | 95% Conformal Set: {${cset}}`,
+      `Catalog Status: ${tnsLine}`,
+      `Live Dossier: https://www.bramhaand.com/?view=lsst&oid=${encodeURIComponent(oid)}`,
+    ].join('\n');
+    try { await navigator.clipboard.writeText(report); showToast('TNS / ATel follow-up summary copied!'); }
+    catch { showToast('Copy failed — check clipboard permissions'); }
   });
   document.getElementById('btnLsstShareLink').addEventListener('click', async () => {
     try { await navigator.clipboard.writeText(window.location.href); showToast('Direct Rubin object link copied!'); }
