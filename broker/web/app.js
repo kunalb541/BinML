@@ -2578,6 +2578,11 @@ function buildLsstQueryParams(overrideLimit = null) {
   if (L.domain) qp.set('domain', L.domain);
   if (L.oodOnly) qp.set('ood_only', 'true');
   if (L.tnsOnly) qp.set('tns_only', 'true');
+  if (L.freshSnOnly) {
+    qp.set('sn_only', 'true');
+    qp.set('uncatalogued_only', 'true');
+    qp.set('min_prob', '0.8');
+  }
   if (L.search.trim()) {
     const cone = parseConeSearch(L.search);
     if (cone) {
@@ -2625,6 +2630,12 @@ async function refreshLsstAlerts({ skipAutoSelect = false, forceSelectFirst = fa
   const csvQp = buildLsstQueryParams(500);
   const csvBtn = document.getElementById('btnLsstExportCsv');
   if (csvBtn) csvBtn.href = `/api/v1/lsst/alerts.csv?${csvQp.toString()}`;
+  const atomBtn = document.getElementById('btnLsstAtomFeed');
+  if (atomBtn) {
+    const atomQp = buildLsstQueryParams(50);
+    atomQp.delete('sort');
+    atomBtn.href = `/api/v1/lsst/feeds/alerts.atom?${atomQp.toString()}`;
+  }
   const wanted = Number(state.lsst.limit || 200);
   const res = wanted > 500
     ? await fetchLsstAlertsPaginated(qp, wanted)
@@ -2648,6 +2659,7 @@ function resetLsstFilters() {
   state.lsst.domain = '';
   state.lsst.oodOnly = false;
   state.lsst.tnsOnly = false;
+  state.lsst.freshSnOnly = false;
   state.lsst.search = '';
   state.lsst.limit = 200;
   const sInp = document.getElementById('globalLookupInput');
@@ -2821,6 +2833,10 @@ function renderLsstInspector(item, phot) {
   }
 
   setText('lsstInspOid', item.dia_object_id);
+  const photCsvEl = document.getElementById('btnLsstPhotCsv');
+  if (photCsvEl) {
+    photCsvEl.href = `/api/v1/lsst/alerts/${encodeURIComponent(String(item.dia_object_id || ''))}/photometry.csv`;
+  }
   const clsEl = document.getElementById('lsstInspClass');
   if (clsEl) {
     clsEl.textContent = isFlat ? 'Flat' : `${topCls} · ${pctStr}`;
@@ -3103,10 +3119,20 @@ function renderLsstKnownCatalogs(item) {
         <div class="lsst-xm-sub">Astrometric counterpart</div>
       </div>`);
   }
-  setText('lsstXmatchSummary', cards.length ? `${cards.length} known catalog match${cards.length === 1 ? '' : 'es'} · click Cross-Match for live SIMBAD / VSX / Gaia` : 'Click Cross-Match to query SIMBAD · AAVSO VSX · Gaia DR3 · ANTARES');
+  setText('lsstXmatchSummary', cards.length ? `${cards.length} known catalog match${cards.length === 1 ? '' : 'es'} · running v9.1 multimodal physics & live cross-match…` : 'Running BinML v9.1 multimodal physics & live catalog cross-match…');
   grid.innerHTML = cards.length
     ? cards.join('')
-    : '<div class="muted" style="font-size:12px">No stored catalog match yet — click <strong>Cross-Match</strong> to query SIMBAD, AAVSO VSX, Gaia DR3, and ANTARES catalogs live.</div>';
+    : '<div class="muted" style="font-size:12px">Running <strong>BinML v9.1</strong> multimodal physics + live SIMBAD / AAVSO VSX / Gaia DR3 / ANTARES cross-match…</div>';
+
+  // Auto-run v9.1 multimodal physics + catalog cross-match after a brief settle delay (cancelable on fast scroll)
+  if (state.lsst.autoXmatchTimer) clearTimeout(state.lsst.autoXmatchTimer);
+  if (oid && /^\d{6,24}$/.test(oid)) {
+    state.lsst.autoXmatchTimer = setTimeout(() => {
+      if (state.activeView === 'lsst' && state.lsst.selectedOid === oid && !(state.lsst.xmatchCache || {})[oid]) {
+        runLsstXmatch({ silent: true });
+      }
+    }, 450);
+  }
 }
 
 function renderLsstXmatchCards(data) {
@@ -3155,53 +3181,73 @@ function renderLsstXmatchCards(data) {
   const nHit = matches.filter((m) => m.matched).length + antCats.length;
   setText('lsstXmatchSummary', nHit > 0 ? `${data.summary || 'Matched'} · ${nHit} catalog hit${nHit === 1 ? '' : 's'}` : 'No catalog match within search cone');
 
-  const mm = data.v5_cutout_refined || data.v32_refined;
+  const mm = data.v91_physics_refined || data.v5_cutout_refined || data.v32_refined;
   if (mm && mm.top_class) {
     const pct = mm.top_prob != null ? `${(Number(mm.top_prob) * 100).toFixed(1)}%` : '';
-    const mods = ['LC'];
-    const catsUsed = mm.catalogs_used || data.v32_refined?.catalogs_used || [];
-    for (const c of catsUsed) mods.push(c);
-    if (data.v5_cutout_refined) mods.push('3-ch Cutout');
+    const mods = Array.isArray(mm.modalities_used) && mm.modalities_used.length
+      ? mm.modalities_used
+      : (() => {
+          const arr = ['LC'];
+          const catsUsed = mm.catalogs_used || data.v32_refined?.catalogs_used || [];
+          for (const c of catsUsed) arr.push(c);
+          if (data.v5_cutout_refined) arr.push('3-ch Cutout');
+          return arr;
+        })();
     const cset = Array.isArray(mm.conformal_set_95) && mm.conformal_set_95.length
       ? `95% set: {${mm.conformal_set_95.slice(0, 4).join(', ')}${mm.conformal_set_95.length > 4 ? ', …' : ''}}`
       : '';
-    const mInfo = data.v5_cutout_refined?.morphology;
-    const morphParts = [];
-    if (mInfo) {
-      if (mInfo.tpl_peak_offset_px != null) morphParts.push(`host offset ${Number(mInfo.tpl_peak_offset_px).toFixed(1)} px`);
-      if (mInfo.tpl_concentration != null) morphParts.push(`conc ${Number(mInfo.tpl_concentration).toFixed(2)}`);
-      if (mInfo.diff_dipole_ratio != null) morphParts.push(`dipole ${Number(mInfo.diff_dipole_ratio).toFixed(2)}`);
+    const diagParts = [];
+    const pInfo = data.v91_physics_refined?.physics;
+    if (pInfo) {
+      if (pInfo.i_minus_w1 != null) diagParts.push(`i−W1 ${Number(pInfo.i_minus_w1).toFixed(2)}`);
+      else if (pInfo.r_minus_w1 != null) diagParts.push(`r−W1 ${Number(pInfo.r_minus_w1).toFixed(2)}`);
+      if (pInfo.host_g_minus_r != null) diagParts.push(`host g−r ${Number(pInfo.host_g_minus_r).toFixed(2)}`);
+      if (pInfo.dr8_zphot != null) diagParts.push(`z_phot ${Number(pInfo.dr8_zphot).toFixed(3)}`);
+      if (pInfo.tpl_peak_offset_px != null) diagParts.push(`offset ${Number(pInfo.tpl_peak_offset_px).toFixed(1)} px`);
+      if (pInfo.psf_size_ratio != null) diagParts.push(`PSF ${Number(pInfo.psf_size_ratio).toFixed(2)}×`);
+      if (pInfo.gal_b_deg != null) diagParts.push(`|b| ${Number(pInfo.gal_b_deg).toFixed(0)}°`);
+    } else if (data.v5_cutout_refined?.morphology) {
+      const mInfo = data.v5_cutout_refined.morphology;
+      if (mInfo.tpl_peak_offset_px != null) diagParts.push(`host offset ${Number(mInfo.tpl_peak_offset_px).toFixed(1)} px`);
+      if (mInfo.tpl_concentration != null) diagParts.push(`conc ${Number(mInfo.tpl_concentration).toFixed(2)}`);
+      if (mInfo.diff_dipole_ratio != null) diagParts.push(`dipole ${Number(mInfo.diff_dipole_ratio).toFixed(2)}`);
     }
-    const subLine = [cset, morphParts.join(' · ')].filter(Boolean).join(' · ');
+    const subLine = [cset, diagParts.join(' · ')].filter(Boolean).join(' · ');
+    const badgeTitle = data.v91_physics_refined
+      ? 'BinML v9.1 Multimodal Physics'
+      : (data.v5_cutout_refined ? 'BinML v5 Multimodal Refined' : 'BinML v3.2 Catalog Refined');
     cards.unshift(`
-      <div class="lsst-xm-card matched" style="grid-column:1 / -1;border-color:rgba(99,179,237,0.45)">
+      <div class="lsst-xm-card matched" style="grid-column:1 / -1;border-color:rgba(56,189,248,0.50)">
         <div class="lsst-xm-top">
-          <span class="lsst-xm-cat">${data.v5_cutout_refined ? 'BinML v5 Multimodal Refined' : 'BinML v3.2 Catalog Refined'}</span>
+          <span class="lsst-xm-cat">${esc(badgeTitle)}</span>
           <span class="lsst-xm-sep mono">${esc(mods.join(' + '))}</span>
         </div>
         <div class="lsst-xm-name">${esc(mm.top_class)} <span class="mono" style="opacity:.85">${esc(pct)}</span></div>
-        <div class="lsst-xm-sub">${esc(subLine || 'Multimodal context refinement')}</div>
+        <div class="lsst-xm-sub">${esc(subLine || 'Multimodal physics refinement')}</div>
       </div>`);
   }
   grid.innerHTML = cards.join('');
 }
 
-async function runLsstXmatch() {
+async function runLsstXmatch({ silent = false } = {}) {
   const item = state.lsst.currentItem;
   if (!item?.dia_object_id) return;
   const oid = String(item.dia_object_id);
+  if (state.lsst.xmatchInFlight === oid) return;
+  state.lsst.xmatchInFlight = oid;
   const btn = document.getElementById('btnLsstRunXmatch');
   const grid = document.getElementById('lsstXmatchGrid');
   if (btn) { btn.disabled = true; btn.textContent = 'Querying…'; }
-  if (grid) grid.innerHTML = '<div class="muted" style="font-size:12px">Querying SIMBAD, AAVSO VSX, Gaia DR3, and ANTARES catalogs…</div>';
+  if (!silent && grid) grid.innerHTML = '<div class="muted" style="font-size:12px">Querying BinML v9.1 physics + SIMBAD, AAVSO VSX, Gaia DR3, and ANTARES catalogs…</div>';
   try {
     const res = await apiJson(`/api/v1/lsst/alerts/${encodeURIComponent(oid)}/xmatch`, { method: 'POST' });
     state.lsst.xmatchCache = state.lsst.xmatchCache || {};
     state.lsst.xmatchCache[oid] = res;
     if (state.lsst.selectedOid === oid) renderLsstXmatchCards(res);
   } catch (err) {
-    if (grid) grid.innerHTML = `<div class="muted" style="font-size:12px">Cross-match failed: ${esc(err.message)}</div>`;
+    if (!silent && grid) grid.innerHTML = `<div class="muted" style="font-size:12px">Cross-match failed: ${esc(err.message)}</div>`;
   } finally {
+    if (state.lsst.xmatchInFlight === oid) state.lsst.xmatchInFlight = null;
     if (btn) { btn.disabled = false; btn.textContent = 'Cross-Match'; }
   }
 }
@@ -3305,7 +3351,9 @@ async function renderLsstProbCurve(item) {
   state.lsst.probCurveCache = state.lsst.probCurveCache || {};
 
   let data = state.lsst.probCurveCache[oid];
+  const tlResetEl = document.getElementById('lsstProbTimeline');
   if (!data) {
+    if (tlResetEl) tlResetEl.innerHTML = '';
     if (metaEl) metaEl.textContent = 'Computing causal probability curve…';
     Plotly.react(plotEl, [], {
       paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)', font: PLOTLY_FONT,
@@ -3340,11 +3388,19 @@ async function renderLsstProbCurve(item) {
   }
 
   const palette = ['#38BDF8', '#F59E0B', '#A78BFA'];
-  const xs = pts.map((p) => p.mjd);
+  const mjdToIso = (mjd) => new Date((Number(mjd) - 40587.0) * 86400000).toISOString();
+  const fmtShortDate = (iso) => {
+    if (!iso) return '—';
+    const d = new Date(iso.endsWith('Z') ? iso : `${iso}Z`);
+    if (Number.isNaN(d.getTime())) return String(iso).slice(0, 10);
+    return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  };
+  const xs = pts.map((p) => mjdToIso(p.mjd));
+  const lastObsMjd = Number(pts[pts.length - 1].mjd);
   const traces = tracked.map((cls, idx) => ({
     x: xs,
     y: pts.map((p) => +(Number(p.probs?.[cls] || 0) * 100).toFixed(1)),
-    customdata: pts.map((p) => [p.n_obs, p.dt_days]),
+    customdata: pts.map((p) => [p.n_obs, p.dt_days, Number(p.mjd).toFixed(2)]),
     name: cls,
     type: 'scatter',
     mode: 'lines+markers',
@@ -3352,23 +3408,134 @@ async function renderLsstProbCurve(item) {
     marker: { size: idx === 0 ? 5.5 : 4, color: palette[idx % palette.length] },
     fill: idx === 0 ? 'tozeroy' : 'none',
     fillcolor: idx === 0 ? 'rgba(56, 189, 248, 0.10)' : undefined,
-    hovertemplate: `<b>${esc(cls)}</b>: %{y:.1f}%<br>MJD %{x:.2f} (Δt=%{customdata[1]}d, n=%{customdata[0]})<extra></extra>`,
+    hovertemplate: `<b>${esc(cls)}</b>: %{y:.1f}%<br>%{x|%b %d, %Y %H:%M} UTC · MJD %{customdata[2]} (Δt=%{customdata[1]}d, n=%{customdata[0]})<extra></extra>`,
   }));
 
   const lead = tracked[0];
   const pStart = (Number(pts[0].probs?.[lead] || 0) * 100).toFixed(1);
   const pEnd = (Number(pts[pts.length - 1].probs?.[lead] || 0) * 100).toFixed(1);
-  if (metaEl) metaEl.textContent = `${lead}: ${pStart}% → ${pEnd}% (${pts.length} causal epochs)`;
+  const tnsRep = data.tns_report;
+  const ms = data.milestones || {};
+  let metaText = `${lead}: ${pStart}% → ${pEnd}% (${pts.length} causal epochs)`;
+  const shapes = [{
+    type: 'line', xref: 'paper', x0: 0, x1: 1, y0: 85, y1: 85,
+    line: { color: 'rgba(52, 211, 153, 0.45)', width: 1, dash: 'dot' },
+  }];
+  const annotations = [];
+  const firstObsMjd = Number(pts[0].mjd);
+  const obsSpan = Math.max(lastObsMjd - firstObsMjd, 1.0);
+  const inWinPad = Math.max(obsSpan * 0.25, 2.0);
+  let rightEdgeCount = 0;
+  let leftEdgeCount = 0;
+  const addEdgePill = (side, text, color, borderColor) => {
+    const isRight = side === 'right';
+    const slot = isRight ? rightEdgeCount++ : leftEdgeCount++;
+    annotations.push({
+      x: isRight ? 0.992 : 0.008,
+      y: Math.max(0.15, (isRight ? 0.76 : 0.96) - slot * 0.22),
+      xref: 'paper', yref: 'paper',
+      text: esc(text),
+      showarrow: false,
+      xanchor: isRight ? 'right' : 'left',
+      yanchor: 'top',
+      font: { size: 10, color },
+      bgcolor: 'rgba(15, 23, 42, 0.90)',
+      bordercolor: borderColor,
+      borderwidth: 1, borderpad: 3,
+    });
+  };
+
+  if (tnsRep && tnsRep.added_mjd != null && Number.isFinite(Number(tnsRep.added_mjd))) {
+    const tMjd = Number(tnsRep.added_mjd);
+    const tIso = mjdToIso(tMjd);
+    const tDate = tnsRep.added_utc ? fmtShortDate(tnsRep.added_utc) : `MJD ${tMjd.toFixed(1)}`;
+    const tName = tnsRep.name ? `TNS ${tnsRep.name}` : 'Added to TNS';
+    const tInWin = tMjd >= (firstObsMjd - inWinPad) && tMjd <= (lastObsMjd + inWinPad);
+    const hasTyped = Boolean(
+      tnsRep.lastmodified_mjd != null
+      && tnsRep.type
+      && Number(tnsRep.lastmodified_mjd) > tMjd + 0.5
+    );
+    const mMjd = hasTyped ? Number(tnsRep.lastmodified_mjd) : null;
+    const mInWin = hasTyped && mMjd >= (firstObsMjd - inWinPad) && mMjd <= (lastObsMjd + inWinPad);
+    const xMinMjd = Math.min(firstObsMjd, tInWin ? tMjd : firstObsMjd);
+    const xMaxMjd = Math.max(lastObsMjd, tInWin ? tMjd : lastObsMjd, mInWin ? mMjd : lastObsMjd);
+    const xSpan = Math.max(xMaxMjd - xMinMjd, 1e-6);
+
+    if (tInWin) {
+      const tAnchorRight = (tMjd - xMinMjd) / xSpan > 0.70;
+      shapes.push({
+        type: 'line', xref: 'x', yref: 'paper', x0: tIso, x1: tIso, y0: 0, y1: 1,
+        line: { color: '#FBBF24', width: 1.8, dash: 'dash' },
+      });
+      annotations.push({
+        x: tIso, y: 1.0, xref: 'x', yref: 'paper',
+        text: esc(`${tName} · ${tDate}`),
+        showarrow: false,
+        xanchor: tAnchorRight ? 'right' : 'left',
+        yanchor: 'top',
+        xshift: tAnchorRight ? -5 : 5,
+        font: { size: 10, color: '#FDE68A' },
+        bgcolor: 'rgba(15, 23, 42, 0.88)',
+        bordercolor: 'rgba(251, 191, 36, 0.55)',
+        borderwidth: 1, borderpad: 3,
+      });
+    } else if (tMjd > lastObsMjd + inWinPad) {
+      const ld = tnsRep.lead_days != null && Number(tnsRep.lead_days) > 0 ? ` (+${Number(tnsRep.lead_days).toFixed(1)}d)` : '';
+      addEdgePill('right', `${tName} · ${tDate}${ld} →`, '#FDE68A', 'rgba(251, 191, 36, 0.55)');
+    } else {
+      const grp = tnsRep.reporting_group ? ` (${tnsRep.reporting_group})` : '';
+      addEdgePill('left', `← ${tName}${grp} · ${tDate}`, '#FDE68A', 'rgba(251, 191, 36, 0.55)');
+    }
+
+    if (hasTyped) {
+      const mIso = mjdToIso(mMjd);
+      const mDate = tnsRep.lastmodified_utc ? fmtShortDate(tnsRep.lastmodified_utc) : `MJD ${mMjd.toFixed(1)}`;
+      if (mInWin) {
+        const mAnchorRight = (mMjd - xMinMjd) / xSpan > 0.70;
+        shapes.push({
+          type: 'line', xref: 'x', yref: 'paper', x0: mIso, x1: mIso, y0: 0, y1: 1,
+          line: { color: '#34D399', width: 1.6, dash: 'dash' },
+        });
+        annotations.push({
+          x: mIso, y: 0.78, xref: 'x', yref: 'paper',
+          text: esc(`Typed ${tnsRep.type} · ${mDate}`),
+          showarrow: false,
+          xanchor: mAnchorRight ? 'right' : 'left',
+          yanchor: 'top',
+          xshift: mAnchorRight ? -5 : 5,
+          font: { size: 10, color: '#A7F3D0' },
+          bgcolor: 'rgba(15, 23, 42, 0.88)',
+          bordercolor: 'rgba(52, 211, 153, 0.55)',
+          borderwidth: 1, borderpad: 3,
+        });
+      } else if (mMjd > lastObsMjd + inWinPad) {
+        const tld = tnsRep.typed_lead_days != null && Number(tnsRep.typed_lead_days) > 0.5 ? ` (+${Number(tnsRep.typed_lead_days).toFixed(1)}d)` : '';
+        addEdgePill('right', `Typed ${tnsRep.type} · ${mDate}${tld} →`, '#A7F3D0', 'rgba(52, 211, 153, 0.55)');
+      } else {
+        addEdgePill('left', `← Typed ${tnsRep.type} · ${mDate}`, '#A7F3D0', 'rgba(52, 211, 153, 0.55)');
+      }
+    }
+
+    if (tnsRep.lead_days != null && Number(tnsRep.lead_days) > 0) {
+      metaText += ` · TNS added ${tDate} (+${Number(tnsRep.lead_days).toFixed(1)}d lead)`;
+    } else {
+      metaText += ` · TNS added ${tDate}`;
+    }
+  }
+  if (metaEl) metaEl.textContent = metaText;
 
   Plotly.react(plotEl, traces, {
     paper_bgcolor: 'rgba(0,0,0,0)',
     plot_bgcolor: 'rgba(15,23,42,0.28)',
     font: PLOTLY_FONT,
-    margin: { t: 24, r: 14, b: 32, l: 44 },
+    margin: { t: 24, r: 16, b: 34, l: 44 },
     hovermode: 'x unified',
     legend: { orientation: 'h', y: 1.18, x: 0, font: { size: 11 } },
     xaxis: {
-      title: { text: 'MJD', font: { size: 10.5, color: '#9CA3B2' } },
+      type: 'date',
+      title: { text: 'UTC Date', font: { size: 10.5, color: '#9CA3B2' } },
+      hoverformat: '%b %d, %Y',
       gridcolor: 'rgba(148,163,184,0.10)',
       tickfont: { size: 10, color: '#9CA3B2' },
     },
@@ -3379,11 +3546,100 @@ async function renderLsstProbCurve(item) {
       gridcolor: 'rgba(148,163,184,0.12)',
       tickfont: { size: 10, color: '#9CA3B2' },
     },
-    shapes: [{
-      type: 'line', xref: 'paper', x0: 0, x1: 1, y0: 85, y1: 85,
-      line: { color: 'rgba(52, 211, 153, 0.45)', width: 1, dash: 'dot' },
-    }],
+    shapes,
+    annotations,
   }, { displayModeBar: false, responsive: true });
+
+  // Render clean horizontal chronological milestone strip below chart
+  const tlEl = document.getElementById('lsstProbTimeline');
+  if (tlEl) {
+    const fmtDate = (iso) => {
+      if (!iso) return '—';
+      const d = new Date(iso.endsWith('Z') ? iso : `${iso}Z`);
+      if (Number.isNaN(d.getTime())) return String(iso).slice(0, 10);
+      return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+    };
+    const fmtTime = (iso) => {
+      if (!iso || String(iso).length < 16) return '';
+      return `${String(iso).slice(11, 16)} UTC`;
+    };
+    const steps = [];
+    const t0Mjd = ms.first_obs_mjd != null ? Number(ms.first_obs_mjd) : null;
+    if (ms.first_obs_utc) {
+      steps.push({
+        color: '#94A3B8', bg: 'rgba(148,163,184,0.08)', border: 'rgba(148,163,184,0.24)',
+        title: '1st Rubin Detection',
+        badge: 't₀',
+        date: fmtDate(ms.first_obs_utc),
+        sub: `${fmtTime(ms.first_obs_utc)} · MJD ${Number(ms.first_obs_mjd).toFixed(1)}`,
+      });
+    }
+    if (ms.first_call_utc && ms.first_call_class) {
+      const dt0 = t0Mjd != null ? Math.max(0, Number(ms.first_call_mjd) - t0Mjd) : null;
+      steps.push({
+        color: '#38BDF8', bg: 'rgba(56,189,248,0.09)', border: 'rgba(56,189,248,0.32)',
+        title: 'BinML First Call',
+        badge: dt0 != null ? `+${dt0.toFixed(1)}d` : '',
+        date: fmtDate(ms.first_call_utc),
+        sub: `${ms.first_call_class} · ${(Number(ms.first_call_prob || 0) * 100).toFixed(1)}% · ${fmtTime(ms.first_call_utc)}`,
+      });
+    }
+    if (ms.high_conf_utc && ms.high_conf_class && (!ms.first_call_mjd || Math.abs(Number(ms.high_conf_mjd) - Number(ms.first_call_mjd)) >= 0.4)) {
+      const dt0 = t0Mjd != null ? Math.max(0, Number(ms.high_conf_mjd) - t0Mjd) : null;
+      steps.push({
+        color: '#818CF8', bg: 'rgba(129,140,248,0.09)', border: 'rgba(129,140,248,0.32)',
+        title: 'High Confidence ≥85%',
+        badge: dt0 != null ? `+${dt0.toFixed(1)}d` : '',
+        date: fmtDate(ms.high_conf_utc),
+        sub: `${ms.high_conf_class} · ${(Number(ms.high_conf_prob || 0) * 100).toFixed(1)}% · ${fmtTime(ms.high_conf_utc)}`,
+      });
+    }
+    if (tnsRep && tnsRep.added_utc) {
+      const ld = tnsRep.lead_days != null ? Number(tnsRep.lead_days) : null;
+      const leadBadge = ld != null && ld > 0.05 ? `+${ld.toFixed(1)}d lead` : (ld != null && ld < -0.05 ? `${Math.abs(ld).toFixed(1)}d prior` : 'Same day');
+      steps.push({
+        color: '#FBBF24', bg: 'rgba(251,191,36,0.09)', border: 'rgba(251,191,36,0.38)',
+        title: `Added to TNS${tnsRep.reporting_group ? ` (${tnsRep.reporting_group})` : ''}`,
+        badge: leadBadge,
+        date: fmtDate(tnsRep.added_utc),
+        sub: `${tnsRep.name || 'TNS'} · ${fmtTime(tnsRep.added_utc)}`,
+      });
+      if (tnsRep.type && tnsRep.lastmodified_utc) {
+        const tld = tnsRep.typed_lead_days != null && Number(tnsRep.typed_lead_days) > 0.5 ? `+${Number(tnsRep.typed_lead_days).toFixed(1)}d` : 'Confirmed';
+        steps.push({
+          color: '#34D399', bg: 'rgba(52,211,153,0.09)', border: 'rgba(52,211,153,0.38)',
+          title: 'TNS Typed / Updated',
+          badge: tld,
+          date: fmtDate(tnsRep.lastmodified_utc),
+          sub: `${tnsRep.type}${tnsRep.redshift != null ? ` · z = ${tnsRep.redshift}` : ''}`,
+        });
+      }
+    } else if (steps.length > 0) {
+      steps.push({
+        color: '#64748B', bg: 'rgba(100,116,139,0.07)', border: 'rgba(100,116,139,0.24)',
+        title: 'TNS Status',
+        badge: 'Uncatalogued',
+        date: 'Not yet reported',
+        sub: 'No match in ANTARES TNS',
+      });
+    }
+    tlEl.innerHTML = steps.length ? `
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(148px,1fr));gap:8px;">
+        ${steps.map((s) => `
+          <div style="padding:8px 10px;border-radius:8px;background:${s.bg};border:1px solid ${s.border};border-top:2px solid ${s.color};">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+              <div style="display:flex;align-items:center;gap:5px;font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:#CBD5E1;font-weight:600;min-width:0;">
+                <span style="width:6px;height:6px;border-radius:999px;background:${s.color};flex:none;"></span>
+                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(s.title)}</span>
+              </div>
+              ${s.badge ? `<span class="mono" style="font-size:9.5px;padding:1px 5px;border-radius:999px;background:rgba(15,23,42,0.55);color:${s.color};border:1px solid ${s.border};white-space:nowrap;flex:none;">${esc(s.badge)}</span>` : ''}
+            </div>
+            <div class="mono" style="margin-top:4px;font-size:13px;font-weight:600;color:#F8FAFC;">${esc(s.date)}</div>
+            <div style="margin-top:2px;font-size:11px;color:#94A3B8;line-height:1.3;">${esc(s.sub)}</div>
+          </div>
+        `).join('')}
+      </div>` : '';
+  }
 }
 
 async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
@@ -4297,10 +4553,32 @@ function wireEvents() {
   document.querySelectorAll('#lsstClassPills .queue-pill').forEach((p) => {
     p.addEventListener('click', () => {
       const v = p.dataset.lcls;
-      if (v === '__OOD__') {
+      if (v === '__FRESH_SN__') {
+        state.lsst.freshSnOnly = !state.lsst.freshSnOnly;
+        state.lsst.oodOnly = false;
+        state.lsst.tnsOnly = false;
+        document.querySelectorAll('#lsstClassPills .queue-pill').forEach((x) => {
+          x.classList.toggle('active', x.dataset.lcls === '__FRESH_SN__' && state.lsst.freshSnOnly);
+        });
+        if (state.lsst.freshSnOnly) {
+          state.lsst.classFilter = '';
+          state.lsst.domain = '';
+          state.lsst.sort = 'latest_mjd';
+          const clsSel = document.getElementById('lsstClassSelect');
+          if (clsSel) { clsSel.value = ''; clsSel.classList.remove('active'); }
+          const sortSel = document.getElementById('lsstSortSelect');
+          if (sortSel) sortSel.value = 'latest_mjd';
+          document.querySelectorAll('#lsstDomainGroup .seg-btn').forEach((x) => {
+            x.classList.toggle('active', (x.dataset.domain || '') === '');
+          });
+        }
+      } else if (v === '__OOD__') {
         state.lsst.oodOnly = !state.lsst.oodOnly;
         state.lsst.tnsOnly = false;
-        p.classList.toggle('active', state.lsst.oodOnly);
+        state.lsst.freshSnOnly = false;
+        document.querySelectorAll('#lsstClassPills .queue-pill').forEach((x) => {
+          x.classList.toggle('active', x.dataset.lcls === '__OOD__' && state.lsst.oodOnly);
+        });
         if (state.lsst.oodOnly) {
           state.lsst.classFilter = '';
           const clsSel = document.getElementById('lsstClassSelect');
@@ -4309,6 +4587,7 @@ function wireEvents() {
       } else {
         state.lsst.oodOnly = false;
         state.lsst.tnsOnly = false;
+        state.lsst.freshSnOnly = false;
         state.lsst.classFilter = (v && !v.startsWith('__')) ? v : '';
       }
       state.lsst.limit = 200;
@@ -4321,6 +4600,8 @@ function wireEvents() {
     b.addEventListener('click', () => {
       state.lsst.domain = b.dataset.domain || '';
       state.lsst.classFilter = '';
+      state.lsst.freshSnOnly = false;
+      document.querySelectorAll('#lsstClassPills .queue-pill[data-lcls="__FRESH_SN__"]').forEach((x) => x.classList.remove('active'));
       const clsSel = document.getElementById('lsstClassSelect');
       if (clsSel) { clsSel.value = ''; clsSel.classList.remove('active'); }
       document.querySelectorAll('#lsstDomainGroup .seg-btn').forEach((x) => {
@@ -4339,6 +4620,7 @@ function wireEvents() {
     state.lsst.domain = '';
     state.lsst.oodOnly = false;
     state.lsst.tnsOnly = false;
+    state.lsst.freshSnOnly = false;
     state.lsst.limit = 200;
     document.querySelectorAll('#lsstDomainGroup .seg-btn').forEach((x) => {
       x.classList.toggle('active', (x.dataset.domain || '') === '');
@@ -4483,6 +4765,31 @@ function wireEvents() {
     const txt = `${Number(it.ra_deg).toFixed(6)}, ${Number(it.dec_deg).toFixed(6)}`;
     try { await navigator.clipboard.writeText(txt); showToast(`Copied coordinates: ${txt}`); }
     catch { showToast(txt); }
+  });
+  document.getElementById('btnLsstCopyReport')?.addEventListener('click', async () => {
+    const it = state.lsst.currentItem;
+    if (!it) return;
+    const oid = String(it.dia_object_id || '');
+    const xm = (state.lsst.xmatchCache || {})[oid];
+    const mm = xm?.v91_physics_refined || xm?.v5_cutout_refined || xm?.v32_refined;
+    const mmTag = xm?.v91_physics_refined ? 'BinML v9.1' : (xm?.v5_cutout_refined ? 'BinML v5' : 'BinML v3.2');
+    const raStr = it.ra_deg != null ? `${Number(it.ra_deg).toFixed(6)} (${raToHms(it.ra_deg)})` : 'N/A';
+    const decStr = it.dec_deg != null ? `${Number(it.dec_deg).toFixed(6)} (${decToDms(it.dec_deg)})` : 'N/A';
+    const clsLine = mm
+      ? `${mm.top_class} (${(Number(mm.top_prob) * 100).toFixed(1)}%, ${mmTag}; LC-only: ${it.top_class} ${(Number(it.top_prob) * 100).toFixed(1)}%)`
+      : `${it.top_class} (${(Number(it.top_prob) * 100).toFixed(1)}%, BinML-LSST v2.1)`;
+    const cset = (mm?.conformal_set_95 || it.conformal_set_95 || []).join(', ');
+    const tnsLine = it.tns_name ? `${it.tns_name}${it.tns_type ? ` (${it.tns_type})` : ''}` : 'Uncatalogued in TNS/VSX';
+    const report = [
+      `Rubin/LSST Transient Candidate — LSST diaObjectId ${oid}`,
+      `RA (J2000): ${raStr} | Dec (J2000): ${decStr}`,
+      `Observations: ${it.n_valid_obs ?? '—'} epochs | MJD ${it.first_mjd != null ? Number(it.first_mjd).toFixed(2) : '—'} -> ${it.latest_mjd != null ? Number(it.latest_mjd).toFixed(2) : '—'}`,
+      `BinML Classification: ${clsLine} | 95% Conformal Set: {${cset}}`,
+      `Catalog Status: ${tnsLine}`,
+      `Live Dossier: https://www.bramhaand.com/?view=lsst&oid=${encodeURIComponent(oid)}`,
+    ].join('\n');
+    try { await navigator.clipboard.writeText(report); showToast('TNS / ATel follow-up summary copied!'); }
+    catch { showToast('Copy failed — check clipboard permissions'); }
   });
   document.getElementById('btnLsstShareLink').addEventListener('click', async () => {
     try { await navigator.clipboard.writeText(window.location.href); showToast('Direct Rubin object link copied!'); }

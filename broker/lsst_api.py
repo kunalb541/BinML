@@ -381,6 +381,9 @@ def build_lsst_router(
         domain: Optional[str] = Query(None, pattern="^(galactic|extragalactic)$"),
         ood_only: bool = Query(False),
         tns_only: bool = Query(False),
+        sn_only: bool = Query(False),
+        uncatalogued_only: bool = Query(False),
+        min_prob: Optional[float] = Query(None, ge=0.0, le=1.0),
         tag: Optional[str] = Query(None),
         search: Optional[str] = Query(None, max_length=64),
         ra: Optional[float] = Query(None, ge=-360.0, le=360.0),
@@ -398,6 +401,9 @@ def build_lsst_router(
             domain=domain,
             ood_only=ood_only,
             tns_only=tns_only,
+            sn_only=sn_only,
+            uncatalogued_only=uncatalogued_only,
+            min_prob=min_prob,
             tag=tag,
             search=clean_search,
             ra=ra,
@@ -413,6 +419,9 @@ def build_lsst_router(
             domain=domain,
             ood_only=ood_only,
             tns_only=tns_only,
+            sn_only=sn_only,
+            uncatalogued_only=uncatalogued_only,
+            min_prob=min_prob,
             tag=tag,
             search=clean_search,
             ra=ra,
@@ -428,6 +437,9 @@ def build_lsst_router(
         domain: Optional[str] = Query(None, pattern="^(galactic|extragalactic)$"),
         ood_only: bool = Query(False),
         tns_only: bool = Query(False),
+        sn_only: bool = Query(False),
+        uncatalogued_only: bool = Query(False),
+        min_prob: Optional[float] = Query(None, ge=0.0, le=1.0),
         tag: Optional[str] = Query(None),
         search: Optional[str] = Query(None, max_length=64),
         ra: Optional[float] = Query(None, ge=-360.0, le=360.0),
@@ -444,6 +456,9 @@ def build_lsst_router(
             domain=domain,
             ood_only=ood_only,
             tns_only=tns_only,
+            sn_only=sn_only,
+            uncatalogued_only=uncatalogued_only,
+            min_prob=min_prob,
             tag=tag,
             search=clean_search,
             ra=ra,
@@ -476,6 +491,76 @@ def build_lsst_router(
             headers={"Content-Disposition": "attachment; filename=binml_lsst_alerts.csv"},
         )
 
+    @router.get("/feeds/alerts.atom")
+    def lsst_atom_feed(
+        prior_mode: str = Query("sky", pattern="^(sky|plasticc|balanced)$"),
+        top_class: Optional[str] = Query(None),
+        domain: Optional[str] = Query(None, pattern="^(galactic|extragalactic)$"),
+        ood_only: bool = Query(False),
+        tns_only: bool = Query(False),
+        sn_only: bool = Query(False),
+        uncatalogued_only: bool = Query(False),
+        min_prob: Optional[float] = Query(None, ge=0.0, le=1.0),
+        limit: int = Query(50, ge=1, le=100),
+    ):
+        """RFC 4287 Atom watchlist feed for live Vera C. Rubin Observatory (LSST) alerts."""
+        from datetime import datetime, timezone
+        from xml.sax.saxutils import escape as xml_esc
+        from fastapi.responses import Response
+
+        items = store.list_alerts(
+            prior_mode=prior_mode, top_class=top_class, domain=domain,
+            ood_only=ood_only, tns_only=tns_only, sn_only=sn_only,
+            uncatalogued_only=uncatalogued_only, min_prob=min_prob,
+            sort="latest_mjd", limit=limit,
+        )
+        base_u = public_url.rstrip("/")
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        flt_bits = []
+        if sn_only: flt_bits.append("Supernovae")
+        if uncatalogued_only: flt_bits.append("Uncatalogued")
+        if top_class: flt_bits.append(top_class)
+        if min_prob is not None: flt_bits.append(f"P≥{int(round(min_prob * 100))}%")
+        if ood_only: flt_bits.append("Class-99 OOD")
+        feed_title = "Bramhaand Rubin/LSST Alerts" + (f" ({', '.join(flt_bits)})" if flt_bits else "")
+        updated = (items[0].get("updated_at") or now_iso) if items else now_iso
+        entries = []
+        for ev in items:
+            oid = str(ev["dia_object_id"])
+            cls_v = ev["top_class_plasticc"] if prior_mode in ("plasticc", "balanced") else ev["top_class"]
+            prob_v = float(ev["top_prob_plasticc"] if prior_mode in ("plasticc", "balanced") else ev["top_prob"]) * 100.0
+            cset = ev.get("conformal_set_95") or []
+            ra_s = f"{float(ev['ra_deg']):.5f}" if ev.get("ra_deg") is not None else "—"
+            dec_s = f"{float(ev['dec_deg']):+.5f}" if ev.get("dec_deg") is not None else "—"
+            tns_tag = f" · TNS {ev['tns_name']}" + (f" ({ev['tns_type']})" if ev.get("tns_type") else "") if ev.get("tns_name") else " · Uncatalogued"
+            link_u = f"{base_u}/?view=lsst&oid={quote(oid, safe='')}"
+            title = f"[{cls_v} {prob_v:.1f}%] LSST {oid}{tns_tag}"
+            summary = (
+                f"RA={ra_s}, Dec={dec_s} · MJD {float(ev.get('latest_mjd') or 0):.2f} · "
+                f"{int(ev.get('n_valid_obs') or 0)} obs · 95% Conformal Set: {{{', '.join(cset[:5])}}}"
+            )
+            ev_upd = str(ev.get("updated_at") or now_iso)
+            entries.append(
+                f"  <entry>\n"
+                f"    <id>urn:bramhaand:lsst:{xml_esc(oid)}</id>\n"
+                f"    <title>{xml_esc(title)}</title>\n"
+                f"    <link href=\"{xml_esc(link_u)}\"/>\n"
+                f"    <updated>{xml_esc(ev_upd)}</updated>\n"
+                f"    <summary>{xml_esc(summary)}</summary>\n"
+                f"  </entry>"
+            )
+        xml_body = (
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+            "<feed xmlns=\"http://www.w3.org/2005/Atom\">\n"
+            f"  <id>{xml_esc(base_u)}/api/v1/lsst/feeds/alerts.atom</id>\n"
+            f"  <title>{xml_esc(feed_title)}</title>\n"
+            f"  <link href=\"{xml_esc(base_u)}/?view=lsst\"/>\n"
+            f"  <updated>{xml_esc(str(updated))}</updated>\n"
+            + "\n".join(entries)
+            + "\n</feed>\n"
+        )
+        return Response(content=xml_body, media_type="application/atom+xml; charset=utf-8")
+
     @router.get("/alerts/{dia_object_id}")
     def lsst_get_alert(dia_object_id: str):
         ev = store.get_alert(dia_object_id)
@@ -493,12 +578,69 @@ def build_lsst_router(
             raise HTTPException(status_code=404, detail=f"Light curve for {dia_object_id!r} not found")
         return {"dia_object_id": dia_object_id, "photometry": lc}
 
+    @router.get("/alerts/{dia_object_id}/photometry.csv")
+    def lsst_export_photometry_csv(dia_object_id: str):
+        """Download full Rubin/LSST multi-band photometry as CSV for follow-up & analysis."""
+        from datetime import datetime, timedelta, timezone
+
+        ev = store.get_alert(dia_object_id)
+        if ev is None:
+            raise HTTPException(status_code=404, detail=f"LSST diaObjectId {dia_object_id!r} not found")
+        try:
+            lc = store.get_lightcurve(dia_object_id) or {}
+        except ValueError as exc:
+            raise HTTPException(status_code=500, detail=f"Stored light curve failed safety check: {exc}")
+        mjds = lc.get("mjd") or []
+        bands = lc.get("band") or []
+        fluxes = lc.get("flux_fluxcal") or lc.get("flux") or []
+        errs = lc.get("flux_err_fluxcal") or lc.get("flux_err") or []
+        dets = lc.get("detected") or []
+        mjd_ep = datetime(1858, 11, 17, 0, 0, 0, tzinfo=timezone.utc)
+        safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(dia_object_id))[:64]
+
+        def _mjd_sort_key(idx: int) -> float:
+            try:
+                v = float(mjds[idx])
+                return v if math.isfinite(v) else 0.0
+            except (TypeError, ValueError):
+                return 0.0
+
+        def _gen() -> Iterator[str]:
+            yield f"# Bramhaand / BinML-LSST Photometry for diaObjectId={safe_id} RA={ev.get('ra_deg')} Dec={ev.get('dec_deg')} Class={ev.get('top_class')} ({ev.get('top_prob')})\n"
+            yield "mjd,utc,band,flux_fluxcal,flux_err_fluxcal,ab_mag,ab_mag_err,detected\n"
+            n_rows = min(len(mjds), len(bands), len(fluxes))
+            order = sorted(range(n_rows), key=_mjd_sort_key)
+            for k in order:
+                try:
+                    m = float(mjds[k])
+                    fl = float(fluxes[k])
+                    fe = float(errs[k]) if k < len(errs) and errs[k] is not None else 0.0
+                except (TypeError, ValueError):
+                    continue
+                if not (math.isfinite(m) and math.isfinite(fl)):
+                    continue
+                utc_s = (mjd_ep + timedelta(days=m)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                b = _sanitize_csv_cell(str(bands[k]).strip().lower())
+                det = bool(dets[k]) if k < len(dets) else (fe > 0 and fl >= 3.0 * fe)
+                if fl > 0.0 and det:
+                    mag_s = f"{27.5 - 2.5 * math.log10(fl):.4f}"
+                    merr_s = f"{min(5.0, 1.0857362047581294 * fe / fl):.4f}" if fe > 0 else ""
+                else:
+                    mag_s, merr_s = "", ""
+                yield f"{m:.5f},{utc_s},{b},{fl:.4f},{fe:.4f},{mag_s},{merr_s},{1 if det else 0}\n"
+
+        return StreamingResponse(
+            _gen(),
+            media_type="text/csv",
+            headers={"Content-Disposition": f"attachment; filename=lsst_{safe_id}_photometry.csv"},
+        )
+
     # Bounded in-memory LRU caches (OOM-safe on 2 GB Lightsail) for ANTARES curves & Rubin cutout stamps
     _aux_cache_lock = threading.Lock()
     _antares_lc_cache: "OrderedDict[str, Tuple[float, Dict[str, Any]]]" = OrderedDict()
     _cutout_cache: "OrderedDict[Tuple[str, str], Tuple[float, bytes]]" = OrderedDict()
     _prob_curve_cache: "OrderedDict[Tuple[str, int], Tuple[float, Dict[str, Any]]]" = OrderedDict()
-    _AUX_CACHE_MAX = 256
+    _AUX_CACHE_MAX = 96
     _AUX_CACHE_TTL_S = 1800.0
     _refresh_cooldown_state: Dict[str, float] = {"last_ts": 0.0}
 
@@ -678,8 +820,116 @@ def build_lsst_router(
                 "points": pts,
             }
 
-        async with compute_sem_getter():
-            res = await asyncio.to_thread(_compute_curve)
+        def _mjd_to_iso(mjd_val: Optional[float]) -> Optional[str]:
+            if mjd_val is None or not math.isfinite(float(mjd_val)):
+                return None
+            from datetime import datetime, timedelta, timezone
+            try:
+                dt = datetime(1858, 11, 17, 0, 0, 0, tzinfo=timezone.utc) + timedelta(days=float(mjd_val))
+                return dt.strftime("%Y-%m-%dT%H:%M:%S")
+            except Exception:
+                return None
+
+        def _iso_to_mjd(ts_str: Any) -> Optional[float]:
+            if not ts_str or not isinstance(ts_str, str):
+                return None
+            from datetime import datetime, timezone
+            s = ts_str.strip().replace("Z", "+00:00").replace(" ", "T")
+            try:
+                dt = datetime.fromisoformat(s)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                mjd_epoch = datetime(1858, 11, 17, 0, 0, 0, tzinfo=timezone.utc)
+                return round((dt - mjd_epoch).total_seconds() / 86400.0, 5)
+            except Exception:
+                return None
+
+        async def _fetch_tns_timeline() -> Optional[Dict[str, Any]]:
+            fink_lbl = str(ev.get("fink_main_label") or "")
+            locus_id = fink_lbl.split("ANTARES:", 1)[1].strip() if fink_lbl.startswith("ANTARES:") else None
+            if not locus_id and not ev.get("tns_name"):
+                return None
+            if not locus_id:
+                return None
+            try:
+                async with httpx.AsyncClient(timeout=3.5, follow_redirects=False) as cli:
+                    r = await cli.get(f"{ANTARES_V2_API_BASE}/loci/{quote(locus_id, safe='')}/catalog-matches")
+                    if r.status_code != 200:
+                        return None
+                    items = r.json().get("data") or []
+            except Exception:
+                return None
+            for it in items:
+                cn = str(it.get("catalog_name") or (it.get("attributes") or {}).get("catalog_name") or "").strip()
+                if cn != "tns_public_objects":
+                    continue
+                props = it.get("properties") or (it.get("attributes") or {}).get("properties") or {}
+                added_str = props.get("time_received") or props.get("creationdate") or props.get("discoverydate")
+                disc_str = props.get("discoverydate")
+                mod_str = props.get("lastmodified")
+                added_mjd = _iso_to_mjd(added_str)
+                disc_mjd = _iso_to_mjd(disc_str)
+                mod_mjd = _iso_to_mjd(mod_str)
+                if added_mjd is None and disc_mjd is None:
+                    return None
+                prefix = str(props.get("name_prefix") or "").strip()
+                raw_name = str(props.get("name") or ev.get("tns_name") or "").strip()
+                full_name = f"{prefix} {raw_name}".strip() if (prefix and raw_name and not raw_name.startswith(prefix)) else raw_name
+                z_val = props.get("redshift")
+                try:
+                    z_clean = round(float(z_val), 4) if z_val not in (None, "", -999, -9999) and math.isfinite(float(z_val)) else None
+                except (TypeError, ValueError):
+                    z_clean = None
+                return {
+                    "name": full_name or None,
+                    "type": str(props.get("type") or ev.get("tns_type") or "").strip() or None,
+                    "redshift": z_clean,
+                    "reporting_group": str(props.get("reporting_group") or "").strip() or None,
+                    "added_utc": str(added_str)[:19] if added_str else None,
+                    "added_mjd": added_mjd if added_mjd is not None else disc_mjd,
+                    "discovery_utc": str(disc_str)[:19] if disc_str else None,
+                    "discovery_mjd": disc_mjd,
+                    "lastmodified_utc": str(mod_str)[:19] if mod_str else None,
+                    "lastmodified_mjd": mod_mjd,
+                }
+            return None
+
+        async def _run_curve_guarded() -> Dict[str, Any]:
+            async with compute_sem_getter():
+                return await asyncio.to_thread(_compute_curve)
+
+        res, tns_report = await asyncio.gather(_run_curve_guarded(), _fetch_tns_timeline())
+        pts_list = res.get("points") or []
+        first_call = next(
+            (p for p in pts_list if (not p.get("is_flat")) and float(p.get("top_prob") or 0.0) >= 0.50),
+            None,
+        )
+        high_conf = next(
+            (p for p in pts_list if (not p.get("is_flat")) and float(p.get("top_prob") or 0.0) >= 0.85),
+            None,
+        )
+        res["milestones"] = {
+            "first_obs_mjd": pts_list[0]["mjd"] if pts_list else None,
+            "first_obs_utc": _mjd_to_iso(pts_list[0]["mjd"]) if pts_list else None,
+            "latest_obs_mjd": pts_list[-1]["mjd"] if pts_list else None,
+            "latest_obs_utc": _mjd_to_iso(pts_list[-1]["mjd"]) if pts_list else None,
+            "first_call_mjd": first_call["mjd"] if first_call else None,
+            "first_call_utc": _mjd_to_iso(first_call["mjd"]) if first_call else None,
+            "first_call_class": first_call.get("top_class") if first_call else None,
+            "first_call_prob": first_call.get("top_prob") if first_call else None,
+            "high_conf_mjd": high_conf["mjd"] if high_conf else None,
+            "high_conf_utc": _mjd_to_iso(high_conf["mjd"]) if high_conf else None,
+            "high_conf_class": high_conf.get("top_class") if high_conf else None,
+            "high_conf_prob": high_conf.get("top_prob") if high_conf else None,
+        }
+        if isinstance(tns_report, dict) and tns_report.get("added_mjd") is not None:
+            added_mjd = float(tns_report["added_mjd"])
+            if first_call is not None:
+                tns_report["lead_days"] = round(added_mjd - float(first_call["mjd"]), 2)
+                tns_report["first_call_class"] = first_call.get("top_class")
+                if tns_report.get("lastmodified_mjd") is not None and tns_report.get("type"):
+                    tns_report["typed_lead_days"] = round(float(tns_report["lastmodified_mjd"]) - float(first_call["mjd"]), 2)
+        res["tns_report"] = tns_report
         with _aux_cache_lock:
             _prob_curve_cache[cache_key] = (time.monotonic(), res)
             _prob_curve_cache.move_to_end(cache_key)
@@ -991,16 +1241,23 @@ def build_lsst_router(
             return out_cats
 
         async def _fetch_fink_cutout_arrays() -> Optional[Dict[str, Any]]:
-            if scorer is None or not getattr(scorer, "v5_cutout_fusion", None):
+            if scorer is None or not (getattr(scorer, "v5_cutout_fusion", None) or getattr(scorer, "v91_physics_fusion", None)):
                 return None
             oid_str = str(dia_object_id)
             if not oid_str.isdigit():
                 return None
             try:
+                src_cols = (
+                    "r:diaSourceId,r:snr,r:midpointMjdTai,"
+                    "r:extendedness,r:reliability,r:apFlux,r:psfFlux,r:psfFluxErr,"
+                    "r:templateFlux,r:templateFluxErr,r:scienceFlux,r:scienceFluxErr,"
+                    "r:ixx,r:iyy,r:ixxPSF,r:iyyPSF,r:psfChi2,r:psfNdata,r:isDipole,"
+                    "f:xm_legacydr8_zphot,f:xm_legacydr8_e_zphot,f:xm_legacydr8_pstar,f:xm_mangrove_lum_dist"
+                )
                 async with httpx.AsyncClient(timeout=6.0, follow_redirects=True) as cli:
                     rs = await cli.post(
                         f"{FINK_LSST_API_BASE}/api/v1/sources",
-                        json={"diaObjectId": oid_str, "columns": "r:diaSourceId,r:snr,r:midpointMjdTai"},
+                        json={"diaObjectId": oid_str, "columns": src_cols},
                     )
                     if rs.status_code != 200:
                         return None
@@ -1009,33 +1266,57 @@ def build_lsst_router(
                         return None
                     valid_s = [x for x in srows if x.get("r:diaSourceId") is not None]
                     if not valid_s:
-                        return None
+                        return {"dia_sources": srows}
                     best_s = max(valid_s, key=lambda x: abs(float(x.get("r:snr") or 0.0)))
                     dsid = str(best_s["r:diaSourceId"])
+                    out_d: Dict[str, Any] = {"dia_source_id": dsid, "dia_sources": srows}
                     rc = await cli.post(
                         f"{FINK_LSST_API_BASE}/api/v1/cutouts",
                         json={"diaSourceId": dsid, "kind": "All", "output-format": "array"},
                     )
-                    if rc.status_code != 200:
+                    if rc.status_code == 200:
+                        cj = rc.json()
+                        if (
+                            isinstance(cj, dict)
+                            and cj.get("b:cutoutScience") is not None
+                            and cj.get("b:cutoutTemplate") is not None
+                            and cj.get("b:cutoutDifference") is not None
+                        ):
+                            out_d["science"] = cj["b:cutoutScience"]
+                            out_d["template"] = cj["b:cutoutTemplate"]
+                            out_d["difference"] = cj["b:cutoutDifference"]
+                    return out_d
+            except Exception:
+                return None
+
+        async def _fetch_fink_diaobject() -> Optional[Dict[str, Any]]:
+            if scorer is None or not getattr(scorer, "v91_physics_fusion", None):
+                return None
+            oid_str = str(dia_object_id)
+            if not oid_str.isdigit():
+                return None
+            try:
+                sufs = ("psfFluxMean", "psfFluxSigma", "psfFluxMax", "psfFluxMin", "psfFluxMaxSlope", "psfFluxErrMean", "psfFluxNdata", "scienceFluxMean")
+                cols = "r:diaObjectId," + ",".join(f"r:{b}_{s}" for b in ("u", "g", "r", "i", "z", "y") for s in sufs)
+                async with httpx.AsyncClient(timeout=4.5, follow_redirects=True) as cli:
+                    ro = await cli.post(
+                        f"{FINK_LSST_API_BASE}/api/v1/objects",
+                        json={"diaObjectId": oid_str, "columns": cols, "output-format": "json"},
+                    )
+                    if ro.status_code != 200:
                         return None
-                    cj = rc.json()
-                    if not isinstance(cj, dict):
-                        return None
-                    if cj.get("b:cutoutScience") is not None and cj.get("b:cutoutTemplate") is not None and cj.get("b:cutoutDifference") is not None:
-                        return {
-                            "dia_source_id": dsid,
-                            "science": cj["b:cutoutScience"],
-                            "template": cj["b:cutoutTemplate"],
-                            "difference": cj["b:cutoutDifference"],
-                        }
+                    rows_o = ro.json()
+                    if isinstance(rows_o, list) and rows_o and isinstance(rows_o[0], dict):
+                        return rows_o[0]
             except Exception:
                 return None
             return None
 
-        (matches, summary), antares_cats, cutout_arrs = await asyncio.gather(
+        (matches, summary), antares_cats, cutout_arrs, fink_diaobj = await asyncio.gather(
             _cat_matcher.crossmatch_all(ra_f, dec_f),
             _fetch_antares_cats(),
             _fetch_fink_cutout_arrays(),
+            _fetch_fink_diaobject(),
         )
         known_stored = {
             "tns_name": row.get("tns_name"),
@@ -1052,15 +1333,15 @@ def build_lsst_router(
                 probs_raw = json.loads(probs_raw)
             except Exception:
                 probs_raw = None
+        gaia_m = next((m for m in matches if m.get("catalog") == "GAIA_DR3" and m.get("matched")), None)
+        wise_c = next((c for c in antares_cats if c.get("catalog") == "allwise"), None)
+        wise_m = None
+        if wise_c and isinstance(wise_c.get("extra"), dict) and wise_c.get("sep_arcsec") is not None:
+            wise_m = {"sep_arcsec": wise_c["sep_arcsec"], **wise_c["extra"]}
         v32_refined = None
         if scorer is not None and hasattr(scorer, "refine_with_catalogs"):
             try:
                 if isinstance(probs_raw, dict) and "Flat" not in probs_raw:
-                    gaia_m = next((m for m in matches if m.get("catalog") == "GAIA_DR3" and m.get("matched")), None)
-                    wise_c = next((c for c in antares_cats if c.get("catalog") == "allwise"), None)
-                    wise_m = None
-                    if wise_c and isinstance(wise_c.get("extra"), dict) and wise_c.get("sep_arcsec") is not None:
-                        wise_m = {"sep_arcsec": wise_c["sep_arcsec"], **wise_c["extra"]}
                     # Approximate |sin(gal_b)| from (ra, dec)
                     ra_r, dec_r = math.radians(ra_f), math.radians(dec_f)
                     sin_b = math.sin(math.radians(27.12825)) * math.sin(dec_r) + math.cos(math.radians(27.12825)) * math.cos(dec_r) * math.cos(ra_r - math.radians(192.85948))
@@ -1076,15 +1357,17 @@ def build_lsst_router(
             except Exception:
                 v32_refined = None
 
+        base_probs = (
+            v32_refined["probabilities"]
+            if isinstance(v32_refined, dict) and isinstance(v32_refined.get("probabilities"), dict)
+            else probs_raw
+        )
+
         # Optional v5 Cutout Morphology residual fusion stacked on v3.2 (or v2.1) (pure NumPy, < 0.5 ms)
         v5_cutout_refined = None
-        if scorer is not None and hasattr(scorer, "refine_with_cutout") and cutout_arrs is not None:
+        has_stamps = isinstance(cutout_arrs, dict) and cutout_arrs.get("science") is not None
+        if scorer is not None and hasattr(scorer, "refine_with_cutout") and has_stamps:
             try:
-                base_probs = (
-                    v32_refined["probabilities"]
-                    if isinstance(v32_refined, dict) and isinstance(v32_refined.get("probabilities"), dict)
-                    else probs_raw
-                )
                 if isinstance(base_probs, dict) and "Flat" not in base_probs:
                     v5_cutout_refined = scorer.refine_with_cutout(
                         base_probs,
@@ -1098,6 +1381,36 @@ def build_lsst_router(
             except Exception:
                 v5_cutout_refined = None
 
+        # Optional v9.1 Sky-Invariant, Zero-Leakage Pure-Physics Residual LightGBM fusion (pure NumPy, ~3.5 ms)
+        v91_physics_refined = None
+        if scorer is not None and hasattr(scorer, "refine_with_physics_v91") and getattr(scorer, "v91_physics_fusion", None):
+            try:
+                if isinstance(base_probs, dict) and "Flat" not in base_probs and (has_stamps or fink_diaobj or (cutout_arrs and cutout_arrs.get("dia_sources"))):
+                    phot_raw = row.get("photometry_json") or row.get("photometry")
+                    if isinstance(phot_raw, str):
+                        try:
+                            phot_raw = json.loads(phot_raw)
+                        except Exception:
+                            phot_raw = None
+                    v91_physics_refined = scorer.refine_with_physics_v91(
+                        base_probs,
+                        science=cutout_arrs.get("science") if has_stamps else None,
+                        template=cutout_arrs.get("template") if has_stamps else None,
+                        difference=cutout_arrs.get("difference") if has_stamps else None,
+                        photometry=phot_raw if isinstance(phot_raw, dict) else None,
+                        dia_sources=(cutout_arrs or {}).get("dia_sources"),
+                        dia_object=fink_diaobj,
+                        gaia=gaia_m,
+                        wise=wise_m,
+                        ra_deg=ra_f,
+                        dec_deg=dec_f,
+                    )
+                    if isinstance(v91_physics_refined, dict):
+                        v91_physics_refined["dia_source_id"] = (cutout_arrs or {}).get("dia_source_id")
+                        v91_physics_refined["catalogs_used"] = list((v32_refined or {}).get("catalogs_used") or [])
+            except Exception:
+                v91_physics_refined = None
+
         payload = {
             "dia_object_id": str(dia_object_id),
             "ra_deg": ra_f,
@@ -1108,9 +1421,10 @@ def build_lsst_router(
             "known_stored": known_stored,
             "v32_refined": v32_refined,
             "v5_cutout_refined": v5_cutout_refined,
+            "v91_physics_refined": v91_physics_refined,
         }
         _xmatch_cache[cache_key] = payload
-        while len(_xmatch_cache) > 512:
+        while len(_xmatch_cache) > 128:
             _xmatch_cache.popitem(last=False)
         return payload
 
