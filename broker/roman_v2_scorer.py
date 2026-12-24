@@ -20,7 +20,9 @@ from pipeline.v2.calibrate import (
     conformal_prediction_sets,
 )
 from pipeline.v2.classes_v2 import CLASS_NAMES_V2
-from pipeline.v2.model_v2 import BAND_BINS_V6, IN_CH_V6
+
+BAND_BINS_V6: Dict[str, int] = {"F146": 1024, "F087": 96, "F213": 96}
+IN_CH_V6: int = 9
 
 try:
     import onnxruntime as ort  # type: ignore
