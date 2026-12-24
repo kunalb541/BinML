@@ -3119,19 +3119,32 @@ function renderLsstKnownCatalogs(item) {
         <div class="lsst-xm-sub">Astrometric counterpart</div>
       </div>`);
   }
-  setText('lsstXmatchSummary', cards.length ? `${cards.length} known catalog match${cards.length === 1 ? '' : 'es'} · running v9.1 multimodal physics & live cross-match…` : 'Running BinML v9.1 multimodal physics & live catalog cross-match…');
+  const isPersistedV9 = Boolean(
+    item.model_stage &&
+    String(item.model_stage).startsWith('v9') &&
+    item.enriched_mjd != null &&
+    (item.latest_mjd == null || Number(item.enriched_mjd) >= Number(item.latest_mjd) - 1e-4)
+  );
+  setText(
+    'lsstXmatchSummary',
+    isPersistedV9
+      ? `${item.model_stage} scored · loading cached catalog cross-match…`
+      : (cards.length ? `${cards.length} known catalog match${cards.length === 1 ? '' : 'es'} · running v9.1 multimodal physics & live cross-match…` : 'Running BinML v9.1 multimodal physics & live catalog cross-match…'),
+  );
   grid.innerHTML = cards.length
     ? cards.join('')
-    : '<div class="muted" style="font-size:12px">Running <strong>BinML v9.1</strong> multimodal physics + live SIMBAD / AAVSO VSX / Gaia DR3 / ANTARES cross-match…</div>';
+    : (isPersistedV9
+        ? `<div class="muted" style="font-size:12px">Persisted <strong>BinML ${esc(item.model_stage)}</strong> classification active — loading cross-match details…</div>`
+        : '<div class="muted" style="font-size:12px">Running <strong>BinML v9.1</strong> multimodal physics + live SIMBAD / AAVSO VSX / Gaia DR3 / ANTARES cross-match…</div>');
 
-  // Auto-run v9.1 multimodal physics + catalog cross-match after a brief settle delay (cancelable on fast scroll)
+  // Auto-run v9.1 multimodal physics + catalog cross-match (or fetch persisted SQLite bundle in <1ms)
   if (state.lsst.autoXmatchTimer) clearTimeout(state.lsst.autoXmatchTimer);
   if (oid && /^\d{6,24}$/.test(oid)) {
     state.lsst.autoXmatchTimer = setTimeout(() => {
       if (state.activeView === 'lsst' && state.lsst.selectedOid === oid && !(state.lsst.xmatchCache || {})[oid]) {
         runLsstXmatch({ silent: true });
       }
-    }, 450);
+    }, isPersistedV9 ? 120 : 450);
   }
 }
 
@@ -4775,9 +4788,10 @@ function wireEvents() {
     const mmTag = xm?.v91_physics_refined ? 'BinML v9.1' : (xm?.v5_cutout_refined ? 'BinML v5' : 'BinML v3.2');
     const raStr = it.ra_deg != null ? `${Number(it.ra_deg).toFixed(6)} (${raToHms(it.ra_deg)})` : 'N/A';
     const decStr = it.dec_deg != null ? `${Number(it.dec_deg).toFixed(6)} (${decToDms(it.dec_deg)})` : 'N/A';
+    const stageLabel = it.model_stage ? `BinML-LSST ${it.model_stage}` : 'BinML-LSST v2.1';
     const clsLine = mm
-      ? `${mm.top_class} (${(Number(mm.top_prob) * 100).toFixed(1)}%, ${mmTag}; LC-only: ${it.top_class} ${(Number(it.top_prob) * 100).toFixed(1)}%)`
-      : `${it.top_class} (${(Number(it.top_prob) * 100).toFixed(1)}%, BinML-LSST v2.1)`;
+      ? `${mm.top_class} (${(Number(mm.top_prob) * 100).toFixed(1)}%, ${mmTag}; ${stageLabel}: ${it.top_class} ${(Number(it.top_prob) * 100).toFixed(1)}%)`
+      : `${it.top_class} (${(Number(it.top_prob) * 100).toFixed(1)}%, ${stageLabel})`;
     const cset = (mm?.conformal_set_95 || it.conformal_set_95 || []).join(', ');
     const tnsLine = it.tns_name ? `${it.tns_name}${it.tns_type ? ` (${it.tns_type})` : ''}` : 'Uncatalogued in TNS/VSX';
     const report = [

@@ -20,9 +20,10 @@ services:
       BINML_BROKER_PUBLIC_URL: https://www.bramhaand.com
       BINML_BROKER_BRAHMAAND_URL: https://kunalb541.github.io/Brahmaand/
       # Co-hosted Live Vera C. Rubin Observatory / LSST (3-seed ONNX, zero PyTorch; auto-prefers v2 over v1)
+      # In split compose mode, the dedicated `ingestor` service owns polling & Stage-B enrichment; set =15 for standalone single-container runs.
       BINML_LSST_DB: /data/lsst_broker.db
       BINML_LSST_ONNX_DIR: "${BINML_LSST_ONNX_DIR:-}"
-      BINML_LSST_AUTO_POLL_MINUTES: "${BINML_LSST_AUTO_POLL_MINUTES:-15}"
+      BINML_LSST_AUTO_POLL_MINUTES: "${BINML_LSST_AUTO_POLL_MINUTES:-0}"
       # Trust host reverse proxy over loopback or Docker bridge so per-IP rate limits never collapse
       BINML_TRUSTED_PROXY_IPS: "${BINML_TRUSTED_PROXY_IPS:-127.0.0.1,::1,172.16.0.0/12}"
       # Lock CORS & set a strong 32-byte token (`openssl rand -hex 32`) before public exposure!
@@ -33,7 +34,37 @@ services:
     deploy:
       resources:
         limits:
-          memory: 1500M
+          memory: 1100M
+
+  ingestor:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.ingestor
+    container_name: roman-binml-ingestor
+    restart: unless-stopped
+    environment:
+      BINML_BROKER_DB: /data/roman_broker.db
+      BINML_BROKER_WEIGHTS: /app/models/binml-gapaware.onnx
+      BINML_BROKER_BACKEND: onnx
+      BINML_BROKER_MODE: "${BINML_BROKER_MODE:-replay}"
+      BINML_BROKER_LIVE_SOURCE: "${BINML_BROKER_LIVE_SOURCE:-none}"
+      BINML_KAFKA_BOOTSTRAP: "${BINML_KAFKA_BOOTSTRAP:-}"
+      BINML_KAFKA_TOPICS: "${BINML_KAFKA_TOPICS:-rapid.roman.alerts}"
+      BINML_MAST_LC_URI: "${BINML_MAST_LC_URI:-}"
+      BINML_MAST_FIDUCIAL_URI: "${BINML_MAST_FIDUCIAL_URI:-}"
+      BINML_LSST_DB: /data/lsst_broker.db
+      BINML_LSST_ONNX_DIR: "${BINML_LSST_ONNX_DIR:-}"
+      BINML_LSST_MAX_OBJECTS: "${BINML_LSST_MAX_OBJECTS:-250000}"
+      BINML_LSST_KAFKA_BOOTSTRAP: "${BINML_LSST_KAFKA_BOOTSTRAP:-}"
+      BINML_LSST_KAFKA_TOPICS: "${BINML_LSST_KAFKA_TOPICS:-lsst-alerts}"
+      BINML_LSST_ARCHIVE_S3_URI: "${BINML_LSST_ARCHIVE_S3_URI:-}"
+      BINML_INGEST_POLL_SECONDS: "${BINML_INGEST_POLL_SECONDS:-60}"
+    volumes:
+      - broker_data:/data
+    deploy:
+      resources:
+        limits:
+          memory: 700M
 
 volumes:
   broker_data:

@@ -55,6 +55,13 @@ DEFAULT_ANTARES_LSST_TAGS: Tuple[str, ...] = (
     "rubin_galactic_vsx",
     "rubin_dwarf_novae",
 )
+ALL_ANTARES_LSST_TAGS: Tuple[str, ...] = (
+    "young_rubin_transients",
+    "rubin_galactic_vsx",
+    "rubin_dwarf_novae",
+    "rubin_quality",
+    "rubin_all",
+)
 _SAFE_LOCUS_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 
 # Named Elasticsearch queries for Vera C. Rubin / LSST streams on NOIRLab ANTARES v2
@@ -105,6 +112,34 @@ def _safe_json_obj(resp: httpx.Response) -> Dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
+def _build_antares_es_query(
+    tag: str,
+    *,
+    mjd_lo: Optional[float] = None,
+    mjd_hi: Optional[float] = None,
+    mjd_lo_exclusive: bool = False,
+) -> Dict[str, Any]:
+    base_spec = _ANTARES_LSST_QUERY_SPECS.get(tag) or {"query": {"term": {"tags": tag}}}
+    if mjd_lo is None and mjd_hi is None:
+        return base_spec
+    range_cond: Dict[str, float] = {}
+    if mjd_lo is not None:
+        range_cond["gt" if mjd_lo_exclusive else "gte"] = float(mjd_lo)
+    if mjd_hi is not None:
+        range_cond["lt"] = float(mjd_hi)
+    base_q = base_spec.get("query") or {"match_all": {}}
+    return {
+        "query": {
+            "bool": {
+                "must": [
+                    base_q,
+                    {"range": {"properties.newest_alert_observation_time": range_cond}},
+                ]
+            }
+        }
+    }
+
+
 def fetch_antares_lsst_loci(
     tag: str = "young_rubin_transients",
     *,
@@ -115,17 +150,24 @@ def fetch_antares_lsst_loci(
     start_offset: int = 0,
     max_scan: int = 9900,
     sort_field: str = "-properties.newest_alert_observation_time",
+    mjd_lo: Optional[float] = None,
+    mjd_hi: Optional[float] = None,
+    mjd_lo_exclusive: bool = False,
+    skip_solar_system: bool = True,
     stop_event: Optional[threading.Event] = None,
     out_meta: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
-    """Fetch live Rubin/LSST loci (`lsst:*`) matching an ANTARES v2 tag, supporting cursor offsets & skipping unchanged loci."""
+    """Fetch live Rubin/LSST loci (`lsst:*`) matching an ANTARES v2 tag, supporting MJD slicing & skipping unchanged loci."""
     own = client is None
     cli = client or httpx.Client(timeout=20.0, follow_redirects=True)
     base = api_base.rstrip("/")
-    es_q = _ANTARES_LSST_QUERY_SPECS.get(tag) or {"query": {"term": {"tags": tag}}}
+    es_q = _build_antares_es_query(tag, mjd_lo=mjd_lo, mjd_hi=mjd_hi, mjd_lo_exclusive=mjd_lo_exclusive)
     out: List[Dict[str, Any]] = []
     seen = set()
     reached_end = False
+    newest_mjd_seen: Optional[float] = None
+    oldest_mjd_seen: Optional[float] = None
+    es_total_hits: Optional[int] = None
     try:
         # ANTARES v2 paginates via `offset` & `limit` up to 100 loci/page (Elasticsearch max window 10,000)
         target = max(1, int(limit))
@@ -154,7 +196,15 @@ def fetch_antares_lsst_loci(
                 },
             )
             r.raise_for_status()
-            rows = _safe_json_obj(r).get("data") or []
+            payload_obj = _safe_json_obj(r)
+            if es_total_hits is None:
+                meta_cnt = (payload_obj.get("meta") or {}).get("count") if isinstance(payload_obj.get("meta"), dict) else None
+                if meta_cnt is not None:
+                    try:
+                        es_total_hits = int(meta_cnt)
+                    except (TypeError, ValueError):
+                        pass
+            rows = payload_obj.get("data") or []
             if not rows:
                 reached_end = True
                 break
@@ -167,21 +217,27 @@ def fetch_antares_lsst_loci(
                 if not lid or lid in seen:
                     continue
                 props = loc.get("properties") or {}
+                row_mjd = _valid_float(props.get("newest_alert_observation_time"), 40000.0, 90000.0)
+                if row_mjd is not None:
+                    newest_mjd_seen = row_mjd if newest_mjd_seen is None else max(newest_mjd_seen, row_mjd)
+                    oldest_mjd_seen = row_mjd if oldest_mjd_seen is None else min(oldest_mjd_seen, row_mjd)
                 newest_id = str(props.get("newest_alert_id") or "")
                 survey_map = props.get("survey") if isinstance(props.get("survey"), dict) else {}
                 lsst_survey = survey_map.get("lsst")
+                is_pure_ss = isinstance(lsst_survey, dict) and bool(lsst_survey.get("ss_object_id")) and not bool(lsst_survey.get("dia_object_id"))
+                if skip_solar_system and is_pure_ss:
+                    continue
                 has_lsst_survey = bool(lsst_survey) and (
                     not isinstance(lsst_survey, dict)
                     or bool(lsst_survey.get("dia_object_id"))
-                    or bool(lsst_survey.get("ss_object_id"))
+                    or (not skip_solar_system and bool(lsst_survey.get("ss_object_id")))
                 )
                 # Keep strictly loci with genuine Vera C. Rubin / LSST photometry (supports both LSST-only and multi-survey Galactic VSX loci)
                 if not newest_id.startswith("lsst:") and not has_lsst_survey:
                     continue
                 seen.add(lid)
                 if skip_known and lid in skip_known:
-                    newest_mjd = _valid_float(props.get("newest_alert_observation_time"), 40000.0, 90000.0)
-                    if newest_mjd is None or newest_mjd <= skip_known[lid] + 1e-4:
+                    if row_mjd is None or row_mjd <= skip_known[lid] + 1e-4:
                         continue
                 out.append(loc)
                 if len(out) >= target:
@@ -192,6 +248,9 @@ def fetch_antares_lsst_loci(
         if out_meta is not None:
             out_meta["next_offset"] = offset
             out_meta["reached_end"] = reached_end
+            out_meta["newest_mjd_seen"] = newest_mjd_seen
+            out_meta["oldest_mjd_seen"] = oldest_mjd_seen
+            out_meta["es_total_hits"] = es_total_hits
         return out
     finally:
         if own:
@@ -673,6 +732,10 @@ def poll_live_antares_lsst(
     start_offset: int = 0,
     max_scan: int = 9900,
     sort_field: str = "-properties.newest_alert_observation_time",
+    mjd_lo: Optional[float] = None,
+    mjd_hi: Optional[float] = None,
+    mjd_lo_exclusive: bool = False,
+    skip_solar_system: bool = True,
 ) -> Dict[str, Any]:
     """Poll live public Rubin/LSST alerts from NOIRLab ANTARES v2 concurrently, skipping unchanged stored loci."""
     scored = 0
@@ -684,6 +747,9 @@ def poll_live_antares_lsst(
     n_workers = max(1, min(int(max_workers), 8))
     last_next_offset = int(start_offset)
     any_reached_end = False
+    newest_mjd_seen: Optional[float] = None
+    oldest_mjd_seen: Optional[float] = None
+    es_total_hits: Optional[int] = None
 
     limits = httpx.Limits(max_connections=n_workers * 2, max_keepalive_connections=n_workers * 2)
     with httpx.Client(timeout=25.0, follow_redirects=True, limits=limits) as cli:
@@ -703,11 +769,23 @@ def poll_live_antares_lsst(
                     start_offset=start_offset,
                     max_scan=max_scan,
                     sort_field=sort_field,
+                    mjd_lo=mjd_lo,
+                    mjd_hi=mjd_hi,
+                    mjd_lo_exclusive=mjd_lo_exclusive,
+                    skip_solar_system=skip_solar_system,
                     stop_event=stop_event,
                     out_meta=meta_out,
                 )
                 last_next_offset = int(meta_out.get("next_offset", start_offset))
                 any_reached_end = any_reached_end or bool(meta_out.get("reached_end", False))
+                if meta_out.get("newest_mjd_seen") is not None:
+                    nm = float(meta_out["newest_mjd_seen"])
+                    newest_mjd_seen = nm if newest_mjd_seen is None else max(newest_mjd_seen, nm)
+                if meta_out.get("oldest_mjd_seen") is not None:
+                    om = float(meta_out["oldest_mjd_seen"])
+                    oldest_mjd_seen = om if oldest_mjd_seen is None else min(oldest_mjd_seen, om)
+                if meta_out.get("es_total_hits") is not None:
+                    es_total_hits = int(meta_out["es_total_hits"])
             except Exception as exc:
                 log.warning("ANTARES LSST tag poll failed for %s: %s", tag, exc)
                 errors += 1
@@ -757,6 +835,7 @@ def poll_live_antares_lsst(
                                 live_meta=tok["live_meta"],
                                 raw_photometry=tok["raw_photometry"],
                                 fink_tag=f"antares:{tag}",
+                                source_broker="antares",
                             )
                             scored += 1
                             tag_cnt += 1
@@ -777,5 +856,8 @@ def poll_live_antares_lsst(
         "by_tag": by_tag,
         "next_offset": last_next_offset,
         "reached_end": any_reached_end,
+        "newest_mjd_seen": newest_mjd_seen,
+        "oldest_mjd_seen": oldest_mjd_seen,
+        "es_total_hits": es_total_hits,
         "polled_at": now,
     }
