@@ -127,6 +127,46 @@ def fetch_fink_object_lightcurve(
             cli.close()
 
 
+def fetch_fink_objects_batch(
+    dia_object_ids: Sequence[str],
+    *,
+    api_base: str = FINK_LSST_API_BASE,
+    client: Optional[httpx.Client] = None,
+    chunk_size: int = 50,
+) -> Dict[str, Dict[str, Any]]:
+    """Batch-fetch `diaObject` rows from Fink LSST `/api/v1/objects` (up to 50 comma-joined IDs per call)."""
+    clean_ids = [str(o).strip() for o in dia_object_ids if o is not None and str(o).strip()]
+    if not clean_ids:
+        return {}
+    own = client is None
+    cli = client or httpx.Client(timeout=20.0, follow_redirects=True)
+    base = api_base.rstrip("/")
+    out: Dict[str, Dict[str, Any]] = {}
+    step = max(1, min(int(chunk_size), 50))
+    try:
+        for i in range(0, len(clean_ids), step):
+            chunk = clean_ids[i : i + step]
+            try:
+                r = cli.post(
+                    f"{base}/api/v1/objects",
+                    json={"diaObjectId": ",".join(chunk), "output-format": "json"},
+                )
+                if r.status_code != 200:
+                    continue
+                for row in _safe_json_list(r):
+                    oid = row.get("r:diaObjectId") or row.get("diaObjectId")
+                    if oid is not None:
+                        s_oid = str(oid).strip()
+                        if s_oid:
+                            out[s_oid] = row
+            except Exception as exc:
+                log.debug("Fink batch /objects fetch skipped (%d ids): %s", len(chunk), exc)
+        return out
+    finally:
+        if own:
+            cli.close()
+
+
 def score_fink_object_payload(
     dia_object_id: str,
     src_rows: Sequence[Dict[str, Any]],
@@ -244,6 +284,7 @@ def poll_live_fink_lsst(
                             live_meta=res["live_meta"],
                             raw_photometry=res["raw_photometry"],
                             fink_tag=tag,
+                            source_broker="fink",
                         )
                         scored += 1
                         tag_cnt += 1
@@ -254,6 +295,7 @@ def poll_live_fink_lsst(
 
     now = utc_now_iso()
     if stop_event is None or not stop_event.is_set():
+        store.set_state("last_fink_poll_utc", now)
         store.set_state("last_poll_utc", now)
-        store.set_state("last_poll_summary", {"scored": scored, "errors": errors, "by_tag": by_tag})
-    return {"scored": scored, "errors": errors, "by_tag": by_tag, "polled_at": now}
+        store.set_state("last_fink_poll_summary", {"scored": scored, "errors": errors, "by_tag": by_tag})
+    return {"source": "fink_lsst", "scored": scored, "errors": errors, "by_tag": by_tag, "polled_at": now}

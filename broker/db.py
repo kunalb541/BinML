@@ -180,6 +180,19 @@ CREATE TABLE IF NOT EXISTS ingest_runs (
     backend           TEXT NOT NULL,
     weights_sha256    TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS roman_v2_scores (
+    oid                  TEXT PRIMARY KEY REFERENCES events(oid) ON DELETE CASCADE,
+    model_version        TEXT NOT NULL,
+    top_class_v2         TEXT NOT NULL,
+    top_prob_v2          REAL NOT NULL,
+    probs_v2_json        TEXT NOT NULL,
+    conformal_set_95_json TEXT NOT NULL,
+    mahalanobis_distance REAL NOT NULL DEFAULT 0.0,
+    is_ood_95            INTEGER NOT NULL DEFAULT 0,
+    is_ood_99            INTEGER NOT NULL DEFAULT 0,
+    updated_utc          TEXT NOT NULL
+);
 """
 
 
@@ -973,6 +986,70 @@ class BrokerDB:
             self._summary_cache_key = key
             self._summary_cache = res
         return res
+
+    def upsert_roman_v2_score(self, oid: str, res: Dict[str, Any]) -> None:
+        """Persist 10-class ROTAC-2025 BinML v2.2 sidecar score for an existing Roman event."""
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO roman_v2_scores (
+                    oid, model_version, top_class_v2, top_prob_v2,
+                    probs_v2_json, conformal_set_95_json,
+                    mahalanobis_distance, is_ood_95, is_ood_99, updated_utc
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(oid) DO UPDATE SET
+                    model_version=excluded.model_version,
+                    top_class_v2=excluded.top_class_v2,
+                    top_prob_v2=excluded.top_prob_v2,
+                    probs_v2_json=excluded.probs_v2_json,
+                    conformal_set_95_json=excluded.conformal_set_95_json,
+                    mahalanobis_distance=excluded.mahalanobis_distance,
+                    is_ood_95=excluded.is_ood_95,
+                    is_ood_99=excluded.is_ood_99,
+                    updated_utc=excluded.updated_utc
+                """,
+                (
+                    str(oid),
+                    str(res.get("model_version") or "binml-roman-v2.2"),
+                    str(res["top_class_v2"]),
+                    float(res["top_prob_v2"]),
+                    json.dumps(res["probabilities_v2"]),
+                    json.dumps(res.get("conformal_set_95") or []),
+                    float(res.get("mahalanobis_distance") or 0.0),
+                    int(bool(res.get("is_ood_95", False))),
+                    int(bool(res.get("is_ood_99", False))),
+                    now,
+                ),
+            )
+
+    def get_roman_v2_score(self, oid: str) -> Optional[Dict[str, Any]]:
+        """Fetch persisted BinML v2.2 10-class sidecar score for a Roman event if present."""
+        def _q():
+            return self._get_read_conn().execute(
+                "SELECT * FROM roman_v2_scores WHERE oid = ?",
+                (str(oid),),
+            ).fetchone()
+
+        if self._is_memory:
+            with self._lock:
+                row = _q()
+        else:
+            row = _q()
+        if row is None:
+            return None
+        return {
+            "oid": row["oid"],
+            "model_version": row["model_version"],
+            "top_class_v2": row["top_class_v2"],
+            "top_prob_v2": row["top_prob_v2"],
+            "probabilities_v2": json.loads(row["probs_v2_json"]),
+            "conformal_set_95": json.loads(row["conformal_set_95_json"]),
+            "mahalanobis_distance": row["mahalanobis_distance"],
+            "is_ood_95": bool(row["is_ood_95"]),
+            "is_ood_99": bool(row["is_ood_99"]),
+            "updated_utc": row["updated_utc"],
+        }
 
     def check_health(self) -> Dict[str, Any]:
         try:

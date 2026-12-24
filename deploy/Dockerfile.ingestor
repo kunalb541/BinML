@@ -1,0 +1,37 @@
+# Lightweight Background Ingestor & Stage-B v9.1 Enricher Worker Container
+#
+# Shares the persistent `/data` SQLite WAL volume with `roman-broker` (`web`),
+# adding `confluent-kafka` + `fastavro` for live Rubin/LSST & Roman GBTDS streams
+# with zero PyTorch (~190 MB RSS, non-root `broker` user).
+FROM python:3.11-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    MALLOC_ARENA_MAX=2 \
+    BINML_BROKER_DB=/data/roman_broker.db \
+    BINML_LSST_DB=/data/lsst_broker.db \
+    BINML_BROKER_BACKEND=onnx \
+    BINML_BROKER_THREADS=1 \
+    BINML_LSST_MAX_OBJECTS=250000
+
+WORKDIR /app
+
+COPY pyproject.toml README.md LICENSE ./
+RUN pip install --upgrade pip "setuptools>=77.0.3" wheel && \
+    pip install numpy onnxruntime httpx pyarrow pandas duckdb pydantic confluent-kafka fastavro && \
+    useradd -r -u 10001 -m broker && \
+    mkdir -p /data /app/models && \
+    chown -R broker:broker /data
+
+COPY binml ./binml
+COPY pipeline ./pipeline
+COPY broker ./broker
+
+RUN pip install --no-deps --no-build-isolation -e . && \
+    chown -R root:root /app
+
+USER broker
+VOLUME ["/data"]
+
+CMD ["sh", "-c", "exec binml-broker ingest-daemon --poll-seconds \"${BINML_INGEST_POLL_SECONDS:-60}\""]

@@ -75,6 +75,7 @@ from .ingest.fink_lsst import (
 )
 from .catalogs import CatalogMatcher
 from .lsst_db import LSSTAlertStore
+from .lsst_enrichment import enrich_single_alert_async
 from .lsst_scorer import OnnxLSSTEnsembleScorer
 
 log = logging.getLogger(__name__)
@@ -1140,7 +1141,7 @@ def build_lsst_router(
                 res_a = poll_live_antares_lsst(
                     store,
                     sc,
-                    tags=("young_rubin_transients", "rubin_galactic_vsx", "rubin_dwarf_novae"),
+                    tags=("young_rubin_transients", "rubin_galactic_vsx", "rubin_dwarf_novae", "rubin_quality"),
                     per_tag=15,
                     max_total=35,
                     max_scan=250,
@@ -1174,255 +1175,37 @@ def build_lsst_router(
             _xmatch_cache.move_to_end(cache_key)
             return _xmatch_cache[cache_key]
 
+        if not refresh:
+            persisted = store.get_enrich_payload(dia_object_id)
+            if isinstance(persisted, dict) and persisted.get("matches") is not None:
+                e_mjd = persisted.get("enriched_mjd")
+                cur_mjd = row.get("latest_mjd")
+                if cur_mjd is None or e_mjd is None or float(e_mjd) >= float(cur_mjd) - 1e-4:
+                    _xmatch_cache[cache_key] = persisted
+                    while len(_xmatch_cache) > 128:
+                        _xmatch_cache.popitem(last=False)
+                    return persisted
+
         ra = row.get("ra_deg")
         dec = row.get("dec_deg")
         if ra is None or dec is None:
             raise HTTPException(status_code=400, detail="Alert coordinates unavailable for cross-match")
-        ra_f, dec_f = float(ra), float(dec)
 
-        # Resolve ANTARES locus ID if already recorded
-        fink_lbl = str(row.get("fink_main_label") or "")
-        locus_id = fink_lbl.split("ANTARES:", 1)[1].strip() if fink_lbl.startswith("ANTARES:") else None
-
-        async def _fetch_antares_cats() -> List[Dict[str, Any]]:
-            if not locus_id:
-                return []
+        phot = store.get_lightcurve(dia_object_id)
+        enriched = await enrich_single_alert_async(row, scorer, _cat_matcher, photometry=phot)
+        payload = enriched["payload"]
+        if enriched.get("score_update") is not None:
             try:
-                async with httpx.AsyncClient(timeout=6.0, follow_redirects=False) as cli:
-                    r = await cli.get(f"{ANTARES_V2_API_BASE}/loci/{quote(locus_id, safe='')}/catalog-matches")
-                    if r.status_code != 200:
-                        return []
-                    items = r.json().get("data") or []
-            except Exception:
-                return []
-            out_cats: List[Dict[str, Any]] = []
-            seen: set[str] = set()
-            for it in items:
-                cn = str(it.get("catalog_name") or (it.get("attributes") or {}).get("catalog_name") or "").strip()
-                if not cn or cn in seen:
-                    continue
-                props = it.get("properties") or (it.get("attributes") or {}).get("properties") or {}
-                rad = it.get("radius")
-                name_val = (
-                    props.get("name") or props.get("main_id") or props.get("Name")
-                    or props.get("Object Name") or props.get("objid") or it.get("object_id") or cn
+                store.update_enrichment(
+                    dia_object_id,
+                    score=enriched["score_update"],
+                    model_stage=enriched["best_stage"],
+                    enriched_mjd=row.get("latest_mjd"),
+                    enrich_payload=payload,
+                    catalog_meta=enriched.get("catalog_meta"),
                 )
-                otype_val = (
-                    props.get("type") or props.get("Type") or props.get("otype")
-                    or props.get("broad_type") or props.get("best_class_name") or ""
-                )
-                extra: Dict[str, Any] = {}
-                if cn == "tns_public_objects":
-                    if props.get("discoverydate"):
-                        extra["discovery_date"] = str(props["discoverydate"])[:10]
-                    if props.get("redshift") not in (None, "", -999, -9999):
-                        extra["redshift"] = props["redshift"]
-                elif cn == "allwise":
-                    for wk, dstk in (("w1mpro", "w1"), ("w2mpro", "w2"), ("w3mpro", "w3"), ("ext_flg", "ext_flg")):
-                        if props.get(wk) not in (None, "", -999, -9999):
-                            try:
-                                extra[dstk] = float(props[wk])
-                            except Exception:
-                                pass
-                elif props.get("z") not in (None, "", -999, -9999):
-                    extra["redshift"] = props["z"]
-                elif props.get("z_phot_median") not in (None, "", -999, -9999):
-                    extra["photo_z"] = props["z_phot_median"]
-                out_cats.append({
-                    "catalog": cn,
-                    "match_name": str(name_val),
-                    "otype": str(otype_val) if otype_val else None,
-                    "sep_arcsec": round(float(rad), 2) if rad is not None else None,
-                    "extra": extra,
-                })
-                seen.add(cn)
-                if len(out_cats) >= 10:
-                    break
-            return out_cats
-
-        async def _fetch_fink_cutout_arrays() -> Optional[Dict[str, Any]]:
-            if scorer is None or not (getattr(scorer, "v5_cutout_fusion", None) or getattr(scorer, "v91_physics_fusion", None)):
-                return None
-            oid_str = str(dia_object_id)
-            if not oid_str.isdigit():
-                return None
-            try:
-                src_cols = (
-                    "r:diaSourceId,r:snr,r:midpointMjdTai,"
-                    "r:extendedness,r:reliability,r:apFlux,r:psfFlux,r:psfFluxErr,"
-                    "r:templateFlux,r:templateFluxErr,r:scienceFlux,r:scienceFluxErr,"
-                    "r:ixx,r:iyy,r:ixxPSF,r:iyyPSF,r:psfChi2,r:psfNdata,r:isDipole,"
-                    "f:xm_legacydr8_zphot,f:xm_legacydr8_e_zphot,f:xm_legacydr8_pstar,f:xm_mangrove_lum_dist"
-                )
-                async with httpx.AsyncClient(timeout=6.0, follow_redirects=True) as cli:
-                    rs = await cli.post(
-                        f"{FINK_LSST_API_BASE}/api/v1/sources",
-                        json={"diaObjectId": oid_str, "columns": src_cols},
-                    )
-                    if rs.status_code != 200:
-                        return None
-                    srows = rs.json()
-                    if not isinstance(srows, list) or not srows:
-                        return None
-                    valid_s = [x for x in srows if x.get("r:diaSourceId") is not None]
-                    if not valid_s:
-                        return {"dia_sources": srows}
-                    best_s = max(valid_s, key=lambda x: abs(float(x.get("r:snr") or 0.0)))
-                    dsid = str(best_s["r:diaSourceId"])
-                    out_d: Dict[str, Any] = {"dia_source_id": dsid, "dia_sources": srows}
-                    rc = await cli.post(
-                        f"{FINK_LSST_API_BASE}/api/v1/cutouts",
-                        json={"diaSourceId": dsid, "kind": "All", "output-format": "array"},
-                    )
-                    if rc.status_code == 200:
-                        cj = rc.json()
-                        if (
-                            isinstance(cj, dict)
-                            and cj.get("b:cutoutScience") is not None
-                            and cj.get("b:cutoutTemplate") is not None
-                            and cj.get("b:cutoutDifference") is not None
-                        ):
-                            out_d["science"] = cj["b:cutoutScience"]
-                            out_d["template"] = cj["b:cutoutTemplate"]
-                            out_d["difference"] = cj["b:cutoutDifference"]
-                    return out_d
-            except Exception:
-                return None
-
-        async def _fetch_fink_diaobject() -> Optional[Dict[str, Any]]:
-            if scorer is None or not getattr(scorer, "v91_physics_fusion", None):
-                return None
-            oid_str = str(dia_object_id)
-            if not oid_str.isdigit():
-                return None
-            try:
-                sufs = ("psfFluxMean", "psfFluxSigma", "psfFluxMax", "psfFluxMin", "psfFluxMaxSlope", "psfFluxErrMean", "psfFluxNdata", "scienceFluxMean")
-                cols = "r:diaObjectId," + ",".join(f"r:{b}_{s}" for b in ("u", "g", "r", "i", "z", "y") for s in sufs)
-                async with httpx.AsyncClient(timeout=4.5, follow_redirects=True) as cli:
-                    ro = await cli.post(
-                        f"{FINK_LSST_API_BASE}/api/v1/objects",
-                        json={"diaObjectId": oid_str, "columns": cols, "output-format": "json"},
-                    )
-                    if ro.status_code != 200:
-                        return None
-                    rows_o = ro.json()
-                    if isinstance(rows_o, list) and rows_o and isinstance(rows_o[0], dict):
-                        return rows_o[0]
-            except Exception:
-                return None
-            return None
-
-        (matches, summary), antares_cats, cutout_arrs, fink_diaobj = await asyncio.gather(
-            _cat_matcher.crossmatch_all(ra_f, dec_f),
-            _fetch_antares_cats(),
-            _fetch_fink_cutout_arrays(),
-            _fetch_fink_diaobject(),
-        )
-        known_stored = {
-            "tns_name": row.get("tns_name"),
-            "tns_type": row.get("tns_type"),
-            "vsx_type": row.get("vsx_type"),
-            "simbad_otype": row.get("simbad_otype"),
-            "gaia_name": row.get("gaia_name"),
-            "hostgal_photoz": row.get("hostgal_photoz"),
-        }
-        # Optional v3.2 Factored Gaia DR3 + AllWISE residual refinement (pure NumPy, < 0.5 ms)
-        probs_raw = row.get("probabilities_json") or row.get("probabilities")
-        if isinstance(probs_raw, str):
-            try:
-                probs_raw = json.loads(probs_raw)
-            except Exception:
-                probs_raw = None
-        gaia_m = next((m for m in matches if m.get("catalog") == "GAIA_DR3" and m.get("matched")), None)
-        wise_c = next((c for c in antares_cats if c.get("catalog") == "allwise"), None)
-        wise_m = None
-        if wise_c and isinstance(wise_c.get("extra"), dict) and wise_c.get("sep_arcsec") is not None:
-            wise_m = {"sep_arcsec": wise_c["sep_arcsec"], **wise_c["extra"]}
-        v32_refined = None
-        if scorer is not None and hasattr(scorer, "refine_with_catalogs"):
-            try:
-                if isinstance(probs_raw, dict) and "Flat" not in probs_raw:
-                    # Approximate |sin(gal_b)| from (ra, dec)
-                    ra_r, dec_r = math.radians(ra_f), math.radians(dec_f)
-                    sin_b = math.sin(math.radians(27.12825)) * math.sin(dec_r) + math.cos(math.radians(27.12825)) * math.cos(dec_r) * math.cos(ra_r - math.radians(192.85948))
-                    v32_refined = scorer.refine_with_catalogs(
-                        probs_raw,
-                        gaia=gaia_m,
-                        wise=wise_m,
-                        n_obs=int(row.get("n_valid_obs") or 10),
-                        jsd=float(row.get("epistemic_jsd") or 0.0),
-                        maha_norm=float(row.get("mahalanobis_norm_score") or 0.6),
-                        abs_sin_b=abs(sin_b),
-                    )
-            except Exception:
-                v32_refined = None
-
-        base_probs = (
-            v32_refined["probabilities"]
-            if isinstance(v32_refined, dict) and isinstance(v32_refined.get("probabilities"), dict)
-            else probs_raw
-        )
-
-        # Optional v5 Cutout Morphology residual fusion stacked on v3.2 (or v2.1) (pure NumPy, < 0.5 ms)
-        v5_cutout_refined = None
-        has_stamps = isinstance(cutout_arrs, dict) and cutout_arrs.get("science") is not None
-        if scorer is not None and hasattr(scorer, "refine_with_cutout") and has_stamps:
-            try:
-                if isinstance(base_probs, dict) and "Flat" not in base_probs:
-                    v5_cutout_refined = scorer.refine_with_cutout(
-                        base_probs,
-                        science=cutout_arrs["science"],
-                        template=cutout_arrs["template"],
-                        difference=cutout_arrs["difference"],
-                    )
-                    if isinstance(v5_cutout_refined, dict):
-                        v5_cutout_refined["dia_source_id"] = cutout_arrs["dia_source_id"]
-                        v5_cutout_refined["catalogs_used"] = list((v32_refined or {}).get("catalogs_used") or [])
-            except Exception:
-                v5_cutout_refined = None
-
-        # Optional v9.1 Sky-Invariant, Zero-Leakage Pure-Physics Residual LightGBM fusion (pure NumPy, ~3.5 ms)
-        v91_physics_refined = None
-        if scorer is not None and hasattr(scorer, "refine_with_physics_v91") and getattr(scorer, "v91_physics_fusion", None):
-            try:
-                if isinstance(base_probs, dict) and "Flat" not in base_probs and (has_stamps or fink_diaobj or (cutout_arrs and cutout_arrs.get("dia_sources"))):
-                    phot_raw = row.get("photometry_json") or row.get("photometry")
-                    if isinstance(phot_raw, str):
-                        try:
-                            phot_raw = json.loads(phot_raw)
-                        except Exception:
-                            phot_raw = None
-                    v91_physics_refined = scorer.refine_with_physics_v91(
-                        base_probs,
-                        science=cutout_arrs.get("science") if has_stamps else None,
-                        template=cutout_arrs.get("template") if has_stamps else None,
-                        difference=cutout_arrs.get("difference") if has_stamps else None,
-                        photometry=phot_raw if isinstance(phot_raw, dict) else None,
-                        dia_sources=(cutout_arrs or {}).get("dia_sources"),
-                        dia_object=fink_diaobj,
-                        gaia=gaia_m,
-                        wise=wise_m,
-                        ra_deg=ra_f,
-                        dec_deg=dec_f,
-                    )
-                    if isinstance(v91_physics_refined, dict):
-                        v91_physics_refined["dia_source_id"] = (cutout_arrs or {}).get("dia_source_id")
-                        v91_physics_refined["catalogs_used"] = list((v32_refined or {}).get("catalogs_used") or [])
-            except Exception:
-                v91_physics_refined = None
-
-        payload = {
-            "dia_object_id": str(dia_object_id),
-            "ra_deg": ra_f,
-            "dec_deg": dec_f,
-            "summary": summary,
-            "matches": matches,
-            "antares_catalogs": antares_cats,
-            "known_stored": known_stored,
-            "v32_refined": v32_refined,
-            "v5_cutout_refined": v5_cutout_refined,
-            "v91_physics_refined": v91_physics_refined,
-        }
+            except Exception as exc:
+                log.debug("Persist Stage-B xmatch update skipped for %s: %s", dia_object_id, exc)
         _xmatch_cache[cache_key] = payload
         while len(_xmatch_cache) > 128:
             _xmatch_cache.popitem(last=False)
@@ -1453,6 +1236,7 @@ def build_lsst_router(
                 "tns_type": ev["tns_type"],
                 "simbad_otype": ev["simbad_otype"],
                 "fink_tag": ev["fink_tag"],
+                "model_stage": ev.get("model_stage", "v2.1"),
                 "url": f"{public_url.rstrip('/')}/?view=lsst&oid={quote(str(ev['dia_object_id']), safe='')}",
             })
         return {

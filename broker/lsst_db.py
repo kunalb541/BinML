@@ -134,7 +134,7 @@ _ALERT_META_COLS = (
     "probs_sky_json, probs_pl_json, superclass_sky_json, "
     "conformal_set_sky_json, conformal_set_size_sky, conformal_set_pl_json, "
     "mahalanobis_norm, is_ood_95, is_ood_99, epistemic_jsd, "
-    "is_class99_anomaly, updated_at"
+    "is_class99_anomaly, model_stage, enriched_mjd, source_broker, updated_at"
 )
 
 
@@ -261,6 +261,10 @@ class LSSTAlertStore:
                         is_ood_99 INTEGER NOT NULL DEFAULT 0,
                         epistemic_jsd REAL NOT NULL DEFAULT 0.0,
                         is_class99_anomaly INTEGER NOT NULL DEFAULT 0,
+                        model_stage TEXT NOT NULL DEFAULT 'v2.1',
+                        enriched_mjd REAL,
+                        enrich_json TEXT,
+                        source_broker TEXT NOT NULL DEFAULT '',
                         lc_blob BLOB,
                         updated_at TEXT NOT NULL
                     );
@@ -275,6 +279,16 @@ class LSSTAlertStore:
                     );
                     """
                 )
+                existing_cols = {r[1] for r in con.execute("PRAGMA table_info(lsst_alerts)").fetchall()}
+                for col_name, col_def in (
+                    ("model_stage", "TEXT NOT NULL DEFAULT 'v2.1'"),
+                    ("enriched_mjd", "REAL"),
+                    ("enrich_json", "TEXT"),
+                    ("source_broker", "TEXT NOT NULL DEFAULT ''"),
+                ):
+                    if col_name not in existing_cols:
+                        con.execute(f"ALTER TABLE lsst_alerts ADD COLUMN {col_name} {col_def}")
+                con.execute("CREATE INDEX IF NOT EXISTS idx_lsst_enrich ON lsst_alerts(model_stage, latest_mjd DESC)")
                 con.commit()
             finally:
                 if not self._is_memory:
@@ -304,14 +318,39 @@ class LSSTAlertStore:
         live_meta: Dict[str, Any],
         raw_photometry: Optional[Dict[str, Any]] = None,
         fink_tag: str = "",
+        *,
+        model_stage: Optional[str] = None,
+        enriched_mjd: Optional[float] = None,
+        enrich_payload: Optional[Dict[str, Any]] = None,
+        source_broker: Optional[str] = None,
     ) -> None:
         now = utc_now_iso()
         blob = _compress_json(_cap_photometry(raw_photometry)) if raw_photometry is not None else None
+        stage = str(model_stage or score.get("model_stage") or "v2.1")
+        e_mjd = enriched_mjd
+        if e_mjd is None and stage.startswith(("v9", "v5")):
+            e_mjd = live_meta.get("latest_mjd")
+        e_json = json.dumps(enrich_payload, separators=(",", ":")) if enrich_payload is not None else None
+        broker_src = str(source_broker or "").strip()
+        if not broker_src:
+            fink_lbl = str(live_meta.get("fink_main_label") or "")
+            tag_s = str(fink_tag or "")
+            if tag_s.startswith("fink:") or tag_s in ("sn_near_galaxy_candidate", "extragalactic_new_candidate", "extragalactic_lt20mag_candidate"):
+                broker_src = "fink"
+            elif fink_lbl.startswith("ANTARES:") or tag_s.startswith("antares:") or tag_s:
+                broker_src = "antares"
+        update_score_cond = (
+            "(excluded.model_stage LIKE 'v9%' "
+            "OR (COALESCE(lsst_alerts.model_stage, 'v2.1') NOT LIKE 'v9%' AND ("
+            "excluded.n_valid_obs >= lsst_alerts.n_valid_obs "
+            "OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9)) "
+            "OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)))"
+        )
         with self._write_lock:
             con = self._connect_rw()
             try:
                 con.execute(
-                    """
+                    f"""
                     INSERT INTO lsst_alerts (
                         dia_object_id, ra_deg, dec_deg, latest_mjd, first_mjd,
                         n_dia_sources, n_forced_sources, n_valid_obs, fink_tag,
@@ -321,8 +360,9 @@ class LSSTAlertStore:
                         probs_sky_json, probs_pl_json, superclass_sky_json,
                         conformal_set_sky_json, conformal_set_size_sky, conformal_set_pl_json,
                         mahalanobis_norm, is_ood_95, is_ood_99, epistemic_jsd,
-                        is_class99_anomaly, lc_blob, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        is_class99_anomaly, model_stage, enriched_mjd, enrich_json,
+                        source_broker, lc_blob, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(dia_object_id) DO UPDATE SET
                         ra_deg=COALESCE(excluded.ra_deg, lsst_alerts.ra_deg),
                         dec_deg=COALESCE(excluded.dec_deg, lsst_alerts.dec_deg),
@@ -334,20 +374,18 @@ class LSSTAlertStore:
                             THEN excluded.first_mjd ELSE lsst_alerts.first_mjd END,
                         n_dia_sources=CASE
                             WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
-                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
-                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9)))
                             THEN excluded.n_dia_sources ELSE lsst_alerts.n_dia_sources END,
                         n_forced_sources=CASE
                             WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
-                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
-                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9)))
                             THEN excluded.n_forced_sources ELSE lsst_alerts.n_forced_sources END,
                         n_valid_obs=CASE
                             WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
-                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
-                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
+                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9)))
                             THEN excluded.n_valid_obs ELSE lsst_alerts.n_valid_obs END,
                         fink_tag=CASE WHEN excluded.fink_tag != '' THEN excluded.fink_tag ELSE lsst_alerts.fink_tag END,
+                        source_broker=CASE WHEN excluded.source_broker != '' THEN excluded.source_broker ELSE lsst_alerts.source_broker END,
                         hostgal_photoz=COALESCE(excluded.hostgal_photoz, lsst_alerts.hostgal_photoz),
                         hostgal_photoz_err=COALESCE(excluded.hostgal_photoz_err, lsst_alerts.hostgal_photoz_err),
                         tns_name=COALESCE(excluded.tns_name, lsst_alerts.tns_name),
@@ -360,81 +398,24 @@ class LSSTAlertStore:
                             WHEN excluded.fink_main_label LIKE 'ANTARES:%' THEN excluded.fink_main_label
                             WHEN lsst_alerts.fink_main_label LIKE 'ANTARES:%' THEN lsst_alerts.fink_main_label
                             ELSE COALESCE(excluded.fink_main_label, lsst_alerts.fink_main_label) END,
-                        top_class_sky=CASE
-                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
-                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
-                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
-                            THEN excluded.top_class_sky ELSE lsst_alerts.top_class_sky END,
-                        top_prob_sky=CASE
-                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
-                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
-                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
-                            THEN excluded.top_prob_sky ELSE lsst_alerts.top_prob_sky END,
-                        top_class_pl=CASE
-                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
-                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
-                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
-                            THEN excluded.top_class_pl ELSE lsst_alerts.top_class_pl END,
-                        top_prob_pl=CASE
-                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
-                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
-                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
-                            THEN excluded.top_prob_pl ELSE lsst_alerts.top_prob_pl END,
-                        probs_sky_json=CASE
-                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
-                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
-                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
-                            THEN excluded.probs_sky_json ELSE lsst_alerts.probs_sky_json END,
-                        probs_pl_json=CASE
-                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
-                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
-                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
-                            THEN excluded.probs_pl_json ELSE lsst_alerts.probs_pl_json END,
-                        superclass_sky_json=CASE
-                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
-                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
-                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
-                            THEN excluded.superclass_sky_json ELSE lsst_alerts.superclass_sky_json END,
-                        conformal_set_sky_json=CASE
-                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
-                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
-                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
-                            THEN excluded.conformal_set_sky_json ELSE lsst_alerts.conformal_set_sky_json END,
-                        conformal_set_size_sky=CASE
-                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
-                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
-                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
-                            THEN excluded.conformal_set_size_sky ELSE lsst_alerts.conformal_set_size_sky END,
-                        conformal_set_pl_json=CASE
-                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
-                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
-                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
-                            THEN excluded.conformal_set_pl_json ELSE lsst_alerts.conformal_set_pl_json END,
-                        mahalanobis_norm=CASE
-                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
-                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
-                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
-                            THEN excluded.mahalanobis_norm ELSE lsst_alerts.mahalanobis_norm END,
-                        is_ood_95=CASE
-                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
-                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
-                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
-                            THEN excluded.is_ood_95 ELSE lsst_alerts.is_ood_95 END,
-                        is_ood_99=CASE
-                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
-                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
-                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
-                            THEN excluded.is_ood_99 ELSE lsst_alerts.is_ood_99 END,
-                        epistemic_jsd=CASE
-                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
-                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
-                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
-                            THEN excluded.epistemic_jsd ELSE lsst_alerts.epistemic_jsd END,
-                        is_class99_anomaly=CASE
-                            WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
-                                  OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
-                                  OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)
-                            THEN excluded.is_class99_anomaly ELSE lsst_alerts.is_class99_anomaly END,
+                        top_class_sky=CASE WHEN {update_score_cond} THEN excluded.top_class_sky ELSE lsst_alerts.top_class_sky END,
+                        top_prob_sky=CASE WHEN {update_score_cond} THEN excluded.top_prob_sky ELSE lsst_alerts.top_prob_sky END,
+                        top_class_pl=CASE WHEN {update_score_cond} THEN excluded.top_class_pl ELSE lsst_alerts.top_class_pl END,
+                        top_prob_pl=CASE WHEN {update_score_cond} THEN excluded.top_prob_pl ELSE lsst_alerts.top_prob_pl END,
+                        probs_sky_json=CASE WHEN {update_score_cond} THEN excluded.probs_sky_json ELSE lsst_alerts.probs_sky_json END,
+                        probs_pl_json=CASE WHEN {update_score_cond} THEN excluded.probs_pl_json ELSE lsst_alerts.probs_pl_json END,
+                        superclass_sky_json=CASE WHEN {update_score_cond} THEN excluded.superclass_sky_json ELSE lsst_alerts.superclass_sky_json END,
+                        conformal_set_sky_json=CASE WHEN {update_score_cond} THEN excluded.conformal_set_sky_json ELSE lsst_alerts.conformal_set_sky_json END,
+                        conformal_set_size_sky=CASE WHEN {update_score_cond} THEN excluded.conformal_set_size_sky ELSE lsst_alerts.conformal_set_size_sky END,
+                        conformal_set_pl_json=CASE WHEN {update_score_cond} THEN excluded.conformal_set_pl_json ELSE lsst_alerts.conformal_set_pl_json END,
+                        mahalanobis_norm=CASE WHEN {update_score_cond} THEN excluded.mahalanobis_norm ELSE lsst_alerts.mahalanobis_norm END,
+                        is_ood_95=CASE WHEN {update_score_cond} THEN excluded.is_ood_95 ELSE lsst_alerts.is_ood_95 END,
+                        is_ood_99=CASE WHEN {update_score_cond} THEN excluded.is_ood_99 ELSE lsst_alerts.is_ood_99 END,
+                        epistemic_jsd=CASE WHEN {update_score_cond} THEN excluded.epistemic_jsd ELSE lsst_alerts.epistemic_jsd END,
+                        is_class99_anomaly=CASE WHEN {update_score_cond} THEN excluded.is_class99_anomaly ELSE lsst_alerts.is_class99_anomaly END,
+                        model_stage=CASE WHEN {update_score_cond} THEN excluded.model_stage ELSE COALESCE(lsst_alerts.model_stage, excluded.model_stage) END,
+                        enriched_mjd=COALESCE(excluded.enriched_mjd, lsst_alerts.enriched_mjd),
+                        enrich_json=COALESCE(excluded.enrich_json, lsst_alerts.enrich_json),
                         lc_blob=CASE
                             WHEN excluded.lc_blob IS NOT NULL AND (
                                 lsst_alerts.lc_blob IS NULL
@@ -477,6 +458,10 @@ class LSSTAlertStore:
                         int(bool(score["is_ood_99"])),
                         float(score["epistemic_jsd"]),
                         int(bool(score["is_class99_anomaly_candidate"])),
+                        stage,
+                        e_mjd,
+                        e_json,
+                        broker_src,
                         blob,
                         now,
                     ),
@@ -485,6 +470,133 @@ class LSSTAlertStore:
             finally:
                 if not self._is_memory:
                     con.close()
+
+    def update_enrichment(
+        self,
+        dia_object_id: str,
+        *,
+        score: Dict[str, Any],
+        model_stage: str,
+        enriched_mjd: Optional[float],
+        enrich_payload: Optional[Dict[str, Any]] = None,
+        catalog_meta: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """Persist Stage-B multimodal (`v9.1` / `v5` / `v3.2`) refinement without clobbering lightcurve blob."""
+        now = utc_now_iso()
+        meta = catalog_meta or {}
+        e_json = json.dumps(enrich_payload, separators=(",", ":")) if enrich_payload is not None else None
+        with self._write_lock:
+            con = self._connect_rw()
+            try:
+                con.execute(
+                    """
+                    UPDATE lsst_alerts SET
+                        top_class_sky = ?,
+                        top_prob_sky = ?,
+                        top_class_pl = ?,
+                        top_prob_pl = ?,
+                        probs_sky_json = ?,
+                        probs_pl_json = ?,
+                        superclass_sky_json = ?,
+                        conformal_set_sky_json = ?,
+                        conformal_set_size_sky = ?,
+                        conformal_set_pl_json = ?,
+                        mahalanobis_norm = ?,
+                        is_ood_95 = ?,
+                        is_ood_99 = ?,
+                        epistemic_jsd = ?,
+                        is_class99_anomaly = ?,
+                        model_stage = ?,
+                        enriched_mjd = COALESCE(?, latest_mjd),
+                        enrich_json = COALESCE(?, enrich_json),
+                        tns_name = COALESCE(?, tns_name),
+                        tns_type = COALESCE(?, tns_type),
+                        simbad_otype = COALESCE(?, simbad_otype),
+                        vsx_type = COALESCE(?, vsx_type),
+                        gaia_name = COALESCE(?, gaia_name),
+                        updated_at = ?
+                    WHERE dia_object_id = ?
+                    """,
+                    (
+                        str(score["top_class"]),
+                        float(score["top_prob"]),
+                        str(score["top_class_plasticc"]),
+                        float(score["top_prob_plasticc"]),
+                        json.dumps(score["probabilities"]),
+                        json.dumps(score["probabilities_plasticc"]),
+                        json.dumps(score["superclass_probabilities"]),
+                        json.dumps(score["conformal_set_95"]),
+                        int(score["conformal_set_size"]),
+                        json.dumps(score["conformal_set_95_plasticc"]),
+                        float(score["mahalanobis_norm_score"]),
+                        int(bool(score["is_ood_95"])),
+                        int(bool(score["is_ood_99"])),
+                        float(score["epistemic_jsd"]),
+                        int(bool(score["is_class99_anomaly_candidate"])),
+                        str(model_stage),
+                        enriched_mjd,
+                        e_json,
+                        meta.get("tns_name"),
+                        meta.get("tns_type"),
+                        meta.get("simbad_otype"),
+                        meta.get("vsx_type"),
+                        meta.get("gaia_name"),
+                        now,
+                        str(dia_object_id),
+                    ),
+                )
+                con.commit()
+            finally:
+                if not self._is_memory:
+                    con.close()
+
+    def list_alerts_needing_enrichment(
+        self,
+        limit: int = 30,
+        target_stage_prefix: str = "v9",
+    ) -> List[Dict[str, Any]]:
+        """Return rows with stored photometry needing Stage-B enrichment or re-enrichment after new epochs."""
+        cap = max(1, min(int(limit), 500))
+        like_pat = f"{target_stage_prefix}%"
+        def _q(con: sqlite3.Connection) -> List[Dict[str, Any]]:
+            rows = con.execute(
+                f"""
+                SELECT {_ALERT_META_COLS} FROM lsst_alerts
+                WHERE lc_blob IS NOT NULL
+                  AND (
+                    model_stage IS NULL
+                    OR model_stage NOT LIKE ?
+                    OR enriched_mjd IS NULL
+                    OR (latest_mjd IS NOT NULL AND latest_mjd > enriched_mjd + 1e-4)
+                  )
+                ORDER BY
+                  CASE WHEN model_stage IS NULL OR model_stage = 'v2.1' THEN 0 ELSE 1 END ASC,
+                  latest_mjd DESC
+                LIMIT ?
+                """,
+                (like_pat, cap),
+            ).fetchall()
+            return [self._row_to_dict(r) for r in rows]
+        return self._exec_read(_q)
+
+    def get_enrich_payload(self, dia_object_id: str) -> Optional[Dict[str, Any]]:
+        """Return persisted Stage-B enrichment bundle JSON if available."""
+        def _q(con: sqlite3.Connection) -> Optional[Dict[str, Any]]:
+            row = con.execute(
+                "SELECT enrich_json, model_stage, enriched_mjd FROM lsst_alerts WHERE dia_object_id = ?",
+                (str(dia_object_id),),
+            ).fetchone()
+            if row is None or not row["enrich_json"]:
+                return None
+            try:
+                payload = json.loads(row["enrich_json"])
+            except Exception:
+                return None
+            if isinstance(payload, dict):
+                payload.setdefault("model_stage", row["model_stage"])
+                payload.setdefault("enriched_mjd", row["enriched_mjd"])
+            return payload
+        return self._exec_read(_q)
 
     @staticmethod
     def _row_to_dict(row: sqlite3.Row) -> Dict[str, Any]:
@@ -522,6 +634,9 @@ class LSSTAlertStore:
             "is_ood_99": bool(row["is_ood_99"]),
             "epistemic_jsd": row["epistemic_jsd"],
             "is_class99_anomaly_candidate": bool(row["is_class99_anomaly"]),
+            "model_stage": row["model_stage"] if "model_stage" in row.keys() else "v2.1",
+            "enriched_mjd": row["enriched_mjd"] if "enriched_mjd" in row.keys() else None,
+            "source_broker": row["source_broker"] if "source_broker" in row.keys() else "",
             "updated_at": row["updated_at"],
         }
 
@@ -818,7 +933,9 @@ class LSSTAlertStore:
         """Return `dia_object_id`s already fetched from Fink (still allows Fink to enrich ANTARES-only rows)."""
         def _q(con: sqlite3.Connection) -> set[str]:
             rows = con.execute(
-                "SELECT dia_object_id FROM lsst_alerts WHERE COALESCE(fink_tag, '') NOT LIKE 'antares:%'"
+                "SELECT dia_object_id FROM lsst_alerts "
+                "WHERE source_broker = 'fink' "
+                "OR (COALESCE(source_broker, '') = '' AND COALESCE(fink_tag, '') NOT LIKE 'antares:%' AND COALESCE(fink_tag, '') != '')"
             ).fetchall()
             return {str(r[0]) for r in rows}
         return self._exec_read(_q)
@@ -854,6 +971,14 @@ class LSSTAlertStore:
                 r[0]: int(r[1])
                 for r in con.execute("SELECT top_class_sky, COUNT(*) FROM lsst_alerts GROUP BY top_class_sky ORDER BY COUNT(*) DESC").fetchall()
             }
+            by_stage = {
+                (r[0] or "v2.1"): int(r[1])
+                for r in con.execute("SELECT COALESCE(model_stage, 'v2.1'), COUNT(*) FROM lsst_alerts GROUP BY model_stage").fetchall()
+            }
+            by_broker = {
+                (r[0] or "unknown"): int(r[1])
+                for r in con.execute("SELECT COALESCE(source_broker, ''), COUNT(*) FROM lsst_alerts GROUP BY source_broker").fetchall()
+            }
             gal_cnt = sum(v for k, v in by_cls.items() if k in gal_set)
             exg_cnt = sum(v for k, v in by_cls.items() if k in exg_set)
             return {
@@ -864,10 +989,14 @@ class LSSTAlertStore:
                 "extragalactic_count": exg_cnt,
                 "latest_mjd": max_mjd,
                 "by_class_sky": by_cls,
+                "by_model_stage": by_stage,
+                "by_source_broker": by_broker,
             }
 
         res = self._exec_read(_q)
         res["last_poll_utc"] = self.get_state("last_poll_utc")
         res["backfill_phase"] = self.get_state("antares_backfill_phase", "live")
         res["backfill_offset"] = self.get_state("antares_backfill_offset", 0)
+        res["head_mjd_watermark"] = self.get_state("antares_head_mjd_watermark")
+        res["mjd_slice_cursor"] = self.get_state("antares_mjd_slice_cursor")
         return res
