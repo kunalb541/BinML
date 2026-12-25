@@ -120,7 +120,7 @@
           <button class="seg-btn" data-domain="galactic">Galactic <span class="q-count mono" id="lsstKpiGal">—</span></button>
           <button class="seg-btn" data-domain="extragalactic">Extragalactic <span class="q-count mono" id="lsstKpiExgal">—</span></button>
         </div>
-        <button class="queue-pill" id="btnLsstFreshSNe" data-lcls="__FRESH_SN__" title="High-confidence (P ≥ 80%) uncatalogued Supernova candidates, newest first" style="border-color:rgba(56,189,248,0.45);color:#7DD3FC;">✦ Uncatalogued SNe</button>
+        <button class="queue-pill" id="btnLsstFreshSNe" data-lcls="__FRESH_SN__" title="Supernova candidates with P ≥ 80% and no stored TNS, VSX or Gaia match. Catalog checks may be incomplete." style="border-color:rgba(56,189,248,0.45);color:#7DD3FC;">✦ SNe without a stored match</button>
         <button class="queue-pill pill-ood" data-lcls="__OOD__" title="Toggle unusual (out-of-distribution) alerts">Unusual <span class="q-count mono" id="lsstKpiOod">—</span></button>
         <select id="lsstClassSelect" class="queue-select" aria-label="Filter by transient class">
           <option value="">All 20 classes</option>
@@ -206,6 +206,33 @@
           <span class="queue-title">Classified Rubin Stream</span>
           <span class="queue-meta mono" id="lsstTableCount">Loading…</span>
         </div>
+        <div id="lsstEnrichment" class="muted mono" style="padding:4px 14px 8px;font-size:11px;line-height:1.4"></div>
+        <details id="lsstStreamHealth" class="dossier-drawer queue-subbar" style="padding:3px 14px">
+          <summary class="drawer-summary" style="flex-wrap:wrap;gap:4px">
+            <span>Stream health</span>
+            <span id="lsstHealthTime" class="mono muted">Waiting for a cycle</span>
+          </summary>
+          <dl class="muted" style="margin:4px 0 8px;line-height:1.5;font-variant-numeric:tabular-nums">
+            <dt class="drawer-label">Last cycle</dt>
+            <dd id="lsstHealthCycle" style="margin:0 0 8px">Waiting for a cycle</dd>
+            <dt class="drawer-label">ANTARES backfill</dt>
+            <dd id="lsstHealthAudit" style="margin:0 0 8px">Waiting for a page</dd>
+            <dt class="drawer-label">Catalog lookups last cycle</dt>
+            <dd id="lsstHealthCatalogJobs" style="margin:0 0 8px;white-space:pre-line">Waiting for catalog results</dd>
+            <dt class="drawer-label">Catalog retries</dt>
+            <dd id="lsstHealthQueue" style="margin:0">Waiting for the queue</dd>
+            <dd id="lsstHealthRetries" style="margin:3px 0 0"></dd>
+          </dl>
+        </details>
+        <details id="lsstCatalogReview" class="dossier-drawer queue-subbar" style="margin-top:0;padding:3px 14px">
+          <summary class="drawer-summary" style="flex-wrap:wrap;gap:4px">
+            <span>Catalog review</span>
+            <span id="lsstReviewCount" class="mono muted">Loading…</span>
+          </summary>
+          <p class="muted" id="lsstReviewHint" style="margin:4px 0 8px">Suggestions span all filters. A VSX source within 1″ may be unrelated. Compare its type with the sky-prior prediction. Scores stay unchanged.</p>
+          <div id="lsstReviewList" role="group" aria-label="Newest suggested alerts" aria-describedby="lsstReviewHint"
+               style="max-height:min(18rem,40vh);overflow-y:auto;margin:0 -14px;overscroll-behavior:contain"></div>
+        </details>
         <div class="queue-list-wrap">
           <div class="queue-list" id="lsstTableBody" role="listbox" aria-label="Rubin objects">
             <div class="empty-state">Loading live Vera C. Rubin / LSST alerts…</div>
@@ -268,7 +295,7 @@
             <!-- In-Flow Sky / Rubin Cutout Picture Inside Observation Box -->
             <div class="obs-cutout-card" id="lsstCutoutCard">
               <a class="obs-cutout-frame" id="lsstCutoutLink" href="#" target="_blank" rel="noopener" title="Open full sky viewer in new tab">
-                <img id="lsstCutoutImg" alt="Sky image at Rubin alert coordinates" loading="lazy" />
+                <img id="lsstCutoutImg" alt="Sky image at Rubin alert coordinates" />
                 <div class="obs-cutout-fallback hidden" id="lsstCutoutFallback">Sky cutout unavailable</div>
                 <svg class="obs-reticle" viewBox="0 0 100 100" aria-hidden="true">
                   <line x1="50" y1="30" x2="50" y2="43" />
@@ -278,13 +305,14 @@
                   <circle cx="50" cy="50" r="10" fill="none" />
                 </svg>
               </a>
-              <div class="obs-cutout-bar">
+              <div class="obs-cutout-bar" style="flex-direction:column">
                 <div class="obs-cutout-tabs" id="lsstCutoutModeTabs" role="group" aria-label="Observation picture source">
                   <button type="button" class="obs-mini-btn active" data-cutout-mode="sky" title="DESI Legacy DR10 / DSS2 sky cutout">Sky</button>
-                  <button type="button" class="obs-mini-btn" data-cutout-mode="science" title="Rubin Science stamp">Sci</button>
-                  <button type="button" class="obs-mini-btn" data-cutout-mode="difference" title="Rubin Difference stamp">Diff</button>
+                  <button type="button" class="obs-mini-btn" data-cutout-mode="science" title="Latest Rubin science observation" aria-label="Latest science image">Sci</button>
+                  <button type="button" class="obs-mini-btn" data-cutout-mode="template" title="Reference for the latest Rubin observation" aria-label="Latest template image">Tpl</button>
+                  <button type="button" class="obs-mini-btn" data-cutout-mode="difference" title="Latest Rubin difference image" aria-label="Latest difference image">Diff</button>
                 </div>
-                <span class="obs-cutout-meta mono" id="lsstCutoutCaption">DESI DR10</span>
+                <span class="obs-cutout-meta mono" id="lsstCutoutCaption" aria-live="polite" style="white-space:pre-line;overflow-wrap:anywhere;max-width:100%;text-align:center;color:var(--text-dim)">DESI DR10</span>
               </div>
             </div>
           </div>
@@ -294,7 +322,7 @@
             <div class="section-head">
               <div class="section-title-group">
                 <h2>Light Curve</h2>
-                <span class="graph-source-note">From ANTARES</span>
+                <span class="graph-source-note" id="lsstGraphSourceNote">From ANTARES</span>
                 <span class="domain-pill hidden" id="lsstGraphDomainBadge">—</span>
                 <span class="obs-count-pill mono" id="lsstObsCountBadge">—</span>
                 <div class="seg-group" id="lsstRangeTabs">
@@ -313,18 +341,19 @@
             </div>
 
             <div id="lsstLcPlot" class="plot-box plot-box-lg"></div>
+            <p class="muted hidden" id="lsstNegativeFluxNote">Diamonds mark negative detections. The science image has less flux than the template. The AB magnitude uses the absolute flux difference |ΔF|. Open triangles mark upper limits.</p>
 
             <!-- In-Flow Per-Epoch Rubin Cutout Strip (click button below graph OR any point on graph; zero floating elements) -->
-            <div class="epoch-cutout-hint" id="lsstEpochCutoutHint">
+            <div class="epoch-cutout-hint hidden" id="lsstEpochCutoutHint">
               <button type="button" class="btn btn-ghost btn-sm" id="btnLsstOpenEpochCutouts" title="Inspect Rubin Science, Template, and Difference cutout stamps for this object">
                 <svg class="ico ico-xs" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <rect x="2" y="3" width="12" height="10" rx="1.5"/>
                   <circle cx="6" cy="6.5" r="1.1"/>
                   <path d="M14 10.5l-3.2-3.2L4.5 13"/>
                 </svg>
-                <span>Click to view images</span>
+                <span>View latest detection with a source ID</span>
               </button>
-              <span class="epoch-cutout-hint-note">Rubin <strong>Science · Template · Difference</strong> stamps — or click any point on the graph</span>
+              <span class="epoch-cutout-hint-note">Select a detection to inspect its Rubin images.</span>
             </div>
             <div class="epoch-cutout-strip hidden" id="lsstEpochCutoutStrip" aria-live="polite">
               <div class="epoch-cutout-info">
@@ -334,6 +363,7 @@
                 </div>
                 <div class="epoch-cutout-sub mono" id="lsstEpochMag">—</div>
                 <div class="epoch-cutout-id mono" id="lsstEpochSourceId">diaSourceId —</div>
+                <div class="muted" id="lsstEpochNote"></div>
                 <div class="epoch-cutout-nav">
                   <button type="button" class="obs-mini-btn" id="btnLsstEpochPrev" title="Previous observation">‹ Prev</button>
                   <span class="epoch-idx-label mono" id="lsstEpochCounter">0 / 0</span>
@@ -341,9 +371,9 @@
                   <button type="button" class="obs-mini-btn" id="btnLsstEpochClose" title="Hide epoch cutouts" aria-label="Hide epoch cutouts">×</button>
                 </div>
               </div>
-              <div class="epoch-stamps-row">
+              <div class="epoch-stamps-row" style="flex-wrap:wrap;max-width:100%">
                 <div class="epoch-stamp-tile">
-                  <a id="lsstEpochLinkSci" class="epoch-stamp-frame" href="#" target="_blank" rel="noopener" title="Click to open full-size Science image">
+                  <a id="lsstEpochLinkSci" class="epoch-stamp-frame" href="#" target="_blank" rel="noopener" title="Science image">
                     <img id="lsstEpochImgSci" class="pixelated-stamp" alt="Rubin Science stamp for clicked epoch" />
                     <div class="obs-cutout-fallback hidden" id="lsstEpochFbSci">Unavailable</div>
                     <svg class="obs-reticle" viewBox="0 0 100 100" aria-hidden="true">
@@ -352,10 +382,10 @@
                       <circle cx="50" cy="50" r="10" fill="none" />
                     </svg>
                   </a>
-                  <span class="epoch-stamp-label mono">Science ↗</span>
+                  <span class="epoch-stamp-label mono">Science</span>
                 </div>
                 <div class="epoch-stamp-tile">
-                  <a id="lsstEpochLinkTmp" class="epoch-stamp-frame" href="#" target="_blank" rel="noopener" title="Click to open full-size Template image">
+                  <a id="lsstEpochLinkTmp" class="epoch-stamp-frame" href="#" target="_blank" rel="noopener" title="Template image">
                     <img id="lsstEpochImgTmp" class="pixelated-stamp" alt="Rubin Template stamp for clicked epoch" />
                     <div class="obs-cutout-fallback hidden" id="lsstEpochFbTmp">Unavailable</div>
                     <svg class="obs-reticle" viewBox="0 0 100 100" aria-hidden="true">
@@ -364,10 +394,10 @@
                       <circle cx="50" cy="50" r="10" fill="none" />
                     </svg>
                   </a>
-                  <span class="epoch-stamp-label mono">Template ↗</span>
+                  <span class="epoch-stamp-label mono">Template</span>
                 </div>
                 <div class="epoch-stamp-tile epoch-stamp-tile-diff">
-                  <a id="lsstEpochLinkDiff" class="epoch-stamp-frame" href="#" target="_blank" rel="noopener" title="Click to open full-size Difference image">
+                  <a id="lsstEpochLinkDiff" class="epoch-stamp-frame" href="#" target="_blank" rel="noopener" title="Difference image">
                     <img id="lsstEpochImgDiff" class="pixelated-stamp" alt="Rubin Difference stamp for clicked epoch" />
                     <div class="obs-cutout-fallback hidden" id="lsstEpochFbDiff">Unavailable</div>
                     <svg class="obs-reticle" viewBox="0 0 100 100" aria-hidden="true">
@@ -376,7 +406,7 @@
                       <circle cx="50" cy="50" r="10" fill="none" />
                     </svg>
                   </a>
-                  <span class="epoch-stamp-label mono">Difference ↗</span>
+                  <span class="epoch-stamp-label mono">Difference</span>
                 </div>
               </div>
             </div>
@@ -1006,6 +1036,6 @@
   </div>
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=5.2" defer></script>
+  <script src="/static/app.js?v=5.8.1" defer></script>
 </body>
 </html>

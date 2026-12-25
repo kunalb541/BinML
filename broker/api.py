@@ -46,11 +46,9 @@ from .config import BrokerConfig
 from .catalogs import CatalogMatcher
 from .db import utc_now_iso
 from .engine import BrokerEngine
-from .ingest.antares_lsst import ALL_ANTARES_LSST_TAGS, poll_live_antares_lsst
-from .ingest.fink_lsst import DEFAULT_FINK_LSST_TAGS, poll_live_fink_lsst
 from .ingest.roman_live import normalize_roman_band, parse_rapid_alert_packet
 from .lsst_api import _adapt_tok_meta_for_scorer, build_lsst_router
-from .lsst_enrichment import enrich_batch_sync
+from .lsst_sync import sync_once
 from .periodogram import generalized_lomb_scargle
 from .roman_v2_scorer import OnnxRomanV2Scorer
 from .simulator import EVENT_PRESETS, simulate_event
@@ -467,158 +465,23 @@ def create_app(engine: BrokerEngine) -> FastAPI:
             async def _lsst_poll_loop() -> None:
                 log = logging.getLogger("binml.lsst_poller")
                 await asyncio.sleep(5.0)
-                min_lsst_mjd = 60500.0
                 while not lsst_stop_event.is_set():
                     next_sleep_s = live_interval_s
                     try:
-                        # Runs under dedicated poll lock (NEVER holds `_compute_sem()` across network I/O!)
                         async with _lsst_poll_lock():
-                            # 1. Incremental high-watermark live head check across ALL ANTARES Rubin streams
-                            head_wm = await asyncio.to_thread(lsst_store.get_state, "antares_head_mjd_watermark", None)
-                            res_head_a = await asyncio.to_thread(
-                                poll_live_antares_lsst,
-                                lsst_store,
-                                lsst_scorer,
-                                tags=ALL_ANTARES_LSST_TAGS,
-                                per_tag=30,
-                                max_total=90,
-                                start_offset=0,
-                                max_scan=1000,
-                                sort_field="-properties.newest_alert_observation_time",
-                                mjd_lo=float(head_wm) if head_wm is not None else None,
-                                mjd_lo_exclusive=head_wm is not None,
-                                skip_solar_system=True,
-                                stop_event=lsst_stop_event,
-                                skip_existing=True,
-                                max_workers=4,
-                            )
-                            if not lsst_stop_event.is_set() and res_head_a.get("newest_mjd_seen") is not None:
-                                new_wm = float(res_head_a["newest_mjd_seen"])
-                                if head_wm is None or new_wm > float(head_wm):
-                                    await asyncio.to_thread(lsst_store.set_state, "antares_head_mjd_watermark", new_wm)
-
-                            # 2. Automatic Fink LSST tag stream polling (all science tags)
-                            fink_scored = 0
-                            if not lsst_stop_event.is_set():
-                                try:
-                                    res_fink = await asyncio.to_thread(
-                                        poll_live_fink_lsst,
-                                        lsst_store,
-                                        lsst_scorer,
-                                        tags=DEFAULT_FINK_LSST_TAGS,
-                                        per_tag=15,
-                                        max_total=30,
-                                        include_fp=True,
-                                        stop_event=lsst_stop_event,
-                                        skip_existing=True,
-                                        max_workers=3,
-                                    )
-                                    fink_scored = int(res_fink.get("scored", 0))
-                                except Exception as exc:
-                                    log.debug("Fink LSST background poll skipped: %s", exc)
-
-                            # 3. Adaptive MJD-windowed ANTARES v2 full-stream backfill (breaks 10,000-row ES cap)
-                            bf_scored = 0
-                            n_stored_now = await asyncio.to_thread(lsst_store.count_alerts)
-                            below_cap = (max_stored_objects == 0) or (n_stored_now < max_stored_objects)
-                            if below_cap and not lsst_stop_event.is_set():
-                                slice_cur = await asyncio.to_thread(lsst_store.get_state, "antares_mjd_slice_cursor", None)
-                                if not isinstance(slice_cur, dict) or slice_cur.get("done"):
-                                    anchor_mjd = float(res_head_a.get("newest_mjd_seen") or head_wm or 61400.0) + 0.05
-                                    slice_cur = {
-                                        "mjd_hi": anchor_mjd,
-                                        "mjd_lo": max(min_lsst_mjd, anchor_mjd - 14.0),
-                                        "offset": 0,
-                                        "done": False,
-                                    }
-                                w_lo = float(slice_cur["mjd_lo"])
-                                w_hi = float(slice_cur["mjd_hi"])
-                                w_off = int(slice_cur.get("offset", 0))
-                                res_bf = await asyncio.to_thread(
-                                    poll_live_antares_lsst,
-                                    lsst_store,
-                                    lsst_scorer,
-                                    tags=("rubin_all",),
-                                    per_tag=60,
-                                    max_total=60,
-                                    start_offset=w_off,
-                                    max_scan=600,
-                                    sort_field="-properties.newest_alert_observation_time",
-                                    mjd_lo=w_lo,
-                                    mjd_hi=w_hi,
-                                    skip_solar_system=True,
-                                    stop_event=lsst_stop_event,
-                                    skip_existing=True,
-                                    max_workers=5,
-                                )
-                                bf_scored = int(res_bf.get("scored", 0))
-                                next_off = int(res_bf.get("next_offset", w_off))
-                                es_hits = res_bf.get("es_total_hits")
-                                reached_end = bool(res_bf.get("reached_end", False)) or next_off >= 9800
-                                if not lsst_stop_event.is_set():
-                                    if es_hits is not None and int(es_hits) >= 9500 and (w_hi - w_lo) > 0.25:
-                                        # Subdivide dense MJD window so Elasticsearch never truncates at 10,000
-                                        new_lo = w_hi - (w_hi - w_lo) * 0.5
-                                        await asyncio.to_thread(
-                                            lsst_store.set_state,
-                                            "antares_mjd_slice_cursor",
-                                            {"mjd_hi": w_hi, "mjd_lo": new_lo, "offset": 0, "done": False},
-                                        )
-                                        next_sleep_s = 20
-                                    elif reached_end:
-                                        new_hi = w_lo
-                                        if new_hi <= min_lsst_mjd + 0.01:
-                                            await asyncio.to_thread(
-                                                lsst_store.set_state,
-                                                "antares_mjd_slice_cursor",
-                                                {"mjd_hi": new_hi, "mjd_lo": min_lsst_mjd, "offset": 0, "done": True},
-                                            )
-                                            await asyncio.to_thread(lsst_store.set_state, "antares_backfill_phase", "live")
-                                        else:
-                                            win_span = max(7.0, min(14.0, w_hi - w_lo))
-                                            new_lo = max(min_lsst_mjd, new_hi - win_span)
-                                            await asyncio.to_thread(
-                                                lsst_store.set_state,
-                                                "antares_mjd_slice_cursor",
-                                                {"mjd_hi": new_hi, "mjd_lo": new_lo, "offset": 0, "done": False},
-                                            )
-                                            await asyncio.to_thread(lsst_store.set_state, "antares_backfill_phase", "mjd_sweep")
-                                            next_sleep_s = 25
-                                    else:
-                                        await asyncio.to_thread(
-                                            lsst_store.set_state,
-                                            "antares_mjd_slice_cursor",
-                                            {"mjd_hi": w_hi, "mjd_lo": w_lo, "offset": next_off, "done": False},
-                                        )
-                                        await asyncio.to_thread(lsst_store.set_state, "antares_backfill_phase", "mjd_sweep")
-                                        await asyncio.to_thread(lsst_store.set_state, "antares_backfill_offset", next_off)
-                                        if bf_scored > 0 or next_off > w_off:
-                                            next_sleep_s = 25
-
-                            # 4. Stage-B background v9.1 multimodal enrichment
-                            enr_upgraded = 0
-                            enr_checked = 0
-                            if not lsst_stop_event.is_set():
-                                try:
-                                    res_enr = await asyncio.to_thread(
-                                        enrich_batch_sync,
-                                        lsst_store,
-                                        lsst_scorer,
-                                        bg_cat_matcher,
-                                        batch_size=20,
-                                        stop_event=lsst_stop_event,
-                                        max_workers=3,
-                                    )
-                                    enr_upgraded = int(res_enr.get("upgraded", 0))
-                                    enr_checked = int(res_enr.get("checked", 0))
-                                except Exception as exc:
-                                    log.debug("Stage-B enrichment batch failed: %s", exc)
-
-                        log.info(
-                            "LSST sync finished: antares_head=%s fink=%s mjd_backfill=%s v91_upgraded=%s/%s total=%s (next=%ss)",
-                            res_head_a.get("scored"), fink_scored, bf_scored, enr_upgraded, enr_checked,
-                            await asyncio.to_thread(lsst_store.count_alerts), next_sleep_s,
-                        )
+                            # Drain the active worker before closing its SQLite store.
+                            job = asyncio.create_task(asyncio.to_thread(
+                                sync_once, lsst_store, lsst_scorer, bg_cat_matcher,
+                                lsst_stop_event, max_stored_objects,
+                            ))
+                            try:
+                                result = await asyncio.shield(job)
+                            except asyncio.CancelledError:
+                                lsst_stop_event.set()
+                                await job
+                                raise
+                            if result.get("advanced"):
+                                next_sleep_s = 25
                     except asyncio.CancelledError:
                         raise
                     except Exception as exc:
@@ -741,6 +604,7 @@ def create_app(engine: BrokerEngine) -> FastAPI:
         allow_credentials=False,
         allow_methods=["GET", "POST", "OPTIONS"],
         allow_headers=["*"],
+        expose_headers=["X-DiaSourceId", "X-Band", "X-Mjd-Tai", "X-Cutout-Kind"],
     )
 
     # Bounded per-IP token-bucket rate limiter (max 4,096 IPs in memory -> OOM-safe on 2 GB Lightsail)

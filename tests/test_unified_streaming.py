@@ -244,7 +244,7 @@ def test_fink_batch_objects_and_stage_b_enrichment(monkeypatch):
 
     class _FakeMatcher:
         async def crossmatch_all(self, ra, dec):
-            return ([{"catalog": "GAIA_DR3", "matched": False}, {"catalog": "TNS", "matched": True, "match_name": "SN 2026abc", "otype": "SN Ia"}], "Matched TNS")
+            return ([{"catalog": "GAIA_DR3", "matched": False, "status": "error"}, {"catalog": "TNS", "matched": True, "match_name": "SN 2026abc", "otype": "SN Ia"}], "Matched TNS")
 
     fake_scorer = SimpleNamespace(
         is_v2=True,
@@ -268,7 +268,9 @@ def test_fink_batch_objects_and_stage_b_enrichment(monkeypatch):
     monkeypatch.setattr("broker.lsst_enrichment.fetch_fink_cutouts_and_sources_sync", lambda *a, **k: None)
 
     out = enrich_batch_sync(store, fake_scorer, _FakeMatcher(), batch_size=5, max_workers=1)
-    assert out["upgraded"] == 1
+    assert out["upgraded"] == 1 and out["cutouts_used"] == 0
+    assert out["catalog_unavailable"] == {"GAIA_DR3": 1}
+    assert out["partial_catalog_rows"] == 1
     row = store.get_alert(oid)
     assert row["model_stage"] == "v9.1"
     assert row["top_class"] == "SNIa"
@@ -378,3 +380,469 @@ def test_roman_v22_sidecar_and_db_api_exposure(tmp_path):
         det = cli.get(f"/api/v1/alerts/{oid}").json()
         assert det["v2_score"]["top_class_v2"] == "FFP"
     eng.db.close()
+
+
+def test_batch_readers_are_released_at_worker_exit(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    store = LSSTAlertStore(tmp_path / "lsst.db")
+    db = BrokerDB(str(tmp_path / "roman.db"))
+    try:
+        def read(i):
+            store.get_lightcurve(str(i))
+            db.get_meta("current_day")
+            barrier.wait(timeout=5)
+
+        for _ in range(20):
+            barrier = Barrier(3)
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                list(pool.map(read, range(3)))
+            assert not store._readers._live
+            assert not db._readers._live
+    finally:
+        store.close()
+        db.close()
+
+
+def test_antares_resume_mid_page():
+    rows = [{"locus_id": str(i), "properties": {"newest_alert_id": f"lsst:{i}"}} for i in range(95)]
+    client = MagicMock()
+
+    def page(url, params):
+        start = params["offset"]
+        resp = MagicMock(content=b"{}")
+        resp.json.return_value = {"meta": {"count": len(rows)}, "data": rows[start:start + params["limit"]]}
+        return resp
+
+    client.get.side_effect = page
+    meta = {}
+    seen = []
+    for _ in range(2):
+        result = fetch_antares_lsst_loci("rubin_all", limit=60, client=client, skip_known={"other": 0},
+                                         start_offset=meta.get("next_offset", 0), out_meta=meta)
+        seen.extend(result)
+        if len(seen) == 60:
+            assert meta["next_offset"] == 60 and not meta["reached_end"]
+    assert seen == rows
+    assert meta["reached_end"] and meta["next_offset"] == 95
+
+
+def test_stale_enrichment_and_stage_counts():
+    store = LSSTAlertStore(":memory:")
+    try:
+        for oid in ("1", "2", "3"):
+            store.upsert_alert(oid, _make_v2_score(), {"latest_mjd": 61390.0}, _make_phot([61390.0]))
+        update = dict(score=_make_v2_score(), model_stage="v9.1")
+        assert not store.update_enrichment("1", enriched_mjd=61389.0, **update)
+        assert store.update_enrichment("2", enriched_mjd=61390.0, **update)
+        update["model_stage"] = "v9.1-base"
+        assert not store.update_enrichment("2", enriched_mjd=61390.0, **update)
+        assert store.update_enrichment("3", enriched_mjd=61390.0, **update)
+        assert store.summary_stats()["enrichment"] == {
+            "with_photometry": 3, "pending": 0, "waiting_for_data": 1, "v91_current": 1, "fallback": 1,
+        }
+    finally:
+        store.close()
+
+
+def test_finished_backfill_stays_finished(monkeypatch):
+    import threading
+    from broker import lsst_sync
+
+    store = LSSTAlertStore(":memory:")
+    try:
+        store.set_state(lsst_sync.CURSOR, {"done": True})
+        head = MagicMock(return_value={"scored": 2, "errors": 0, "newest_mjd_seen": 61400})
+        monkeypatch.setattr(lsst_sync, "poll_live_antares_lsst", head)
+        monkeypatch.setattr(lsst_sync, "poll_live_fink_lsst", MagicMock(side_effect=TimeoutError))
+        monkeypatch.setattr(lsst_sync, "enrich_batch_sync", lambda *a, **k: {"checked": 2, "upgraded": 1, "errors": 0})
+        cycle = lsst_sync.sync_once(store, None, None, threading.Event(), 100)
+        assert head.call_count == 1
+        assert cycle["errors"] == 1 and cycle["stage_b"]["checked"] == 2
+        assert store.get_state("last_sync_cycle") == cycle
+        assert store.get_state(lsst_sync.CURSOR) == {"done": True}
+    finally:
+        store.close()
+
+
+def test_dense_window_and_next_slice_share_a_boundary():
+    from broker.lsst_sync import next_slice
+
+    initial = dict(mjd_hi=61399.0, mjd_lo=61385.0, offset=600, done=False)
+    dense = next_slice(initial, {"es_total_hits": 13000, "next_offset": 660})
+    assert dense == dict(mjd_hi=61399.0, mjd_lo=61392.0, offset=0, done=False)
+    page = next_slice(dense, {"next_offset": 64, "reached_end": False})
+    assert page["offset"] == 64
+    assert next_slice(page, {"reached_end": True})["mjd_hi"] == dense["mjd_lo"]
+
+
+def test_xmatch_observes_new_worker_payload(tmp_path):
+    import asyncio
+    from fastapi import FastAPI
+    from broker.lsst_api import build_lsst_router
+
+    path = tmp_path / "shared.db"
+    router, _, web = build_lsst_router(
+        db_path=path, bundle_dir=tmp_path, require_admin=lambda _: None,
+        compute_sem_getter=lambda: asyncio.Semaphore(2),
+    )
+    api = FastAPI()
+    api.include_router(router)
+    worker = LSSTAlertStore(path)
+    oid = "170019717277810782"
+    try:
+        with TestClient(api) as client:
+            for mjd in (61389.0, 61390.0):
+                worker.upsert_alert(oid, _make_v2_score(), {"latest_mjd": mjd}, _make_phot([mjd]))
+                assert worker.update_enrichment(
+                    oid, score=_make_v2_score(), model_stage="v9.1", enriched_mjd=mjd,
+                    enrich_payload={"matches": [], "summary": str(mjd)},
+                )
+                result = client.post(f"/api/v1/lsst/alerts/{oid}/xmatch")
+                assert result.status_code == 200
+                assert result.json()["summary"] == str(mjd)
+    finally:
+        worker.close()
+        web.close()
+
+
+def test_fusion_fairness_and_flat_recovery():
+    store = LSSTAlertStore(":memory:")
+    try:
+        def insert(i, score, epoch):
+            store.upsert_alert(str(i), score, {"latest_mjd": epoch, "ra": 12, "dec": 0}, _make_phot([epoch]))
+
+        for i in range(10):
+            insert(i, _make_v2_score(), 61000+i)
+        flat = _make_v2_score("Flat")
+        flat["probabilities"] = {"Flat": .95, "Active": .05}
+        insert(10, flat, 61100)
+        assert store.pending_enrichment_count() == 10
+        assert store.summary_stats()["enrichment"]["waiting_for_data"] == 1
+        assert [r["dia_object_id"] for r in store.list_alerts_needing_enrichment(4)] == ["9", "8", "7", "0"]
+        assert store.update_enrichment("10", score=flat, model_stage="v9.1-base",
+                                       enriched_mjd=61100, enrich_payload={"matches": []})
+        insert(10, _make_v2_score(), 61099)
+        assert store.get_alert("10")["top_class"] == "Flat"
+        insert(10, _make_v2_score(n_obs=10), 61101)
+        assert store.get_enrich_payload("10") is None
+        assert store.get_alert("10")["model_stage"] == "v2.1"
+        assert store.list_alerts_needing_enrichment(4)[0]["dia_object_id"] == "10"
+        assert store.summary_stats()["enrichment"]["pending"] == 11
+    finally:
+        store.close()
+
+
+def test_catalog_outage_bounded_and_reprobed(monkeypatch):
+    import asyncio
+    from collections import Counter
+    from broker.catalogs import CatalogMatcher
+
+    matcher = CatalogMatcher(max_concurrent=2)
+    calls = Counter()
+    active = 0
+    peak = 0
+
+    def query(name):
+        async def lookup(client, ra, dec, sem):
+            nonlocal active, peak
+            async with sem:
+                active += 1
+                peak = max(peak, active)
+                calls[name] += 1
+                await asyncio.sleep(0)
+                active -= 1
+                return {"catalog": name, "status": "ok" if name == "GAIA_DR3" else "error",
+                        "matched": False, "ra": ra}
+        return lookup
+
+    for method, name in (("query_simbad", "SIMBAD"), ("query_vsx", "VSX"), ("query_gaia_dr3", "GAIA_DR3")):
+        monkeypatch.setattr(matcher, method, query(name))
+    results = asyncio.run(matcher.crossmatch_batch([(i, 10) for i in range(20)]))
+    assert calls == {"GAIA_DR3": 20, "VSX": 2, "SIMBAD": 1}
+    assert peak == 2
+    for i, (matches, summary) in enumerate(results):
+        assert summary == "XMATCH_PARTIAL" and matches[2]["ra"] == i
+    assert results[-1][0][0]["raw"]["deferred"]
+    asyncio.run(matcher.crossmatch_batch([(42, 10)]))
+    assert calls == {"GAIA_DR3": 21, "VSX": 3, "SIMBAD": 2}
+
+
+def test_queue_pressure_limits_only_historical_import(monkeypatch):
+    import threading
+    from broker import lsst_sync
+    store = LSSTAlertStore(":memory:")
+    try:
+        store.set_state(lsst_sync.CURSOR, dict(mjd_hi=61200, mjd_lo=61186, offset=10, done=False))
+        monkeypatch.setattr(store, "pending_enrichment_count", lambda: 200)
+        pages = MagicMock(side_effect=[{"scored": 3, "errors": 0},
+                                      {"scored": 5, "by_tag": {"rubin_all": 5}, "next_offset": 17, "errors": 0}])
+        monkeypatch.setattr(lsst_sync, "poll_live_antares_lsst", pages)
+        monkeypatch.setattr(lsst_sync, "poll_live_fink_lsst", lambda *a, **k: {"scored": 2})
+        monkeypatch.setattr(lsst_sync, "enrich_batch_sync", lambda *a, **k: {"errors": 0})
+        cycle = lsst_sync.sync_once(store, SimpleNamespace(v91_physics_fusion=True), None, threading.Event(), 1000)
+        assert [c.kwargs["max_total"] for c in pages.call_args_list] == [90, 5]
+        assert store.get_state(lsst_sync.CURSOR)["offset"] == 17
+        assert cycle["pending_after"] == 200
+    finally:
+        store.close()
+
+
+def test_catalog_recovery_uses_actual_distance_and_respects_direct_results():
+    from broker.lsst_enrichment import parse_antares_catalog_items, _merge_alternatives
+    ra, dec = 150.52727884668784, 1.3757057040356528
+    near = dict(catalog_name="gaia_dr3_gaia_source", ra=150.52728542136668, dec=1.3757118013105039,
+                radius=1.008, properties=dict(source_id=3835945178796313728, phot_g_mean_mag=16.402134,
+                                             phot_variable_flag="VARIABLE", parallax=0.025291))
+    vsx = dict(catalog_name="vsx", ra=150.52728, dec=1.37576, radius=1.008,
+               properties=dict(name="FASTT 451", type="RRAB", period="0.72892"))
+    wide = dict(near, ra=ra+0.01, properties=dict(source_id=123, phot_g_mean_mag=14))
+    cats = parse_antares_catalog_items([wide, vsx, near], (ra, dec))
+    assert cats[0]["sep_arcsec"] == .032
+    errors = [dict(catalog=k, matched=False, status="error") for k in ("GAIA_DR3", "VSX")]
+    (gaia, star), summary = _merge_alternatives(errors, "XMATCH_PARTIAL", cats)
+    assert gaia["provider"] == "ANTARES" and gaia["raw"]["source_id"] == "3835945178796313728"
+    assert gaia["mag_g"] == 16.402 and gaia["parallax_mas"] == .0253 and gaia["is_var"]
+    assert star["period_days"] == .72892 and summary.startswith("VSX:RRAB")
+    assert all("_alternative" not in c for c in cats)
+    direct = [dict(errors[0], status="ok")]
+    assert _merge_alternatives(direct, "UNCATALOGUED", parse_antares_catalog_items([near], (ra, dec)))[0] == direct
+    assert _merge_alternatives(errors, "", parse_antares_catalog_items([wide], (ra, dec)))[0] == errors
+    assert parse_antares_catalog_items([near])[0]["sep_arcsec"] is None
+    assert parse_antares_catalog_items([dict(near, extra={"separation": .22})])[0]["sep_arcsec"] == .22
+
+
+@pytest.fixture
+def retry_store(tmp_path):
+    db = LSSTAlertStore(tmp_path / "retry.db")
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+def _queue_test_object(db, oid="1", coords=(11, 22), sources=("GAIA_DR3",), legacy=False):
+    x, y = coords
+    db.upsert_alert(oid, _make_v2_score(), {"latest_mjd": 61000, "ra": x, "dec": y,
+                                          "fink_main_label": "ANTARES:ANT2020gkgyq"}, _make_phot([61000]))
+    payload = {"dia_object_id": oid, "ra_deg": x, "dec_deg": y, "summary": "XMATCH_PARTIAL",
+               "matches": [{"catalog": s, "matched": False, "status": "error"} for s in sources],
+               "antares_catalogs": [{"catalog": "gaia_dr3_gaia_source"}] if legacy else [],
+               "v91_physics_refined": {"top_class": "SNIa", "catalogs_used": []}}
+    assert db.update_enrichment(oid, score=_make_v2_score(), model_stage="v9.1",
+                                enriched_mjd=61000, enrich_payload=payload)
+    db._exec_write(lambda c: c.execute("UPDATE lsst_catalog_retry SET due=0"))
+
+
+def test_repair_after_restart_never_rescores(retry_store, monkeypatch):
+    import threading
+    from broker import lsst_retries as retry
+
+    db = retry_store
+    _queue_test_object(db, sources=("GAIA_DR3", "SIMBAD"))
+    db._exec_write(lambda c: c.execute("DELETE FROM lsst_catalog_retry"))
+    original = db.get_alert("1")
+    async def lookup(_, jobs, budget):
+        assert [j["catalog"] for j in jobs] == ["GAIA_DR3"]
+        return {("1", "GAIA_DR3"): dict(catalog="GAIA_DR3", status="ok", matched=True, match_name="Gaia DR3 42")}
+    monkeypatch.setattr(retry, "_lookup", lookup)
+    with_db = LSSTAlertStore(db.db_path)
+    try:
+        stats = retry.retry_during_idle(with_db, None, {}, threading.Event())
+    finally:
+        with_db.close()
+    assert stats["last"]["repaired"] == stats["repaired_total"] == 1
+    assert stats["queued"] == {"SIMBAD": 1, "GAIA_DR3": 0, "VSX": 0}
+    current = db.get_alert("1")
+    assert current["gaia_name"] == "Gaia DR3 42"
+    for field in ("model_stage", "probabilities", "top_prob", "latest_mjd", "enriched_mjd"):
+        assert current[field] == original[field]
+    payload = db.get_enrich_payload("1")
+    assert payload["v91_physics_refined"]["catalogs_used"] == []
+    assert payload["matches"][0]["post_score"]
+    assert payload["matches"][1]["status"] == "error"
+
+
+@pytest.mark.parametrize("race", ["coords", "newer", "manual"])
+def test_retry_loses_to_new_data_or_manual_refresh(retry_store, race):
+    from broker import lsst_retries as retry
+
+    db = retry_store
+    _queue_test_object(db)
+    jobs = db._exec_read(lambda c: retry._select(c, {}, {}, 1))
+    assert len(jobs) == 1
+    if race == "manual":
+        assert db.update_enrichment("1", score=_make_v2_score(), model_stage="v9.1", enriched_mjd=61000,
+                                    enrich_payload={"summary": "manual result", "matches": []})
+    else:
+        mjd = 61001 if race == "newer" else 61000
+        db.upsert_alert("1", _make_v2_score(), {"ra": 55 if race == "coords" else 11,
+                                               "dec": 22, "latest_mjd": mjd}, _make_phot([mjd]))
+    current = db.get_enrich_payload("1")
+    repaired = {("1", "GAIA_DR3"): dict(catalog="GAIA_DR3", status="ok", matched=False)}
+    out = db._exec_write(lambda c: retry._save(c, jobs, repaired, 10))
+    assert out["stale"] == 1 and not out["repaired"]
+    assert db.get_enrich_payload("1") == current
+    assert not db._exec_read(lambda c: retry._select(c, {}, {}, 10000))
+
+
+def test_per_catalog_retry_backoff_and_outage(retry_store, monkeypatch):
+    import threading
+    from broker import lsst_retries as retry
+    db = retry_store
+    _queue_test_object(db)
+    stopped = threading.Event()
+    down = {"checked": 20, "catalog_unavailable": {"GAIA_DR3": 20}}
+    out = retry.retry_during_idle(db, None, down, stopped)
+    assert out["queued"]["GAIA_DR3"] == 1 and out["last"]["attempted"] == 0
+    async def no_results(*args):
+        return {}
+    monkeypatch.setattr(retry, "_lookup", no_results)
+    assert retry.retry_during_idle(db, None, {}, stopped)["last"]["failed"] == 1
+    assert not retry.retry_during_idle(db, None, {}, stopped)["last"]["attempted"]
+    assert db.get_enrich_payload("1")["matches"][0]["status"] == "error"
+    q = db._exec_read(lambda c: c.execute("select failures,due from lsst_catalog_retry").fetchone())
+    assert q["failures"] == 1 and q["due"] > retry.time.time()
+
+
+def test_legacy_coordinate_recovery_during_outage(retry_store, monkeypatch):
+    import threading
+    from broker import lsst_retries as retry, lsst_enrichment as en
+
+    db = retry_store
+    _queue_test_object(db, legacy=True)
+    async def retrieve(locus_id, *, coords):
+        assert coords == (11, 22) and locus_id == "ANT2020gkgyq"
+        return en.parse_antares_catalog_items([
+            dict(ra=11.00001, dec=22, catalog_name="gaia_dr3_gaia_source",
+                 properties={"source_id": "1234567890123456789", "phot_g_mean_mag": 20})], coords)
+    monkeypatch.setattr(en, "fetch_antares_catalog_matches_async", retrieve)
+    down = {"checked": 20, "catalog_unavailable": {"GAIA_DR3": 20}}
+    out = retry.retry_during_idle(db, None, down, threading.Event())
+    assert out["last"]["repaired"] == 1
+    assert db.get_enrich_payload("1")["matches"][0]["provider"] == "ANTARES"
+
+
+def test_bounded_retry_timeout_leaves_failures_queued(retry_store, monkeypatch):
+    import asyncio
+    import threading
+    from broker import gaia_batch, lsst_retries as retry
+
+    db = retry_store
+    for i in range(12):
+        _queue_test_object(db, str(i))
+    async def timeout(client, coords):
+        await asyncio.sleep(60)
+    monkeypatch.setattr(gaia_batch, "query_gaia_batch", timeout)
+    out = retry.retry_during_idle(db, None, {}, threading.Event(), budget_s=.2)
+    assert out["queued"]["GAIA_DR3"] == 12
+    assert out["last"]["failed"] == 10
+    assert out["last"]["elapsed_seconds"] < 2
+
+
+def test_circuit_breaker_reopens(monkeypatch):
+    import asyncio
+    from broker.catalogs import CatalogMatcher
+
+    matcher = CatalogMatcher()
+    real = matcher.crossmatch_batch
+    calls = []
+    async def down(client, ra, dec, sem):
+        calls.append(ra)
+        return {"catalog": "GAIA_DR3", "matched": False, "status": "error"}
+    for method in ("query_simbad", "query_vsx", "query_gaia_dr3"):
+        monkeypatch.setattr(matcher, method, down)
+    for _ in range(3):
+        asyncio.run(real([(1, 2)]))
+    assert len(calls) == 6
+    matcher._batch_outages = {k: (v[0], 0) for k, v in matcher._batch_outages.items()}
+    asyncio.run(real([(1, 2)]))
+    assert len(calls) == 9
+
+
+def test_alternate_success_cannot_mask_direct_catalog_failure(retry_store, monkeypatch):
+    import threading
+    from broker import lsst_retries as retry
+    db = retry_store
+    for i in range(4):
+        _queue_test_object(db, str(i), legacy=i == 0)
+
+    async def partial(_, jobs, budget):
+        assert len(jobs) == 4
+        return {("0", "GAIA_DR3"): dict(catalog="GAIA_DR3", status="ok", provider="ANTARES",
+                                        matched=True, match_name="Gaia DR3 42")}
+    monkeypatch.setattr(retry, "_lookup", partial)
+    started = int(retry.time.time())
+    stats = retry.retry_during_idle(db, None, {}, threading.Event())
+    assert stats["last"]["repaired"] == 1 and stats["last"]["failed"] == 3
+    state = db.get_state("catalog_retry_scheduler")
+    assert state["resume_at"]["GAIA_DR3"] >= started + 300
+    assert state["single_gaia"]
+    jobs = db._exec_read(lambda c: retry._select(c, state, {}, started + 600))
+    assert len(jobs) == 1 and jobs[0]["via_antares"] == 0
+
+
+def test_scheduled_catalogs_repair_and_reuse_legacy_snapshot(retry_store, monkeypatch):
+    import asyncio
+    from broker import lsst_bulk as bulk
+    db = retry_store
+    _queue_test_object(db, sources=("GAIA_DR3", "VSX", "SIMBAD"))
+    original = db.get_alert("1")
+    events = []
+
+    async def gaia(client, coords, timeout_s):
+        events.append(("gaia", len(coords)))
+        return [dict(status="ok", catalog="GAIA_DR3", matched=False)] * len(coords)
+
+    async def submit(client, coords):
+        events.append(("submit", len(coords)))
+        return "private-id"
+
+    async def poll(client, job, coords):
+        assert job == "private-id" and coords == [(11, 22)]
+        return "completed", [dict(status="ok", catalog="SIMBAD", provider="SIMBAD Harvard", matched=False)]
+
+    async def cleanup(client, job):
+        events.append(("cleanup", job))
+
+    async def fetch(client, x, y):
+        events.append(("tile", (x, y)))
+        return {"version": "2026-10-18", "rows": [["133", "V", 11, 22, "RRAB", 0.72]]}
+
+    async def direct(*args):
+        return dict(catalog="VSX", status="error", matched=False)
+
+    for method, fn in (("query_gaia_async", gaia), ("submit_simbad", submit), ("poll_simbad", poll),
+                       ("delete_simbad", cleanup), ("fetch_tile", fetch)):
+        monkeypatch.setattr(bulk, method, fn)
+    matcher = SimpleNamespace(query_vsx=direct)
+    live = [(11.00001, 22)]
+    result, jobs = asyncio.run(bulk.scheduled_catalogs(db, matcher, live))
+    assert len(result) == 1
+    assert jobs["SIMBAD"]["state"] == "submitted"
+    assert "private-id" not in str(jobs)
+    assert result[0][0][1]["provider"] == "VizieR VSX"
+    assert ("gaia", 2) in events
+    result, jobs = asyncio.run(bulk.scheduled_catalogs(db, matcher, live))
+    assert jobs["SIMBAD"]["repaired"] == 1
+    assert events.count(("tile", (11, 23))) == 1
+    assert ("cleanup", "private-id") in events
+    assert db.get_alert("1")["probabilities"] == original["probabilities"]
+
+
+def test_simbad_recovery_rejects_stale_coordinates(retry_store, monkeypatch):
+    import asyncio
+    from broker import lsst_bulk as bulk
+    db = retry_store
+    _queue_test_object(db, sources=("SIMBAD",))
+    db.set_state(bulk._SIM_JOB, {"id": "old", "created": 1, "targets": [["1", 12, 22, 61000]]})
+    async def poll(*args):
+        return "completed", [dict(status="ok", catalog="SIMBAD", matched=False)]
+    async def remove(*args):
+        pass
+    monkeypatch.setattr(bulk, "poll_simbad", poll)
+    monkeypatch.setattr(bulk, "delete_simbad", remove)
+    _, stats = asyncio.run(bulk._simbad(db, None, [], 45))
+    assert stats["repaired"] == 0 and db.get_enrich_payload("1")["matches"][0]["status"] == "error"
+    assert db.get_state(bulk._SIM_JOB) == {}

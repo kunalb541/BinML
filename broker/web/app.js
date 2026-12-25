@@ -2596,6 +2596,120 @@ function buildLsstQueryParams(overrideLimit = null) {
   return qp;
 }
 
+function renderLsstStreamHealth(alerts) {
+  const count = n => Number.isFinite(n) ? n.toLocaleString() : '—';
+  const duration = n => Number.isFinite(n) ? `${n.toFixed(1)} s` : '—';
+  const stamp = iso => {
+    const time = Date.parse(iso);
+    return Number.isFinite(time) ? new Date(time).toISOString().slice(0, 19).replace('T', ' ') + ' UTC' : '—';
+  };
+  const cycle = alerts.last_sync_cycle;
+  setText('lsstHealthTime', cycle?.finished_utc
+    ? `${duration(cycle.elapsed_seconds)} · ${stamp(cycle.finished_utc).slice(11)}` : 'Waiting for a cycle');
+  setText('lsstHealthCycle', cycle?.finished_utc
+    ? `${stamp(cycle.finished_utc)} · ${count(cycle.errors)} errors · ` +
+      `${count(cycle.stage_b?.upgraded)} upgraded · ${count(cycle.stage_b?.cutouts_used)} used images · ${count(cycle.pending_after ?? alerts.enrichment?.pending)} pending`
+    : 'Waiting for a cycle');
+
+  const audit = alerts.backfill_audit;
+  const totals = audit?.totals;
+  setText('lsstHealthAudit', audit?.pages && totals
+    ? `Rolling window · ${count(audit.pages)} / ${count(audit.page_limit)} pages · ` +
+      `${count(totals.scanned)} scanned · ${count(totals.filtered)} filtered · ${count(totals.duplicates)} duplicates · ` +
+      `${count(totals.scored)} scored · ${count(totals.failed)} failed · ${count(totals.fetch_errors)} fetch errors · ` +
+      `${count(audit.retained_failed_ids)} failed IDs retained`
+    : 'Waiting for a page');
+
+  const jobs = cycle?.stage_b?.catalog_jobs;
+  const descriptions = {
+    completed: 'completed', timeout: 'timed out', overloaded: 'service busy', unavailable: 'unavailable',
+    cooldown: 'waiting to retry', invalid_response: 'invalid response', submitted: 'request sent',
+    pending: 'awaiting results', failed: 'request failed', idle: 'idle',
+    cached: 'using saved archive', updated: 'archive updated',
+  };
+  const lines = [];
+  for (const [source, label] of [['GAIA_DR3', 'Gaia DR3'], ['SIMBAD', 'SIMBAD'], ['VSX', 'VSX']]) {
+    const job = jobs?.[source];
+    if (!job) continue;
+    const parts = [label, descriptions[job.state] || 'status unknown'];
+    if (Number.isFinite(job.live)) parts.push(`${count(job.live)} live`);
+    if (Number.isFinite(job.repaired)) parts.push(`${count(job.repaired)} repaired`);
+    lines.push(parts.join(' · '));
+  }
+  setText('lsstHealthCatalogJobs', lines.join('\n') || 'Waiting for catalog results');
+
+  const retries = alerts.catalog_retries;
+  const q = retries?.queued;
+  setText('lsstHealthQueue', q
+    ? (retries.indexing ? 'Indexing past alerts · ' : '') +
+      `Queued · SIMBAD ${count(q.SIMBAD)} · VSX ${count(q.VSX)} · Gaia DR3 ${count(q.GAIA_DR3)} · ` +
+      `${count(retries.repaired_total)} repaired overall`
+    : 'Waiting for the queue');
+  const last = retries?.last;
+  setText('lsstHealthRetries', last?.finished_utc
+    ? `Last run ${stamp(last.finished_utc)} · ${duration(last.elapsed_seconds)} · ` +
+      `${count(last.attempted)} attempted · ${count(last.repaired)} repaired · ${count(last.failed)} failed · ${count(last.stale)} stale`
+    : '');
+}
+
+function markLsstReviewSelection(oid) {
+  document.querySelectorAll('#lsstReviewList [data-review-oid]').forEach(row => {
+    const current = row.dataset.reviewOid === oid;
+    row.classList.toggle('selected', current);
+    row.setAttribute('aria-current', String(current));
+  });
+}
+
+function renderLsstCatalogReview(review) {
+  const list = document.getElementById('lsstReviewList');
+  if (!list) return;
+  const items = Array.isArray(review?.items) ? review.items.slice(0, 10) : [];
+  const total = review?.total ?? items.length;
+  const label = !review ? 'Unavailable' : !total ? 'No suggestions' :
+    total > items.length ? `Newest ${items.length} of ${total.toLocaleString()}` : `${total} suggested`;
+  setText('lsstReviewCount', label);
+
+  // Keep the open drawer, scroll position and focused button across heartbeats.
+  const key = JSON.stringify(items);
+  if (state.lsst.reviewKey === key) return;
+  const focused = document.activeElement?.dataset?.reviewOid;
+  const scroll = list.scrollTop;
+  list.innerHTML = items.map(item => {
+    const type = item.catalog_class === 'RRL' ? 'RR Lyrae' : 'eclipsing binary';
+    const pct = (Number(item.model_prob) * 100).toFixed(1);
+    const detail = [`${Number(item.sep_arcsec).toFixed(3)}″`];
+    if (item.period_days != null) detail.push(`P ${Number(item.period_days).toFixed(3)} d`);
+    if (item.match_name) detail.push(item.match_name);
+    return `
+      <button type="button" class="queue-row" style="padding:8px 14px;outline-offset:-3px;overflow-wrap:anywhere"
+              aria-controls="lsstInspectorPanel" data-review-oid="${esc(item.dia_object_id)}">
+        <span class="q-line-1">
+          <span class="q-id mono">${esc(item.dia_object_id)}</span>
+          <span class="muted q-sub-right">${esc(formatShortDate(item.latest_mjd))}</span>
+        </span>
+        <span style="display:block;margin:3px 0;font-size:12px">Sky ${esc(item.model_class)} ${pct}% · VSX ${type} (${esc(item.catalog_type)})</span>
+        <span class="muted">${esc(detail.join(' · '))}</span>
+      </button>`;
+  }).join('');
+  state.lsst.reviewKey = key;
+  markLsstReviewSelection(state.lsst.currentItem?.dia_object_id);
+  if (focused) {
+    const target = Array.from(list.children).find(row => row.dataset.reviewOid === focused);
+    (target || document.querySelector('#lsstCatalogReview summary'))?.focus({ preventScroll: true });
+  }
+  list.scrollTop = scroll;
+}
+
+async function openLsstReview(event) {
+  const oid = event.target.closest('[data-review-oid]')?.dataset.reviewOid;
+  if (!oid) return;
+  await selectLsstObject(oid);
+  if (state.activeView === 'lsst' && state.lsst.selectedOid === oid &&
+      state.lsst.currentItem?.dia_object_id === oid && window.matchMedia('(max-width: 1180px)').matches) {
+    document.getElementById('lsstInspectorPanel')?.scrollIntoView({ block: 'start' });
+  }
+}
+
 async function refreshLsstStatus() {
   const st = await apiJson('/api/v1/lsst/status');
   state.lsst.status = st;
@@ -2608,6 +2722,22 @@ async function refreshLsstStatus() {
   if (a.extragalactic_count != null) setText('lsstKpiExgal', Number(a.extragalactic_count).toLocaleString());
   const pollTime = a.last_poll_utc ? `${String(a.last_poll_utc).slice(11, 16)} UTC` : 'ready';
   setText('lsstHeaderSync', `${total.toLocaleString()} live · ${pollTime}`);
+  const progress = a.enrichment;
+  const cycle = a.last_sync_cycle;
+  const label = document.getElementById('lsstEnrichment');
+  if (label && progress) {
+    const recovered = cycle?.stage_b?.catalog_recovered || {};
+    const missing = Object.entries(cycle?.stage_b?.catalog_unavailable || {})
+      .map(([name, n]) => [name, n - (recovered[name] || 0)]).filter(([, n]) => n > 0);
+    const partial = missing.length ? ' · Unresolved at scoring last cycle (' +
+      missing.map(([name, n]) => (name === 'GAIA_DR3' ? 'Gaia DR3' : name) + ' ' + n).join(', ') + ')' : '';
+    const waiting = progress.waiting_for_data ? ' · ' + progress.waiting_for_data.toLocaleString() + ' awaiting data' : '';
+    label.textContent = `${progress.v91_current.toLocaleString()} scored with v9.1 · ${progress.fallback.toLocaleString()} fallback · ${progress.pending.toLocaleString()} pending` + waiting + partial;
+    label.title = 'Counts include objects with stored photometry. Fallback means a previous model supplied the score. Flat light curves or missing coordinates need more data.' +
+      (cycle?.finished_utc ? ` Last completed cycle ${cycle.finished_utc} · ${cycle.errors} errors` : '');
+  }
+  renderLsstStreamHealth(a);
+  renderLsstCatalogReview(a.catalog_review);
   const dot = document.getElementById('lsstOnlineDot');
   if (dot) dot.classList.toggle('hidden', !st.online);
   const isV2 = Boolean(st.model?.is_v2 || (st.classes || []).length >= 19);
@@ -2624,6 +2754,7 @@ async function refreshLsstStatus() {
 }
 
 async function refreshLsstAlerts({ skipAutoSelect = false, forceSelectFirst = false, preserveScroll = false } = {}) {
+  const selectionAtRequest = state.lsst.selectAbort;
   const listEl = document.getElementById('lsstTableBody');
   const prevScroll = (preserveScroll && listEl) ? listEl.scrollTop : 0;
   const qp = buildLsstQueryParams();
@@ -2647,6 +2778,8 @@ async function refreshLsstAlerts({ skipAutoSelect = false, forceSelectFirst = fa
   if (preserveScroll && listEl) {
     listEl.scrollTop = prevScroll;
   }
+  // A review selection can arrive while the filtered list is still loading.
+  if (state.lsst.selectAbort !== selectionAtRequest) return;
   if (forceSelectFirst && state.lsst.alerts.length) {
     selectLsstObject(state.lsst.alerts[0].dia_object_id);
   } else if (!skipAutoSelect && !state.lsst.currentItem && state.lsst.alerts.length) {
@@ -2808,6 +2941,7 @@ async function selectLsstObject(oid, { throwOnError = false } = {}) {
 }
 
 function renderLsstInspector(item, phot) {
+  markLsstReviewSelection(item.dia_object_id);
   document.getElementById('lsstInspectorEmpty')?.classList.add('hidden');
   document.getElementById('lsstInspectorContent')?.classList.remove('hidden');
 
@@ -3004,76 +3138,124 @@ function renderLsstInspector(item, phot) {
   renderLsstActiveGraph();
 }
 
-function renderLsstCutout(item) {
-  const img = document.getElementById('lsstCutoutImg');
-  const fb = document.getElementById('lsstCutoutFallback');
-  const link = document.getElementById('lsstCutoutLink');
-  const cap = document.getElementById('lsstCutoutCaption');
-  if (!img || !item) return;
+const LSST_STAMPS = { science: 'Science', template: 'Template', difference: 'Difference' };
 
+function lsstSourceId(value) {
+  // Rubin IDs can be much larger than JavaScript's exact integer range.
+  if (typeof value !== 'string' && !Number.isSafeInteger(value)) return '';
+  return /^[1-9]\d{0,29}$/.test(String(value)) ? String(value) : '';
+}
+
+function clearLsstImage(img, message) {
+  const link = img.parentElement;
+  link.removeAttribute('href');
+  link.removeAttribute('title');
+  img.classList.add('hidden');
+  if (img.src.startsWith('blob:')) URL.revokeObjectURL(img.src);
+  img.removeAttribute('src');
+  const fb = link.querySelector('.obs-cutout-fallback');
+  fb.textContent = message;
+  fb.classList.remove('hidden');
+  link.querySelector('.obs-reticle')?.classList.add('hidden');
+}
+
+function showLsstImage(img, href, title) {
+  const link = img.parentElement;
+  img.alt = title;
+  img.classList.remove('hidden');
+  link.href = href;
+  link.title = title;
+  link.querySelector('.obs-cutout-fallback').classList.add('hidden');
+  link.querySelector('.obs-reticle')?.classList.remove('hidden');
+}
+
+async function loadLsstStamp(img, kind, oid, signal, point = null) {
+  const id = point && lsstSourceId(point.dsid);
+  clearLsstImage(img, 'Loading…');
+  // Only the object preview may use the latest source. A historical request
+  // without a verified ID must never silently switch observations.
+  if ((typeof oid === 'number' && !Number.isSafeInteger(oid)) || (point && !id)) {
+    clearLsstImage(img, 'No verified ID');
+    return;
+  }
+  const path = `/api/v1/lsst/alerts/${encodeURIComponent(oid)}/cutout?kind=${kind}`;
+  const exact = source => `${path}&dia_source_id=${source}`;
+  const label = LSST_STAMPS[kind];
+  try {
+    const res = await fetch(id ? exact(id) : path, { signal, cache: 'no-store' });
+    if (res.status === 502 && !signal.aborted) {
+      clearLsstImage(img, 'Image request failed · retry later');
+      if (!point) setText('lsstCutoutCaption', `Latest ${label} unavailable`);
+      return;
+    }
+    if (!res.ok || !res.headers.get('Content-Type')?.startsWith('image/png')) throw Error();
+    const source = lsstSourceId(res.headers.get('X-DiaSourceId'));
+    const band = (res.headers.get('X-Band') || '').toLowerCase();
+    const mjd = Number(res.headers.get('X-Mjd-Tai'));
+    if (res.headers.get('X-Cutout-Kind') !== kind ||
+        !source || !/^[ugrizy]$/.test(band) || !Number.isFinite(mjd) || mjd <= 0 ||
+        (point && (id !== source || band !== point.band || Math.abs(mjd - point.mjd) > 60 / 86400))) {
+      throw Error();
+    }
+    const blob = await res.blob();
+    if (signal.aborted) return;
+    img.src = URL.createObjectURL(blob);
+    await img.decode();
+    if (signal.aborted) return;
+    const title = `Rubin ${label} · ${band} · MJD TAI ${mjd.toFixed(6)} · diaSourceId ${source}`;
+    showLsstImage(img, exact(source), title);
+    if (!point) setText('lsstCutoutCaption', `Latest ${label} · ${band} band\nMJD TAI ${mjd.toFixed(6)}\ndiaSourceId ${source}`);
+  } catch {
+    if (signal.aborted) return;
+    clearLsstImage(img, 'Unavailable');
+    if (!point) setText('lsstCutoutCaption', `Latest ${label} unavailable`);
+  }
+}
+
+async function renderLsstCutout(item) {
+  const img = document.getElementById('lsstCutoutImg');
+  if (!img || !item) return;
+  state.lsst.previewAbort?.abort();
+  const ctrl = new AbortController();
+  state.lsst.previewAbort = ctrl;
   const mode = state.lsst.cutoutMode || 'sky';
   document.querySelectorAll('#lsstCutoutModeTabs .obs-mini-btn').forEach((b) => {
     b.classList.toggle('active', b.dataset.cutoutMode === mode);
+    b.setAttribute('aria-pressed', String(b.dataset.cutoutMode === mode));
   });
-
+  img.classList.toggle('pixelated-stamp', mode !== 'sky');
+  if (mode !== 'sky') {
+    setText('lsstCutoutCaption', `Latest ${LSST_STAMPS[mode]}`);
+    return loadLsstStamp(img, mode, item.dia_object_id, ctrl.signal);
+  }
+  clearLsstImage(img, 'Loading…');
   const ra = Number(item.ra_deg);
   const dec = Number(item.dec_deg);
-  const hasCoords = Number.isFinite(ra) && Number.isFinite(dec);
-  const raS = hasCoords ? ra.toFixed(6) : '';
-  const decS = hasCoords ? dec.toFixed(6) : '';
-
-  if (link && hasCoords) {
-    link.href = `https://www.legacysurvey.org/viewer?ra=${raS}&dec=${decS}&layer=ls-dr10&zoom=15`;
-  }
-
-  const skyFallbacks = hasCoords
-    ? [
-        { label: 'DESI DR10', url: `https://www.legacysurvey.org/viewer/jpeg-cutout?ra=${raS}&dec=${decS}&size=220&layer=ls-dr10&pixscale=0.262`, pixel: false },
-        { label: 'HiPS DR10', url: `https://alasky.cds.unistra.fr/hips-image-services/hips2fits?hips=CDS/P/DESI-Legacy-Surveys/DR10/color&width=220&height=220&fov=0.015&projection=TAN&coordsys=icrs&ra=${raS}&dec=${decS}&format=jpg`, pixel: false },
-        { label: 'DSS2 Color', url: `https://alasky.cds.unistra.fr/hips-image-services/hips2fits?hips=CDS/P/DSS2/color&width=220&height=220&fov=0.02&projection=TAN&coordsys=icrs&ra=${raS}&dec=${decS}&format=jpg`, pixel: false },
-      ]
-    : [];
-
-  const queue = [];
-  if ((mode === 'science' || mode === 'difference') && item.dia_object_id) {
-    queue.push({
-      label: mode === 'science' ? 'Rubin Sci' : 'Rubin Diff',
-      url: `/api/v1/lsst/alerts/${encodeURIComponent(item.dia_object_id)}/cutout?kind=${encodeURIComponent(mode)}`,
-      pixel: true,
-      isStamp: true,
-    });
-  }
-  queue.push(...skyFallbacks);
-
-  if (!queue.length) {
-    img.classList.add('hidden');
-    fb?.classList.remove('hidden');
-    if (cap) cap.textContent = 'No coords';
+  if (item.ra_deg == null || item.dec_deg == null || !Number.isFinite(ra) || !Number.isFinite(dec)) {
+    clearLsstImage(img, 'No coordinates');
+    setText('lsstCutoutCaption', 'Sky unavailable');
     return;
   }
-
-  let idx = 0;
-  const applyStep = (step) => {
-    img.classList.remove('hidden');
-    img.classList.toggle('pixelated-stamp', Boolean(step.pixel));
-    fb?.classList.add('hidden');
-    if (cap) cap.textContent = step.label;
-    img.src = step.url;
-  };
-  img.onerror = () => {
-    const failed = queue[idx];
-    idx += 1;
-    if (idx < queue.length) {
-      if (failed?.isStamp && state.lsst.cutoutMode === mode) {
-        if (cap) cap.textContent = `${queue[idx].label} (no stamp)`;
-      }
-      applyStep(queue[idx]);
-    } else {
-      img.classList.add('hidden');
-      fb?.classList.remove('hidden');
-    }
-  };
-  applyStep(queue[0]);
+  const raS = ra.toFixed(6);
+  const decS = dec.toFixed(6);
+  const viewer = `https://www.legacysurvey.org/viewer?ra=${raS}&dec=${decS}&layer=ls-dr10&zoom=15`;
+  const sources = [
+    ['DESI DR10', `https://www.legacysurvey.org/viewer/jpeg-cutout?ra=${raS}&dec=${decS}&size=220&layer=ls-dr10&pixscale=0.262`],
+    ['HiPS DR10', `https://alasky.cds.unistra.fr/hips-image-services/hips2fits?hips=CDS/P/DESI-Legacy-Surveys/DR10/color&width=220&height=220&fov=0.015&projection=TAN&coordsys=icrs&ra=${raS}&dec=${decS}&format=jpg`],
+    ['DSS2 Color', `https://alasky.cds.unistra.fr/hips-image-services/hips2fits?hips=CDS/P/DSS2/color&width=220&height=220&fov=0.02&projection=TAN&coordsys=icrs&ra=${raS}&dec=${decS}&format=jpg`],
+  ];
+  for (const [label, url] of sources) {
+    if (ctrl.signal.aborted) return;
+    setText('lsstCutoutCaption', label);
+    img.src = url;
+    try { await img.decode(); } catch { continue; }
+    if (!ctrl.signal.aborted) showLsstImage(img, label === 'DESI DR10' ? viewer : url, `${label} sky image`);
+    return;
+  }
+  if (!ctrl.signal.aborted) {
+    clearLsstImage(img, 'Sky unavailable');
+    setText('lsstCutoutCaption', 'Sky unavailable');
+  }
 }
 
 function renderLsstKnownCatalogs(item) {
@@ -3082,10 +3264,13 @@ function renderLsstKnownCatalogs(item) {
   const oid = String(item.dia_object_id || '');
   state.lsst.xmatchCache = state.lsst.xmatchCache || {};
   const cached = state.lsst.xmatchCache[oid];
-  if (cached) {
+  if (cached && cached.itemUpdatedAt === item.updated_at && (item.latest_mjd == null || (cached.enriched_mjd != null &&
+      Number(cached.enriched_mjd) >= Number(item.latest_mjd) - 1e-4)) &&
+      !(item.model_stage === 'v9.1' && !cached.v91_physics_refined)) {
     renderLsstXmatchCards(cached);
     return;
   }
+  delete state.lsst.xmatchCache[oid];
   const cards = [];
   if (item.tns_name) {
     cards.push(`
@@ -3121,7 +3306,7 @@ function renderLsstKnownCatalogs(item) {
   }
   const isPersistedV9 = Boolean(
     item.model_stage &&
-    String(item.model_stage).startsWith('v9') &&
+    item.model_stage === 'v9.1' &&
     item.enriched_mjd != null &&
     (item.latest_mjd == null || Number(item.enriched_mjd) >= Number(item.latest_mjd) - 1e-4)
   );
@@ -3155,6 +3340,13 @@ function renderLsstXmatchCards(data) {
   const matches = data.matches || [];
   for (const m of matches) {
     const cat = String(m.catalog || '').replace('GAIA_DR3', 'Gaia DR3');
+    const mirror = m.provider === 'VizieR VSX' || m.provider === 'SIMBAD Harvard';
+    const origin = [
+      m.provider && `via ${m.provider}${mirror ? ' mirror' : ''}`,
+      m.archive_version && `archive ${m.archive_version}`,
+    ].filter(Boolean).join(' · ');
+    const sourceNote = origin ? `<div class="lsst-xm-sub">${esc(origin)}</div>` : '';
+    const retryNote = m.post_score ? '<div class="lsst-xm-sub">Checked after scoring · Score unchanged</div>' : '';
     const sep = m.sep_arcsec != null ? `${Number(m.sep_arcsec).toFixed(2)}″` : '';
     if (m.matched) {
       const subParts = [];
@@ -3167,16 +3359,23 @@ function renderLsstXmatchCards(data) {
           <div class="lsst-xm-top"><span class="lsst-xm-cat">${esc(cat)}</span><span class="lsst-xm-sep mono">${esc(sep)}</span></div>
           <div class="lsst-xm-name">${esc(m.match_name || m.otype || 'Matched')}</div>
           <div class="lsst-xm-sub">${esc(subParts.join(' · ') || 'Catalog counterpart')}</div>
+          ${sourceNote}
+          ${retryNote}
         </div>`);
     } else {
       cards.push(`
         <div class="lsst-xm-card">
-          <div class="lsst-xm-top"><span class="lsst-xm-cat">${esc(cat)}</span><span class="lsst-xm-sep mono">${m.status === 'error' ? 'Timeout' : 'No match'}</span></div>
+          <div class="lsst-xm-top"><span class="lsst-xm-cat">${esc(cat)}</span><span class="lsst-xm-sep mono">${m.status === 'error' ? 'Unavailable' : 'No match'}</span></div>
           <div class="lsst-xm-sub">${m.status === 'error' ? 'Upstream catalog unavailable' : 'No source within cone radius'}</div>
+          ${sourceNote}
+          ${retryNote}
         </div>`);
     }
   }
-  const antCats = data.antares_catalogs || [];
+  // A mirror and the same catalog in ANTARES represent one catalog hit.
+  const folded = new Set(matches.filter(m => m.matched).map(m =>
+    m.catalog === 'GAIA_DR3' ? 'gaia_dr3_gaia_source' : String(m.catalog).toLowerCase()));
+  const antCats = (data.antares_catalogs || []).filter(ac => !folded.has(String(ac.catalog).toLowerCase()));
   for (const ac of antCats) {
     const sep = ac.sep_arcsec != null ? `${Number(ac.sep_arcsec).toFixed(2)}″` : '';
     const extraParts = [];
@@ -3192,7 +3391,22 @@ function renderLsstXmatchCards(data) {
       </div>`);
   }
   const nHit = matches.filter((m) => m.matched).length + antCats.length;
-  setText('lsstXmatchSummary', nHit > 0 ? `${data.summary || 'Matched'} · ${nHit} catalog hit${nHit === 1 ? '' : 's'}` : 'No catalog match within search cone');
+  setText('lsstXmatchSummary', nHit > 0 ? `${data.summary || 'Matched'} · ${nHit} catalog hit${nHit === 1 ? '' : 's'}` :
+    matches.some(m => m.status === 'error') ? 'Catalog lookup incomplete' : 'No catalog match within search cone');
+
+  const review = data.catalog_review;
+  if (review?.catalog === 'VSX' && ['RRL', 'EB'].includes(review.catalog_class)) {
+    const type = review.catalog_class === 'RRL' ? 'an RR Lyrae star' : 'an eclipsing binary';
+    const distance = Number(review.sep_arcsec).toFixed(3);
+    const confidence = (Number(review.model_prob) * 100).toFixed(1);
+    cards.unshift(`
+      <div class="lsst-xm-card" role="note" style="grid-column:1 / -1;border-color:var(--c-warn)">
+        <div class="lsst-xm-cat" style="color:var(--c-warn)">Review suggested</div>
+        <div class="lsst-xm-name">BinML sky prior · ${esc(review.model_class)} (${confidence}%)</div>
+        <div class="lsst-xm-sub">VSX lists ${type} (${esc(review.catalog_type)}) ${distance}″ away.
+          Check whether it is the same source. The model score is unchanged.</div>
+      </div>`);
+  }
 
   const mm = data.v91_physics_refined || data.v5_cutout_refined || data.v32_refined;
   if (mm && mm.top_class) {
@@ -3203,7 +3417,7 @@ function renderLsstXmatchCards(data) {
           const arr = ['LC'];
           const catsUsed = mm.catalogs_used || data.v32_refined?.catalogs_used || [];
           for (const c of catsUsed) arr.push(c);
-          if (data.v5_cutout_refined) arr.push('3-ch Cutout');
+          if (mm === data.v5_cutout_refined) arr.push('3-ch Cutout');
           return arr;
         })();
     const cset = Array.isArray(mm.conformal_set_95) && mm.conformal_set_95.length
@@ -3226,6 +3440,17 @@ function renderLsstXmatchCards(data) {
       if (mInfo.diff_dipole_ratio != null) diagParts.push(`dipole ${Number(mInfo.diff_dipole_ratio).toFixed(2)}`);
     }
     const subLine = [cset, diagParts.join(' · ')].filter(Boolean).join(' · ');
+    const usedStamp = mm === data.v5_cutout_refined ||
+      (mm === data.v91_physics_refined && mods.includes('Cutout'));
+    const source = usedStamp && lsstSourceId(mm.dia_source_id);
+    const stamp = [];
+    if (source) {
+      const meta = mm.stamp_meta || {};
+      stamp.push('Model input · highest |SNR| cutout', `diaSourceId ${source}`);
+      if (/^[ugrizy]$/.test(meta.band)) stamp.push(`${meta.band} band`);
+      if (Number.isFinite(meta.mjd_tai)) stamp.push(`MJD TAI ${meta.mjd_tai.toFixed(6)}`);
+      if (Number.isFinite(meta.psf_flux_njy)) stamp.push(`PSF flux ${meta.psf_flux_njy.toFixed(2)} nJy`);
+    }
     const badgeTitle = data.v91_physics_refined
       ? 'BinML v9.1 Multimodal Physics'
       : (data.v5_cutout_refined ? 'BinML v5 Multimodal Refined' : 'BinML v3.2 Catalog Refined');
@@ -3237,6 +3462,7 @@ function renderLsstXmatchCards(data) {
         </div>
         <div class="lsst-xm-name">${esc(mm.top_class)} <span class="mono" style="opacity:.85">${esc(pct)}</span></div>
         <div class="lsst-xm-sub">${esc(subLine || 'Multimodal physics refinement')}</div>
+        ${source ? `<div class="lsst-xm-sub" style="overflow-wrap:anywhere">${esc(stamp.join(' · '))}. The selected and latest images may show other observations.</div>` : (mm === data.v91_physics_refined && !mods.includes('Cutout') ? '<div class="lsst-xm-sub">This prediction used no image features.</div>' : '')}
       </div>`);
   }
   grid.innerHTML = cards.join('');
@@ -3253,9 +3479,11 @@ async function runLsstXmatch({ silent = false } = {}) {
   if (btn) { btn.disabled = true; btn.textContent = 'Querying…'; }
   if (!silent && grid) grid.innerHTML = '<div class="muted" style="font-size:12px">Querying BinML v9.1 physics + SIMBAD, AAVSO VSX, Gaia DR3, and ANTARES catalogs…</div>';
   try {
-    const res = await apiJson(`/api/v1/lsst/alerts/${encodeURIComponent(oid)}/xmatch`, { method: 'POST' });
+    const res = await apiJson(`/api/v1/lsst/alerts/${encodeURIComponent(oid)}/xmatch${silent ? '' : '?refresh=true'}`, { method: 'POST' });
     state.lsst.xmatchCache = state.lsst.xmatchCache || {};
-    state.lsst.xmatchCache[oid] = res;
+    if (state.lsst.selectedOid !== oid || state.lsst.currentItem?.latest_mjd !== item.latest_mjd ||
+        state.lsst.currentItem?.updated_at !== item.updated_at) return;
+    state.lsst.xmatchCache[oid] = { ...res, itemUpdatedAt: item.updated_at };
     if (state.lsst.selectedOid === oid) renderLsstXmatchCards(res);
   } catch (err) {
     if (!silent && grid) grid.innerHTML = `<div class="muted" style="font-size:12px">Cross-match failed: ${esc(err.message)}</div>`;
@@ -3265,7 +3493,14 @@ async function runLsstXmatch({ silent = false } = {}) {
   }
 }
 
+const EPOCH_STAMPS = { science: 'lsstEpochImgSci', template: 'lsstEpochImgTmp', difference: 'lsstEpochImgDiff' };
+
 function resetLsstEpochCutout() {
+  state.lsst.epochAbort?.abort();
+  for (const imgId of Object.values(EPOCH_STAMPS)) {
+    const img = document.getElementById(imgId);
+    if (img) clearLsstImage(img, 'Unavailable');
+  }
   state.lsst.selectedEpochIdx = -1;
   document.getElementById('lsstEpochCutoutStrip')?.classList.add('hidden');
   const hint = document.getElementById('lsstEpochCutoutHint');
@@ -3284,9 +3519,12 @@ function renderLsstEpochCutout(epochIdx) {
     resetLsstEpochCutout();
     return;
   }
+  state.lsst.epochAbort?.abort();
+  const ctrl = new AbortController();
+  state.lsst.epochAbort = ctrl;
   state.lsst.selectedEpochIdx = epochIdx;
   const pt = pts[epochIdx];
-  const oid = String(item.dia_object_id || '');
+  const oid = item.dia_object_id;
   strip.classList.remove('hidden');
   hint?.classList.add('hidden');
 
@@ -3295,12 +3533,15 @@ function renderLsstEpochCutout(epochIdx) {
     bandEl.textContent = pt.band || '—';
     bandEl.style.background = LSST_BAND_COLORS[pt.band] || '#38BDF8';
   }
-  setText('lsstEpochMjd', `MJD ${pt.mjd.toFixed(3)} · ${pt.utc}`);
+  setText('lsstEpochMjd', `MJD ${pt.mjd.toFixed(6)} · ${pt.utc}`);
   const magTxt = Number.isFinite(pt.mag)
-    ? `AB Mag ${pt.mag.toFixed(3)}${Number.isFinite(pt.err) && pt.err > 0 ? ` ± ${pt.err.toFixed(3)}` : ''}`
+    ? `${pt.negative ? 'AB mag of |ΔF|' : 'AB mag'} ${pt.mag.toFixed(3)}${Number.isFinite(pt.err) && pt.err > 0 ? ` ± ${pt.err.toFixed(3)}` : ''}`
     : 'Detection';
   setText('lsstEpochMag', magTxt);
-  setText('lsstEpochSourceId', pt.dsid ? `diaSourceId ${pt.dsid}` : `diaObjectId ${oid} (latest stamp)`);
+  setText('lsstEpochSourceId', pt.dsid ? `diaSourceId ${pt.dsid}` : 'No source ID for this detection');
+  setText('lsstEpochNote', pt.negative
+    ? 'Negative residual. Science contains less flux than the reference template.'
+    : 'Science shows the observation. Template is the reference. Difference shows the residual after subtraction.');
   setText('lsstEpochCounter', `${epochIdx + 1} / ${pts.length}`);
 
   const prevBtn = document.getElementById('btnLsstEpochPrev');
@@ -3308,29 +3549,9 @@ function renderLsstEpochCutout(epochIdx) {
   if (prevBtn) prevBtn.disabled = epochIdx <= 0;
   if (nextBtn) nextBtn.disabled = epochIdx >= pts.length - 1;
 
-  const qsDsid = pt.dsid ? `&dia_source_id=${encodeURIComponent(pt.dsid)}` : '';
-  const specs = [
-    { kind: 'science', imgId: 'lsstEpochImgSci', fbId: 'lsstEpochFbSci', linkId: 'lsstEpochLinkSci' },
-    { kind: 'template', imgId: 'lsstEpochImgTmp', fbId: 'lsstEpochFbTmp', linkId: 'lsstEpochLinkTmp' },
-    { kind: 'difference', imgId: 'lsstEpochImgDiff', fbId: 'lsstEpochFbDiff', linkId: 'lsstEpochLinkDiff' },
-  ];
-  for (const s of specs) {
-    const im = document.getElementById(s.imgId);
-    const fb = document.getElementById(s.fbId);
-    const lk = document.getElementById(s.linkId);
-    if (!im) continue;
-    const url = `/api/v1/lsst/alerts/${encodeURIComponent(oid)}/cutout?kind=${s.kind}${qsDsid}`;
-    if (lk) lk.href = url;
-    im.classList.remove('hidden');
-    fb?.classList.add('hidden');
-    im.onerror = () => {
-      im.classList.add('hidden');
-      if (fb) {
-        fb.textContent = 'Unavailable';
-        fb.classList.remove('hidden');
-      }
-    };
-    im.src = url;
+  for (const [kind, imgId] of Object.entries(EPOCH_STAMPS)) {
+    const img = document.getElementById(imgId);
+    if (img) loadLsstStamp(img, kind, oid, ctrl.signal, pt);
   }
 
   // Draw crisp vertical epoch cursor line on the ANTARES Plotly chart (without re-fetching!)
@@ -3631,7 +3852,7 @@ async function renderLsstProbCurve(item) {
       steps.push({
         color: '#64748B', bg: 'rgba(100,116,139,0.07)', border: 'rgba(100,116,139,0.24)',
         title: 'TNS Status',
-        badge: 'Uncatalogued',
+        badge: 'No TNS match on file',
         date: 'Not yet reported',
         sub: 'No match in ANTARES TNS',
       });
@@ -3663,6 +3884,8 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
   const refBtn = document.getElementById('btnLsstGraphRefresh');
   state.lsst.epochPoints = [];
   resetLsstEpochCutout();
+  document.getElementById('lsstNegativeFluxNote')?.classList.add('hidden');
+  setText('lsstGraphSourceNote', '');
   renderLsstProbCurve(item);
 
   if (state.lsst.antaresAbort) state.lsst.antaresAbort.abort();
@@ -3675,7 +3898,8 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
     if (refBtn) refBtn.disabled = true;
   }
 
-  let data = state.lsst.antaresCache[oid];
+  const cached = state.lsst.antaresCache[oid];
+  let data = cached?.latestMjd === item.latest_mjd && cached?.nObs === item.n_valid_obs ? cached?.payload : null;
   if (!data) {
     plotEl.classList.remove('hidden');
     if (window.Plotly) {
@@ -3688,7 +3912,8 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
       const qs = forceRefresh ? '?refresh=1' : '';
       data = await apiJson(`/api/v1/lsst/alerts/${encodeURIComponent(oid)}/antares-lightcurve${qs}`, { signal: ctrl.signal });
       if (ctrl.signal.aborted || state.lsst.selectedOid !== oid) return;
-      state.lsst.antaresCache[oid] = data;
+      if (data.dia_object_id != null && String(data.dia_object_id) !== oid) throw Error('Mismatched Rubin object');
+      state.lsst.antaresCache[oid] = { latestMjd: item.latest_mjd, nObs: item.n_valid_obs, payload: data };
     } catch (err) {
       if (err.name === 'AbortError') return;
       if (window.Plotly) {
@@ -3723,6 +3948,9 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
   const lims = data.mag_lim || [];
   const isUls = data.is_upper_limit || [];
   const dsids = data.dia_source_id || [];
+  const negatives = data.is_negative || [];
+  const source = data.source === 'rubin_converted' ? 'Stored photometry' : 'ANTARES';
+  setText('lsstGraphSourceNote', source);
 
   // Apply range window (Full history vs Last 30d) cleanly
   let maxAllMjd = -Infinity;
@@ -3741,20 +3969,23 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
     const m = Number(mjds[i]);
     if (!Number.isFinite(m) || m < minWindowMjd) continue;
     const b = String(bands[i] || '').toLowerCase();
-    if (!byBand[b]) byBand[b] = { dx: [], dy: [], de: [], du: [], ux: [], uy: [], uu: [] };
+    if (!byBand[b]) byBand[b] = { dx: [], dy: [], de: [], du: [], symbol: [], ux: [], uy: [], uu: [] };
     const utcStr = formatUtcDate(m);
     if (m < minMjd) minMjd = m;
     if (m > maxMjd) maxMjd = m;
     if (!isUls[i] && mags[i] != null && Number.isFinite(Number(mags[i]))) {
       const magV = Number(mags[i]);
       const errV = Number(errs[i] ?? 0);
-      const dsidV = dsids[i] ? String(dsids[i]) : '';
+      const dsidV = lsstSourceId(dsids[i]);
+      const negative = negatives[i] === true;
       const epIdx = epochPts.length;
-      epochPts.push({ mjd: m, utc: utcStr, band: b, mag: magV, err: errV, dsid: dsidV });
+      epochPts.push({ mjd: m, utc: utcStr, band: b, mag: magV, err: errV, dsid: dsidV, negative });
       byBand[b].dx.push(m);
       byBand[b].dy.push(magV);
       byBand[b].de.push(errV);
-      byBand[b].du.push([utcStr, epIdx, dsidV ? 'Click for Sci/Diff cutout' : '']);
+      byBand[b].symbol.push(negative ? 'diamond' : 'circle');
+      byBand[b].du.push([utcStr, epIdx, dsidV ? 'Click for images' : 'No source ID',
+        negative ? 'Negative residual · AB mag of |ΔF|' : 'AB mag']);
       visMjds.push(m);
       visPts += 1;
     } else if (lims[i] != null && Number.isFinite(Number(lims[i]))) {
@@ -3767,6 +3998,8 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
   }
   state.lsst.epochPoints = epochPts;
   resetLsstEpochCutout();
+  const hasNegative = epochPts.some(pt => pt.negative);
+  document.getElementById('lsstNegativeFluxNote')?.classList.toggle('hidden', !hasNegative);
 
   // Detect authentic Rubin seasonal gaps (>= 60 days between consecutive epochs)
   const gapShapes = [];
@@ -3807,16 +4040,16 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
         type: 'scatter', mode: 'markers', name: `${b} (${nB})`,
         x: g.dx, y: g.dy, customdata: g.du,
         error_y: state.lsst.antaresShowErr ? { type: 'data', array: g.de, visible: true, thickness: 1.0, width: 0, color: `${col}66` } : undefined,
-        marker: { color: col, size: 6.5, opacity: 0.94, line: { color: '#07080A', width: 0.5 } },
-        hovertemplate: `<b>${b}</b> (From ANTARES) · MJD <b>%{x:.3f}</b> (%{customdata[0]})<br>AB Mag <b>%{y:.3f}</b> · <i>%{customdata[2]}</i><extra></extra>`,
+        marker: { color: col, size: 7, symbol: g.symbol, opacity: 0.94, line: { color: '#07080A', width: 0.5 } },
+        hovertemplate: `<b>${b}</b> (${source}) · MJD <b>%{x:.6f}</b> (%{customdata[0]})<br>%{customdata[3]} <b>%{y:.3f}</b> · <i>%{customdata[2]}</i><extra></extra>`,
       });
     }
     if (g.ux.length) {
       traces.push({
         type: 'scatter', mode: 'markers', name: `${b} lim`, showlegend: !g.dx.length,
         x: g.ux, y: g.uy, customdata: g.uu,
-        marker: { color: 'rgba(0,0,0,0)', size: 6.0, opacity: 0.55, symbol: 'triangle-down-open', line: { color: col, width: 1.2 } },
-        hovertemplate: `<b>${b}</b> 5σ limit (From ANTARES) · MJD <b>%{x:.3f}</b> (%{customdata})<br>Mag &gt; <b>%{y:.2f}</b><extra></extra>`,
+        marker: { color: col, size: 7.0, opacity: 0.70, symbol: 'triangle-down-open', line: { width: 1.2 } },
+        hovertemplate: `<b>${b}</b> 5σ limit (${source}) · MJD <b>%{x:.3f}</b> (%{customdata})<br>Mag &gt; <b>%{y:.2f}</b><extra></extra>`,
       });
     }
   }
@@ -3825,7 +4058,7 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
   if (!traces.length) {
     Plotly.react(plotEl, [], {
       paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)', font: PLOTLY_FONT,
-      annotations: [{ text: rangeMode === '30d' ? 'No observations in the last 30 days — switch to Full history' : 'No positive AB magnitude detections available from ANTARES for this object', showarrow: false, font: { color: '#9CA3B2', size: 12 } }],
+      annotations: [{ text: rangeMode === '30d' ? 'No observations in the last 30 days — switch to Full history' : 'No photometry available for this object', showarrow: false, font: { color: '#9CA3B2', size: 12 } }],
     }, { displayModeBar: false, responsive: true });
     return;
   }
@@ -3836,8 +4069,8 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
     margin: { l: 58, r: 16, t: 24, b: 42 },
     font: PLOTLY_FONT,
     hoverlabel: PLOTLY_HOVERLABEL,
-    xaxis: makeObsidianAxis(`MJD (${minMjd.toFixed(1)} → ${maxMjd.toFixed(1)}) · ${visPts.toLocaleString()} obs · From ANTARES`, { tickformat: '.1f', separatethousands: false }),
-    yaxis: makeObsidianAxis('AB Magnitude (bright ↑) · From ANTARES', { autorange: 'reversed' }),
+    xaxis: makeObsidianAxis(`MJD (${minMjd.toFixed(1)} → ${maxMjd.toFixed(1)}) · ${visPts.toLocaleString()} obs · ${source}`, { tickformat: '.1f', separatethousands: false }),
+    yaxis: makeObsidianAxis(hasNegative ? 'AB magnitude of |ΔF|' : 'AB magnitude', { autorange: 'reversed' }),
     shapes: gapShapes,
     annotations: gapAnnots,
     legend: {
@@ -3852,6 +4085,7 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
     plotEl.removeAllListeners('plotly_click');
   }
   plotEl.on('plotly_click', (evt) => {
+    if (ctrl.signal.aborted || state.lsst.selectedOid !== oid) return;
     const pt = evt?.points?.[0];
     if (!pt || !Array.isArray(pt.customdata)) return;
     const epIdx = Number(pt.customdata[1]);
@@ -4554,6 +4788,7 @@ function wireEvents() {
   });
 
   // Live Rubin / LSST view controls
+  document.getElementById('lsstReviewList')?.addEventListener('click', openLsstReview);
   document.querySelectorAll('#lsstPriorMode .seg-btn').forEach((b) => {
     b.addEventListener('click', () => {
       state.lsst.priorMode = b.dataset.prior;
@@ -4716,7 +4951,7 @@ function wireEvents() {
     await refreshLsstAlerts({ forceSelectFirst: true });
   });
 
-  // In-flow Observation Cutout Mode (Sky / Rubin Sci / Rubin Diff)
+  // In-flow Observation Cutout Mode (Sky / Rubin Sci / Template / Difference)
   document.querySelectorAll('#lsstCutoutModeTabs .obs-mini-btn').forEach((b) => {
     b.addEventListener('click', () => {
       state.lsst.cutoutMode = b.dataset.cutoutMode || 'sky';
@@ -4744,11 +4979,10 @@ function wireEvents() {
   });
   document.getElementById('btnLsstOpenEpochCutouts')?.addEventListener('click', () => {
     const pts = state.lsst.epochPoints || [];
-    if (pts.length > 0) {
-      renderLsstEpochCutout(pts.length - 1);
-    } else if (state.lsst.currentItem) {
-      showToast('No detection epochs available yet for cutouts');
+    for (let i = pts.length - 1; i >= 0; i--) {
+      if (pts[i].dsid) return renderLsstEpochCutout(i);
     }
+    showToast('No detection with a source ID is available');
   });
   document.getElementById('btnLsstRunXmatch')?.addEventListener('click', () => runLsstXmatch());
   document.getElementById('btnLsstEpochPrev')?.addEventListener('click', () => {
@@ -4793,7 +5027,7 @@ function wireEvents() {
       ? `${mm.top_class} (${(Number(mm.top_prob) * 100).toFixed(1)}%, ${mmTag}; ${stageLabel}: ${it.top_class} ${(Number(it.top_prob) * 100).toFixed(1)}%)`
       : `${it.top_class} (${(Number(it.top_prob) * 100).toFixed(1)}%, ${stageLabel})`;
     const cset = (mm?.conformal_set_95 || it.conformal_set_95 || []).join(', ');
-    const tnsLine = it.tns_name ? `${it.tns_name}${it.tns_type ? ` (${it.tns_type})` : ''}` : 'Uncatalogued in TNS/VSX';
+    const tnsLine = it.tns_name ? `${it.tns_name}${it.tns_type ? ` (${it.tns_type})` : ''}` : 'No TNS or VSX match on file';
     const report = [
       `Rubin/LSST Transient Candidate — LSST diaObjectId ${oid}`,
       `RA (J2000): ${raStr} | Dec (J2000): ${decStr}`,
@@ -4835,7 +5069,7 @@ function wireEvents() {
         e.preventDefault();
         document.getElementById('globalLookupInput')?.focus();
       } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        if (!state.lsst.alerts.length) return;
+        if (e.target.closest?.('#lsstCatalogReview') || !state.lsst.alerts.length) return;
         e.preventDefault();
         const idx = state.lsst.alerts.findIndex((a) => a.dia_object_id === state.lsst.selectedOid);
         const next = e.key === 'ArrowDown'

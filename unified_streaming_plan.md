@@ -1,0 +1,97 @@
+# Bramhaand unified streaming
+
+## Deployed on 25 December 2026
+
+The public [Rubin status endpoint](https://www.bramhaand.com/api/v1/lsst/status) reports the model bundle, the counts of current v9.1 scores, fallbacks and pending objects, and the last completed worker cycle. The count of cataloged objects includes historical backfill. It cannot establish complete coverage of the Rubin stream. The [web readiness endpoint](https://www.bramhaand.com/api/v1/ready) covers the Roman application and its database.
+
+| Component | Live behavior |
+| --- | --- |
+| Web | `roman-binml:v2.37.1`, container `roman-binml`, loopback port 8080 behind nginx. Background polling disabled. Roman serves 120 replay events. Interactive cross-match reads shared storage on every request and checks the observation date. |
+| Worker | Worker image `roman-binml:v2.37.1`, container `roman-binml-ingestor`. Launches `binml-broker ingest-daemon --poll-seconds 25`. Up to half a CPU and 700 MiB. The delay starts after a cycle finishes. |
+| Rubin | ANTARES and Fink HTTP polling, adaptive time slices, and Stage B in batches of 20. Identified solar-system-only tracklets filtered. Known ANTARES loci skipped when unchanged. New observations invalidate stale enrichments. |
+| Optional streams | Kafka requires a configured source, credentials where applicable, and the Kafka-capable worker image. The ten-class Roman v2.2 sidecar needs its own validated ONNX bundle and calibration metadata. Neither is active here. |
+
+## Reading Rubin images in v2.37.1
+
+Click a detection on the light curve to open **Science**, **Template** and **Difference** for one observation. Science shows the exposure and Template shows the reference. The Difference image is the signed residual after image matching and subtraction. The images use separate display stretches. Compare the signed flux rather than the apparent brightness of individual PNGs. A bright source in the template can be consistent with a negative detection. See [Rubin’s explanation of subtraction](https://www.rubin.community/t/cutout-types-in-alerts/10619) and [Fink photometry](https://doc.lsst.fink-broker.org/data/photometry/).
+
+- Diamonds denote negative difference flux. Their plotted magnitude uses the absolute flux. Open triangles denote upper limits. The magnitude API returns `is_negative` alongside `is_upper_limit`. The stored photometry CSV retains the signed flux and leaves the ordinary AB magnitude blank for negative values.
+- [Fink identifies each detection by diaSourceId](https://doc.lsst.fink-broker.org/services/api/imagesearch/). Keep these integers as strings in JavaScript. Each panel checks the ID, band, time and image kind. Older stored data can recover an ID only from a unique match in band and time with consistent signed flux. Missing data leaves the panel unavailable. Sky imagery is confined to Sky mode.
+- The preview uses the latest verified observation. The model selects the detection with the largest absolute reported signal-to-noise ratio. New refinements store the selected band, time and signed PSF flux when image features are used. Stream health reports how many upgraded predictions used cutouts. Classifications can use other inputs when images are missing.
+- Verified PNGs can be reused for one hour by exact object, source and channel. The latest observation is resolved from an index cached for two minutes. The broker retries HTTP 502, 503 or 504 once on image or source lookups unless the provider specifies a retry delay. Background batches share a budget of three retries.
+- The review list shows the ten newest qualifying disagreements between the sky-prior classifier and AAVSO VSX. These are suggestions for inspection. They leave the classifications intact.
+
+### Live checks on 25 December 2026
+
+Across 12 observations, all 36 PNGs matched their named array best by pixel rank correlation, including four observations where the original FITS primary planes also agreed with the arrays. An upstream gateway outage interrupted the initial check. After recovery, the public broker returned the same 36 grayscale pixel grids as Fink. Two examples illustrate the sign convention.
+
+| Object | Detection | Band | Science flux (nJy) | Template flux (nJy) | Difference PSF flux (nJy) |
+| --- | --- | --- | ---: | ---: | ---: |
+| [171387543027712216](https://www.bramhaand.com/?view=lsst&oid=171387543027712216) | 171387543027712216 | z | 60,612 | 167,634 | −104,378 |
+| [171387544719065196](https://www.bramhaand.com/?view=lsst&oid=171387544719065196) | 171387544719065196 | z | 18,735 | 4,876 | +13,687 |
+
+Run `python -m pytest tests/test_rubin_stamps.py tests/test_lsst_signed_lightcurve.py tests/test_catalog_review.py` and `node --test tests/test_rubin_cutouts.cjs` for offline regression checks. Tests use simulated responses. A specific historical screenshot requires the source ID to reproduce exactly.
+
+## Catalog routes introduced in v2.36
+
+The live alert queue and pending catalog checks are different counts. An alert can already have a valid physics score while more than one external lookup is pending. In the Rubin queue, open **Stream health** and compare per-source queue counts and job results over several cycles. Repairs count successful checks, including a completed cone search with no counterpart. A successful lookup does not establish a scientific identification.
+
+On December 25 the [CDS service notice](https://simbad.cds.unistra.fr/) reported degraded Strasbourg services. The main SIMBAD route returned 404, the Harvard service reported no available synchronous connection and IDIA timed out. The Gaia ESA response identified a full synchronous queue of 150 jobs. The VSX API returned a gateway timeout. The same direct failures were observed on the workstation and Lightsail. Retrying the same direct queries could not keep up with new alerts.
+
+The scheduled worker now uses these routes. The interactive cross-match button still requests direct checks.
+
+- **Gaia DR3** uses one temporary asynchronous ESA TAP job with up to 40 cones. Fresh observations take priority. Older direct checks can fill the rest. Results are validated before assigning the nearest source to each position and the worker requests job cleanup. Invalid or unavailable replies trigger backoff. One production-host test returned 33 positive results from 40 positions.
+- **SIMBAD** uses a Harvard TAP job of up to 80 queued positions. The worker records a private job handle in SQLite, checks it on a subsequent pass and requests deletion after a terminal response or 30 minutes. The website shows the job state without its handle. A mirror result represents the mirror's data. The CDS notice dates Harvard's snapshot to October 14, 2026.
+- **VSX** retains direct checks with a 15-minute pause after an outage. One archived [VizieR VSX](https://vizier.idia.ac.za/viz-bin/VizieR-3?-source=B%2Fvsx%2Fvsx) field can be fetched per cycle. Each field covers a two-degree square with a search margin. Only positive counterparts within five arcseconds can repair a missing match. The page labels the archived source and date. Missing archival results leave the live check outstanding.
+- **Review flags** compare a high-confidence sky-prior prediction (at least 90%) to a close VSX match within one arcsecond. The initial mappings cover unambiguous RR Lyrae types and eclipsing systems with measured periods of at most a day. A discrepancy is a review prompt. A nearby catalog entry may be a different source. No scores or training data are changed.
+
+The settings below describe earlier releases where their routes differ. The current worker continues checking the ANTARES fallback during its idle interval. It does not send a second synchronous Gaia or SIMBAD request during that interval.
+
+## Catalog repairs and backfill audit in v2.35
+
+The worker uses up to 12 seconds of the existing 25-second idle interval for catalog repairs. Each idle pass allows up to two historical ANTARES loci and one direct catalog provider. The direct Gaia lookup can group ten positions into one request. After a failed group the next eligible probe uses one position. The v2.35.1 worker accounts for direct service availability separately from successful ANTARES recoveries. Incomplete replies remain retryable.
+
+- The SQLite queue is keyed by object and catalog. A fresh failed match waits five minutes. Failed retries back off to one day. The worker indexes earlier records in 500-row transactions and resumes after restarts. Each record can have several missing catalogs. Successful queries with no counterpart count as resolved lookups.
+- After two completely failed Stage B batches for a provider, its background calls pause for two minutes. Continued failures increase that pause to 15 minutes. The idle worker skips direct providers that were entirely unavailable in the last batch. Interactive requests are independent.
+- On the initial scan the worker can revisit an ANTARES locus to verify a candidate from an older payload without measured separation. Recovered matches on the cross-match response have `post_score=true`. They can update the displayed counterpart and searchable metadata. They never rewrite an existing model prediction, its input history or observation date. Results from changed observations, coordinates or a concurrent replacement are discarded.
+- Open **Stream health** in the Rubin queue. The [JSON status](https://www.bramhaand.com/api/v1/lsst/status) includes `alerts.catalog_retries` for queue counts by source and most recent attempt results. Check `indexing` before comparing queue sizes. `alerts.backfill_audit` covers up to 128 recent ANTARES historical page attempts. Filtered, duplicate, scored and failed rows sum to consumed rows. Fetch errors are separate, and an invalid page cannot move the cursor. Repeated page visits count again. Failed locus IDs stay in SQLite for targeted recovery and are excluded from public responses.
+
+## Stage B scheduling in v2.34
+
+Each full batch reserves five of twenty slots for the oldest eligible observation times. The remaining fifteen go to the newest eligible records, including stale scores. The eligibility check requires stored photometry, coordinates and an active class prediction. The Flat guard only returns Flat and Active probabilities, so those records stay searchable while awaiting additional data. New usable photometry can release a prior base-only attempt. A current physics score retains its existing protection.
+
+The four mutually exclusive counters in `alerts.enrichment` add up to `with_photometry`. Current v9.1 scores and previous fallback attempts are counted first. Remaining records are split into `pending` and `waiting_for_data`. Use `pending_after` from successive completed cycles to measure actual queue change. The one-time change in the meaning of pending must be excluded from throughput comparisons.
+
+At 100 or more eligible records, the worker reduces the historical ANTARES allowance from 60 to 2–10 records per pass, depending on the number already scored by live polling. The existing cursor records the actual consumed offset. This deliberately slows the historical survey during catch-up. Live traffic can still exceed the worker's capacity.
+
+The three external catalogs share a connection pool and the existing concurrency ceiling. A failed round across all SIMBAD mirrors, two consecutive VSX failures or four consecutive Gaia failures pause further lookups of that catalog in the batch. v2.35 adds longer pauses during sustained failures. Check `last_sync_cycle.stage_b.catalog_unavailable` for affected objects per source. This includes `catalog_deferred`, the subset skipped after failures. `partial_catalog_rows` counts affected objects once. These are separate from job errors. Inference can still use available features. An unavailable catalog cannot establish the absence of a match. Already saved partial matches are retrievable and can be refreshed via the existing cross-match endpoint with `refresh=true`. v2.35 schedules incomplete catalogs individually.
+
+## Catalog distances and recovery in v2.34.1
+
+The ANTARES field `radius` describes the catalog search radius. Prior versions stored that value as the angular separation. New records use the angular distance between the alert and counterpart coordinates, with the ANTARES locus separation retained as a display fallback. Cached legacy distances are suppressed by the cross-match API. Previous scores are retained until a refresh or subsequent observation. Avoid combining old and corrected distance features in model evaluations.
+
+After a failed direct lookup, a Gaia DR3 source within three arcseconds or a VSX record within five arcseconds can supply the match. Both require coordinates and identifying data. A completed direct query including a negative result wins. The broker records `provider=ANTARES` with `direct_status=error`. The worker reports `catalog_recovered` separately. Subtract those counts per catalog from `catalog_unavailable` to get unresolved lookups. The page does this automatically. No additional network requests are made for this fallback.
+
+In a production-side check for `ANT2020gkgyq` with direct errors simulated, ANTARES identified FASTT 451 at 0.196 arcseconds and Gaia DR3 3835945178796313728 at 0.032 arcseconds. The previous value of 1.008 arcseconds applied to both. This checks the field transformation on one real object. It cannot establish population-wide accuracy.
+
+## Incident and recovery
+
+A batch spawned temporary reader threads. Process-wide lists kept their SQLite connections alive after exit. At the 1,024 descriptor limit the server could no longer accept health checks. Repeated error logging filled the root filesystem. The 36.6 GB log was trimmed after preserving samples.
+
+The new connection owner lasts only as long as its thread. An isolated comparison using three workers and both stores went from 7 to 128 descriptors in ten batches on v2.32. The repair finished 240 batches at 10, peaking at 11 between batches. The descriptor limit was the same in both runs. Each running container has three 10 MB rotating logs.
+
+The old ANTARES cursor could move beyond the part of a page actually consumed. The old position is saved under `cursor_before_pagination_fix`. A new sweep began at the stored head plus 0.05 days. Rechecking previously scanned windows is intentional. Individual source failures and changing upstream catalogs can still cause gaps.
+
+## Operation
+
+The running host uses Docker directly. [Lightsail Compose settings](deploy/lightsail-streaming.yml) record the equivalent split layout for recreation with the existing image and bind mount. The generic Compose file uses a different volume. Only one scheduled ingestion process should write to the live feed. The web process needs its existing admin env file. The polling worker does not need that token.
+
+- Inspect `alerts.last_sync_cycle` for finished time, source results, errors and Stage B counts. A process heartbeat means a loop completed, even if a source had errors. Check `alerts.enrichment` for score coverage. The worker health check allows 10 minutes for startup and checks for a completed cycle within 15 minutes.
+- Image v2.37.1 retains the deployed ONNX bundles and the split worker configuration. To roll back, stop both containers and preserve their data mount. Restore the previous web and worker containers with their original environment and cursor. Start the web container before the worker. Only one ingestion worker should run at a time.
+
+## Next engineering priorities
+
+1. **Track successful recovery over time.** Compare the rate of resolved catalog queries against new failures for each provider. Sample direct and fallback matches on the same coordinates before changing the model or the ordering of sources. Keep post-score repairs separate from the original inference.
+2. **Recover gaps.** Retry individual ANTARES scoring failures from the retained ledger with backoff. Compare distinct objects with an independent source for several nights before claiming complete coverage. A single newest-observation watermark can miss late arrivals.
+3. **Make return visits useful.** Let users save a filter, see what changed since their last visit, and export a feed restricted to fresh classifications. Label fallback predictions and show the observation time behind each score.
+4. **Activate additional streams only with real inputs.** Validate Kafka schema and replay behavior against recorded packets before switching source. Check the Roman bundle's class order, preprocessing, calibration, and conformal coverage on held-out reference events. Preserve replay as a visibly distinct mode.

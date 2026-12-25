@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
@@ -65,6 +66,34 @@ def summarize_xmatch(matches: List[Dict[str, Any]]) -> str:
     return "UNCATALOGUED"
 
 
+def gaia_match(row, sep, count):
+    """Map the same DR3 columns from the ESA query and ANTARES into model inputs."""
+    (src_id, _, _, mag_g, bp_rp, plx, plx_snr, pm, pmra, pmdec,
+     ruwe, p_star, p_gal, p_qso, var_flag, _) = row
+    return {
+        "catalog": "GAIA_DR3",
+        "matched": True,
+        "match_name": f"Gaia DR3 {src_id}",
+        "otype": "QSO" if (p_qso is not None and float(p_qso) > 0.7) else ("Galaxy" if (p_gal is not None and float(p_gal) > 0.7) else "Star"),
+        "sep_arcsec": round(sep, 3),
+        "mag_g": None if mag_g is None else round(float(mag_g), 3),
+        "g_mag": None if mag_g is None else round(float(mag_g), 3),
+        "bp_rp": None if bp_rp is None else round(float(bp_rp), 3),
+        "parallax_mas": None if plx is None else round(float(plx), 4),
+        "plx_snr": None if plx_snr is None else round(float(plx_snr), 3),
+        "pm": None if pm is None else round(float(pm), 3),
+        "pmra": None if pmra is None else round(float(pmra), 3),
+        "pmdec": None if pmdec is None else round(float(pmdec), 3),
+        "ruwe": None if ruwe is None else round(float(ruwe), 3),
+        "p_star": None if p_star is None else round(float(p_star), 4),
+        "p_gal": None if p_gal is None else round(float(p_gal), 4),
+        "p_qso": None if p_qso is None else round(float(p_qso), 4),
+        "is_var": str(var_flag or "").strip().upper() == "VARIABLE",
+        "status": "ok",
+        "raw": {"source_id": str(src_id), "n_within_radius": count},
+    }
+
+
 class CatalogMatcher:
     """Async rate-limited cross-matcher against SIMBAD, AAVSO VSX, and Gaia DR3.
 
@@ -73,6 +102,7 @@ class CatalogMatcher:
     """
 
     def __init__(self, timeout_s: float = 8.0, max_concurrent: int = 3):
+        self._batch_outages = {}
         self.timeout_s = float(timeout_s)
         self.max_concurrent = max(1, int(max_concurrent))
         self._sem_loop: Optional[asyncio.AbstractEventLoop] = None
@@ -123,7 +153,9 @@ class CatalogMatcher:
                     )
                 resp.raise_for_status()
                 payload = resp.json()
-                rows = payload.get("data") or []
+                rows = payload["data"]
+                if not isinstance(rows, list):
+                    raise ValueError("Invalid SIMBAD TAP rows")
                 if not rows:
                     return {"catalog": "SIMBAD", "matched": False, "status": "ok", "raw": {"count": 0, "mirror": tap_url}}
                 main_id, otype, ra_m, dec_m, dist_deg = rows[0]
@@ -166,6 +198,8 @@ class CatalogMatcher:
             resp.raise_for_status()
             data = resp.json()
             vsx_root = data.get("VSXObjects") if isinstance(data, dict) else None
+            if not isinstance(data, dict) or "VSXObjects" not in data:
+                raise ValueError("Invalid VSX response")
             objs = vsx_root.get("VSXObject") if isinstance(vsx_root, dict) else []
             if isinstance(objs, dict):
                 objs = [objs]
@@ -243,40 +277,65 @@ class CatalogMatcher:
                 )
             resp.raise_for_status()
             payload = resp.json()
-            rows = payload.get("data") or []
+            rows = payload["data"]
+            if not isinstance(rows, list):
+                raise ValueError("Invalid Gaia TAP rows")
             if not rows:
                 return {"catalog": "GAIA_DR3", "matched": False, "status": "ok", "raw": {"count": 0}}
-            (
-                src_id, ra_g, dec_g, mag_g, bp_rp, plx, plx_snr, pm, pmra, pmdec,
-                ruwe, p_star, p_gal, p_qso, var_flag, dist_deg,
-            ) = rows[0]
+            ra_g, dec_g, dist_deg = rows[0][1], rows[0][2], rows[0][-1]
             sep = float(dist_deg) * 3600.0 if dist_deg is not None else (
                 angular_sep_deg(ra_deg, dec_deg, float(ra_g), float(dec_g)) * 3600.0
             )
-            return {
-                "catalog": "GAIA_DR3",
-                "matched": True,
-                "match_name": f"Gaia DR3 {src_id}",
-                "otype": "QSO" if (p_qso is not None and float(p_qso) > 0.7) else ("Galaxy" if (p_gal is not None and float(p_gal) > 0.7) else "Star"),
-                "sep_arcsec": round(sep, 3),
-                "mag_g": None if mag_g is None else round(float(mag_g), 3),
-                "g_mag": None if mag_g is None else round(float(mag_g), 3),
-                "bp_rp": None if bp_rp is None else round(float(bp_rp), 3),
-                "parallax_mas": None if plx is None else round(float(plx), 4),
-                "plx_snr": None if plx_snr is None else round(float(plx_snr), 3),
-                "pm": None if pm is None else round(float(pm), 3),
-                "pmra": None if pmra is None else round(float(pmra), 3),
-                "pmdec": None if pmdec is None else round(float(pmdec), 3),
-                "ruwe": None if ruwe is None else round(float(ruwe), 3),
-                "p_star": None if p_star is None else round(float(p_star), 4),
-                "p_gal": None if p_gal is None else round(float(p_gal), 4),
-                "p_qso": None if p_qso is None else round(float(p_qso), 4),
-                "is_var": str(var_flag or "").strip().upper() == "VARIABLE",
-                "status": "ok",
-                "raw": {"source_id": str(src_id), "n_within_radius": len(rows)},
-            }
+            return gaia_match(rows[0], sep, len(rows))
         except Exception as exc:
             return {"catalog": "GAIA_DR3", "matched": False, "status": "error", "raw": {"error": str(exc)}}
+
+    async def crossmatch_batch(self, coords: List[Tuple[float, float]]):
+        """Pool connections and bound retries independently for each catalog per batch."""
+        sem = self._shared_sem()
+        headers = {"User-Agent": "BinML-Roman-Broker/1.0 (https://roman.bramhaand.com)"}
+
+        async def column(name, query, threshold, concurrency):
+            # Avoid spending every cycle on a completely unavailable service.
+            # Explicit interactive crossmatches are independent of this schedule.
+            streak, resume_at = self._batch_outages.get(name, (0, 0))
+            if time.monotonic() < resume_at:
+                return [dict(catalog=name, status="error", matched=False,
+                             raw={"deferred": True, "error": "Catalog cooling down"}) for _ in coords]
+            failures = 0
+            limit = asyncio.Semaphore(concurrency)
+
+            async def lookup(ra, dec):
+                nonlocal failures
+                async with limit:
+                    if failures >= threshold:
+                        return {"catalog": name, "status": "error", "matched": False,
+                                "raw": {"deferred": True, "error": "Catalog unavailable this batch"}}
+                    try:
+                        result = await query(client, ra, dec, sem=sem)
+                    except Exception as exc:
+                        result = {"catalog": name, "status": "error", "matched": False,
+                                  "raw": {"error": str(exc)}}
+                    failures = failures + 1 if result.get("status") == "error" else 0
+                    return result
+
+            results = await asyncio.gather(*(lookup(*pair) for pair in coords))
+            if results and all(r.get("status") == "error" for r in results):
+                streak += 1
+                pause = 0 if streak < 2 else min(900, 120 * 2 ** min(3, streak - 2))
+                self._batch_outages[name] = (streak, time.monotonic() + pause)
+            else:
+                self._batch_outages.pop(name, None)
+            return results
+
+        async with httpx.AsyncClient(headers=headers, follow_redirects=False) as client:
+            columns = await asyncio.gather(
+                # One failed SIMBAD lookup already tried all three mirrors.
+                column("SIMBAD", self.query_simbad, 1, 1),
+                column("VSX", self.query_vsx, 2, 1),
+                column("GAIA_DR3", self.query_gaia_dr3, 4, self.max_concurrent),
+            )
+        return [(list(row), summarize_xmatch(list(row))) for row in zip(*columns)]
 
     async def crossmatch_all(self, ra_deg: float, dec_deg: float) -> Tuple[List[Dict[str, Any]], str]:
         """Query SIMBAD, AAVSO VSX, and Gaia DR3 concurrently using the shared rate-limit semaphore."""

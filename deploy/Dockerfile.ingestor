@@ -19,7 +19,7 @@ WORKDIR /app
 
 COPY pyproject.toml README.md LICENSE ./
 RUN pip install --upgrade pip "setuptools>=77.0.3" wheel && \
-    pip install numpy onnxruntime httpx pyarrow pandas duckdb pydantic confluent-kafka fastavro && \
+    pip install numpy onnxruntime fastapi uvicorn httpx pyarrow pandas duckdb pydantic confluent-kafka fastavro && \
     useradd -r -u 10001 -m broker && \
     mkdir -p /data /app/models && \
     chown -R broker:broker /data

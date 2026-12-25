@@ -65,6 +65,7 @@ docker build -f deploy/Dockerfile -t roman-binml:v2.0 .
 
 docker rm -f roman-binml 2>/dev/null || true
 docker run -d --name roman-binml --restart unless-stopped --memory 1500m \
+  --log-driver json-file --log-opt max-size=10m --log-opt max-file=3 \
   -p 127.0.0.1:8080:8080 \
   -v /srv/roman-binml/data:/data \
   --env-file /srv/roman-binml/broker.env \

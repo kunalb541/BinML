@@ -13,6 +13,8 @@ import json
 import logging
 import math
 import threading
+import time
+from collections import Counter
 from typing import Any, Dict, List, Optional, Sequence
 from urllib.parse import quote
 
@@ -20,15 +22,18 @@ import httpx
 import numpy as np
 
 from pipeline.lsst.classes_lsst_v2 import broad5_prob_dict
+from .catalogs import gaia_match, summarize_xmatch
+from .db import angular_sep_deg
 from .ingest.antares_lsst import ANTARES_V2_API_BASE
 from .ingest.fink_lsst import FINK_LSST_API_BASE, fetch_fink_objects_batch
 from .lsst_db import LSSTAlertStore
+from .rubin_stamps import stamp_request, stamp_request_async
 from .lsst_scorer import _build_conformal_set, _superclass_probs_v1
 
 log = logging.getLogger(__name__)
 
 _FINK_SRC_COLS = (
-    "r:diaSourceId,r:snr,r:midpointMjdTai,"
+    "r:diaObjectId,r:diaSourceId,r:band,r:snr,r:midpointMjdTai,"
     "r:extendedness,r:reliability,r:apFlux,r:psfFlux,r:psfFluxErr,"
     "r:templateFlux,r:templateFluxErr,r:scienceFlux,r:scienceFluxErr,"
     "r:ixx,r:iyy,r:ixxPSF,r:iyyPSF,r:psfChi2,r:psfNdata,r:isDipole,"
@@ -58,17 +63,72 @@ def resolve_antares_locus_id(row: Dict[str, Any]) -> Optional[str]:
     return None
 
 
-def parse_antares_catalog_items(items: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _number(value):
+    try:
+        n = float(value)
+        return n if math.isfinite(n) else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _alternative(cn, props, sep):
+    """Accept only identified counterparts within the original direct search cone."""
+    if cn == "vsx" and sep <= 5 and props.get("name") and props.get("type"):
+        return dict(catalog="VSX", matched=True, status="ok", match_name=str(props["name"]),
+                    otype=str(props["type"]), period_days=_number(props.get("period")),
+                    sep_arcsec=round(sep, 3), raw={})
+    if cn == "gaia_dr3_gaia_source" and sep <= 3:
+        sid = str(props.get("source_id") or "")
+        if not sid.isdigit() or not int(sid) or _number(props.get("phot_g_mean_mag")) is None:
+            return None
+        fields = ("phot_g_mean_mag", "bp_rp", "parallax", "parallax_over_error", "pm", "pmra",
+                  "pmdec", "ruwe", "classprob_dsc_combmod_star", "classprob_dsc_combmod_galaxy",
+                  "classprob_dsc_combmod_quasar")
+        row = [sid, None, None, *(_number(props.get(k)) for k in fields), props.get("phot_variable_flag"), None]
+        match = gaia_match(row, sep, None)
+        match["raw"].pop("n_within_radius")
+        return match
+
+
+def _merge_alternatives(matches, summary, catalogs):
+    alternatives = {}
+    for item in catalogs:
+        match = item.pop("_alternative", None)
+        if match:
+            alternatives[match["catalog"]] = match
+    replaced = False
+    output = []
+    for direct in matches:
+        match = alternatives.get(direct["catalog"])
+        if direct.get("status") == "error" and match:
+            output.append(dict(match, provider="ANTARES", direct_status="error"))
+            replaced = True
+        else:
+            output.append(direct)
+    return output, summarize_xmatch(output) if replaced else summary
+
+
+def parse_antares_catalog_items(items: Sequence[Dict[str, Any]], coords=None) -> List[Dict[str, Any]]:
     out_cats: List[Dict[str, Any]] = []
     seen: set[str] = set()
-    for it in items:
-        if not isinstance(it, dict):
-            continue
+    def distance(it):
+        ra, dec = _number(it.get("ra")), _number(it.get("dec"))
+        if coords is not None and ra is not None and dec is not None and 0 <= ra <= 360 and abs(dec) <= 90:
+            return angular_sep_deg(*coords, ra, dec) * 3600, "coordinates"
+        sep = _number((it.get("extra") or {}).get("separation"))
+        if sep is not None and sep >= 0:
+            return sep, "locus"
+        return math.inf, None
+
+    ranked = [(distance(it), it) for it in items if isinstance(it, dict)]
+    for (rad, method), it in sorted(ranked, key=lambda pair: pair[0][0]):
         cn = str(it.get("catalog_name") or (it.get("attributes") or {}).get("catalog_name") or "").strip()
         if not cn or cn in seen:
             continue
         props = it.get("properties") or (it.get("attributes") or {}).get("properties") or {}
-        rad = it.get("radius")
+        if not isinstance(props, dict):
+            continue
+        counterpart = _alternative(cn, props, rad) if method == "coordinates" else None
         name_val = (
             props.get("name")
             or props.get("main_id")
@@ -108,7 +168,9 @@ def parse_antares_catalog_items(items: Sequence[Dict[str, Any]]) -> List[Dict[st
                 "catalog": cn,
                 "match_name": str(name_val),
                 "otype": str(otype_val) if otype_val else None,
-                "sep_arcsec": round(float(rad), 2) if rad is not None else None,
+                "sep_arcsec": round(rad, 3) if method else None,
+                "separation_source": method,
+                **({"_alternative": counterpart} if counterpart else {}),
                 "extra": extra,
             }
         )
@@ -118,41 +180,43 @@ def parse_antares_catalog_items(items: Sequence[Dict[str, Any]]) -> List[Dict[st
     return out_cats
 
 
-def _extract_cutout_dict(srows: Any, cutout_json: Any = None) -> Optional[Dict[str, Any]]:
-    if not isinstance(srows, list) or not srows:
-        return None
-    valid_s = [x for x in srows if isinstance(x, dict) and x.get("r:diaSourceId") is not None]
-    if not valid_s:
-        return {"dia_sources": srows}
-    best_s = max(valid_s, key=lambda x: abs(float(x.get("r:snr") or 0.0)))
-    dsid = str(best_s["r:diaSourceId"])
-    out_d: Dict[str, Any] = {"dia_source_id": dsid, "dia_sources": srows}
-    if (
-        isinstance(cutout_json, dict)
-        and cutout_json.get("b:cutoutScience") is not None
-        and cutout_json.get("b:cutoutTemplate") is not None
-        and cutout_json.get("b:cutoutDifference") is not None
-    ):
-        out_d["science"] = cutout_json["b:cutoutScience"]
-        out_d["template"] = cutout_json["b:cutoutTemplate"]
-        out_d["difference"] = cutout_json["b:cutoutDifference"]
-    return out_d
+def _object_sources(rows, oid):
+    if not isinstance(rows, list):
+        return []
+    return [r for r in rows if isinstance(r, dict) and str(r.get("r:diaObjectId")) == oid]
 
 
-def _best_source_id(srows: Any) -> Optional[str]:
-    if not isinstance(srows, list) or not srows:
+def _best_source(rows):
+    # Use the same detection for the stamp request and the stored provenance.
+    valid = (r for r in rows if str(r.get("r:diaSourceId")).isdigit())
+    return max(valid, key=lambda r: abs(_number(r.get("r:snr")) or 0.0), default=None)
+
+
+def _extract_cutout_dict(srows, selected, cutout_json=None):
+    if not srows:
         return None
-    valid_s = [x for x in srows if isinstance(x, dict) and x.get("r:diaSourceId") is not None]
-    if not valid_s:
-        return None
-    best_s = max(valid_s, key=lambda x: abs(float(x.get("r:snr") or 0.0)))
-    return str(best_s["r:diaSourceId"])
+    out = {"dia_sources": srows}
+    if selected is None or not isinstance(cutout_json, dict):
+        return out
+    # Fink sends Difference first. JSON order cannot determine model channels.
+    channels = {name.lower(): cutout_json.get("b:cutout" + name)
+                for name in ("Science", "Template", "Difference")}
+    if all(value is not None for value in channels.values()):
+        out.update(channels)
+        out["dia_source_id"] = str(selected["r:diaSourceId"])
+        out["stamp_meta"] = {
+            "mjd_tai": _number(selected.get("r:midpointMjdTai")),
+            "band": selected.get("r:band"),
+            "psf_flux_njy": _number(selected.get("r:psfFlux")),
+        }
+    return out
 
 
 async def fetch_antares_catalog_matches_async(
     locus_id: Optional[str],
     *,
     api_base: str = ANTARES_V2_API_BASE,
+    coords=None,
 ) -> List[Dict[str, Any]]:
     if not locus_id:
         return []
@@ -162,7 +226,7 @@ async def fetch_antares_catalog_matches_async(
             if r.status_code != 200:
                 return []
             items = r.json().get("data") or []
-        return parse_antares_catalog_items(items)
+        return parse_antares_catalog_items(items, coords)
     except Exception:
         return []
 
@@ -171,6 +235,7 @@ def fetch_antares_catalog_matches(
     locus_id: Optional[str],
     *,
     api_base: str = ANTARES_V2_API_BASE,
+    coords=None,
     client: Optional[httpx.Client] = None,
 ) -> List[Dict[str, Any]]:
     if not locus_id:
@@ -182,7 +247,7 @@ def fetch_antares_catalog_matches(
         if r.status_code != 200:
             return []
         items = r.json().get("data") or []
-        return parse_antares_catalog_items(items)
+        return parse_antares_catalog_items(items, coords)
     except Exception:
         return []
     finally:
@@ -204,16 +269,17 @@ async def fetch_fink_cutouts_and_sources_async(
     base = api_base.rstrip("/")
     try:
         async with httpx.AsyncClient(timeout=6.0, follow_redirects=True) as cli:
-            rs = await cli.post(f"{base}/api/v1/sources", json={"diaObjectId": oid_str, "columns": _FINK_SRC_COLS})
+            rs = await stamp_request_async(cli, f"{base}/api/v1/sources", json={"diaObjectId": oid_str, "columns": _FINK_SRC_COLS})
             if rs.status_code != 200:
                 return None
-            srows = rs.json()
-            dsid = _best_source_id(srows)
-            if not dsid:
-                return _extract_cutout_dict(srows)
-            rc = await cli.post(f"{base}/api/v1/cutouts", json={"diaSourceId": dsid, "kind": "All", "output-format": "array"})
+            srows = _object_sources(rs.json(), oid_str)
+            selected = _best_source(srows)
+            if selected is None:
+                return _extract_cutout_dict(srows, None)
+            dsid = str(selected["r:diaSourceId"])
+            rc = await stamp_request_async(cli, f"{base}/api/v1/cutouts", json={"diaSourceId": dsid, "kind": "All", "output-format": "array"})
             cj = rc.json() if rc.status_code == 200 else None
-            return _extract_cutout_dict(srows, cj)
+            return _extract_cutout_dict(srows, selected, cj)
     except Exception:
         return None
 
@@ -224,6 +290,7 @@ def fetch_fink_cutouts_and_sources_sync(
     *,
     api_base: str = FINK_LSST_API_BASE,
     client: Optional[httpx.Client] = None,
+    retry_budget=None,
 ) -> Optional[Dict[str, Any]]:
     if scorer is None or not (getattr(scorer, "v5_cutout_fusion", None) or getattr(scorer, "v91_physics_fusion", None)):
         return None
@@ -234,16 +301,19 @@ def fetch_fink_cutouts_and_sources_sync(
     cli = client or httpx.Client(timeout=6.0, follow_redirects=True)
     base = api_base.rstrip("/")
     try:
-        rs = cli.post(f"{base}/api/v1/sources", json={"diaObjectId": oid_str, "columns": _FINK_SRC_COLS})
+        rs = stamp_request(cli, f"{base}/api/v1/sources", retry_budget=retry_budget,
+                           json={"diaObjectId": oid_str, "columns": _FINK_SRC_COLS})
         if rs.status_code != 200:
             return None
-        srows = rs.json()
-        dsid = _best_source_id(srows)
-        if not dsid:
-            return _extract_cutout_dict(srows)
-        rc = cli.post(f"{base}/api/v1/cutouts", json={"diaSourceId": dsid, "kind": "All", "output-format": "array"})
+        srows = _object_sources(rs.json(), oid_str)
+        selected = _best_source(srows)
+        if selected is None:
+            return _extract_cutout_dict(srows, None)
+        dsid = str(selected["r:diaSourceId"])
+        rc = stamp_request(cli, f"{base}/api/v1/cutouts", retry_budget=retry_budget,
+                           json={"diaSourceId": dsid, "kind": "All", "output-format": "array"})
         cj = rc.json() if rc.status_code == 200 else None
-        return _extract_cutout_dict(srows, cj)
+        return _extract_cutout_dict(srows, selected, cj)
     except Exception:
         return None
     finally:
@@ -419,6 +489,7 @@ def apply_multimodal_refinement(
                 )
                 if isinstance(v5_cutout_refined, dict):
                     v5_cutout_refined["dia_source_id"] = cutout_arrs.get("dia_source_id")
+                    v5_cutout_refined["stamp_meta"] = cutout_arrs.get("stamp_meta")
                     v5_cutout_refined["catalogs_used"] = list((v32_refined or {}).get("catalogs_used") or [])
         except Exception:
             v5_cutout_refined = None
@@ -460,7 +531,11 @@ def apply_multimodal_refinement(
                 dec_deg=dec_deg,
             )
             if isinstance(v91_physics_refined, dict):
-                v91_physics_refined["dia_source_id"] = (cutout_arrs or {}).get("dia_source_id")
+                if has_stamps and "Cutout" in (v91_physics_refined.get("modalities_used") or []):
+                    v91_physics_refined["dia_source_id"] = cutout_arrs.get("dia_source_id")
+                    v91_physics_refined["stamp_meta"] = cutout_arrs.get("stamp_meta")
+                else:
+                    v91_physics_refined["dia_source_id"] = None
                 v91_physics_refined["catalogs_used"] = list((v32_refined or {}).get("catalogs_used") or [])
         except Exception:
             v91_physics_refined = None
@@ -522,11 +597,12 @@ async def enrich_single_alert_async(
 
     (matches, summary), antares_cats, cutout_arrs, fink_diaobj = await asyncio.gather(
         cat_matcher.crossmatch_all(ra_f, dec_f),
-        fetch_antares_catalog_matches_async(locus_id),
+        fetch_antares_catalog_matches_async(locus_id, coords=(ra_f, dec_f)),
         fetch_fink_cutouts_and_sources_async(oid, scorer),
         fetch_fink_diaobject_async(oid, scorer),
     )
 
+    matches, summary = _merge_alternatives(matches, summary, antares_cats)
     known_stored = {
         "tns_name": row.get("tns_name"),
         "tns_type": row.get("tns_type"),
@@ -584,7 +660,8 @@ def enrich_batch_sync(
         return {"checked": 0, "upgraded": 0, "errors": 0}
     target_prefix = "v9" if getattr(scorer, "v91_physics_fusion", None) else ("v5" if getattr(scorer, "v5_cutout_fusion", None) else "v3")
     rows = store.list_alerts_needing_enrichment(limit=batch_size, target_stage_prefix=target_prefix)
-    if not rows:
+    scheduled = getattr(cat_matcher, "scheduled_bulk", False) is True
+    if not rows and not scheduled:
         return {"checked": 0, "upgraded": 0, "errors": 0}
 
     numeric_oids = [str(r["dia_object_id"]) for r in rows if str(r["dia_object_id"]).isdigit()]
@@ -595,26 +672,38 @@ def enrich_batch_sync(
         except Exception as exc:
             log.debug("Stage-B batch /objects failed: %s", exc)
 
-    # Fetch external catalogs concurrently across batch rows via cat_matcher async gather
-    async def _gather_cats() -> List[Any]:
-        coros = []
-        for r in rows:
-            if r.get("ra_deg") is not None and r.get("dec_deg") is not None:
-                coros.append(cat_matcher.crossmatch_all(float(r["ra_deg"]), float(r["dec_deg"])))
-            else:
-                async def _empty():
-                    return [], {}
-                coros.append(_empty())
-        return await asyncio.gather(*coros, return_exceptions=True)
+    jobs = {}
 
-    try:
-        cat_results = asyncio.run(_gather_cats())
-    except RuntimeError:
-        cat_results = [([], {}) for _ in rows]
+    async def _gather_cats() -> List[Any]:
+        coords = [(float(r["ra_deg"]), float(r["dec_deg"])) for r in rows]
+        if scheduled:
+            from .lsst_bulk import scheduled_catalogs
+            results, status = await scheduled_catalogs(store, cat_matcher, coords)
+            jobs.update(status)
+            return results
+        if hasattr(cat_matcher, "crossmatch_batch"):
+            return await cat_matcher.crossmatch_batch(coords)
+        return await asyncio.gather(*(cat_matcher.crossmatch_all(*pair) for pair in coords))
+
+    started = time.monotonic()
+    cat_results = asyncio.run(_gather_cats())
+    catalog_seconds = round(time.monotonic() - started, 2)
+    unavailable, deferred = Counter(), Counter()
+    recovered = Counter()
+    partial = 0
+    for matches, _ in cat_results:
+        missing = [m for m in matches if m.get("status") == "error"]
+        partial += int(bool(missing))
+        unavailable.update(m["catalog"] for m in missing)
+        deferred.update(m["catalog"] for m in missing if m.get("raw", {}).get("deferred"))
 
     upgraded = 0
     errors = 0
     checked = 0
+
+    # Three retry tokens for the whole batch, even during a provider outage.
+    retry_budget = threading.Semaphore(3)
+    cutouts_used = 0
 
     def _enrich_one(idx_row):
         idx, row = idx_row
@@ -626,16 +715,15 @@ def enrich_batch_sync(
         if ra is None or dec is None:
             return None
         ra_f, dec_f = float(ra), float(dec)
-        cat_res = cat_results[idx] if idx < len(cat_results) else ([], {})
-        if isinstance(cat_res, Exception):
-            matches, summary = [], {}
-        else:
-            matches, summary = cat_res
+        matches, summary = cat_results[idx]
         locus_id = resolve_antares_locus_id(row)
         with httpx.Client(timeout=6.0, follow_redirects=True) as cli:
-            antares_cats = fetch_antares_catalog_matches(locus_id, client=cli) if locus_id else []
-            cutout_arrs = fetch_fink_cutouts_and_sources_sync(oid, scorer, client=cli) if oid.isdigit() else None
+            antares_cats = fetch_antares_catalog_matches(locus_id, client=cli, coords=(ra_f, dec_f)) if locus_id else []
+            cutout_arrs = fetch_fink_cutouts_and_sources_sync(
+                oid, scorer, client=cli, retry_budget=retry_budget,
+            ) if oid.isdigit() else None
 
+        matches, summary = _merge_alternatives(matches, summary, antares_cats)
         phot = store.get_lightcurve(oid)
         res = apply_multimodal_refinement(
             row,
@@ -691,8 +779,9 @@ def enrich_batch_sync(
                 if out is None:
                     continue
                 oid, latest_mjd, res, stage_to_store, payload = out
+                recovered.update(m["catalog"] for m in payload["matches"] if m.get("provider") == "ANTARES")
                 if res["score_update"] is not None:
-                    store.update_enrichment(
+                    saved = store.update_enrichment(
                         oid,
                         score=res["score_update"],
                         model_stage=stage_to_store,
@@ -700,7 +789,11 @@ def enrich_batch_sync(
                         enrich_payload=payload,
                         catalog_meta=res["catalog_meta"],
                     )
-                    upgraded += 1
+                    if saved and stage_to_store == res["best_stage"] and stage_to_store.startswith(target_prefix):
+                        upgraded += 1
+                        refined = payload["v91_physics_refined"] or payload["v5_cutout_refined"] or {}
+                        if refined.get("dia_source_id"):
+                            cutouts_used += 1
                 else:
                     # Mark as checked at latest_mjd so Stage-B does not spin on un-upgradable rows
                     base_score = {
@@ -739,4 +832,6 @@ def enrich_batch_sync(
                 log.warning("Stage-B enrichment failed for %s: %s", futs[fut], exc)
                 errors += 1
 
-    return {"checked": checked, "upgraded": upgraded, "errors": errors}
+    return {"checked": checked, "upgraded": upgraded, "errors": errors, "catalog_jobs": jobs,
+            "cutouts_used": cutouts_used, "partial_catalog_rows": partial, "catalog_unavailable": dict(unavailable),
+            "catalog_recovered": dict(recovered), "catalog_deferred": dict(deferred), "catalog_seconds": catalog_seconds}

@@ -149,6 +149,7 @@ def _run_ingest_daemon(args: argparse.Namespace) -> int:
     """Dedicated background ingestor + Stage-B v9.1 enricher sharing SQLite WAL storage with `web`."""
     import ctypes
     import gc
+    import time
     import logging
     import os
     import signal
@@ -156,11 +157,11 @@ def _run_ingest_daemon(args: argparse.Namespace) -> int:
     from pathlib import Path
 
     from .catalogs import CatalogMatcher
-    from .ingest.antares_lsst import ALL_ANTARES_LSST_TAGS, poll_live_antares_lsst
-    from .ingest.fink_lsst import DEFAULT_FINK_LSST_TAGS, poll_live_fink_lsst
+    from .lsst_api import resolve_default_lsst_bundle_dir
     from .ingest.kafka_lsst import RubinKafkaIngestor
     from .lsst_db import LSSTAlertStore
-    from .lsst_enrichment import enrich_batch_sync
+    from .lsst_retries import retry_during_idle
+    from .lsst_sync import sync_once
     from .lsst_scorer import OnnxLSSTEnsembleScorer
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -173,14 +174,23 @@ def _run_ingest_daemon(args: argparse.Namespace) -> int:
     signal.signal(signal.SIGTERM, _sig_handler)
     signal.signal(signal.SIGINT, _sig_handler)
 
-    engine = _build_engine_from_args(args)
-    cfg = engine.config
+    cfg = BrokerConfig.from_env()
+    if args.mode:
+        cfg.mode = args.mode
+    # The replay engine belongs to the web service. A Rubin worker needs
+    # neither the Roman weights nor a second writer to Roman replay state.
+    engine = _build_engine_from_args(args) if cfg.mode == "live" else None
     lsst_db = getattr(args, "lsst_db", None) or cfg.lsst_db_path
     lsst_store = LSSTAlertStore(lsst_db)
     lsst_scorer: Optional[OnnxLSSTEnsembleScorer] = None
     try:
-        lsst_scorer = OnnxLSSTEnsembleScorer(bundle_dir=cfg.lsst_onnx_dir, intra_op_threads=int(cfg.intra_op_threads or 1))
+        bundle = cfg.lsst_onnx_dir or resolve_default_lsst_bundle_dir()
+        if bundle is None:
+            raise FileNotFoundError("No LSST ONNX bundle")
+        lsst_scorer = OnnxLSSTEnsembleScorer(bundle_dir=bundle, intra_op_threads=int(cfg.intra_op_threads or 1), max_batch_size=4)
     except FileNotFoundError:
+        if engine is None:
+            raise
         log.warning("LSST ONNX bundle not found; LSST ingestion skipped in daemon.")
 
     kafka_boot = (os.environ.get("BINML_LSST_KAFKA_BOOTSTRAP") or "").strip()
@@ -197,12 +207,14 @@ def _run_ingest_daemon(args: argparse.Namespace) -> int:
         )
 
     cat_matcher = CatalogMatcher(timeout_s=7.0, max_concurrent=3)
+    cat_matcher.scheduled_bulk = True
     raw_max_obj = int(os.environ.get("BINML_LSST_MAX_OBJECTS", "250000"))
     max_obj = 0 if raw_max_obj <= 0 else max(500, raw_max_obj)
     poll_s = max(10, int(getattr(args, "poll_seconds", 60)))
 
     try:
         while not stop_evt.is_set():
+            cycle = {}
             if kafka_ingestor is not None and lsst_scorer is not None:
                 try:
                     k_res = kafka_ingestor.poll_once(lsst_store, lsst_scorer, stop_event=stop_evt)
@@ -213,47 +225,13 @@ def _run_ingest_daemon(args: argparse.Namespace) -> int:
 
             if not getattr(args, "no_lsst_poll", False) and lsst_scorer is not None and not stop_evt.is_set():
                 try:
-                    head_wm = lsst_store.get_state("antares_head_mjd_watermark", None)
-                    res_h = poll_live_antares_lsst(
-                        lsst_store,
-                        lsst_scorer,
-                        tags=ALL_ANTARES_LSST_TAGS,
-                        per_tag=30,
-                        max_total=90,
-                        start_offset=0,
-                        max_scan=1000,
-                        mjd_lo=float(head_wm) if head_wm is not None else None,
-                        mjd_lo_exclusive=head_wm is not None,
-                        stop_event=stop_evt,
-                    )
-                    if res_h.get("newest_mjd_seen") is not None:
-                        lsst_store.set_state("antares_head_mjd_watermark", float(res_h["newest_mjd_seen"]))
-                    poll_live_fink_lsst(lsst_store, lsst_scorer, tags=DEFAULT_FINK_LSST_TAGS, per_tag=15, max_total=30, stop_event=stop_evt)
-                    if max_obj == 0 or lsst_store.count_alerts() < max_obj:
-                        sc_cur = lsst_store.get_state("antares_mjd_slice_cursor", None)
-                        if isinstance(sc_cur, dict) and not sc_cur.get("done"):
-                            res_b = poll_live_antares_lsst(
-                                lsst_store, lsst_scorer, tags=("rubin_all",), per_tag=60, max_total=60,
-                                start_offset=int(sc_cur.get("offset", 0)), max_scan=600,
-                                mjd_lo=float(sc_cur["mjd_lo"]), mjd_hi=float(sc_cur["mjd_hi"]), stop_event=stop_evt,
-                            )
-                            next_off = int(res_b.get("next_offset", sc_cur.get("offset", 0)))
-                            if res_b.get("reached_end") or next_off >= 9800:
-                                new_hi = float(sc_cur["mjd_lo"])
-                                lsst_store.set_state(
-                                    "antares_mjd_slice_cursor",
-                                    {"mjd_hi": new_hi, "mjd_lo": max(60500.0, new_hi - 14.0), "offset": 0, "done": new_hi <= 60500.01},
-                                )
-                            else:
-                                lsst_store.set_state(
-                                    "antares_mjd_slice_cursor",
-                                    {"mjd_hi": sc_cur["mjd_hi"], "mjd_lo": sc_cur["mjd_lo"], "offset": next_off, "done": False},
-                                )
-                    enrich_batch_sync(lsst_store, lsst_scorer, cat_matcher, batch_size=24, stop_event=stop_evt)
+                    cycle = sync_once(lsst_store, lsst_scorer, cat_matcher, stop_evt, max_obj)
+                    if cycle.get("finished_utc"):
+                        Path("/tmp/binml-lsst-cycle").touch()
                 except Exception as exc:
                     log.warning("LSST daemon poll error: %s", exc)
 
-            if cfg.mode == "live" and cfg.live_source in ("rapid_kafka", "mast_s3") and engine.ingestor is not None and not stop_evt.is_set():
+            if engine is not None and cfg.live_source in ("rapid_kafka", "mast_s3") and engine.ingestor is not None and not stop_evt.is_set():
                 try:
                     engine.step_live()
                 except Exception as exc:
@@ -265,14 +243,22 @@ def _run_ingest_daemon(args: argparse.Namespace) -> int:
                     ctypes.CDLL("libc.so.6").malloc_trim(0)
                 except OSError:
                     pass
-            stop_evt.wait(poll_s)
+            deadline = time.monotonic() + poll_s
+            if cycle.get("finished_utc") and not stop_evt.is_set():
+                try:
+                    retry_during_idle(lsst_store, cat_matcher, cycle.get("stage_b") or {},
+                                      stop_evt, budget_s=min(12.0, poll_s - 2.0))
+                except Exception:
+                    log.exception("Catalog repair pass failed")
+            stop_evt.wait(max(0.0, deadline - time.monotonic()))
     finally:
         if kafka_ingestor is not None:
             kafka_ingestor.close()
-        if hasattr(engine.ingestor, "close"):
-            engine.ingestor.close()
         lsst_store.close()
-        engine.db.close()
+        if engine is not None:
+            if hasattr(engine.ingestor, "close"):
+                engine.ingestor.close()
+            engine.db.close()
     return 0
 
 

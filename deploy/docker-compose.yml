@@ -5,6 +5,11 @@ services:
       dockerfile: deploy/Dockerfile
     container_name: roman-binml-broker
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     ports:
       # Bind localhost only when fronted by Nginx/Caddy on www.bramhaand.com
       - "127.0.0.1:8080:8080"
@@ -42,6 +47,11 @@ services:
       dockerfile: deploy/Dockerfile.ingestor
     container_name: roman-binml-ingestor
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     environment:
       BINML_BROKER_DB: /data/roman_broker.db
       BINML_BROKER_WEIGHTS: /app/models/binml-gapaware.onnx

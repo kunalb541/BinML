@@ -164,6 +164,7 @@ def fetch_antares_lsst_loci(
     es_q = _build_antares_es_query(tag, mjd_lo=mjd_lo, mjd_hi=mjd_hi, mjd_lo_exclusive=mjd_lo_exclusive)
     out: List[Dict[str, Any]] = []
     seen = set()
+    duplicates = 0
     reached_end = False
     newest_mjd_seen: Optional[float] = None
     oldest_mjd_seen: Optional[float] = None
@@ -172,6 +173,7 @@ def fetch_antares_lsst_loci(
         # ANTARES v2 paginates via `offset` & `limit` up to 100 loci/page (Elasticsearch max window 10,000)
         target = max(1, int(limit))
         offset = max(0, min(int(start_offset), ANTARES_MAX_ES_OFFSET))
+        initial_offset = offset
         scan_end = min(ANTARES_MAX_ES_OFFSET, offset + max(target, int(max_scan)))
         while len(out) < target and offset < scan_end:
             if stop_event is not None and stop_event.is_set():
@@ -204,19 +206,34 @@ def fetch_antares_lsst_loci(
                         es_total_hits = int(meta_cnt)
                     except (TypeError, ValueError):
                         pass
-            rows = payload_obj.get("data") or []
+            rows = payload_obj.get("data")
+            if payload_obj.get("errors") or payload_obj.get("error") or not isinstance(rows, list):
+                # An error envelope returned with HTTP 200 must not close a window.
+                raise ValueError("Malformed ANTARES loci response")
             if not rows:
+                if es_total_hits is not None and offset < es_total_hits:
+                    raise ValueError("Empty ANTARES page before reported end")
                 reached_end = True
                 break
-            offset += len(rows)
+            consumed = 0
             for item in rows:
+                # A full page can contain more eligible objects than this batch
+                # can score. Resume at the first unexamined row, including on
+                # a short final page.
+                consumed += 1
+                offset += 1
                 loc = item.get("locus") if isinstance(item, dict) and isinstance(item.get("locus"), dict) else item
                 if not isinstance(loc, dict):
                     continue
                 lid = str(loc.get("locus_id") or loc.get("id") or "").strip()
-                if not lid or lid in seen:
+                if not lid:
+                    continue
+                if lid in seen:
+                    duplicates += 1
                     continue
                 props = loc.get("properties") or {}
+                if not isinstance(props, dict):
+                    continue
                 row_mjd = _valid_float(props.get("newest_alert_observation_time"), 40000.0, 90000.0)
                 if row_mjd is not None:
                     newest_mjd_seen = row_mjd if newest_mjd_seen is None else max(newest_mjd_seen, row_mjd)
@@ -238,14 +255,21 @@ def fetch_antares_lsst_loci(
                 seen.add(lid)
                 if skip_known and lid in skip_known:
                     if row_mjd is None or row_mjd <= skip_known[lid] + 1e-4:
+                        duplicates += 1
                         continue
                 out.append(loc)
                 if len(out) >= target:
                     break
+            if consumed < len(rows):
+                break
             if len(rows) < page_lim or offset >= ANTARES_MAX_ES_OFFSET:
-                reached_end = True
+                reached_end = es_total_hits is None or offset >= es_total_hits
                 break
         if out_meta is not None:
+            scanned = offset - initial_offset
+            out_meta["scanned"] = scanned
+            out_meta["duplicates"] = duplicates
+            out_meta["filtered"] = scanned - duplicates - len(out)
             out_meta["next_offset"] = offset
             out_meta["reached_end"] = reached_end
             out_meta["newest_mjd_seen"] = newest_mjd_seen
@@ -328,6 +352,22 @@ def fetch_antares_locus_bundle(
             cli.close()
 
 
+def _exact_rubin_id(value: Any) -> Optional[str]:
+    # Rubin IDs must never pass through binary64, including in browser JSON.
+    if type(value) not in (str, int):
+        return None
+    ident = str(value).strip()
+    return ident if re.fullmatch(r"[0-9]{1,30}", ident) and int(ident) else None
+
+
+def _rubin_source_id(alert: dict, props: dict) -> Optional[str]:
+    dsid = _exact_rubin_id(props.get("lsst_diaSource_diaSourceId"))
+    alert_id = str(alert.get("alert_id") or alert.get("id") or "")
+    if not dsid and alert_id.startswith("lsst:"):
+        dsid = _exact_rubin_id(alert_id[5:])
+    return dsid
+
+
 def tokenize_antares_v2_lsst_locus(
     locus_data: Dict[str, Any],
     alerts: Sequence[Dict[str, Any]],
@@ -344,6 +384,8 @@ def tokenize_antares_v2_lsst_locus(
     fluxes_njy: List[float] = []
     errs_njy: List[float] = []
     dets: List[bool] = []
+    source_ids: List[Optional[str]] = []
+    object_ids: List[Optional[str]] = []
     seen_keys = set()
 
     dia_oid: str = ""
@@ -384,6 +426,8 @@ def tokenize_antares_v2_lsst_locus(
         fluxes_njy.append(fl)
         errs_njy.append(fe)
         dets.append(True)
+        source_ids.append(_rubin_source_id(al, p))
+        object_ids.append(_exact_rubin_id(p.get("lsst_diaSource_diaObjectId")))
 
         if not dia_oid and p.get("lsst_diaSource_diaObjectId") is not None:
             dia_oid = str(p["lsst_diaSource_diaObjectId"]).strip()
@@ -545,6 +589,9 @@ def tokenize_antares_v2_lsst_locus(
         "flux_fluxcal": [round(float(x), 4) for x in fl_cal.tolist()],
         "flux_err_fluxcal": [round(float(x), 4) for x in fe_cal.tolist()],
         "detected": dets,
+        # Display provenance only. Leave model tokens and signed fluxes unchanged.
+        "dia_source_id": source_ids,
+        "point_dia_object_id": object_ids,
     }
     return tok
 
@@ -640,10 +687,11 @@ def find_antares_locus_by_coords(
 def fetch_antares_magnitude_lightcurve(
     locus_id: str,
     *,
+    dia_object_id: Optional[str] = None,
     api_base: str = ANTARES_V2_API_BASE,
     client: Optional[httpx.Client] = None,
 ) -> Dict[str, Any]:
-    """Fetch native NOIRLab ANTARES v2 apparent-magnitude light curve (`ant_mag`, `ant_magerr`, `ant_maglim`) for a locus."""
+    """Rubin DIA magnitudes encode absolute flux. is_negative marks fading relative to the template."""
     lid = str(locus_id).strip()
     if not _SAFE_LOCUS_ID_RE.match(lid) or ".." in lid or lid.startswith("."):
         raise ValueError(f"Invalid ANTARES locus_id: {locus_id!r}")
@@ -655,52 +703,50 @@ def fetch_antares_magnitude_lightcurve(
         r = cli.get(f"{base}/loci/{lid_q}/alerts")
         r.raise_for_status()
         alerts = [a for a in (_safe_json_obj(r).get("data") or []) if isinstance(a, dict)]
-        rows: List[Tuple[float, str, Optional[float], Optional[float], Optional[float], bool, str, Optional[str]]] = []
+        rows = []
+        object_ids = set()
         for al in alerts:
-            props = al.get("properties") or {}
-            mjd = _valid_float(props.get("ant_mjd") or al.get("mjd"), 40000.0, 90000.0)
-            if mjd is None:
+            props = al.get("properties")
+            if not isinstance(props, dict):
                 continue
-            band_raw = str(props.get("lsst_diaSource_band") or props.get("ant_passband") or "").strip().lower()
-            if not band_raw:
+            alert_id = str(al.get("alert_id") or al.get("id") or "")
+            if not (str(props.get("ant_survey")) == "4" or alert_id.startswith("lsst:")
+                    or "lsst_diaSource_psfFlux" in props):
                 continue
-            survey_id = props.get("ant_survey")
-            al_id_str = str(al.get("alert_id") or al.get("id") or "")
-            survey_lbl = "LSST" if str(survey_id) == "4" or al_id_str.startswith("lsst:") else str(al.get("survey") or survey_id or "ANTARES")
-            raw_dsid = props.get("lsst_diaSource_diaSourceId")
-            dsid_str: Optional[str] = None
-            if raw_dsid is not None and str(raw_dsid).strip().isdigit():
-                dsid_str = str(raw_dsid).strip()
-            elif al_id_str.startswith("lsst:") and al_id_str[5:].strip().isdigit():
-                dsid_str = al_id_str[5:].strip()
+            oid = _exact_rubin_id(props.get("lsst_diaSource_diaObjectId"))
+            if dia_object_id is not None and oid != str(dia_object_id):
+                continue
+            mjd = _valid_float(props.get("lsst_diaSource_midpointMjdTai") or props.get("ant_mjd")
+                               or al.get("mjd"), 40000.0, 90000.0)
+            band = str(props.get("lsst_diaSource_band") or props.get("ant_passband") or "").strip().lower()
+            if mjd is None or band not in ("u", "g", "r", "i", "z", "y"):
+                continue
+            dsid = _rubin_source_id(al, props)
+            flux = _valid_float(props.get("lsst_diaSource_psfFlux"))
+            err = _valid_float(props.get("lsst_diaSource_psfFluxErr"), 1e-6, 1e12)
             mag = _valid_float(props.get("ant_mag"), 5.0, 35.0)
             mag_err = _valid_float(props.get("ant_magerr"), 0.0, 10.0)
             mag_lim = _valid_float(props.get("ant_maglim"), 5.0, 35.0)
-            is_ul = False
+            # ant_mag and SNR can both be positive for a negative DIA detection.
+            # The sign comes from the signed PSF flux, measured in nJy.
+            negative = flux is not None and flux < 0
+            if flux is not None and flux != 0:
+                mag = 31.4 - 2.5 * math.log10(abs(flux))
+                if err is not None:
+                    mag_err = min(5.0, 1.0857362047581294 * err / abs(flux))
             if mag is None:
-                # Try converting positive Rubin psfFlux (nJy) -> AB mag (`31.4 - 2.5*log10(f_nJy)`)
-                f_njy = _valid_float(props.get("lsst_diaSource_psfFlux"), -1e12, 1e12)
-                fe_njy = _valid_float(props.get("lsst_diaSource_psfFluxErr"), 1e-6, 1e12)
-                if f_njy is not None and f_njy > 0.0:
-                    mag = 31.4 - 2.5 * math.log10(f_njy)
-                    if fe_njy is not None:
-                        mag_err = min(5.0, 1.0857362047581294 * fe_njy / f_njy)
-                elif mag_lim is not None:
-                    is_ul = True
-                elif fe_njy is not None:
-                    mag_lim = 31.4 - 2.5 * math.log10(5.0 * fe_njy)
-                    is_ul = True
-                else:
+                if mag_lim is None and err is not None:
+                    mag_lim = 31.4 - 2.5 * math.log10(5.0 * err)
+                if mag_lim is None:
                     continue
-            rows.append((mjd, band_raw, mag, mag_err, mag_lim, is_ul, survey_lbl, dsid_str))
-        # When a locus contains genuine Vera C. Rubin / LSST alerts alongside historical ZTF data,
-        # keep strictly the Rubin / LSST 6-band ugrizy points so multi-year ZTF history does not clutter the curve.
-        lsst_rows = [r for r in rows if r[6] == "LSST"]
-        if lsst_rows:
-            rows = lsst_rows
+            object_ids.add(oid)
+            rows.append((mjd, band, mag, mag_err, mag_lim, mag is None, negative, dsid))
+        if len(object_ids) > 1:
+            raise ValueError("Select a specific Rubin diaObjectId for this mixed ANTARES locus")
         rows.sort(key=lambda x: x[0])
         return {
             "source": "antares_v2",
+            "dia_object_id": next(iter(object_ids), None),
             "antares_locus_id": lid,
             "portal_url": f"https://antares.noirlab.edu/loci/{lid_q}",
             "n_points": len(rows),
@@ -710,7 +756,8 @@ def fetch_antares_magnitude_lightcurve(
             "mag_err": [round(r[3], 4) if r[3] is not None else None for r in rows],
             "mag_lim": [round(r[4], 4) if r[4] is not None else None for r in rows],
             "is_upper_limit": [r[5] for r in rows],
-            "survey": [r[6] for r in rows],
+            "is_negative": [r[6] for r in rows],
+            "survey": ["LSST"] * len(rows),
             "dia_source_id": [r[7] for r in rows],
         }
     finally:
@@ -736,16 +783,22 @@ def poll_live_antares_lsst(
     mjd_hi: Optional[float] = None,
     mjd_lo_exclusive: bool = False,
     skip_solar_system: bool = True,
+    audit_backfill: bool = False,
 ) -> Dict[str, Any]:
     """Poll live public Rubin/LSST alerts from NOIRLab ANTARES v2 concurrently, skipping unchanged stored loci."""
     scored = 0
     errors = 0
+    # Operational details are opt-in for a single historical window only.
+    if audit_backfill and tuple(tags) != ("rubin_all",):
+        raise ValueError("Backfill auditing requires a single rubin_all page")
+    failed_loci: List[str] = []
     seen_lids = set()
     by_tag: Dict[str, int] = {}
     known_loci = store.get_known_antares_loci() if skip_existing else {}
     use_v2_meta = bool(getattr(scorer, "is_v2", False))
     n_workers = max(1, min(int(max_workers), 8))
     last_next_offset = int(start_offset)
+    meta_out: Dict[str, Any] = {}
     any_reached_end = False
     newest_mjd_seen: Optional[float] = None
     oldest_mjd_seen: Optional[float] = None
@@ -758,7 +811,7 @@ def poll_live_antares_lsst(
                 break
             rem = max_total - scored
             want = min(int(per_tag), rem)
-            meta_out: Dict[str, Any] = {}
+            meta_out = {}
             try:
                 loci = fetch_antares_lsst_loci(
                     tag,
@@ -824,6 +877,8 @@ def poll_live_antares_lsst(
                             lid_i, loc_i, al_i, cats_i = fut.result()
                             tok = tokenize_antares_v2_lsst_locus(loc_i, al_i, cats_i, use_v2_meta=use_v2_meta)
                             if int(tok.get("n_valid", 0)) == 0:
+                                if audit_backfill:
+                                    failed_loci.append(lid_cur)
                                 errors += 1
                                 continue
                             score = scorer.score_one(tok)
@@ -841,6 +896,8 @@ def poll_live_antares_lsst(
                             tag_cnt += 1
                         except Exception as exc:
                             log.warning("ANTARES LSST locus score failed for %s (%s): %s", lid_cur, tag, exc)
+                            if audit_backfill:
+                                failed_loci.append(lid_cur)
                             errors += 1
             by_tag[tag] = tag_cnt
 
@@ -849,7 +906,7 @@ def poll_live_antares_lsst(
         store.set_state("last_antares_poll_utc", now)
         store.set_state("last_poll_utc", now)
         store.set_state("last_antares_poll_summary", {"scored": scored, "errors": errors, "by_tag": by_tag})
-    return {
+    result = {
         "source": "antares_v2",
         "scored": scored,
         "errors": errors,
@@ -861,3 +918,15 @@ def poll_live_antares_lsst(
         "es_total_hits": es_total_hits,
         "polled_at": now,
     }
+    if audit_backfill:
+        result["audit"] = {
+            "scanned": meta_out.get("scanned", 0),
+            "filtered": meta_out.get("filtered", 0),
+            "duplicates": meta_out.get("duplicates", 0),
+            "failed": len(failed_loci),
+            "fetch_errors": errors - len(failed_loci),
+            "failed_locus_ids": sorted(lid for lid in failed_loci
+                                       if _SAFE_LOCUS_ID_RE.fullmatch(lid)
+                                       and not lid.startswith(".") and ".." not in lid),
+        }
+    return result

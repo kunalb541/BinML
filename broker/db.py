@@ -19,6 +19,7 @@ import os
 import sqlite3
 import struct
 import threading
+import weakref
 import zlib
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -314,6 +315,49 @@ def unpack_lc_blob_arrays(blob: bytes) -> Dict[str, Tuple[np.ndarray, np.ndarray
     return out
 
 
+class _ThreadReader:
+    """A thread owns its reader. The store only tracks live readers for shutdown."""
+
+    def __init__(self, db_path: str, timeout: float):
+        uri = f"file:{os.path.abspath(db_path)}?mode=ro"
+        # The owning worker executes queries. Store shutdown may close it from
+        # another thread after workers have drained.
+        self.conn = sqlite3.connect(uri, uri=True, timeout=timeout, check_same_thread=False)
+        # Finalize the holder, not the connection (SQLite can retain cycles).
+        # This also makes explicit close at shutdown idempotent.
+        self.close = weakref.finalize(self, self.conn.close)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA query_only=ON;")
+        self.conn.execute("PRAGMA cache_size=-2000;")
+
+
+class _ThreadReaders:
+    """Reuse one WAL reader per active thread, including short-lived batch workers."""
+
+    def __init__(self, db_path: str, timeout: float):
+        self._path = db_path
+        self._timeout = timeout
+        self._local = threading.local()
+        self._live: weakref.WeakSet[_ThreadReader] = weakref.WeakSet()
+        self._lock = threading.Lock()
+
+    def get(self) -> sqlite3.Connection:
+        reader = getattr(self._local, "reader", None)
+        if reader is None:
+            with self._lock:
+                reader = _ThreadReader(self._path, self._timeout)
+                self._live.add(reader)
+                self._local.reader = reader
+        return reader.conn
+
+    def close(self) -> None:
+        with self._lock:
+            for reader in list(self._live):
+                reader.close()
+            self._live.clear()
+            self._local = threading.local()
+
+
 class BrokerDB:
     """Thread-safe SQLite (WAL) store with per-thread read-only connections for fast web reads."""
 
@@ -326,8 +370,7 @@ class BrokerDB:
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(db_path, check_same_thread=False, timeout=30.0)
         self._conn.row_factory = sqlite3.Row
-        self._ro_local = threading.local()
-        self._ro_conns: List[sqlite3.Connection] = []
+        self._readers = _ThreadReaders(self.db_path, timeout=15.0)
         self._summary_cache_key: Optional[str] = None
         self._skymap_cache_key: Optional[Tuple[str, int]] = None
         self._summary_cache: Optional[Dict[str, Any]] = None
@@ -340,19 +383,7 @@ class BrokerDB:
         """Return a per-thread read-only WAL connection (avoids blocking HTTP reads on writes)."""
         if self._is_memory:
             return self._conn
-        conn = getattr(self._ro_local, "conn", None)
-        if conn is None:
-            uri = f"file:{os.path.abspath(self.db_path)}?mode=ro"
-            conn = sqlite3.connect(uri, uri=True, timeout=15.0)
-            conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA query_only = ON;")
-            conn.execute("PRAGMA busy_timeout = 15000;")
-            # 2 MB/thread keeps 40-thread worst-case cache <= 80 MB on 2 GB Lightsail (vs 640 MB at -16000)
-            conn.execute("PRAGMA cache_size = -2000;")
-            self._ro_local.conn = conn
-            with self._lock:
-                self._ro_conns.append(conn)
-        return conn
+        return self._readers.get()
 
     def _invalidate_caches(self) -> None:
         self._summary_cache_key = None
@@ -362,12 +393,7 @@ class BrokerDB:
 
     def close(self) -> None:
         with self._lock:
-            for c in self._ro_conns:
-                try:
-                    c.close()
-                except Exception:
-                    pass
-            self._ro_conns.clear()
+            self._readers.close()
             self._conn.close()
 
     @contextmanager

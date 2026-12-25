@@ -1,0 +1,44 @@
+# Existing single-host deployment. Use the same broker image for the web and worker.
+# The standalone Compose stack has a different volume and a Kafka-capable worker.
+x-runtime: &runtime
+  image: roman-binml:v2.37.1
+  restart: unless-stopped
+  volumes:
+    - /srv/roman-binml/data:/data
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+services:
+  web:
+    <<: *runtime
+    container_name: roman-binml
+    ports:
+      - "127.0.0.1:8080:8080"
+    env_file: /srv/roman-binml/broker.env
+    environment:
+      BINML_BROKER_MODE: replay
+      BINML_BROKER_REPLAY_SOURCE: synthetic
+      BINML_BROKER_REPLAY_N: "120"
+      BINML_BROKER_CORS: "https://www.bramhaand.com,https://bramhaand.com,https://roman.bramhaand.com,https://kunalb541.github.io"
+      BINML_LSST_AUTO_POLL_MINUTES: "0"
+      BINML_LSST_MAX_OBJECTS: "250000"
+  ingestor:
+    <<: *runtime
+    container_name: roman-binml-ingestor
+    command: ["binml-broker", "ingest-daemon", "--poll-seconds", "25"]
+    stop_grace_period: 90s
+    cpus: 0.5
+    mem_limit: 700m
+    environment:
+      BINML_BROKER_MODE: replay
+      BINML_LSST_MAX_OBJECTS: "250000"
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import os,time;assert time.time()-os.stat('/tmp/binml-lsst-cycle').st_mtime < 900\""]
+      interval: 30s
+      start_period: 600s
+      retries: 3

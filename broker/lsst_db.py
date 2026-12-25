@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import math
-import os
 from pathlib import Path
 import re
 import sqlite3
@@ -17,7 +16,8 @@ import threading
 from typing import Any, Dict, List, Optional, Tuple
 import zlib
 
-from .db import angular_sep_deg, utc_now_iso
+from .lsst_retries import init_retries, queue_missing
+from .db import _ThreadReaders, angular_sep_deg, utc_now_iso
 
 
 _DEC_COORD_RE = re.compile(
@@ -162,8 +162,7 @@ class LSSTAlertStore:
         if not self._is_memory:
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self._write_lock = threading.RLock()
-        self._local = threading.local()
-        self._ro_conns: List[sqlite3.Connection] = []
+        self._readers = _ThreadReaders(self.db_path, timeout=30.0)
         self._mem_con: Optional[sqlite3.Connection] = None
         if self._is_memory:
             self._mem_con = sqlite3.connect(":memory:", check_same_thread=False)
@@ -186,17 +185,7 @@ class LSSTAlertStore:
         if self._is_memory:
             assert self._mem_con is not None
             return self._mem_con
-        con = getattr(self._local, "ro_con", None)
-        if con is None:
-            uri = f"file:{os.path.abspath(self.db_path)}?mode=ro"
-            con = sqlite3.connect(uri, uri=True, timeout=30.0, check_same_thread=False)
-            con.row_factory = sqlite3.Row
-            con.execute("PRAGMA query_only=ON;")
-            con.execute("PRAGMA cache_size=-2000;")
-            self._local.ro_con = con
-            with self._write_lock:
-                self._ro_conns.append(con)
-        return con
+        return self._readers.get()
 
     def _exec_read(self, fn):
         """Execute a read closure, serializing under `_write_lock` in `:memory:` mode (thread-safe!)."""
@@ -205,15 +194,20 @@ class LSSTAlertStore:
                 return fn(self._ro())
         return fn(self._ro())
 
+    def _exec_write(self, fn):
+        """Run a short, serialized transaction. Never hold this during external I/O."""
+        with self._write_lock:
+            con = self._connect_rw()
+            try:
+                with con:
+                    return fn(con)
+            finally:
+                if not self._is_memory:
+                    con.close()
+
     def close(self) -> None:
         with self._write_lock:
-            for con in self._ro_conns:
-                try:
-                    con.close()
-                except Exception:
-                    pass
-            self._ro_conns.clear()
-            self._local = threading.local()
+            self._readers.close()
             if self._mem_con is not None:
                 try:
                     self._mem_con.close()
@@ -288,6 +282,11 @@ class LSSTAlertStore:
                 ):
                     if col_name not in existing_cols:
                         con.execute(f"ALTER TABLE lsst_alerts ADD COLUMN {col_name} {col_def}")
+                init_retries(con)
+                con.execute("""CREATE INDEX IF NOT EXISTS idx_lsst_vsx_review
+                    ON lsst_alerts(latest_mjd DESC, dia_object_id)
+                    WHERE vsx_type IS NOT NULL AND top_prob_sky >= 0.90
+                    AND enrich_json IS NOT NULL AND latest_mjd = enriched_mjd""")
                 con.execute("CREATE INDEX IF NOT EXISTS idx_lsst_enrich ON lsst_alerts(model_stage, latest_mjd DESC)")
                 con.commit()
             finally:
@@ -341,6 +340,10 @@ class LSSTAlertStore:
                 broker_src = "antares"
         update_score_cond = (
             "(excluded.model_stage LIKE 'v9%' "
+            # A completed base-only attempt must not permanently freeze a Flat alert.
+            "OR (lsst_alerts.model_stage = 'v9.1-base' AND excluded.top_class_sky <> 'Flat' "
+            "AND excluded.lc_blob IS NOT NULL AND (excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9) "
+            "OR (excluded.latest_mjd = lsst_alerts.latest_mjd AND excluded.n_valid_obs > lsst_alerts.n_valid_obs))) "
             "OR (COALESCE(lsst_alerts.model_stage, 'v2.1') NOT LIKE 'v9%' AND ("
             "excluded.n_valid_obs >= lsst_alerts.n_valid_obs "
             "OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9)) "
@@ -414,8 +417,10 @@ class LSSTAlertStore:
                         epistemic_jsd=CASE WHEN {update_score_cond} THEN excluded.epistemic_jsd ELSE lsst_alerts.epistemic_jsd END,
                         is_class99_anomaly=CASE WHEN {update_score_cond} THEN excluded.is_class99_anomaly ELSE lsst_alerts.is_class99_anomaly END,
                         model_stage=CASE WHEN {update_score_cond} THEN excluded.model_stage ELSE COALESCE(lsst_alerts.model_stage, excluded.model_stage) END,
-                        enriched_mjd=COALESCE(excluded.enriched_mjd, lsst_alerts.enriched_mjd),
-                        enrich_json=COALESCE(excluded.enrich_json, lsst_alerts.enrich_json),
+                        enriched_mjd=CASE WHEN {update_score_cond} THEN excluded.enriched_mjd
+                            ELSE COALESCE(excluded.enriched_mjd, lsst_alerts.enriched_mjd) END,
+                        enrich_json=CASE WHEN {update_score_cond} THEN excluded.enrich_json
+                            ELSE COALESCE(excluded.enrich_json, lsst_alerts.enrich_json) END,
                         lc_blob=CASE
                             WHEN excluded.lc_blob IS NOT NULL AND (
                                 lsst_alerts.lc_blob IS NULL
@@ -480,15 +485,15 @@ class LSSTAlertStore:
         enriched_mjd: Optional[float],
         enrich_payload: Optional[Dict[str, Any]] = None,
         catalog_meta: Optional[Dict[str, Any]] = None,
-    ) -> None:
-        """Persist Stage-B multimodal (`v9.1` / `v5` / `v3.2`) refinement without clobbering lightcurve blob."""
+    ) -> bool:
+        """Reject late refinements if a newer epoch arrived while querying catalogs."""
         now = utc_now_iso()
         meta = catalog_meta or {}
         e_json = json.dumps(enrich_payload, separators=(",", ":")) if enrich_payload is not None else None
         with self._write_lock:
             con = self._connect_rw()
             try:
-                con.execute(
+                result = con.execute(
                     """
                     UPDATE lsst_alerts SET
                         top_class_sky = ?,
@@ -516,6 +521,9 @@ class LSSTAlertStore:
                         gaia_name = COALESCE(?, gaia_name),
                         updated_at = ?
                     WHERE dia_object_id = ?
+                      AND (latest_mjd IS NULL OR latest_mjd <= ? + 1e-4)
+                      AND NOT (model_stage = 'v9.1' AND enriched_mjd >= latest_mjd - 1e-4
+                               AND ? <> 'v9.1' AND enriched_mjd IS NOT NULL AND latest_mjd IS NOT NULL)
                     """,
                     (
                         str(score["top_class"]),
@@ -542,13 +550,26 @@ class LSSTAlertStore:
                         meta.get("vsx_type"),
                         meta.get("gaia_name"),
                         now,
-                        str(dia_object_id),
+                        str(dia_object_id), enriched_mjd, str(model_stage),
                     ),
                 )
+                if result.rowcount and enrich_payload is not None:
+                    queue_missing(con, str(dia_object_id), enrich_payload)
                 con.commit()
+                return result.rowcount == 1
             finally:
                 if not self._is_memory:
                     con.close()
+
+    _PENDING = """lc_blob IS NOT NULL AND top_class_sky <> 'Flat'
+                  AND ra_deg IS NOT NULL AND dec_deg IS NOT NULL
+                  AND (model_stage IS NULL OR model_stage NOT LIKE ?
+                       OR enriched_mjd IS NULL OR latest_mjd > enriched_mjd + 1e-4)"""
+
+    def pending_enrichment_count(self) -> int:
+        return self._exec_read(lambda con: con.execute(
+            f"SELECT count(*) FROM lsst_alerts WHERE {self._PENDING}", ("v9%",)
+        ).fetchone()[0])
 
     def list_alerts_needing_enrichment(
         self,
@@ -559,23 +580,23 @@ class LSSTAlertStore:
         cap = max(1, min(int(limit), 500))
         like_pat = f"{target_stage_prefix}%"
         def _q(con: sqlite3.Connection) -> List[Dict[str, Any]]:
-            rows = con.execute(
-                f"""
-                SELECT {_ALERT_META_COLS} FROM lsst_alerts
-                WHERE lc_blob IS NOT NULL
-                  AND (
-                    model_stage IS NULL
-                    OR model_stage NOT LIKE ?
-                    OR enriched_mjd IS NULL
-                    OR (latest_mjd IS NOT NULL AND latest_mjd > enriched_mjd + 1e-4)
-                  )
-                ORDER BY
-                  CASE WHEN model_stage IS NULL OR model_stage = 'v2.1' THEN 0 ELSE 1 END ASC,
-                  latest_mjd DESC
-                LIMIT ?
-                """,
-                (like_pat, cap),
-            ).fetchall()
+            # The Flat/Active guard emits no class vector for the fusion models.
+            # Keep these objects searchable and reconsider on the next observation.
+            def select(direction, n):
+                return con.execute(
+                    f"""
+                    SELECT {_ALERT_META_COLS} FROM lsst_alerts
+                    WHERE {self._PENDING}
+                    ORDER BY latest_mjd {direction} LIMIT ?
+                    """, (like_pat, n),
+                ).fetchall()
+
+            # Read both ends of the observation-time index. No unbounded sort.
+            rows = select("DESC", cap)
+            if len(rows) == cap and cap >= 4:
+                oldest = select("ASC", cap // 4)
+                ids = {r["dia_object_id"] for r in oldest}
+                rows = [r for r in rows if r["dia_object_id"] not in ids][:cap-len(oldest)] + oldest
             return [self._row_to_dict(r) for r in rows]
         return self._exec_read(_q)
 
@@ -594,7 +615,7 @@ class LSSTAlertStore:
                 return None
             if isinstance(payload, dict):
                 payload.setdefault("model_stage", row["model_stage"])
-                payload.setdefault("enriched_mjd", row["enriched_mjd"])
+                payload["enriched_mjd"] = row["enriched_mjd"]
             return payload
         return self._exec_read(_q)
 
@@ -975,6 +996,16 @@ class LSSTAlertStore:
                 (r[0] or "v2.1"): int(r[1])
                 for r in con.execute("SELECT COALESCE(model_stage, 'v2.1'), COUNT(*) FROM lsst_alerts GROUP BY model_stage").fetchall()
             }
+            # v9.1-base and v9.1-v5 record a completed attempt, not a physics score.
+            progress = con.execute(f"""
+                SELECT COUNT(*),
+                    COUNT(CASE WHEN model_stage = 'v9.1' AND enriched_mjd IS NOT NULL
+                          AND (latest_mjd IS NULL OR latest_mjd <= enriched_mjd + 1e-4) THEN 1 END),
+                    COUNT(CASE WHEN model_stage LIKE 'v9%' AND enriched_mjd IS NOT NULL
+                          AND (latest_mjd IS NULL OR latest_mjd <= enriched_mjd + 1e-4) THEN 1 END),
+                    COUNT(CASE WHEN {self._PENDING} THEN 1 END)
+                FROM lsst_alerts WHERE lc_blob IS NOT NULL
+            """, ("v9%",)).fetchone()
             by_broker = {
                 (r[0] or "unknown"): int(r[1])
                 for r in con.execute("SELECT COALESCE(source_broker, ''), COUNT(*) FROM lsst_alerts GROUP BY source_broker").fetchall()
@@ -990,10 +1021,18 @@ class LSSTAlertStore:
                 "latest_mjd": max_mjd,
                 "by_class_sky": by_cls,
                 "by_model_stage": by_stage,
+                "enrichment": {
+                    "with_photometry": progress[0],
+                    "v91_current": progress[1],
+                    "fallback": progress[2] - progress[1],
+                    "waiting_for_data": progress[0] - progress[2] - progress[3],
+                    "pending": progress[3],
+                },
                 "by_source_broker": by_broker,
             }
 
         res = self._exec_read(_q)
+        res["last_sync_cycle"] = self.get_state("last_sync_cycle")
         res["last_poll_utc"] = self.get_state("last_poll_utc")
         res["backfill_phase"] = self.get_state("antares_backfill_phase", "live")
         res["backfill_offset"] = self.get_state("antares_backfill_offset", 0)

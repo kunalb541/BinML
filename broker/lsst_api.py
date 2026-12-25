@@ -73,6 +73,9 @@ from .ingest.fink_lsst import (
     poll_live_fink_lsst,
     score_fink_object_payload,
 )
+from .lsst_coverage import backfill_summary
+from .catalog_review import catalog_review, catalog_review_summary
+from .rubin_stamps import RubinStamps
 from .catalogs import CatalogMatcher
 from .lsst_db import LSSTAlertStore
 from .lsst_enrichment import enrich_single_alert_async
@@ -361,6 +364,9 @@ def build_lsst_router(
     @router.get("/status")
     def lsst_status():
         stats = store.summary_stats()
+        stats["backfill_audit"] = backfill_summary(store)
+        stats["catalog_review"] = catalog_review_summary(store)
+        stats["catalog_retries"] = store.get_state("catalog_retries", {})
         return {
             "survey": "Vera C. Rubin Observatory / LSST (6-band ugrizy)",
             "online": scorer is not None,
@@ -639,7 +645,7 @@ def build_lsst_router(
     # Bounded in-memory LRU caches (OOM-safe on 2 GB Lightsail) for ANTARES curves & Rubin cutout stamps
     _aux_cache_lock = threading.Lock()
     _antares_lc_cache: "OrderedDict[str, Tuple[float, Dict[str, Any]]]" = OrderedDict()
-    _cutout_cache: "OrderedDict[Tuple[str, str], Tuple[float, bytes]]" = OrderedDict()
+    stamps = RubinStamps()
     _prob_curve_cache: "OrderedDict[Tuple[str, int], Tuple[float, Dict[str, Any]]]" = OrderedDict()
     _AUX_CACHE_MAX = 96
     _AUX_CACHE_TTL_S = 1800.0
@@ -939,14 +945,21 @@ def build_lsst_router(
         return res
 
     def _fluxcal_to_ab_mag_lc(dia_object_id: str, phot: Dict[str, Any]) -> Dict[str, Any]:
-        """Convert stored Rubin FLUXCAL (ZP=27.5) photometry into ANTARES-compatible AB magnitude & 5σ upper limits."""
+        """Display |difference flux| at ZP 27.5 with separate sign and 5σ limit flags."""
+        from .ingest.antares_lsst import _exact_rubin_id
         mjds = phot.get("mjd") or []
         bands = phot.get("band") or []
         fluxes = phot.get("flux_fluxcal") or phot.get("flux") or []
         errs = phot.get("flux_err_fluxcal") or phot.get("flux_err") or []
         dets = phot.get("detected") or []
-        rows: List[Tuple[float, str, Optional[float], Optional[float], Optional[float], bool]] = []
+        source_ids = phot.get("dia_source_id") or []
+        point_oids = phot.get("point_dia_object_id")
+        rows = []
         for i in range(min(len(mjds), len(bands), len(fluxes))):
+            if point_oids is not None and dia_object_id.isdigit():
+                if i >= len(point_oids) or _exact_rubin_id(point_oids[i]) != dia_object_id:
+                    continue
+            dsid = _exact_rubin_id(source_ids[i]) if i < len(source_ids) else None
             try:
                 mjd = float(mjds[i])
                 fl = float(fluxes[i])
@@ -956,14 +969,17 @@ def build_lsst_router(
             if not (math.isfinite(mjd) and math.isfinite(fl)):
                 continue
             b = str(bands[i]).strip().lower()
-            is_det = bool(dets[i]) if i < len(dets) else (fe > 0 and fl >= 3.0 * fe)
-            if fl > 0.0 and (is_det or (fe > 0.0 and fl >= 3.0 * fe)):
-                mag = 27.5 - 2.5 * math.log10(fl)
-                m_err = min(5.0, 1.0857362047581294 * fe / fl) if fe > 0.0 else None
-                rows.append((mjd, b, mag, m_err, None, False))
-            elif fe > 0.0 and math.isfinite(fe):
+            if not math.isfinite(fe):
+                fe = 0.0
+            # A forced measurement explicitly flagged as a non-detection remains a limit.
+            is_det = bool(dets[i]) if i < len(dets) else (fe > 0 and abs(fl) >= 3.0 * fe)
+            if fl != 0.0 and is_det:
+                mag = 27.5 - 2.5 * math.log10(abs(fl))
+                m_err = min(5.0, 1.0857362047581294 * fe / abs(fl)) if fe > 0.0 else None
+                rows.append((mjd, b, mag, m_err, None, False, fl < 0.0, dsid))
+            elif fe > 0.0:
                 m_lim = 27.5 - 2.5 * math.log10(5.0 * fe)
-                rows.append((mjd, b, None, None, m_lim, True))
+                rows.append((mjd, b, None, None, m_lim, True, False, dsid))
         rows.sort(key=lambda x: x[0])
         return {
             "source": "rubin_converted",
@@ -977,7 +993,8 @@ def build_lsst_router(
             "mag_lim": [round(r[4], 4) if r[4] is not None else None for r in rows],
             "is_upper_limit": [r[5] for r in rows],
             "survey": ["LSST"] * len(rows),
-            "dia_source_id": [None] * len(rows),
+            "is_negative": [r[6] for r in rows],
+            "dia_source_id": [r[7] for r in rows],
         }
 
     @router.get("/alerts/{dia_object_id}/antares-lightcurve")
@@ -985,48 +1002,52 @@ def build_lsst_router(
         dia_object_id: str,
         refresh: bool = Query(default=False, description="Bypass server cache and re-fetch live photometry from ANTARES v2"),
     ):
-        """Return live NOIRLab ANTARES v2 apparent-magnitude light curve (+ 5σ upper limits)."""
+        """Rubin difference photometry. Magnitudes use absolute flux, is_negative records sign."""
         if not _is_safe_oid(dia_object_id):
             raise HTTPException(status_code=400, detail="Invalid dia_object_id format")
-        now_m = time.monotonic()
-        if not refresh:
-            with _aux_cache_lock:
-                hit = _antares_lc_cache.get(dia_object_id)
-                if hit is not None and (now_m - hit[0]) < _AUX_CACHE_TTL_S:
-                    _antares_lc_cache.move_to_end(dia_object_id)
-                    return hit[1]
-
         ev = store.get_alert(dia_object_id)
         if ev is None:
             raise HTTPException(status_code=404, detail=f"LSST diaObjectId {dia_object_id!r} not found")
+        cache_key = repr((dia_object_id, ev.get("latest_mjd"), ev.get("n_valid_obs")))
+        now_m = time.monotonic()
+        if not refresh:
+            with _aux_cache_lock:
+                hit = _antares_lc_cache.get(cache_key)
+                if hit is not None and (now_m - hit[0]) < _AUX_CACHE_TTL_S:
+                    _antares_lc_cache.move_to_end(cache_key)
+                    return hit[1]
 
         def _fetch_antares() -> Dict[str, Any]:
             lbl = str(ev.get("fink_main_label") or "")
-            lid = lbl[8:].strip() if lbl.startswith("ANTARES:") else ""
-            if not lid and ev.get("ra_deg") is not None and ev.get("dec_deg") is not None:
-                found = find_antares_locus_by_coords(float(ev["ra_deg"]), float(ev["dec_deg"]))
-                if found:
-                    lid = found
-                    try:
-                        store.link_antares_locus(dia_object_id, lid)
-                    except Exception:
-                        pass
-            if lid:
-                try:
-                    data = fetch_antares_magnitude_lightcurve(lid)
-                    if data.get("n_points", 0) > 0:
+            known_lid = lbl[8:].strip() if lbl.startswith("ANTARES:") else ""
+            lid = known_lid
+            has_coords = ev.get("ra_deg") is not None and ev.get("dec_deg") is not None
+            try:
+                if not lid and has_coords and dia_object_id.isdigit():
+                    lid = find_antares_locus_by_coords(float(ev["ra_deg"]), float(ev["dec_deg"]))
+                if lid and (dia_object_id.isdigit() or lid == dia_object_id):
+                    data = fetch_antares_magnitude_lightcurve(
+                        lid, dia_object_id=dia_object_id if dia_object_id.isdigit() else None,
+                    )
+                    if data.get("n_points", 0) > 0 and (lid == dia_object_id or data.get("dia_object_id") == dia_object_id):
+                        # A coordinate match alone cannot establish Rubin object identity.
+                        if not known_lid:
+                            try:
+                                store.link_antares_locus(dia_object_id, lid)
+                            except Exception:
+                                log.debug("Could not persist verified ANTARES link for %s", dia_object_id)
                         data["dia_object_id"] = dia_object_id
                         return data
-                except Exception as exc:
-                    log.debug("ANTARES magnitude fetch fallback for %s (%s): %s", dia_object_id, lid, exc)
-            # Clean AB-mag + 5σ upper-limit conversion from stored Rubin photometry if not yet in ANTARES
+            except Exception as exc:
+                log.debug("ANTARES magnitude fetch fallback for %s (%s): %s", dia_object_id, lid, exc)
             lc = store.get_lightcurve(dia_object_id) or {}
             fallback = _fluxcal_to_ab_mag_lc(dia_object_id, lc)
             fallback["dia_object_id"] = dia_object_id
-            if lid:
-                fallback["antares_locus_id"] = lid
-                fallback["portal_url"] = f"https://antares.noirlab.edu/loci/{quote(lid, safe='')}"
-            elif ev.get("ra_deg") is not None and ev.get("dec_deg") is not None:
+            try:
+                stamps.recover_ids(dia_object_id, fallback)
+            except (httpx.HTTPError, ValueError):
+                log.debug("Could not verify missing stamp IDs for %s", dia_object_id)
+            if has_coords:
                 fallback["portal_url"] = f"https://antares.noirlab.edu/loci?cone={float(ev['ra_deg']):.5f},{float(ev['dec_deg']):.5f},5"
             else:
                 fallback["portal_url"] = "https://antares.noirlab.edu/loci"
@@ -1034,8 +1055,8 @@ def build_lsst_router(
 
         payload = await asyncio.to_thread(_fetch_antares)
         with _aux_cache_lock:
-            _antares_lc_cache[dia_object_id] = (time.monotonic(), payload)
-            _antares_lc_cache.move_to_end(dia_object_id)
+            _antares_lc_cache[cache_key] = (time.monotonic(), payload)
+            _antares_lc_cache.move_to_end(cache_key)
             while len(_antares_lc_cache) > _AUX_CACHE_MAX:
                 _antares_lc_cache.popitem(last=False)
         return payload
@@ -1052,69 +1073,23 @@ def build_lsst_router(
         """Fetch and cache a Vera C. Rubin Observatory PNG stamp (Science / Template / Difference) via Fink."""
         if not _is_safe_oid(dia_object_id):
             raise HTTPException(status_code=400, detail="Invalid dia_object_id format")
-        dsid_clean: Optional[str] = None
-        if dia_source_id is not None and str(dia_source_id).strip() != "":
-            cand = str(dia_source_id).strip()
-            if not (cand.isdigit() and 1 <= len(cand) <= 30):
-                raise HTTPException(status_code=400, detail="Invalid dia_source_id format (expected numeric ID)")
-            dsid_clean = cand
-
-        cache_key = (dia_object_id, kind, dsid_clean or "latest")
-        now_m = time.monotonic()
-        with _aux_cache_lock:
-            hit = _cutout_cache.get(cache_key)
-            if hit is not None and (now_m - hit[0]) < 3600.0:
-                _cutout_cache.move_to_end(cache_key)
-                return Response(
-                    content=hit[1],
-                    media_type="image/png",
-                    headers={"Cache-Control": "public, max-age=3600"},
-                )
-
-        if dsid_clean is None and not dia_object_id.isdigit():
-            raise HTTPException(status_code=404, detail="Rubin FITS/PNG stamps require numeric diaObjectId or diaSourceId")
-
-        fink_kind = {"science": "Science", "template": "Template", "difference": "Difference"}[kind]
-
-        def _fetch_stamp() -> Optional[bytes]:
-            with httpx.Client(timeout=10.0, follow_redirects=True) as cli:
-                dsid = dsid_clean
-                if dsid is None:
-                    rs = cli.post(
-                        f"{FINK_LSST_API_BASE}/api/v1/sources",
-                        json={"diaObjectId": dia_object_id, "columns": "r:diaSourceId,r:midpointMjdTai"},
-                    )
-                    if rs.status_code != 200:
-                        return None
-                    rows = rs.json()
-                    if not isinstance(rows, list) or not rows:
-                        return None
-                    rows.sort(key=lambda x: float(x.get("r:midpointMjdTai") or 0.0), reverse=True)
-                    dsid = rows[0].get("r:diaSourceId")
-                    if not dsid:
-                        return None
-                rc = cli.post(
-                    f"{FINK_LSST_API_BASE}/api/v1/cutouts",
-                    json={"diaSourceId": str(dsid), "kind": fink_kind, "output-format": "PNG"},
-                )
-                if rc.status_code == 200 and rc.content.startswith(b"\x89PNG") and len(rc.content) <= 524_288:
-                    return rc.content
-            return None
-
-        png = await asyncio.to_thread(_fetch_stamp)
-        if not png:
-            raise HTTPException(status_code=404, detail=f"Rubin {fink_kind} stamp unavailable for {dia_object_id}")
-
-        with _aux_cache_lock:
-            _cutout_cache[cache_key] = (time.monotonic(), png)
-            _cutout_cache.move_to_end(cache_key)
-            while len(_cutout_cache) > _AUX_CACHE_MAX:
-                _cutout_cache.popitem(last=False)
-        return Response(
-            content=png,
-            media_type="image/png",
-            headers={"Cache-Control": "public, max-age=3600"},
-        )
+        if not re.fullmatch("[1-9][0-9]{0,29}", dia_object_id):
+            raise HTTPException(status_code=404, detail="Rubin stamps require a numeric diaObjectId")
+        if dia_source_id is not None and not re.fullmatch("[1-9][0-9]{0,29}", dia_source_id):
+            raise HTTPException(status_code=400, detail="Invalid dia_source_id")
+        try:
+            result = await asyncio.to_thread(stamps.get, dia_object_id, dia_source_id, kind)
+        except (httpx.HTTPError, ValueError) as exc:
+            log.debug("Rubin stamp unavailable for %s (%s)", dia_object_id, type(exc).__name__)
+            raise HTTPException(status_code=502, detail="Rubin stamp provider unavailable") from exc
+        if result is None:
+            raise HTTPException(status_code=404, detail="No verified stamp for this object and observation")
+        point, png = result
+        return Response(content=png, media_type="image/png", headers={
+            "Cache-Control": "public, max-age=3600" if dia_source_id else "no-store",
+            "X-DiaSourceId": point.source, "X-Band": point.band,
+            "X-Mjd-Tai": str(point.mjd), "X-Cutout-Kind": kind,
+        })
 
     @router.post("/refresh")
     async def lsst_public_refresh():
@@ -1158,7 +1133,6 @@ def build_lsst_router(
             "total_objects": store.count_alerts(),
         }
 
-    _xmatch_cache: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
     _cat_matcher = CatalogMatcher(timeout_s=8.0, max_concurrent=3)
 
     @router.post("/alerts/{dia_object_id}/xmatch")
@@ -1170,20 +1144,21 @@ def build_lsst_router(
         if not row:
             raise HTTPException(status_code=404, detail=f"Unknown diaObjectId: {dia_object_id}")
 
-        cache_key = str(dia_object_id)
-        if not refresh and cache_key in _xmatch_cache:
-            _xmatch_cache.move_to_end(cache_key)
-            return _xmatch_cache[cache_key]
-
+        # SQLite is shared with the ingestion worker. An ID-only in-process
+        # cache can outlive the photometry or a more recent background score.
         if not refresh:
             persisted = store.get_enrich_payload(dia_object_id)
             if isinstance(persisted, dict) and persisted.get("matches") is not None:
-                e_mjd = persisted.get("enriched_mjd")
-                cur_mjd = row.get("latest_mjd")
-                if cur_mjd is None or e_mjd is None or float(e_mjd) >= float(cur_mjd) - 1e-4:
-                    _xmatch_cache[cache_key] = persisted
-                    while len(_xmatch_cache) > 128:
-                        _xmatch_cache.popitem(last=False)
+                e_mjd, cur_mjd = persisted.get("enriched_mjd"), row.get("latest_mjd")
+                if cur_mjd is None or (e_mjd is not None and float(e_mjd) >= float(cur_mjd) - 1e-4):
+                    # Legacy records stored the catalog search radius as separation.
+                    for item in persisted.get("antares_catalogs") or []:
+                        if not item.get("separation_source"):
+                            item["sep_arcsec"] = None
+                    if (cur_mjd is not None and e_mjd == cur_mjd
+                            and persisted.get("ra_deg") == row.get("ra_deg")
+                            and persisted.get("dec_deg") == row.get("dec_deg")):
+                        persisted["catalog_review"] = catalog_review(row, persisted["matches"])
                     return persisted
 
         ra = row.get("ra_deg")
@@ -1194,6 +1169,7 @@ def build_lsst_router(
         phot = store.get_lightcurve(dia_object_id)
         enriched = await enrich_single_alert_async(row, scorer, _cat_matcher, photometry=phot)
         payload = enriched["payload"]
+        payload["enriched_mjd"] = row.get("latest_mjd")
         if enriched.get("score_update") is not None:
             try:
                 store.update_enrichment(
@@ -1206,9 +1182,7 @@ def build_lsst_router(
                 )
             except Exception as exc:
                 log.debug("Persist Stage-B xmatch update skipped for %s: %s", dia_object_id, exc)
-        _xmatch_cache[cache_key] = payload
-        while len(_xmatch_cache) > 128:
-            _xmatch_cache.popitem(last=False)
+        payload["catalog_review"] = catalog_review(enriched.get("score_update") or row, payload["matches"])
         return payload
 
     @router.get("/snapshot/tonight-lsst.json")
