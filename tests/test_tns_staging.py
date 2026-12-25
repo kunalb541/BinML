@@ -41,7 +41,9 @@ def archive(content, name="tns_public_objects_14.csv", extra=False):
 def sample(*entries, end=END, stamp=STAMP, header=HEADER):
     out = io.StringIO(newline="")
     out.write(stamp + "\n")
-    writer = csv.writer(out, quoting=csv.QUOTE_ALL, lineterminator="\n")
+    # Python 3.10 needs an escape character to write the deliberately invalid
+    # NUL byte. The reader must encounter the corruption after the valid row.
+    writer = csv.writer(out, quoting=csv.QUOTE_ALL, escapechar="\\", lineterminator="\n")
     if header:
         writer.writerow(header)
     writer.writerows(entries)
