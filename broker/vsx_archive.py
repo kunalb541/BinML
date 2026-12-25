@@ -15,7 +15,8 @@ import httpx
 from .catalogs import record_failure
 from .db import angular_sep_deg
 
-_URL = "https://vizier.idia.ac.za/viz-bin/asu-tsv"
+_URL = "https://vizier.cfa.harvard.edu/viz-bin/asu-tsv"
+_IDIA_URL = "https://vizier.idia.ac.za/viz-bin/asu-tsv"
 _COLUMNS = ["OID", "Name", "RAJ2000", "DEJ2000", "Type", "Period", "l_Period", "u_Period"]
 _VERSION = re.compile(r"^#Title\s*:\s*Variable Star indeX,\s*Version\s+(\d{4}-\d\d-\d\d)\b", re.I)
 _ERROR = re.compile(r"\berrors?\b|overflow|truncat|incomplete|failed|failure", re.I)
@@ -73,14 +74,15 @@ def _parse_tile(text: str) -> dict | None:
     return {"version": version, "rows": rows}
 
 
-async def fetch_tile(client: httpx.AsyncClient, ra: float, dec: float) -> dict | None:
+async def fetch_tile(client: httpx.AsyncClient, ra: float, dec: float, *, idia=False) -> dict | None:
     """Read one complete, bounded 1.5-degree cone in decimal J2000 coordinates."""
     async def read():
         params = {
             "-source": "B/vsx/vsx", "-c": f"{ra:.7f} {dec:+.7f}", "-c.rs": "5400",
             "-out": ",".join(_COLUMNS), "-out.max": str(_MAX_ROWS + 1),
         }
-        async with client.stream("GET", _URL, params=params, timeout=_TIMEOUT, follow_redirects=False) as r:
+        url = _IDIA_URL if idia else _URL
+        async with client.stream("GET", url, params=params, timeout=_TIMEOUT, follow_redirects=False) as r:
             if r.status_code != 200 or "content-range" in r.headers:
                 record_failure(response=r if r.status_code != 200 else None)
                 return None
@@ -89,7 +91,10 @@ async def fetch_tile(client: httpx.AsyncClient, ra: float, dec: float) -> dict |
                 if len(body) + len(chunk) > _MAX_BYTES:
                     return None
                 body.extend(chunk)
-            return _parse_tile(body.decode(r.charset_encoding or "utf-8"))
+            tile = _parse_tile(body.decode(r.charset_encoding or "utf-8"))
+            if tile:
+                tile["mirror"] = url
+            return tile
 
     try:
         if _valid_point(ra, dec):
@@ -122,7 +127,8 @@ def match_tile(tile: dict | None, ra: float, dec: float) -> dict | None:
             "catalog": "VSX", "matched": True, "status": "ok", "provider": "VizieR VSX",
             "archive_version": tile["version"], "count": count,
             "match_name": name, "otype": kind, "period_days": days, "sep_arcsec": round(best, 3),
-            "raw": {"oid": oid, "max_mag": None, "min_mag": None, "n_within_radius": count},
+            "raw": {"oid": oid, "max_mag": None, "min_mag": None, "n_within_radius": count,
+                    "mirror": tile.get("mirror", _IDIA_URL)},
         }
     except (ValueError, LookupError, TypeError, OverflowError):
         return None

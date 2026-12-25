@@ -256,12 +256,18 @@ def recover_one(store, client, stop, *, budget_s, oid=None):
 
 
 def audit_during_idle(store, stop, *, budget_s):
+    """Share one idle deadline across screening and up to four sequential histories."""
     deadline = time.monotonic() + min(12.0, budget_s)
     if budget_s <= 0 or stop.is_set():
         return
     screen_batch(store)
-    remaining = deadline - time.monotonic()
-    if remaining >= 5 and not stop.is_set():
+    if deadline - time.monotonic() >= 5 and not stop.is_set():
         with httpx.Client() as client:
-            recover_one(store, client, stop, budget_s=remaining)
+            for _ in range(4):
+                remaining = deadline - time.monotonic()
+                if remaining < 5 or stop.is_set():
+                    break
+                outcome = recover_one(store, client, stop, budget_s=remaining)
+                if outcome not in ("recovered", "review"):
+                    break
     summarize(store)

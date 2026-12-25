@@ -131,6 +131,41 @@ def test_gap_closes_with_next_midnight_snapshot(cache):
     assert s["objects"] == 2 and s["missing_hours"] == 0 and s["state"] == "ready"
 
 
+def test_stale_first_hour_and_delayed_midnight_rotation_preserve_gap(cache):
+    _, files, calls, run = cache
+    first = MIDNIGHT + HOUR
+    tomorrow = MIDNIGHT + 24 * HOUR
+    files[filename(first)] = archive(first - 24 * HOUR, entry(9, modified="2026-12-24 00:10:00"))
+    for hour in range(2, 23):
+        end = MIDNIGHT + hour * HOUR
+        files[filename(end)] = archive(end)
+    late = entry(2, ra=33, modified="2026-12-25 22:59:00")
+    files[filename(tomorrow - HOUR)] = archive(tomorrow - HOUR, late)
+
+    # Full snapshot plus 23 deltas, at most four calls per pass.
+    for _ in range(6):
+        count = len(calls)
+        s = run(23)
+        assert len(calls) - count == 4
+    assert s["objects"] == 2 and s["missing_hours"] == 1
+    assert s["through_utc"] == tns._iso(MIDNIGHT)
+    assert s["last_applied_utc"] == tns._iso(tomorrow - HOUR)
+
+    # Give the midnight export time to rotate. Yesterday's full file is
+    # still being served, so it cannot erase later deltas or clear the gap.
+    assert run(24, minute=14)["missing_hours"] == 1 and len(calls) == 24
+    s = run(24, minute=15)
+    assert s["state"] == "delayed" and s["objects"] == 2 and s["missing_hours"] == 1
+    assert s["through_utc"] == tns._iso(MIDNIGHT)
+    assert s["last_applied_utc"] == tns._iso(tomorrow - HOUR)
+    files[filename(None)] = archive(None, entry(), late, entry(3, ra=45), day=tomorrow)
+    assert run(24, minute=44)["missing_hours"] == 1 and len(calls) == 25
+    s = run(24, minute=45)
+    assert calls[24:] == [filename(None), filename(None)]
+    assert s["state"] == "ready" and s["objects"] == 3 and s["missing_hours"] == 0
+    assert s["through_utc"] == s["last_applied_utc"] == tns._iso(tomorrow)
+
+
 def test_local_witness_and_ambiguous_position(cache):
     path, files, calls, run = cache
     files[filename(None)] = archive(None, entry(ra=25))

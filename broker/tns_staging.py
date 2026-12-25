@@ -59,7 +59,11 @@ def download(name: str, guest_name: str) -> bytes:
             or not guest_name.isprintable() or len(guest_name) > 200):
         raise ValueError("Invalid TNS guest name")
     marker = json.dumps({"tns_id": 0, "type": "guest", "name": guest_name.strip()}, separators=(",", ":"))
-    headers = {"User-Agent": "tns_marker" + marker, "Accept-Encoding": "identity"}
+    # TNS rotates both the hourly and daily archives at fixed URLs. Ask
+    # intermediaries to revalidate any cached copy. The CSV timestamp still
+    # decides coverage, even for a successful HTTP response.
+    headers = {"User-Agent": "tns_marker" + marker, "Accept-Encoding": "identity",
+               "Cache-Control": "no-cache"}
     limit = _MAX_ZIP if name == _FULL else _MAX_ZIP // 8
     deadline = time.monotonic() + (90 if name == _FULL else 20)
     with httpx.stream("GET", _BASE + name, headers=headers, timeout=10.0, follow_redirects=False) as r:

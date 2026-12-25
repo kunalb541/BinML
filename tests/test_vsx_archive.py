@@ -22,7 +22,7 @@ _STAR = " 143101\tFASTT 451        \t150.52728\t +1.37576\tRRAB  \t0.72892000000
 def _fetch(text, *, status=200, headers=None):
     def respond(request):
         assert request.method == "GET"
-        assert request.url.host == "vizier.idia.ac.za"
+        assert request.url.host == "vizier.cfa.harvard.edu"
         assert request.url.path == "/viz-bin/asu-tsv"
         assert dict(request.url.params) == {
             "-c": "151.0000000 +1.0000000", "-c.rs": "5400", "-out.max": "3001",

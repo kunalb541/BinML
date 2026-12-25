@@ -1,6 +1,6 @@
 # Operations, Security, Cost Ledger & Scaling Guide (`Bramhaand` · Rubin/LSST + Roman)
 
-The [Bramhaand dashboard](https://www.bramhaand.com) serves live Rubin alerts and 120 synthetic Roman replay events. This runbook describes **broker v2.42.2 and dashboard v5.13.2 on 25 December 2026**. See the [streaming plan](../unified_streaming_plan.md) for the incident record, image validation and release history.
+The [Bramhaand dashboard](https://www.bramhaand.com) serves live Rubin alerts and 120 synthetic Roman replay events. This runbook describes **broker v2.43.0 and dashboard v5.13.2 on 25 December 2026**. See the [streaming plan](../unified_streaming_plan.md) for the incident record, image validation and release history.
 
 ## Check the web app and the worker separately
 
@@ -18,7 +18,7 @@ df -h /srv/roman-binml/data
 
 | Signal | Interpretation and action |
 |---|---|
-| Release | Compare `broker_version` in health, readiness and status responses with `info.version` in `/openapi.json`. Expect `2.42.2` and image `roman-binml:v2.42.2` on both containers. |
+| Release | Compare `broker_version` in health, readiness and status responses with `info.version` in `/openapi.json`. Expect `2.43.0` and image `roman-binml:v2.43.0` on both containers. |
 | `/ready` and `online` | Readiness covers the web app and Roman database. Rubin `online` indicates that the scorer loaded. Check `load_error` and the shared model mount if it is false. |
 | `alerts.last_poll_utc` | The dashboard uses this timestamp for the last Rubin check. A recent poll can occur while a scheduled cycle is still running. |
 | `alerts.last_sync_cycle` | Compare `finished_utc`, `elapsed_seconds` and `errors` across cycles. The worker touches `/tmp/binml-lsst-cycle` after a completed cycle, even if a source failed. The worker health check allows 10 minutes for startup and checks for a completion within 15 minutes. For stale cycles inspect `docker logs --since 15m --tail 100 roman-binml-ingestor`. |
@@ -30,9 +30,13 @@ df -h /srv/roman-binml/data
 
 ### Historical alerts and catalog availability
 
-Inspect [history check counts](../unified_streaming_plan.md#rubin-history-checks-in-v2420) at `alerts.history_audit`. The checker runs only during spare ingestion time. A partial screen is expected during initial indexing. Individual histories stay unchanged when source ownership cannot be established. Keep the pre-release SQLite backups for comparison.
+Inspect [history check counts](../unified_streaming_plan.md#rubin-history-checks-in-v2420) at `alerts.history_audit`. The checker shares a 12-second idle budget across up to four sequential histories. It requires five seconds left to start another and stops on deferral or shutdown. A partial screen is expected during initial indexing. Individual histories stay unchanged when source ownership cannot be established. Keep the pre-release SQLite backups for comparison.
 
 Check `alerts.last_sync_cycle.stage_b.catalog_jobs` for SIMBAD and VSX availability. The reported delay is measured when the worker checked the provider. A failed VSX field stays paused even when the cache is full. A pending, failed or truncated query cannot establish that a counterpart is absent.
+
+After a failed SIMBAD submission and its cooldown, the worker can substitute a single synchronous Harvard request for up to 26 positions. It keeps the same validation, honors rate limits and leaves truncated replies queued. The VSX archive uses one VizieR field per cycle at most. Harvard and IDIA share a service pause after a timeout or server error. A dated archive hit can restore a missing match. A miss still needs a direct lookup.
+
+The worker requests revalidation of rotating TNS downloads. A stale or incorrectly dated file cannot advance contiguous coverage. Compare `through_utc`, `missing_hours` and `last_applied_utc` before interpreting a missing match. A valid replacement hour or a later complete daily snapshot can restore coverage.
 
 ## Local TNS catalog
 
@@ -54,7 +58,7 @@ A previous connection leak exhausted file descriptors and filled the disk with r
 
 ### Recreate or roll back the split deployment
 
-The host runs Docker directly. [Lightsail Compose settings](../deploy/lightsail-streaming.yml) describe the deployed layout. Both containers use `roman-binml:v2.42.2` and the existing `/srv/roman-binml/data:/data` mount. The generic Compose file uses a different volume.
+The host runs Docker directly. [Lightsail Compose settings](../deploy/lightsail-streaming.yml) describe the deployed layout. Both containers use `roman-binml:v2.43.0` and the existing `/srv/roman-binml/data:/data` mount. The generic Compose file uses a different volume.
 
 1. Verify the database backups and record the active image, mount and worker scan positions. Stop the worker before the web app. Preserve the data mount.
 2. Recreate the web app with the selected image, the original admin environment file, polling disabled and port `127.0.0.1:8080`. For rollback use the prior image and its matching configuration. Check readiness and the Rubin model.

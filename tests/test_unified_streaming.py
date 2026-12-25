@@ -986,3 +986,44 @@ def test_stale_legacy_jobs_cannot_block_valid_targets(retry_store):
     assert bulk._due(db, "SIMBAD", -1) == []
     assert bulk._due(db, "SIMBAD", 1) == []
     assert [j["oid"] for j in bulk._due(db, "SIMBAD", 1)] == ["2"]
+
+
+def test_independent_fink_batch_overlaps_catalogs_and_reuses_clients(monkeypatch):
+    import asyncio
+    import threading
+    from broker import lsst_enrichment as enrich
+
+    ids = ["170019717277810782", "170019717277810783"]
+    store = MagicMock()
+    store.list_alerts_needing_enrichment.return_value = [
+        dict(dia_object_id=oid, ra_deg=150.0, dec_deg=2.0, latest_mjd=61389.5) for oid in ids]
+    barrier = threading.Barrier(2, timeout=5)
+    clients = []
+    inputs = []
+
+    def objects(oids):
+        assert oids == ids
+        barrier.wait()
+        return {oid: {"oid": oid} for oid in ids}
+
+    async def catalogs(coords):
+        await asyncio.to_thread(barrier.wait)
+        return [([], "")] * len(coords)
+
+    def cutouts(oid, scorer, *, client, **kwargs):
+        clients.append(client)
+        assert not client.is_closed
+
+    def refine(row, scorer, *, fink_diaobj, **kwargs):
+        inputs.append((row["dia_object_id"], fink_diaobj["oid"]))
+        return dict(best_stage="v9.1", score_update={}, catalog_meta={}, v32_refined=None,
+                    v5_cutout_refined=None, v91_physics_refined=None)
+
+    monkeypatch.setattr(enrich, "fetch_fink_objects_batch", objects)
+    monkeypatch.setattr(enrich, "fetch_fink_cutouts_and_sources_sync", cutouts)
+    monkeypatch.setattr(enrich, "apply_multimodal_refinement", refine)
+    result = enrich_batch_sync(store, SimpleNamespace(v91_physics_fusion=True),
+                               SimpleNamespace(crossmatch_batch=catalogs))
+    assert sorted(inputs) == [(oid, oid) for oid in ids]
+    assert len(clients) == 2 and clients[0] is clients[1] and clients[0].is_closed
+    assert result["upgraded"] == 2 and not result["errors"]

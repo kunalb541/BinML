@@ -207,12 +207,14 @@ out of the public tree; the `pipeline` modules underneath them are what run. See
 
 ## Bramhaand and the research pipelines
 
-### 1. [Bramhaand](https://www.bramhaand.com/) · Broker v2.42.2 · Dashboard v5.13.2
+### 1. [Bramhaand](https://www.bramhaand.com/) · Broker v2.43.0 · Dashboard v5.13.2
 
 | Track | Data on the public site | Where to check |
 | --- | --- | --- |
 | Rubin/LSST | Live six-band alerts via ANTARES and Fink, plus historical retrieval. The v2.1 ONNX ensemble produces initial scores. Stage B v9.1 refines eligible objects. | [Rubin status](https://www.bramhaand.com/api/v1/lsst/status) shows worker progress, scoring stages, catalog retries and scan coverage. |
 | Roman | Synthetic replay of 120 events using the six-class BinML model. | [Roman status](https://www.bramhaand.com/api/v1/status) gives the current mode and model provenance. [Readiness](https://www.bramhaand.com/api/v1/ready) checks the web app, database and disk. |
+
+**Rubin history checks.** When a moving object crosses a stationary source, Bramhaand verifies their identifiers separately and excludes the moving detections from the stationary light curve. The [operations guide](docs/operations_security_scaling.md) explains catalog delays and backfill progress.
 
 **Inspect a Rubin observation.** Select a light-curve point to compare Science, Template and Difference at the same detection ID. Negative difference flux can make the source appear brighter in the reference template. A `Flat` result can mean that more observations are needed. See the [observing guide](unified_streaming_plan.md#reading-rubin-images) for examples of both signs.
 

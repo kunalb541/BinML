@@ -369,7 +369,8 @@ def fetch_antares_locus_bundle(
 
         r_al = cli.get(f"{base}/loci/{lid_q}/alerts")
         r_al.raise_for_status()
-        if isinstance(loc_data, dict) and _object_count(loc_data.get("internal_properties") or {}) > 1:
+        props = loc_data.get("internal_properties") or {}
+        if _object_count(props) > 1 or _crossing(props):
             if loc_data.get("id") != lid:
                 raise ValueError("Mismatched ANTARES locus")
             return loc_data, _checked_antares_data(r_al, lid, collection=True), []
@@ -417,6 +418,19 @@ def tokenize_antares_v2_lsst_locus(
     require_complete: bool = False,
 ) -> Dict[str, Any]:
     """Convert an ANTARES v2 Rubin/LSST locus + alerts + catalog matches into `BinML-LSST` tensors."""
+    # A moving object can pass through the same ANTARES locus. On the
+    # ordinary (unsplit) path validate the full snapshot before excluding
+    # those visits. Checked callers already supply a single verified group.
+    props = locus_data.get("internal_properties") or locus_data.get("properties") or {}
+    if not require_complete and _crossing(props) and _object_count(props) == 1:
+        snapshot = _mixed_snapshot(props)
+        oid = snapshot["ids"][0]
+        alerts = _check_history(alerts, props, snapshot["latest"], {oid})[oid]
+        require_complete = True
+    if _crossing(props):
+        # The locus centroid and catalog associations can include the mover.
+        locus_data = _object_position(locus_data, alerts)
+        catalog_matches = ()
     mjds: List[float] = []
     bands: List[str] = []
     fluxes_njy: List[float] = []
@@ -848,11 +862,43 @@ def _mixed_snapshot(props):
     return dict(ids=sorted(ids), latest=latest, newest=props["newest_alert_id"], count=props["num_alerts"])
 
 
-def _check_history(alerts: list, props: dict, latest: float, ids: set) -> dict:
+def _crossing(props):
+    survey = props.get("survey")
+    lsst = survey.get("lsst") if isinstance(survey, dict) else None
+    return bool(isinstance(lsst, dict) and lsst.get("ss_object_id") and lsst.get("dia_object_id"))
+
+
+def _solar_detection(p, advertised, source_id):
+    """Require independent, consistent ownership before omitting a moving source."""
+    raw = p.get("lsst_diaSource_diaObjectId")
+    owner = p.get("lsst_diaSource_ssObjectId", 0)
+    if (type(owner) in (int, str) and str(owner) == "0"
+            and "lsst_ssSource_diaSourceId" not in p and "lsst_ssSource_ssObjectId" not in p):
+        return None
+    ssid = _exact_rubin_id(owner)
+    if (type(raw) not in (int, str) or str(raw) != "0"
+            or p.get("lsst_diaObject_diaObjectId") is not None
+            or not ssid or ssid not in advertised
+            or _exact_rubin_id(p.get("lsst_ssSource_ssObjectId")) != ssid
+            or _exact_rubin_id(p.get("lsst_ssSource_diaSourceId")) != source_id
+            or _exact_rubin_id(p.get("lsst_diaSource_diaSourceId")) != source_id
+            or "lsst_diaSource_midpointMjdTai" not in p):
+        raise ValueError("Ambiguous Solar System detection")
+    return ssid
+
+
+def _check_history(alerts: Sequence[dict], props: dict, latest: float, ids: set) -> dict:
     """Verify the latest alert, all identities and the count against the locus snapshot."""
     if len(alerts) != props["num_alerts"]:
         raise ValueError("ANTARES history changed or truncated")
     seen = set()
+    moving = props["survey"]["lsst"].get("ss_object_id", [])
+    if not isinstance(moving, list):
+        raise ValueError("Malformed Solar System snapshot")
+    advertised = {_exact_rubin_id(x) for x in moving}
+    if None in advertised or len(advertised) != len(moving):
+        raise ValueError("Invalid Solar System identifiers")
+    seen_moving = set()
     groups = {oid: [] for oid in ids}
     newest = props["newest_alert_id"]
     for alert in alerts:
@@ -869,19 +915,34 @@ def _check_history(alerts: list, props: dict, latest: float, ids: set) -> dict:
         if not is_rubin:
             continue
         oid = _exact_rubin_id(p.get("lsst_diaSource_diaObjectId"))
-        if len(ids) > 1 and ("lsst_diaSource_diaSourceId" not in p
+        if (len(ids) > 1 or advertised) and ("lsst_diaSource_diaSourceId" not in p
                              or "lsst_diaSource_midpointMjdTai" not in p):
             raise ValueError("Missing Rubin source ID or time")
         source_id = _exact_rubin_id(p.get("lsst_diaSource_diaSourceId", aid[5:]))
         mjd = _valid_float(p.get("lsst_diaSource_midpointMjdTai", p.get("ant_mjd", epoch)), 40000, 90000)
         if (p.get("ant_survey", 4) != 4 or not source_id or aid != f"lsst:{source_id}"
-                or oid not in groups or _exact_rubin_id(p.get("lsst_diaObject_diaObjectId", oid)) != oid
                 or mjd is None or abs(mjd - epoch) > 1e-4):
             raise ValueError("Inconsistent Rubin identity or epoch")
+        solar = _solar_detection(p, advertised, source_id)
+        if solar:
+            seen_moving.add(solar)
+            continue
+        if oid not in groups or _exact_rubin_id(p.get("lsst_diaObject_diaObjectId", oid)) != oid:
+            raise ValueError("Inconsistent Rubin identity or epoch")
         groups[oid].append(alert)
-    if newest not in seen or not all(groups.values()):
+    if newest not in seen or not all(groups.values()) or seen_moving != advertised:
         raise ValueError("Missing expected ANTARES alert")
     return groups
+
+
+def _object_position(loc, rows):
+    p = max(rows, key=lambda a: a["mjd"])["properties"]
+    for prefix in ("lsst_diaObject_", "lsst_diaSource_"):
+        ra = _valid_float(p.get(prefix + "ra"), 0, 360)
+        dec = _valid_float(p.get(prefix + "dec"), -90, 90)
+        if ra is not None and dec is not None:
+            return dict(loc, ra=ra, dec=dec)
+    raise ValueError("Missing object coordinates")
 
 
 def split_antares_tokens(loc, props, alerts, *, use_v2_meta, horizon_days=None):
@@ -892,16 +953,8 @@ def split_antares_tokens(loc, props, alerts, *, use_v2_meta, horizon_days=None):
     groups = _check_history(alerts, props, snapshot["latest"], set(snapshot["ids"]))
     tokens = {}
     for oid, rows in groups.items():
-        p = max(rows, key=lambda a: a["mjd"])["properties"]
-        for prefix in ("lsst_diaObject_", "lsst_diaSource_"):
-            ra = _valid_float(p.get(prefix + "ra"), 0, 360)
-            dec = _valid_float(p.get(prefix + "dec"), -90, 90)
-            if ra is not None and dec is not None:
-                break
-        else:
-            raise ValueError("Missing object coordinates")
         tok = tokenize_antares_v2_lsst_locus(
-            dict(loc, ra=ra, dec=dec), rows, use_v2_meta=use_v2_meta, require_complete=True,
+            _object_position(loc, rows), rows, use_v2_meta=use_v2_meta, require_complete=True,
             horizon_days=horizon_days,
         )
         if not tok.get("n_valid") or tok["live_meta"]["dia_object_id"] != oid:
@@ -986,8 +1039,10 @@ def retry_antares_locus(
         alerts = _checked_antares_data(client.get(url + "/alerts"), locus_id, collection=True)
         if stopped():
             return "stopped"
-        rubin = len(_check_history(alerts, props, latest, {oid})[oid])
-        cats = _checked_antares_data(client.get(url + "/catalog-matches"), locus_id, collection=True)
+        alerts = _check_history(alerts, props, latest, {oid})[oid]
+        rubin = len(alerts)
+        cats = [] if _crossing(props) else _checked_antares_data(
+            client.get(url + "/catalog-matches"), locus_id, collection=True)
         if stopped():
             return "stopped"
         if any(not c.get("catalog_name") for c in cats):
@@ -1113,7 +1168,7 @@ def poll_live_antares_lsst(
             def _fetch_one(pair: Tuple[str, Dict[str, Any]]) -> Tuple[str, Dict[str, Any], List[Dict[str, Any]], List[Dict[str, Any]]]:
                 lid_i, loc_i = pair
                 props = loc_i.get("properties", {})
-                if _object_count(props) > 1:
+                if _object_count(props) > 1 or _crossing(props):
                     if not _SAFE_LOCUS_ID_RE.fullmatch(lid_i) or ".." in lid_i or lid_i.startswith("."):
                         raise ValueError("Invalid ANTARES locus ID")
                     if _object_count(props) > min(12, rem):
@@ -1157,6 +1212,12 @@ def poll_live_antares_lsst(
                                     failed_loci.append(lid_cur)
                                 errors += 1
                                 continue
+                            if skip_existing and _crossing(props):
+                                meta = tok["live_meta"]
+                                saved = store.get_alert(meta["dia_object_id"])
+                                if saved and (saved.get("latest_mjd") or 0) >= meta["latest_mjd"] - 1e-4:
+                                    already_saved += 1
+                                    continue
                             score = scorer.score_one(tok)
                             if stop_event is not None and stop_event.is_set():
                                 break

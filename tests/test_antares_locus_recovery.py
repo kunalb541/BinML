@@ -349,3 +349,93 @@ def test_interactive_lookup_requires_explicit_object(mixed, monkeypatch, tmp_pat
             assert store.count_alerts() == 0
     finally:
         store.close()
+
+
+@pytest.fixture
+def crossing(run):
+    """A genuine stationary source and an unrelated moving body share a locus."""
+    run.props["survey"]["lsst"]["ss_object_id"] = ["21000000000000001"]
+    run.props.update(num_alerts=2, newest_alert_id="lsst:125", newest_alert_observation_time=MJD+1)
+    run.point.update(lsst_diaObject_ra=150.001, lsst_diaObject_dec=1.249)
+    run.moving = dict(run.point, lsst_diaSource_diaObjectId=0, lsst_diaSource_diaSourceId=125,
+                      lsst_diaSource_ssObjectId=21000000000000001,
+                      lsst_ssSource_ssObjectId=21000000000000001, lsst_ssSource_diaSourceId=125,
+                      lsst_diaSource_midpointMjdTai=MJD+1, lsst_diaSource_psfFlux=1e8)
+    run.alerts["meta"]["count"] = 2
+    run.alerts["data"].append(dict(id="lsst:125", mjd=MJD+1, properties=run.moving))
+    return run
+
+
+def test_solar_crossing_does_not_set_object_epoch_or_flux(crossing):
+    r = crossing
+    direct = ant.tokenize_antares_v2_lsst_locus(r.loc, r.alerts["data"])
+    search = ant.tokenize_antares_v2_lsst_locus(dict(locus_id=LID, properties=r.props), r.alerts["data"])
+    assert direct["raw_photometry"] == search["raw_photometry"]
+    assert r.retry() == "scored"
+    phot = r.store.get_lightcurve(OID)
+    assert r.store.get_alert(OID)["ra_deg"] == 150.001
+    assert search["live_meta"]["dec"] == 1.249
+    assert phot == direct["raw_photometry"]
+    assert phot["dia_source_id"] == ["123"] and phot["flux_fluxcal"][0] < 0
+    assert r.store.get_alert(OID)["latest_mjd"] == MJD
+    assert r.retry() == "unchanged"
+    assert r.scorer.score_one.call_count == 1
+
+
+@pytest.mark.parametrize("change", [
+    {"lsst_diaSource_diaObjectId": False},
+    {"lsst_diaSource_diaObjectId": int(OID)},
+    {"lsst_diaObject_diaObjectId": int(OID)},
+    {"lsst_diaSource_diaSourceId": 124},
+    {"lsst_ssSource_diaSourceId": 123},
+    {"lsst_diaSource_ssObjectId": 0},
+    {"lsst_ssSource_ssObjectId": None},
+    {"lsst_diaSource_ssObjectId": 123, "lsst_ssSource_ssObjectId": 123},
+    {"lsst_diaSource_midpointMjdTai": MJD},
+])
+def test_unverified_solar_crossing_leaves_history_unresolved(crossing, change):
+    crossing.moving.update(change)
+    assert crossing.retry() == "failed"
+    with pytest.raises(ValueError):
+        ant.tokenize_antares_v2_lsst_locus(crossing.loc, crossing.alerts["data"])
+    assert crossing.store.count_alerts() == 0 and not crossing.scorer.score_one.called
+
+
+def test_solar_crossing_cannot_replace_missing_stationary_history(crossing):
+    crossing.props["num_alerts"] = crossing.alerts["meta"]["count"] = 1
+    crossing.alerts["data"].pop(0)
+    assert crossing.retry() == "failed"
+    assert not crossing.scorer.score_one.called
+
+
+@pytest.mark.parametrize("issue", ["missing", "invalid_owner", "no_time", "no_sid"])
+def test_solar_snapshot_requires_complete_ownership(crossing, issue):
+    if issue == "missing":
+        crossing.props["survey"]["lsst"]["ss_object_id"].append("12")
+    elif issue == "invalid_owner":
+        crossing.point["lsst_diaSource_ssObjectId"] = 123.0
+    elif issue == "no_time":
+        del crossing.point["lsst_diaSource_midpointMjdTai"]
+    else:
+        del crossing.point["lsst_diaSource_diaSourceId"]
+    assert crossing.retry() == "failed"
+    assert not crossing.scorer.score_one.called
+
+
+def test_newer_moving_source_never_retriggers_stationary_score(crossing, monkeypatch):
+    loc = dict(locus_id=LID, properties=crossing.props)
+    def get(request):
+        if request.url.path.endswith("/alerts"):
+            return httpx.Response(200, json=crossing.alerts)
+        return httpx.Response(200, json={"meta": {"count": 1}, "data": [loc]})
+    cls = httpx.Client
+    monkeypatch.setattr(ant.httpx, "Client", lambda **_: cls(transport=httpx.MockTransport(get)))
+    def page():
+        return ant.poll_live_antares_lsst(crossing.store, crossing.scorer, tags=("rubin_all",),
+                                         audit_backfill=True, max_total=2, skip_existing=True)
+    crossing.row["locus_id"] = "ANTwrong"
+    assert page()["audit"]["failed"] == 1
+    crossing.row["locus_id"] = LID
+    assert page()["scored"] == 1
+    assert page()["audit"]["duplicates"] == 1
+    assert crossing.scorer.score_one.call_count == 1

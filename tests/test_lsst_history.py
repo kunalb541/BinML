@@ -183,3 +183,43 @@ def test_corrected_epoch_can_be_reviewed_again(store):
     store._exec_write(lambda c: c.execute("UPDATE lsst_alerts SET latest_mjd=61036"))
     assert history.screen_batch(store) == 1
     assert run(store) == "recovered"
+
+
+def test_idle_audit_reuses_client_and_stops_after_four_checked_histories(store, monkeypatch):
+    # Only OID matches the returned locus. Each other ID requires review.
+    for oid in ("91", "92", "93", "94"):
+        insert(store, oid)
+    requests = []
+
+    def handler(req):
+        requests.append(req.url.path)
+        return response(req)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(history.httpx, "Client", lambda: client)
+    history.audit_during_idle(store, Event(), budget_s=30)
+    summary = store.get_state(history.SUMMARY)
+    assert (summary["recovered"], summary["review"], summary["pending"]) == (1, 3, 1)
+    assert client.is_closed and requests == [f"/v2/loci/{LID}", f"/v2/loci/{LID}/alerts"] * 4
+    assert store.get_lightcurve("91") == phot()
+
+
+@pytest.mark.parametrize(("budget", "outcome", "expected"), [
+    (30, "recovered", [12, 8]), (9, "review", [9, 5]), (4, "review", []),
+    (12, None, [12]), (12, "deferred", [12]), (12, "stale", [12]), (12, "shutdown", [12]),
+])
+def test_idle_audit_shares_deadline_and_stops_on_interruption(store, monkeypatch, budget, outcome, expected):
+    budgets = []
+    monkeypatch.setattr(history.time, "monotonic", lambda: 4 * len(budgets))
+
+    def recover(store, client, stop, *, budget_s):
+        budgets.append(budget_s)
+        if outcome == "shutdown":
+            stop.set()
+            return "recovered"
+        return outcome
+
+    monkeypatch.setattr(history, "recover_one", recover)
+    history.audit_during_idle(store, Event(), budget_s=budget)
+    assert budgets == expected
+    assert store.get_state(history.SUMMARY)["pending"] == 1

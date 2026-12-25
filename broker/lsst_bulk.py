@@ -11,13 +11,14 @@ import httpx
 from .catalogs import capture_failure, summarize_xmatch
 from .gaia_async import query_gaia_async
 from .lsst_retries import _current, _save, pause_vsx
-from .simbad_async import submit_simbad, poll_simbad, delete_simbad
+from .simbad_async import SYNC_LIMIT, submit_simbad, poll_simbad, delete_simbad, query_simbad_sync
 from .vsx_archive import fetch_tile, match_tile
 
 LOG = logging.getLogger(__name__)
 _SIM_JOB = "simbad_async_job"
 _VSX_CACHE = "vsx_fields"
 _VSX_PAUSES = "vsx_archive_pauses"
+_VSX_MIRROR = "vsx_archive_mirror"
 _VSX_BUDGET = 26.0
 _SELECT = """SELECT q.oid, q.catalog, q.failures, q.via_antares, q.due, q.archive_due,
                     a.dia_object_id, a.ra_deg, a.dec_deg, a.latest_mjd, a.enriched_mjd,
@@ -160,6 +161,22 @@ async def _simbad(store, client, live, now):
                 rotated = _simbad_backoff(store, jobs, now, size, issue, "poll")
             if not issue.get("delay"):
                 await delete_simbad(client, job)
+    elif state.get("mode") == "sync" or (
+            state.get("operation") == "submit" and state.get("reason") != "http_429"):
+        # Some Harvard outages affect only job creation. Substitute one
+        # synchronous query in a later cycle, never in addition to a submission.
+        size = min(size, SYNC_LIMIT)
+        jobs = _due(store, "SIMBAD", size)
+        if jobs:
+            with capture_failure() as issue:
+                answers = await query_simbad_sync(client, [_coords(j) for j in jobs])
+            if len(answers) == len(jobs):
+                repaired = _apply(store, jobs, answers)
+                store.set_state(_SIM_JOB, dict(mode="sync", size=min(SYNC_LIMIT, size * 2)))
+                outcome = "completed"
+            else:
+                rotated = _simbad_backoff(store, jobs, now, size, issue, "sync")
+                outcome = "failed"
     else:
         jobs = _due(store, "SIMBAD", size)
         if jobs:
@@ -212,8 +229,12 @@ async def _vsx(store, matcher, client, live, now):
         if key in pauses or "*" in pauses:
             archive_pause = pauses.get(key) or pauses["*"]
             continue
+        idia = store.get_state(_VSX_MIRROR) == "idia"
         with capture_failure() as issue:
-            tile = await fetch_tile(client, x, y)
+            if idia:
+                tile = await fetch_tile(client, x, y, idia=True)
+            else:
+                tile = await fetch_tile(client, x, y)
         outcome = "updated" if tile else "unavailable"
         if tile:
             archive_pause = None
@@ -225,6 +246,14 @@ async def _vsx(store, matcher, client, live, now):
             delay = issue.get("delay", 0)
             reason = issue.get("reason", "invalid_response")
             archive_pause = pauses[key] = dict(until=finished + max(1800, delay), reason=reason)
+            # A timeout or server outage can affect every sky position.
+            # Pause both mirrors before changing endpoint on a later field.
+            # Never rotate on rate limiting or a malformed/crowded field.
+            if reason in ("network", "timeout") or reason.startswith("http_5"):
+                store.set_state(_VSX_MIRROR, "harvard" if idia else "idia")
+                delay = max(300, delay)
+            elif reason == "http_429":
+                delay = max(1800, delay)
             if delay:
                 pauses["*"] = dict(until=finished + delay, reason=reason)
             store.set_state(_VSX_PAUSES, pauses)

@@ -146,3 +146,37 @@ def test_incomplete_or_malformed_reply_is_never_a_negative_match(payload):
 ])
 def test_invalid_or_unavailable_results(reply, expected):
     assert _run(_poll, _phase(), reply) == ([CHECK, RESULT], (expected, []))
+
+
+@pytest.mark.parametrize("response", [
+    httpx.Response(200, json={"data": []}),
+    httpx.Response(200, json={"metadata": [{"name": "wrong"}], "data": []}),
+    httpx.Response(200, json={"metadata": [{"name": n} for n in ("main_id", "otype", "ra", "dec")],
+                              "data": [], "QUERY_STATUS": "OVERFLOW"}),
+    httpx.Response(206, json={"data": []}),
+    httpx.Response(200, headers={"Content-Range": "bytes 0-5/100"}, json={"data": []}),
+    httpx.Response(200, content=b" " * 1048576 + b'{"data":[]}'),
+    httpx.Response(302, headers={"Location": "https://example.org/"}),
+    httpx.ReadTimeout("slow response"),
+])
+def test_sync_bad_or_incomplete_results_are_retryable(response):
+    from broker.simbad_async import query_simbad_sync
+    from broker.catalogs import capture_failure
+
+    calls = []
+
+    def respond(req):
+        calls.append(req.url.host)
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond), follow_redirects=True) as cli:
+            with capture_failure() as issue:
+                assert await query_simbad_sync(cli, POINTS) == []
+                assert issue.get("reason")
+            assert await query_simbad_sync(cli, [(0, 1)] * 27) == []
+            assert await query_simbad_sync(cli, [(0, 91)]) == []
+    asyncio.run(run())
+    assert calls == ["simbad.cfa.harvard.edu"]

@@ -1,5 +1,12 @@
 # Changelog
 
+## Bramhaand v2.43.0 · 25 December 2026
+
+- When a Solar System object crosses a stationary Rubin source, verify the complete ANTARES history and the separate source identifiers. Use only stationary visits for photometry, coordinates and the latest observation. Ambiguous associations stay unresolved.
+- Check up to four older histories sequentially during the existing idle window. Stage B overlaps the Fink object batch with independent catalog requests and reuses connections within the batch. Model weights, scoring thresholds, the single worker and its resource limits are unchanged.
+- SIMBAD can use a bounded synchronous lookup after a failed job submission and cooldown. The VSX archive can switch between Harvard and IDIA after a service failure. Missing archive entries remain eligible for direct checks.
+- Ask caches to revalidate rotating TNS files. The worker still verifies the date and interval before applying each download. Stale files leave a visible coverage gap in the status API.
+
 ## Bramhaand v2.42.2 · 25 December 2026
 
 - Dashboard v5.13.2 removes Stream health, Catalog review and Earlier Rubin detections from the Rubin queue. The object list follows the header directly.

@@ -269,7 +269,7 @@ def test_vsx_retry_after_separates_archive_and_direct_across_fields(store):
 
     def respond(request):
         calls.append(request.url.host)
-        if request.url.host == "vizier.idia.ac.za":
+        if request.url.host == "vizier.cfa.harvard.edu":
             return httpx.Response(503, headers={"Retry-After": "2400"})
         return httpx.Response(429, headers={"Retry-After": "1900"})
 
@@ -280,7 +280,7 @@ def test_vsx_retry_after_separates_archive_and_direct_across_fields(store):
             assert stats["direct_reason"] == "http_429" and stats["direct_retry_after_seconds"] == 1900
             await bulk._vsx(store, CatalogMatcher(), client, [(35, 22)], now + 1200)
     asyncio.run(run())
-    assert calls == ["vizier.idia.ac.za", "vsx.aavso.org"]
+    assert calls == ["vizier.cfa.harvard.edu", "vsx.aavso.org"]
 
 
 def test_idle_vsx_retry_after_applies_to_subsequent_cycle(tmp_path, monkeypatch):
@@ -306,3 +306,105 @@ def test_idle_vsx_retry_after_applies_to_subsequent_cycle(tmp_path, monkeypatch)
         assert status["last"]["attempted"] == 0
         assert db.get_state("vsx_direct_reason") == "http_503"
     assert calls == ["vsx.aavso.org"]
+
+
+def test_simbad_sync_after_submit_failure_can_resume_on_restart(tmp_path, monkeypatch):
+    path = tmp_path / "retry.db"
+    now = 1900000000
+    monkeypatch.setattr(time, "time", lambda: now)
+    calls = []
+    metadata = [{"name": n} for n in ("main_id", "otype", "ra", "dec")]
+
+    def respond(req):
+        calls.append((req.method, req.url.path))
+        if req.method == "POST":
+            return httpx.Response(503, headers={"Retry-After": "750"})
+        assert req.url.host == "simbad.cfa.harvard.edu" and req.url.path.endswith("/sync")
+        assert req.url.params["MAXREC"] == "501" and "PHASE" not in req.url.params
+        assert req.url.params["QUERY"].count("CONTAINS") == 2
+        return httpx.Response(200, json={"metadata": metadata,
+                                        "data": [["RR TEST", "RR*", 11, 22]]})
+
+    async def run():
+        nonlocal now
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            with closing(LSSTAlertStore(path)) as db:
+                for n in (1, 2):
+                    _queue(db, n, "SIMBAD")
+                _, stats = await bulk._simbad(db, client, [], now)
+                assert stats["rotated"] == 2 and len(calls) == 1
+            with closing(LSSTAlertStore(path)) as db:
+                now += 749
+                assert (await bulk._simbad(db, client, [], now))[1]["state"] == "cooldown"
+                assert len(calls) == 1
+                now += 1
+                _, stats = await bulk._simbad(db, client, [], now)
+                assert stats["repaired"] == 2 and len(calls) == 2
+                hit, miss = [db.get_enrich_payload(k)["matches"][0] for k in ("1", "2")]
+                assert hit["match_name"] == "RR TEST" and hit["post_score"]
+                assert hit["raw"]["mirror"].endswith("/sync")
+                assert miss["matched"] is False and miss["status"] == "ok"
+                assert not bulk._due(db, "SIMBAD", 2)
+                assert db.get_alert("1")["probabilities"] == _SCORE["probabilities"]
+
+    asyncio.run(run())
+
+
+def test_sync_simbad_keeps_failure_retryable_and_limits_next_query(store, monkeypatch):
+    now = 1900000000
+    monkeypatch.setattr(time, "time", lambda: now)
+    store.set_state(bulk._SIM_JOB, dict(mode="sync", size=80))
+    for i in range(28):
+        _queue(store, i, "SIMBAD")
+    calls = []
+
+    def respond(req):
+        calls.append(req.method)
+        assert req.url.params["QUERY"].count("CONTAINS") == 26
+        assert len(str(req.url)) < 4096
+        return httpx.Response(429, headers={"Retry-After": "800"}, text="private reason")
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            _, stats = await bulk._simbad(store, client, [], now)
+            assert stats["rotated"] == 26 and len(bulk._due(store, "SIMBAD", 80)) == 2
+            assert stats["operation"] == "sync" and stats["reason"] == "http_429"
+            assert stats["retry_after_seconds"] == 800 and "private" not in str(stats)
+            assert (await bulk._simbad(store, client, [], now + 799))[1]["state"] == "cooldown"
+            assert calls == ["GET"]
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("failure,delay,host", [
+    (httpx.ReadTimeout("private"), 300, "vizier.idia.ac.za"),
+    (httpx.Response(503, headers={"Retry-After": "900"}), 900, "vizier.idia.ac.za"),
+    (httpx.Response(429), 1800, "vizier.cfa.harvard.edu"),
+])
+def test_vsx_archive_mirror_waits_and_stays_positive_only(store, failure, delay, host):
+    now = int(time.time()) + 10
+    store.set_state("vsx_direct_after", now + 5000)
+    calls = []
+    tile = ("#Title: Variable Star indeX, Version 2026-10-18\n"
+            "OID\tName\tRAJ2000\tDEJ2000\tType\tPeriod\tl_Period\tu_Period\n"
+            " \t \tdeg\tdeg\t \td\t \t \n"
+            "--\t---\t---\t---\t---\t---\t-\t-\n"
+            "12\tStar\t35\t22\tRRAB\t0.44\t \t \n")
+
+    def respond(req):
+        calls.append(req.url.host)
+        if len(calls) == 1:
+            if isinstance(failure, Exception):
+                raise failure
+            return failure
+        return httpx.Response(200, text=tile)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            await bulk._vsx(store, None, client, [(11, 22)], now)
+            await bulk._vsx(store, None, client, [(35, 22)], now + delay - 1)
+            assert calls == ["vizier.cfa.harvard.edu"]
+            rows, _ = await bulk._vsx(store, None, client, [(35, 22), (35.5, 22)], now + delay)
+            assert calls == ["vizier.cfa.harvard.edu", host]
+            assert rows[0]["matched"] is True and host in rows[0]["raw"]["mirror"]
+            assert rows[1]["status"] == "error"
+    asyncio.run(run())

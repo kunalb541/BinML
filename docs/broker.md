@@ -2,7 +2,7 @@
 
 [Live dashboard](https://www.bramhaand.com) · [Rubin status](https://www.bramhaand.com/api/v1/lsst/status) · [Streaming plan and release history](../unified_streaming_plan.md)
 
-**Broker v2.42.2 · Dashboard v5.13.2 · 25 December 2026.** Rubin receives live observations from ANTARES and Fink over HTTPS. Roman runs a synthetic replay of 120 events. One Lightsail host runs the web app and a separate ingestion worker. The release number identifies the application. Each prediction has its own model version.
+**Broker v2.43.0 · Dashboard v5.13.2 · 25 December 2026.** Rubin receives live observations from ANTARES and Fink over HTTPS. Roman runs a synthetic replay of 120 events. One Lightsail host runs the web app and a separate ingestion worker. The release number identifies the application. Each prediction has its own model version.
 
 1. **Vera C. Rubin Observatory / LSST Live Track (`BinML-LSST v2`, `/api/v1/lsst/*`):**
    - Polls new six-band (`ugrizy`) objects, checks recent intervals for missed observations and works backward through older ANTARES data. Counts include historical objects. See [Rubin status](https://www.bramhaand.com/api/v1/lsst/status) for scan progress and outstanding retries.
@@ -19,6 +19,7 @@
 1. **NOIRLab ANTARES v2 (`broker/ingest/antares_lsst.py`):** Queries the public REST API (`https://api.antares.noirlab.edu/v2`, zero login required) across both **Extragalactic** (`young_rubin_transients`) and **Galactic** (`rubin_galactic_vsx`: `properties.survey.lsst` + `vsx` catalog; `rubin_dwarf_novae`: `properties.survey.lsst` + `dwarf_nova_outburst`) Elasticsearch streams using `offset`/`limit` pagination (up to 100 loci/page, guarded at Elasticsearch's `9,950` result window), strictly keeping Rubin/LSST (`ant_survey == 4` / `lsst_diaSource_psfFlux`) photometry even on multi-survey Galactic VSX loci. Filters `lsst_diaSource_glint_trail`, `pixelFlags_offimage`, and `pixelFlags_saturated` artifacts, converts `psfFlux` (`nJy`, AB ZP `31.4`) to exact `FLUXCAL` (ZP `27.5`), and fetches `/v2/loci/{locus_id}/catalog-matches` (`sdss_gals`, `legacy`, `glade`, `ned`, `milliquas`, `gaia_dr3_variability`, `vsx`, `tns`) concurrently (`ThreadPoolExecutor`) to populate all **15 observation-time metadata features**.
 2. **Fink LSST** supplies additional alerts, forced photometry and Rubin cutouts. The worker tracks failed tag requests across restarts. A temporary outage can delay Fink results while ANTARES and scoring continue.
 3. **Recent observations and historical retrieval.** The fast ANTARES poll can fill its batch midway through a set of objects sharing a timestamp. A second `rubin_all` scan includes that boundary and the preceding 15 minutes. Its upper bound stays fixed while pages are read. During quiet periods the worker revisits the interval after an hour. Recent and historical scans alternate, save their positions independently and split dense intervals. Failed ANTARES loci go into a persistent retry queue. Late arrivals outside the overlap, revised histories with unchanged observation times and changing upstream page order can still cause gaps.
+   A locus can contain both Solar System and stationary detections. The worker checks the shared history against the locus count, source identifiers, times and object membership. Only verified stationary visits contribute to the saved object position, epoch and fluxes. A newer moving detection alone does not trigger rescoring.
 4. **Stage B** refines up to 20 eligible predictions per cycle using available measurements, catalog data and image features. The worker reserves five places in a full batch for older observations. In [Rubin status](https://www.bramhaand.com/api/v1/lsst/status), `alerts.enrichment` separates current v9.1 scores, fallback attempts, pending records and objects awaiting usable data. A missing catalog can be checked later. Matches labeled `post_score` leave the saved classification unchanged.
 
 ### B. Roman GBTDS planning timeline (STScI / IPAC / ROTAC)
@@ -109,7 +110,7 @@ Every run records exact scientific provenance in SQLite (`meta_state` + `ingest_
 
 ## 4. Complete REST API Reference (Rubin/LSST, Roman & Universal)
 
-Most endpoints return JSON. Exports, feeds and cutouts return CSV, Atom XML or PNG. The [Swagger interface](https://www.bramhaand.com/docs) and [ReDoc reference](https://www.bramhaand.com/redoc) use the same [OpenAPI schema](https://www.bramhaand.com/openapi.json). In this release the schema’s `info.version` and the `broker_version` field on health, readiness and status responses report `2.42.2`.
+Most endpoints return JSON. Exports, feeds and cutouts return CSV, Atom XML or PNG. The [Swagger interface](https://www.bramhaand.com/docs) and [ReDoc reference](https://www.bramhaand.com/redoc) use the same [OpenAPI schema](https://www.bramhaand.com/openapi.json). In this release the schema’s `info.version` and the `broker_version` field on health, readiness and status responses report `2.43.0`.
 
 ### A. Core Health, Universal & Roman Endpoints (`/api/v1/*`)
 | Endpoint | Purpose |
@@ -173,7 +174,7 @@ See [`deploy/brahmaand-integration.md`](../deploy/brahmaand-integration.md) for 
 
 ## 5. Production Deployment on AWS Lightsail (`us-east-1`) — `www.bramhaand.com`
 
-The production host runs two containers from `roman-binml:v2.42.2`. Nginx forwards requests to the web app on `127.0.0.1:8080`. Only `roman-binml-ingestor` schedules polling. Both use `/srv/roman-binml/data:/data`, including the existing databases and model bundles.
+The production host runs two containers from `roman-binml:v2.43.0`. Nginx forwards requests to the web app on `127.0.0.1:8080`. Only `roman-binml-ingestor` schedules polling. Both use `/srv/roman-binml/data:/data`, including the existing databases and model bundles.
 
 The host uses Docker directly. [Lightsail Compose settings](../deploy/lightsail-streaming.yml) describe the equivalent layout for recovery. The generic [Compose example](../deploy/docker-compose.yml) uses a separate volume and a Kafka-capable worker. Preserve the production mount and run only one scheduled worker. See the [operations guide](operations_security_scaling.md) for checks and rollback.
 

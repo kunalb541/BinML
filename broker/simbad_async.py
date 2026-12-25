@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 from typing import Optional, Sequence
@@ -12,6 +13,11 @@ from .catalogs import _check_status, record_failure
 from .db import angular_sep_deg
 
 _BASE = "https://simbad.cfa.harvard.edu/simbad/sim-tap/async"
+_SYNC = "https://simbad.cfa.harvard.edu/simbad/sim-tap/sync"
+# Stay below a 4 KiB query URL while allowing a backlog to shrink during
+# full 20-object scoring cycles.
+SYNC_LIMIT = 26
+_SYNC_TIMEOUT = 12.0
 # Harvard's HTTPS service can advertise its job using the HTTP alias. Only
 # extract a path-safe identifier. All requests go back to the fixed HTTPS URL.
 _ID = re.compile(r"[A-Za-z0-9_-]{1,255}")
@@ -58,21 +64,25 @@ async def _request(client, method, url, **kwargs):
         logger.removeFilter(hide_job)
 
 
+def _params(targets):
+    cones = [
+        f"1=CONTAINS(POINT('ICRS', ra, dec), CIRCLE('ICRS', {ra:.12f}, {dec:.12f}, 0.001388888889))"
+        for ra, dec in targets
+    ]
+    query = f"SELECT TOP {_LIMIT+1} main_id,otype,ra,dec FROM basic WHERE " + " OR ".join(cones)
+    return {
+        "REQUEST": "doQuery", "LANG": "ADQL", "FORMAT": "json",
+        "QUERY": query, "MAXREC": str(_LIMIT + 1),
+    }
+
+
 async def submit_simbad(client: httpx.AsyncClient, coords: _COORDS) -> Optional[str]:
     """Submit one query and return only the validated ID from a 303 response."""
     try:
         targets = _targets(coords)
     except (ValueError, TypeError, OverflowError):
         return None
-    cones = [
-        f"1=CONTAINS(POINT('ICRS', ra, dec), CIRCLE('ICRS', {ra:.12f}, {dec:.12f}, 0.001388888889))"
-        for ra, dec in targets
-    ]
-    query = f"SELECT TOP {_LIMIT+1} main_id,otype,ra,dec FROM basic WHERE " + " OR ".join(cones)
-    response = await _request(client, "POST", _BASE, data={
-        "REQUEST": "doQuery", "LANG": "ADQL", "FORMAT": "json", "PHASE": "RUN",
-        "QUERY": query, "MAXREC": str(_LIMIT + 1),
-    })
+    response = await _request(client, "POST", _BASE, data=dict(_params(targets), PHASE="RUN"))
     if response is None:
         return None
     if response.status_code != 303:
@@ -84,7 +94,7 @@ async def submit_simbad(client: httpx.AsyncClient, coords: _COORDS) -> Optional[
     return match.group(1) if match else None
 
 
-def _matches(payload, targets):
+def _matches(payload, targets, mirror=_BASE):
     _check_status(payload)
     rows = payload["data"]
     if not isinstance(rows, list) or len(rows) > _LIMIT:
@@ -115,7 +125,7 @@ def _matches(payload, targets):
     output = []
     for group in groups:
         match = dict(catalog="SIMBAD", provider="SIMBAD Harvard", status="ok",
-                     matched=bool(group), raw={"mirror": _BASE})
+                     matched=bool(group), raw={"mirror": mirror})
         if group:
             sep, name, otype, ra, dec = min(group)
             match.update(match_name=name, otype=otype, sep_arcsec=round(sep, 3))
@@ -124,6 +134,36 @@ def _matches(payload, targets):
             match["raw"]["count"] = 0
         output.append(match)
     return output
+
+
+async def query_simbad_sync(client: httpx.AsyncClient, coords: _COORDS) -> list[dict]:
+    """One small TAP query instead of a new async job, after the scheduler's pause."""
+    async def read(targets):
+        async with client.stream("GET", _SYNC, params=_params(targets), timeout=_SYNC_TIMEOUT,
+                                 follow_redirects=False) as resp:
+            if resp.status_code != 200:
+                record_failure(response=resp)
+                return []
+            if "content-range" in resp.headers:
+                raise ValueError("Partial SIMBAD reply")
+            body = bytearray()
+            async for chunk in resp.aiter_bytes():
+                if len(body) + len(chunk) > 1024 * 1024:
+                    raise ValueError("Oversized SIMBAD reply")
+                body.extend(chunk)
+            payload = json.loads(body)
+            if not isinstance(payload, dict) or not payload.get("metadata"):
+                raise ValueError("Missing SIMBAD projection")
+            return _matches(payload, targets, _SYNC)
+
+    try:
+        if len(coords) > SYNC_LIMIT:
+            raise ValueError("Too many synchronous targets")
+        return await asyncio.wait_for(read(_targets(coords)), timeout=_SYNC_TIMEOUT)
+    except (httpx.HTTPError, httpx.InvalidURL, asyncio.TimeoutError, TypeError, ValueError,
+            KeyError, AttributeError, OverflowError) as exc:
+        record_failure(exc)
+        return []
 
 
 async def poll_simbad(client: httpx.AsyncClient, job_id: str, coords: _COORDS) -> tuple[str, list[dict]]:

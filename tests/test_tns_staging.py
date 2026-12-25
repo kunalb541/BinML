@@ -175,14 +175,16 @@ def fake_http(monkeypatch, chunks, status=200, **headers):
     return calls
 
 
-def test_download_uses_exact_named_guest_header_and_fixed_url(monkeypatch):
+@pytest.mark.parametrize("end", [END, None])
+def test_download_uses_exact_named_guest_header_and_fixed_url(monkeypatch, end):
     calls = fake_http(monkeypatch, [b"zip"], **{"content-length": "3"})
-    name = tns.filename(END)
+    name = tns.filename(end)
     guest = 'Test "A" Observer'
     assert tns.download(name, guest) == b"zip"
     method, url, opts = calls.pop()
     assert method == "GET" and url == "https://www.wis-tns.org/sites/default/files/tns_public_objects/" + name
     assert opts["follow_redirects"] is False and opts["timeout"] > 0
+    assert opts["headers"]["Cache-Control"] == "no-cache"
     marker = opts["headers"]["User-Agent"]
     assert marker.startswith("tns_marker{")
     assert json.loads(marker[10:]) == {"tns_id": 0, "type": "guest", "name": guest}

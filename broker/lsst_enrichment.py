@@ -665,13 +665,6 @@ def enrich_batch_sync(
         return {"checked": 0, "upgraded": 0, "errors": 0}
 
     numeric_oids = [str(r["dia_object_id"]) for r in rows if str(r["dia_object_id"]).isdigit()]
-    fink_objs: Dict[str, Dict[str, Any]] = {}
-    if numeric_oids and getattr(scorer, "v91_physics_fusion", None):
-        try:
-            fink_objs = fetch_fink_objects_batch(numeric_oids)
-        except Exception as exc:
-            log.debug("Stage-B batch /objects failed: %s", exc)
-
     jobs = {}
 
     async def _gather_cats() -> List[Any]:
@@ -685,9 +678,24 @@ def enrich_batch_sync(
             return await cat_matcher.crossmatch_batch(coords)
         return await asyncio.gather(*(cat_matcher.crossmatch_all(*pair) for pair in coords))
 
-    started = time.monotonic()
-    cat_results = asyncio.run(_gather_cats())
-    catalog_seconds = round(time.monotonic() - started, 2)
+    async def _inputs():
+        # Independent providers. Keep a single Fink batch in flight while
+        # polling catalog jobs, then join both before refining any object.
+        future = None
+        if numeric_oids and getattr(scorer, "v91_physics_fusion", None):
+            future = asyncio.create_task(asyncio.to_thread(fetch_fink_objects_batch, numeric_oids))
+        started = time.monotonic()
+        results = await _gather_cats()
+        seconds = round(time.monotonic() - started, 2)
+        objects = {}
+        if future is not None:
+            try:
+                objects = await future
+            except Exception as exc:
+                log.debug("Stage-B batch /objects failed: %s", exc)
+        return results, seconds, objects
+
+    cat_results, catalog_seconds, fink_objs = asyncio.run(_inputs())
     unavailable, deferred = Counter(), Counter()
     recovered = Counter()
     partial = 0
@@ -717,11 +725,10 @@ def enrich_batch_sync(
         ra_f, dec_f = float(ra), float(dec)
         matches, summary = cat_results[idx]
         locus_id = resolve_antares_locus_id(row)
-        with httpx.Client(timeout=6.0, follow_redirects=True) as cli:
-            antares_cats = fetch_antares_catalog_matches(locus_id, client=cli, coords=(ra_f, dec_f)) if locus_id else []
-            cutout_arrs = fetch_fink_cutouts_and_sources_sync(
-                oid, scorer, client=cli, retry_budget=retry_budget,
-            ) if oid.isdigit() else None
+        antares_cats = fetch_antares_catalog_matches(locus_id, client=cli, coords=(ra_f, dec_f)) if locus_id else []
+        cutout_arrs = fetch_fink_cutouts_and_sources_sync(
+            oid, scorer, client=cli, retry_budget=retry_budget,
+        ) if oid.isdigit() else None
 
         matches, summary = _merge_alternatives(matches, summary, antares_cats)
         phot = store.get_lightcurve(oid)
@@ -768,7 +775,9 @@ def enrich_batch_sync(
         return row, res, stage_to_store, payload
 
     workers = max(1, min(int(max_workers), 4))
-    with ThreadPoolExecutor(max_workers=workers) as pool:
+    # HTTPX clients are thread-safe. Reuse connections within this batch
+    # only, closing the pool after the last worker finishes on shutdown.
+    with httpx.Client(timeout=6.0, follow_redirects=True) as cli, ThreadPoolExecutor(max_workers=workers) as pool:
         futs = {pool.submit(_enrich_one, (i, r)): r["dia_object_id"] for i, r in enumerate(rows)}
         for fut in as_completed(futs):
             if stop_event is not None and stop_event.is_set():
