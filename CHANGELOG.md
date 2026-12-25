@@ -1,5 +1,11 @@
 # Changelog
 
+## Bramhaand v2.40.0 · 25 December 2026
+
+- Separate mixed ANTARES histories by exact Rubin object and source ID before scoring. A complete, verified group is saved in one transaction. Protect independent histories and reject late catalog updates after a correction.
+- Dashboard v5.11.0 lets the observer choose an ID when an ANTARES search returns several objects. Stream health reports additional objects and per-catalog retry progress.
+- Preserve retry deadlines for repeated failures, shrink and rotate failed Gaia batches, and retain completed VSX searches when the time budget expires. A failed refresh no longer revives an expired archive field.
+
 ## Bramhaand v2.39.1 · 25 December 2026
 
 - The dashboard, [OpenAPI schema](https://www.bramhaand.com/openapi.json), health, readiness and status responses identify the broker release separately from the research package and model versions. Dashboard v5.10.1 identifies the live Rubin feed and synthetic Roman replay in page and link previews. Both Atom feeds are discoverable.

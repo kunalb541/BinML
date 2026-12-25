@@ -131,3 +131,157 @@ test('recent scans, retries and older pages have independent progress', () => {
   assert.match(fields.lsstHealthRecovery.textContent, /0 queued.*2 scored/);
   assert.doesNotMatch(fields.lsstHealthRecovery.textContent, /Ready to retry/);
 });
+
+test('backfill reports additional Rubin objects separately from scored loci', () => {
+  const { ctx } = fixture();
+  const fields = {};
+  ctx.document.getElementById = id => (fields[id] ??= {});
+  const render = extra_objects => {
+    ctx.renderLsstStreamHealth({ backfill_audit: { pages: 2, page_limit: 128,
+      totals: { scanned: 6, filtered: 1, duplicates: 1, scored: 4, failed: 0, fetch_errors: 0, extra_objects },
+      retained_failed_ids: 0,
+    } });
+    return fields.lsstHealthAudit.textContent;
+  };
+  assert.match(render(3), /4 loci scored · 3 additional Rubin objects · 0 failed/);
+  assert.match(render(1), /1 additional Rubin object ·/);
+  for (const absent of [0, null, undefined]) assert.doesNotMatch(render(absent), /additional/);
+});
+
+test('catalog progress keeps queue size, cumulative activity and latest changes separate', () => {
+  const { ctx } = fixture();
+  const fields = {};
+  ctx.document.getElementById = id => (fields[id] ??= {});
+  ctx.renderLsstStreamHealth({ catalog_retries: {
+    tracking_since_utc: '2026-12-25T17:25:00Z', indexing: true, repaired_total: 989,
+    by_catalog: {
+      GAIA_DR3: { queued: 11, due: 5, added: 4, repaired: 8, net_change: -6, added_last: 1, repaired_last: 2 },
+      SIMBAD: { queued: 8, due: 0, added: 12, repaired: 2, net_change: 8, added_last: 2, repaired_last: 0 },
+      VSX: { queued: 0, due: 0, added: 0, repaired: 0, net_change: 0, added_last: 0, repaired_last: 0 },
+      private_name: { queued: 989 },
+    },
+    last: { finished_utc: '2026-12-25T17:35:00Z', elapsed_seconds: 3.2, attempted: 1, repaired: 1, failed: 0, stale: 0 },
+  } });
+  assert.equal(fields.lsstHealthCatalogProgress.hidden, false);
+  assert.match(fields.lsstHealthQueue.textContent, /Indexing past alerts · Tracking since 2026-12-25 17:25:00 UTC/);
+  const table = fields.lsstHealthCatalogRows.innerHTML.replace(/<[^>]+>/g, ' ').replace(/ +/g, ' ');
+  assert.match(table, /Gaia DR3 11 5 4 8 -6 SIMBAD 8 0 12 2 \+8 VSX 0 0 0 0 0/);
+  assert.doesNotMatch(table, /private_name|989/);
+  assert.equal(fields.lsstHealthCatalogLatest.textContent,
+    'Last update, added / repaired · Gaia DR3 1 / 2 · SIMBAD 2 / 0 · VSX 0 / 0');
+  assert.match(fields.lsstHealthRetries.textContent, /Last idle run .*17:35:00 UTC.*1 attempted · 1 repaired/);
+});
+
+test('partial and legacy catalog status never turn missing checks into zeros', () => {
+  const { ctx } = fixture();
+  const fields = {};
+  ctx.document.getElementById = id => (fields[id] ??= {});
+  const queued = { GAIA_DR3: 7, SIMBAD: 8, VSX: 9 };
+  ctx.renderLsstStreamHealth({ catalog_retries: { queued, by_catalog: {
+    GAIA_DR3: { repaired: 2, net_change: '8', added_last: 0 }, VSX: { queued: 6, due: 2 },
+  } } });
+  const table = fields.lsstHealthCatalogRows.innerHTML.replace(/<[^>]+>/g, ' ').replace(/ +/g, ' ');
+  assert.match(table, /Gaia DR3 7 — — 2 — SIMBAD 8 — — — — VSX 6 2 — — —/);
+  assert.equal(fields.lsstHealthCatalogLatest.textContent, 'Last update, added / repaired · Gaia DR3 0 / —');
+  ctx.renderLsstStreamHealth({ catalog_retries: { queued, repaired_total: 93 } });
+  assert.equal(fields.lsstHealthCatalogProgress.hidden, true);
+  assert.match(fields.lsstHealthQueue.textContent, /SIMBAD 8 · VSX 9 · Gaia DR3 7 · 93 repaired overall/);
+  ctx.renderLsstStreamHealth({});
+  assert.equal(fields.lsstHealthCatalogProgress.hidden, true);
+  assert.equal(fields.lsstHealthQueue.textContent, 'Waiting for the queue');
+});
+
+const locus = 'ANT2026mixed';
+const sibling = '313976545432567830';
+const choices = { antares_locus_id: locus, dia_object_ids: [oid, sibling] };
+const classified = { antares_locus_id: locus, dia_object_id: sibling, score: { top_class: 'EB', top_prob: .9 } };
+
+function lookupFixture() {
+  const { ctx, requests } = fixture();
+  const fields = {}, renders = [], notices = [];
+  ctx.document.getElementById = id => (fields[id] ??= {
+    addEventListener(name, handler) { this[name] = handler; },
+    classList: new Set(), focus() { this.focused = true; },
+  });
+  ctx.localStorage = { getItem() {} };
+  ctx.setTimeout = ctx.clearTimeout = () => {};
+  ctx.showToast = text => notices.push(text);
+  ctx.renderLsstInspector = item => renders.push(item.dia_object_id);
+  ctx.apiJson = async (url, opts) => {
+    requests.push([opts.method, url]);
+    return url.includes('?') ? classified : choices;
+  };
+  ctx.wireEvents();
+  const banner = fields.lsstLiveLookupBanner;
+  banner.classList.remove = banner.classList.delete;
+  const input = fields.globalLookupInput;
+  const type = value => {
+    input.value = value;
+    input.input({ target: input });
+  };
+  const submit = (form = fields.globalLookupForm) => form.submit({ preventDefault() {} });
+  type(locus);
+  return { ctx, requests, renders, fields, notices, banner, picker: ctx.document.getElementById('lsstLiveObjectId'), type, submit };
+}
+
+test('global lookup requests an explicit Rubin ID before classifying a mixed ANTARES locus', async () => {
+  const { requests, renders, fields, banner, picker, submit } = lookupFixture();
+  const endpoint = '/api/v1/lsst/classify/antares-live/' + locus;
+  await submit();
+  assert.deepEqual(requests, [['POST', endpoint]]);
+  assert.deepEqual(renders, []);
+  assert.equal(picker.hidden, false);
+  assert.ok(picker.focused && !picker.disabled && !banner.classList.has('hidden'));
+  assert.match(fields.lsstLiveLookupHint.textContent, /Choose one of 2 Rubin objects in ANT2026mixed/);
+  for (const id of [oid, sibling]) assert.ok(picker.innerHTML.includes(`value="${id}"`));
+  picker.value = '';
+  await submit(banner);
+  assert.equal(requests.length, 1);
+  picker.value = sibling;
+  await submit(banner);
+  assert.deepEqual(requests[1], ['POST', `${endpoint}?dia_object_id=${sibling}`]);
+  assert.deepEqual(renders, [sibling]);
+  assert.ok(picker.hidden && picker.disabled && banner.classList.has('hidden'));
+  assert.equal(picker.innerHTML, '');
+});
+
+test('changing the global lookup clears choices and discards late responses', async () => {
+  const { ctx, type, submit, picker, banner, renders, fields } = lookupFixture();
+  await submit();
+  let resolve;
+  ctx.apiJson = () => new Promise(done => { resolve = done; });
+  picker.value = sibling;
+  const pending = submit(banner);
+  type(oid);
+  assert.ok(picker.hidden && picker.disabled && !fields.btnLsstLiveLookup.disabled);
+  assert.equal(picker.innerHTML, '');
+  resolve(classified);
+  await pending;
+  assert.deepEqual(renders, []);
+  assert.match(fields.lsstLiveLookupHint.textContent, /from Fink/);
+  type(locus);
+  const staleChoices = submit();
+  type('');
+  resolve(choices);
+  await staleChoices;
+  assert.ok(picker.hidden && banner.classList.has('hidden'));
+});
+
+test('lookup rejects imprecise IDs, mismatched loci and classifications for a sibling', async () => {
+  const { ctx, picker, submit, banner, renders, notices } = lookupFixture();
+  for (const bad of [{ ...choices, dia_object_ids: [oid, Number(sibling)] },
+                     { ...choices, antares_locus_id: locus + 'other' }, { ...choices, dia_object_ids: [oid, oid] }]) {
+    ctx.apiJson = async () => bad;
+    await submit();
+    assert.ok(picker.hidden);
+    assert.match(notices.at(-1), /Cannot verify/);
+  }
+  ctx.apiJson = async () => choices;
+  await submit();
+  picker.value = oid;
+  ctx.apiJson = async () => classified;
+  await submit(banner);
+  assert.deepEqual(renders, []);
+  assert.match(notices.at(-1), /does not match/);
+  assert.ok(!picker.hidden && !picker.disabled);
+});

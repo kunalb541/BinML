@@ -203,11 +203,13 @@
       </div>
     </section>
 
-    <!-- Contextual Live Lookup Prompt (appears automatically when user pastes an 18-digit Rubin ID) -->
-    <div class="live-lookup-banner hidden" id="lsstLiveLookupBanner">
-      <span id="lsstLiveLookupHint">Fetch real-time 6-band photometry directly from NOIRLab ANTARES v2:</span>
-      <button class="btn btn-primary btn-sm" id="btnLsstLiveLookup">Fetch &amp; classify live</button>
-    </div>
+    <!-- A single ANTARES locus may represent several Rubin objects. -->
+    <form class="live-lookup-banner hidden" id="lsstLiveLookupBanner" style="flex-wrap:wrap">
+      <span id="lsstLiveLookupHint" aria-live="polite" style="overflow-wrap:anywhere"></span>
+      <select id="lsstLiveObjectId" class="mono" aria-labelledby="lsstLiveLookupHint"
+              style="max-width:100%;margin-left:auto" hidden disabled required></select>
+      <button type="submit" class="btn btn-primary btn-sm" id="btnLsstLiveLookup">Fetch &amp; classify live</button>
+    </form>
 
     <!-- Master-Detail Split: Equal-Height Side-by-Side Select Queue & Observation Dossier -->
     <div class="master-detail">
@@ -237,6 +239,25 @@
             <dd id="lsstHealthCatalogJobs" style="margin:0 0 8px;white-space:pre-line">Waiting for catalog results</dd>
             <dt class="drawer-label">Catalog retries</dt>
             <dd id="lsstHealthQueue" style="margin:0">Waiting for the queue</dd>
+            <dd id="lsstHealthCatalogProgress" hidden style="margin:3px 0 0">
+              <div style="overflow-x:auto">
+                <table class="num" aria-label="Retry queue and recovery by catalog" style="width:100%;border-spacing:4px 2px;white-space:nowrap">
+                  <thead>
+                    <tr>
+                      <th scope="col" style="text-align:left">Catalog</th>
+                      <th scope="col">Queued</th>
+                      <th scope="col" title="Retry deadline reached, including any provider pauses">Due</th>
+                      <th scope="col">Added</th>
+                      <th scope="col">Repaired</th>
+                      <th scope="col" title="Net change in queue size since tracking began">Change</th>
+                    </tr>
+                  </thead>
+                  <tbody id="lsstHealthCatalogRows"></tbody>
+                </table>
+              </div>
+              <div id="lsstHealthCatalogLatest"></div>
+              <div>Repairs include searches that found no match. Queue changes also reflect removed checks.</div>
+            </dd>
             <dd id="lsstHealthRetries" style="margin:3px 0 0"></dd>
           </dl>
         </details>
@@ -1052,6 +1073,6 @@
   </div>
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=5.10.1" defer></script>
+  <script src="/static/app.js?v=5.11.0" defer></script>
 </body>
 </html>

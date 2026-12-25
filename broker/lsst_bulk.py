@@ -17,6 +17,7 @@ from .vsx_archive import fetch_tile, match_tile
 LOG = logging.getLogger(__name__)
 _SIM_JOB = "simbad_async_job"
 _VSX_CACHE = "vsx_fields"
+_VSX_BUDGET = 26.0
 _SELECT = """SELECT q.oid, q.catalog, q.failures, q.via_antares, q.due, q.archive_due,
                     a.dia_object_id, a.ra_deg, a.dec_deg, a.latest_mjd, a.enriched_mjd,
                     a.fink_main_label, a.enrich_json
@@ -72,17 +73,27 @@ async def _gaia(store, client, live, now):
     state = store.get_state("gaia_async_pause", {})
     if now < state.get("until", 0):
         return [_defer("GAIA_DR3", "cooldown") for _ in live], dict(state="cooldown", repaired=0)
-    jobs = _due(store, "GAIA_DR3", max(0, 40 - len(live)))
+    # Keep live positions first. A crowded cone or malformed reply must not
+    # hold the same older positions at the head of every subsequent request.
+    limit = min(40, max(1, int(state.get("retry_limit", 40))))
+    jobs = _due(store, "GAIA_DR3", min(limit, 40 - len(live)))
     coords = live + [_coords(j) for j in jobs]
     if not coords:
         return [], dict(state="idle", repaired=0)
     rows = await query_gaia_async(client, coords, timeout_s=38)
-    if len(rows) != len(coords) or any(r["status"] != "ok" for r in rows):
+    if len(rows) != len(coords) or any(r.get("status") != "ok" or r.get("catalog") != "GAIA_DR3"
+                                       or not isinstance(r.get("matched"), bool) for r in rows):
         reason = rows[0].get("raw", {}).get("reason", "unavailable") if rows else "unavailable"
         streak = min(5, state.get("streak", 0) + 1)
-        store.set_state("gaia_async_pause", dict(streak=streak, until=now + 45 * 2**(streak - 1)))
-        return [_defer("GAIA_DR3", reason) for _ in live], dict(state=reason, repaired=0)
-    store.set_state("gaia_async_pause", {})
+        finished = max(now, int(time.time()))
+        rotated = 0
+        if jobs:
+            rotated = store._exec_write(lambda c: _save(c, jobs, {}, finished, bulk=True))["failed"]
+            limit = max(1, len(jobs) // 2)
+        store.set_state("gaia_async_pause", dict(streak=streak, until=finished + 45 * 2**(streak - 1),
+                                                 retry_limit=limit))
+        return [_defer("GAIA_DR3", reason) for _ in live], dict(state=reason, repaired=0, rotated=rotated)
+    store.set_state("gaia_async_pause", {"retry_limit": limit * 2} if limit < 20 else {})
     repaired = _apply(store, jobs, rows[len(live):])
     return rows[:len(live)], dict(state="completed", repaired=repaired, live=len(live))
 
@@ -152,6 +163,8 @@ def _center(ra, dec):
 
 
 async def _vsx(store, matcher, client, live, now):
+    # Leave a second to return completed rows before the outer deadline.
+    deadline = time.monotonic() + _VSX_BUDGET - 1.0
     # Cache a small number of fields. A mirror miss cannot disprove a VSX match.
     index = store.get_state(_VSX_CACHE, {})
     jobs = _due(store, "VSX", 180, archive=True)
@@ -174,6 +187,10 @@ async def _vsx(store, matcher, client, live, now):
         if tile:
             tiles[x, y] = tile
             store.set_state(key, tile)
+        else:
+            # A failed refresh uses the same index for its cooldown. Remove
+            # any expired tile so that pause cannot make it look fresh.
+            store._exec_write(lambda c: c.execute("DELETE FROM lsst_state WHERE key=?", (key,)))
         index[key] = now + (86400 if tile else 1800)
         if len(index) > 64:
             old = min(index, key=index.get)
@@ -208,7 +225,15 @@ async def _vsx(store, matcher, client, live, now):
     for i, p in enumerate(live):
         if rows[i] or now < retry:
             continue
-        row = await matcher.query_vsx(client, *p)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            row = await asyncio.wait_for(matcher.query_vsx(client, *p), timeout=remaining)
+        except asyncio.TimeoutError:
+            # Only this cycle's allowance ran out. Keep earlier verified
+            # responses and do not label the whole provider unavailable.
+            break
         if row["status"] != "ok":
             retry = now + 900
             store.set_state("vsx_direct_after", retry)
@@ -225,7 +250,7 @@ async def scheduled_catalogs(store, matcher, coords):
     async with httpx.AsyncClient(headers={"User-Agent": "BinML-Roman-Broker/1.0 (https://roman.bramhaand.com)"}) as client:
         columns = await asyncio.gather(
             _simbad(store, client, coords, now),
-            asyncio.wait_for(_vsx(store, matcher, client, coords, now), timeout=26),
+            asyncio.wait_for(_vsx(store, matcher, client, coords, now), timeout=_VSX_BUDGET),
             _gaia(store, client, coords, now),
             return_exceptions=True,
         )

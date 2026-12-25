@@ -765,7 +765,7 @@ def enrich_batch_sync(
             "v91_physics_refined": res["v91_physics_refined"],
             "model_stage": stage_to_store,
         }
-        return oid, row.get("latest_mjd"), res, stage_to_store, payload
+        return row, res, stage_to_store, payload
 
     workers = max(1, min(int(max_workers), 4))
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -778,11 +778,13 @@ def enrich_batch_sync(
                 out = fut.result()
                 if out is None:
                     continue
-                oid, latest_mjd, res, stage_to_store, payload = out
+                row_m, res, stage_to_store, payload = out
+                oid, latest_mjd = str(row_m["dia_object_id"]), row_m.get("latest_mjd")
                 recovered.update(m["catalog"] for m in payload["matches"] if m.get("provider") == "ANTARES")
                 if res["score_update"] is not None:
                     saved = store.update_enrichment(
                         oid,
+                        expected_alert=row_m,
                         score=res["score_update"],
                         model_stage=stage_to_store,
                         enriched_mjd=latest_mjd,
@@ -797,37 +799,31 @@ def enrich_batch_sync(
                 else:
                     # Mark as checked at latest_mjd so Stage-B does not spin on un-upgradable rows
                     base_score = {
-                        "top_class": str(rows[0].get("top_class") or "Unknown"),
-                        "top_prob": float(rows[0].get("top_prob") or 0.0),
+                        "top_class": row_m["top_class"],
+                        "top_prob": row_m["top_prob"],
+                        "top_class_plasticc": row_m["top_class_plasticc"],
+                        "top_prob_plasticc": row_m["top_prob_plasticc"],
+                        "probabilities": row_m["probabilities"],
+                        "probabilities_plasticc": row_m["probabilities_plasticc"],
+                        "superclass_probabilities": row_m["superclass_probabilities"],
+                        "conformal_set_95": row_m["conformal_set_95"],
+                        "conformal_set_size": row_m["conformal_set_size"],
+                        "conformal_set_95_plasticc": row_m["conformal_set_95_plasticc"],
+                        "mahalanobis_norm_score": row_m["mahalanobis_norm_score"],
+                        "is_ood_95": row_m["is_ood_95"],
+                        "is_ood_99": row_m["is_ood_99"],
+                        "epistemic_jsd": row_m["epistemic_jsd"],
+                        "is_class99_anomaly_candidate": row_m["is_class99_anomaly_candidate"],
                     }
-                    # Only update if we find the matching row accurately
-                    row_m = next((r for r in rows if str(r["dia_object_id"]) == oid), None)
-                    if row_m is not None:
-                        base_score = {
-                            "top_class": row_m["top_class"],
-                            "top_prob": row_m["top_prob"],
-                            "top_class_plasticc": row_m["top_class_plasticc"],
-                            "top_prob_plasticc": row_m["top_prob_plasticc"],
-                            "probabilities": row_m["probabilities"],
-                            "probabilities_plasticc": row_m["probabilities_plasticc"],
-                            "superclass_probabilities": row_m["superclass_probabilities"],
-                            "conformal_set_95": row_m["conformal_set_95"],
-                            "conformal_set_size": row_m["conformal_set_size"],
-                            "conformal_set_95_plasticc": row_m["conformal_set_95_plasticc"],
-                            "mahalanobis_norm_score": row_m["mahalanobis_norm_score"],
-                            "is_ood_95": row_m["is_ood_95"],
-                            "is_ood_99": row_m["is_ood_99"],
-                            "epistemic_jsd": row_m["epistemic_jsd"],
-                            "is_class99_anomaly_candidate": row_m["is_class99_anomaly_candidate"],
-                        }
-                        store.update_enrichment(
-                            oid,
-                            score=base_score,
-                            model_stage=stage_to_store,
-                            enriched_mjd=latest_mjd,
-                            enrich_payload=payload,
-                            catalog_meta=res["catalog_meta"],
-                        )
+                    store.update_enrichment(
+                        oid,
+                        expected_alert=row_m,
+                        score=base_score,
+                        model_stage=stage_to_store,
+                        enriched_mjd=latest_mjd,
+                        enrich_payload=payload,
+                        catalog_meta=res["catalog_meta"],
+                    )
             except Exception as exc:
                 log.warning("Stage-B enrichment failed for %s: %s", futs[fut], exc)
                 errors += 1

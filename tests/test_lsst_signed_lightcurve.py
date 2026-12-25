@@ -131,10 +131,14 @@ def test_verified_link_only_and_cache_expires_at_new_epoch(route):
 
 def test_tokenizer_preserves_signed_flux_and_source_provenance(route):
     client, _, phot, _, _ = route
-    tok = antares_lsst.tokenize_antares_v2_lsst_locus(
-        {"id": LID}, [alert(), alert(mjd=61091, oid=OID+1, sid=SID+1, flux=100000)],
-    )
-    phot.update(tok["raw_photometry"])
+    rows = [alert(), alert(mjd=61091, oid=OID+1, sid=SID+1, flux=100000)]
+    with pytest.raises(ValueError, match="mixed"):
+        antares_lsst.tokenize_antares_v2_lsst_locus({"id": LID}, rows)
+    # Recreate a legacy mixed blob without allowing new blended predictions.
+    for row in rows:
+        tok = antares_lsst.tokenize_antares_v2_lsst_locus({"id": LID}, [row])
+        for key, values in tok["raw_photometry"].items():
+            phot.setdefault(key, []).extend(values)
     assert phot["flux_fluxcal"][0] < 0
     assert phot["dia_source_id"] == [str(SID), str(SID+1)]
     data = client.get(PATH).json()

@@ -4,16 +4,31 @@
 
 ## Deployed on 25 December 2026
 
-Broker v2.39.1 reports its version in the OpenAPI schema and as `broker_version` on the health, readiness and status endpoints. Dashboard v5.10.1 displays this separately from the classification model. The research package remains at 1.0.0.
+Broker v2.40.0 reports its version in the OpenAPI schema and as `broker_version` on the health, readiness and status endpoints. Dashboard v5.11.0 displays this separately from the classification model. The research package remains at 1.0.0.
 
 The public [Rubin status endpoint](https://www.bramhaand.com/api/v1/lsst/status) reports the model bundle, the counts of current v9.1 scores, fallbacks and pending objects, and the last completed worker cycle. The count of cataloged objects includes historical backfill. It cannot establish complete coverage of the Rubin stream. The [web readiness endpoint](https://www.bramhaand.com/api/v1/ready) covers the Roman application and its database.
 
 | Component | Live behavior |
 | --- | --- |
-| Web | `roman-binml:v2.39.1`, container `roman-binml`, loopback port 8080 behind nginx. Background polling disabled. Roman serves 120 replay events. Interactive cross-match reads shared storage on every request and checks the observation date. |
-| Worker | Worker image `roman-binml:v2.39.1`, container `roman-binml-ingestor`. Launches `binml-broker ingest-daemon --poll-seconds 25`. Up to half a CPU and 700 MiB. The delay starts after a cycle finishes. |
+| Web | `roman-binml:v2.40.0`, container `roman-binml`, loopback port 8080 behind nginx. Background polling disabled. Roman serves 120 replay events. Interactive cross-match reads shared storage on every request and checks the observation date. |
+| Worker | Worker image `roman-binml:v2.40.0`, container `roman-binml-ingestor`. Launches `binml-broker ingest-daemon --poll-seconds 25`. Up to half a CPU and 700 MiB. The delay starts after a cycle finishes. |
 | Rubin | ANTARES and Fink HTTP polling, adaptive time slices, and Stage B in batches of 20. Identified solar-system-only tracklets filtered. Known ANTARES loci skipped when unchanged. New observations invalidate stale enrichments. |
 | Optional streams | Kafka requires a configured source, credentials where applicable, and the Kafka-capable worker image. The ten-class Roman v2.2 sidecar needs its own validated ONNX bundle and calibration metadata. Neither is active here. |
+
+## Rubin object identity in v2.40.0
+
+An ANTARES locus is a position-based grouping. Several Rubin object IDs can occur together, even in the same band at the same time. Separate survey IDs do not establish that the underlying astronomical sources are distinct. Enter a locus in live lookup and choose an ID to see the associated detections.
+
+The worker checks the complete history against the advertised count, newest alert, observation times and object list. Each Rubin point must have an exact object ID and a unique source ID matching its alert. The worker partitions before scoring, uses coordinates from each group and omits shared catalog metadata from the initial score. Each eligible object then goes through the existing Stage B process. A repair can move an object's latest observation earlier. An outstanding enrichment request can write only against the original observation and row.
+
+- The worker revisits mixed groups during scheduled scans and individual retries. The checkpoint covers the sorted IDs, newest alert, observation time and count. A changed history that leaves all four unchanged can still escape detection.
+- Legacy ANTARES records must match the complete upstream evidence in band, time, signed flux and uncertainty. Available point IDs must agree. Conflicting measurements or ambiguous identities remain unresolved. Independent histories are preserved. The sibling rows, cleanup of stale scores and catalog jobs, and the checkpoint commit together. No bulk rewrite occurs at startup.
+- Each mixed group has a limit of 12 IDs. If a group would exceed the remaining page budget, scanning resumes before that group. If the group exceeds an entire page budget, the worker queues it for a separate retry. Groups larger than the verification limit need review.
+- Page `scored` counts loci. `extra_objects` counts writes beyond the first object at each scored locus. Worker cycle totals count individual objects. A historical or recent scan does not establish full-stream completeness.
+
+## Catalog progress in v2.40.0
+
+Stream health shows per-provider counts from `alerts.catalog_retries.by_catalog`. Added and repaired counts start at `tracking_since_utc`. A completed negative search counts as a repair. Due jobs may be waiting for a provider cooldown. The net queue change includes stale jobs removed after changes to the observations. A duplicate error leaves its existing deadline intact. Failed Gaia batches move behind other due positions and reserve fewer older slots on the next attempt. VSX keeps completed direct results on timeout and discards expired fields when a refresh fails.
 
 ## Recent observations and missed objects in v2.39
 
@@ -113,11 +128,11 @@ The old ANTARES cursor could move beyond the part of a page actually consumed. T
 The running host uses Docker directly. [Lightsail Compose settings](deploy/lightsail-streaming.yml) record the equivalent split layout for recreation with the existing image and bind mount. The generic Compose file uses a different volume. Only one scheduled ingestion process should write to the live feed. The web process needs its existing admin env file. The polling worker does not need that token.
 
 - Inspect `alerts.last_sync_cycle` for finished time, source results, errors and Stage B counts. A process heartbeat means a loop completed, even if a source had errors. Check `alerts.enrichment` for score coverage. The worker health check allows 10 minutes for startup and checks for a completed cycle within 15 minutes.
-- Image v2.39.1 retains the deployed ONNX bundles and the split worker configuration. To roll back, stop both containers and preserve their data mount. Restore the previous web and worker containers with their original environment and cursor. Start the web container before the worker. Only one ingestion worker should run at a time.
+- Image v2.40.0 retains the deployed ONNX bundles and the split worker configuration. To roll back, stop both containers and preserve their data mount. Restore the previous web and worker containers with their original environment and cursor. Start the web container before the worker. Only one ingestion worker should run at a time.
 
 ## Next engineering priorities
 
-1. **Track successful recovery over time.** Compare the rate of resolved catalog queries against new failures for each provider. Sample direct and fallback matches on the same coordinates before changing the model or the ordering of sources. Keep post-score repairs separate from the original inference.
+1. **Compare catalog results over time.** Use the new per-provider counts to compare completed searches against new failures. Sample direct and fallback matches on the same coordinates before changing the model or the ordering of sources. Keep post-score repairs separate from the original inference.
 2. **Measure coverage over several nights.** Compare distinct objects from the two brokers over completed intervals. Investigate late arrivals outside the overlap and cases where old photometry changes without a new observation time.
 3. **Make return visits useful.** Let users save a filter, see what changed since their last visit, and export a feed restricted to fresh classifications. Label fallback predictions and show the observation time behind each score.
 4. **Activate additional streams only with real inputs.** Validate Kafka schema and replay behavior against recorded packets before switching source. Check the Roman bundle's class order, preprocessing, calibration, and conformal coverage on held-out reference events. Preserve replay as a visibly distinct mode.

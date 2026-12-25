@@ -195,3 +195,157 @@ def test_ordinary_fetch_keeps_existing_behavior_and_audited_fetch_accepts_comple
     run.alerts["meta"]["count"] = 99
     alerts, _ = ant.fetch_antares_locus_alerts_and_cats(LID, client=run.client)
     assert alerts == [run.row]
+
+
+OTHER = "171777777777777778"
+
+
+@pytest.fixture
+def mixed(run):
+    run.props["survey"]["lsst"]["dia_object_id"] = [OTHER, OID]
+    run.props.update(num_alerts=2, newest_alert_id="lsst:124", newest_alert_observation_time=MJD+1)
+    run.point.update(lsst_diaObject_ra=150.001, lsst_diaObject_dec=1.24)
+    other = dict(run.point, lsst_diaSource_diaObjectId=int(OTHER), lsst_diaSource_diaSourceId=124,
+                 lsst_diaSource_midpointMjdTai=MJD+1, lsst_diaObject_ra=150.002,
+                 lsst_diaSource_psfFlux=125.)
+    run.alerts["data"].append(dict(id="lsst:124", mjd=MJD+1, properties=other))
+    run.alerts["meta"]["count"] = 2
+    run.other = other
+    return run
+
+
+def legacy(mixed):
+    rows = [ant.tokenize_antares_v2_lsst_locus(mixed.loc, [a])["raw_photometry"]
+            for a in mixed.alerts["data"]]
+    phot = {k: rows[0][k] + rows[1][k] for k in ("mjd", "band", "flux_fluxcal",
+                                                 "flux_err_fluxcal", "detected")}
+    mixed.store.upsert_alert(OID, SCORE, dict(fink_main_label="ANTARES:"+LID, latest_mjd=MJD+1,
+                             first_mjd=MJD, n_dia_sources=2, ra=150., dec=1.25), phot,
+                             fink_tag="antares:rubin_all", model_stage="v9.1",
+                             enrich_payload=dict(matches=[]))
+
+
+def test_split_verified_legacy_before_scoring_and_reject_late_enrichment(mixed):
+    legacy(mixed)
+    before = mixed.store.get_alert(OID)
+    assert mixed.retry() == "scored"
+    assert mixed.scorer.score_one.call_count == 2
+    for oid, sid, ra, when in [(OID, "123", 150.001, MJD), (OTHER, "124", 150.002, MJD+1)]:
+        row = mixed.store.get_alert(oid)
+        assert row["first_mjd"] == row["latest_mjd"] == when
+        assert row["ra_deg"] == ra and row["model_stage"] == "v2.1"
+        assert mixed.store.get_enrich_payload(oid) is None
+        phot = mixed.store.get_lightcurve(oid)
+        assert phot["point_dia_object_id"] == [oid] and phot["dia_source_id"] == [sid]
+        assert (phot["flux_fluxcal"][0] < 0) == (oid == OID)
+        assert not mixed.store.update_enrichment(oid, score=SCORE, model_stage="v9.1",
+                                                 enriched_mjd=MJD+1, expected_alert=before)
+    assert not mixed.store.update_enrichment(OID, score=SCORE, model_stage="v9.1", enriched_mjd=MJD+1)
+    assert mixed.store.update_enrichment(OID, score=SCORE, model_stage="v9.1", enriched_mjd=MJD)
+    assert mixed.retry() == "unchanged" and mixed.scorer.score_one.call_count == 2
+    assert mixed.store.get_alert(OID)["model_stage"] == "v9.1"
+    assert mixed.store.get_known_antares_loci()[LID] == MJD+1
+
+
+def test_same_band_and_epoch_across_objects(mixed):
+    mixed.props.update(newest_alert_observation_time=MJD)
+    mixed.alerts["data"][1]["mjd"] = mixed.other["lsst_diaSource_midpointMjdTai"] = MJD
+    assert mixed.retry() == "scored"
+    assert mixed.store.get_lightcurve(OID)["dia_source_id"] == ["123"]
+    assert mixed.store.get_lightcurve(OTHER)["dia_source_id"] == ["124"]
+
+
+@pytest.mark.parametrize("problem", ["unknown", "duplicate", "float", "mismatch", "artifact",
+                                     "missing", "epoch", "legacy", "score", "transaction"])
+def test_split_failure_keeps_old_curve_score_and_checkpoint(mixed, problem):
+    legacy(mixed)
+    before = mixed.store.get_lightcurve(OID)
+    if problem == "unknown":
+        mixed.other.update(lsst_diaSource_diaObjectId=99)
+    elif problem == "duplicate":
+        mixed.alerts["data"][1].update(id="lsst:123")
+        mixed.other.update(lsst_diaSource_diaSourceId=123)
+    elif problem == "float":
+        mixed.other.update(lsst_diaSource_diaObjectId=float(OTHER))
+    elif problem == "mismatch":
+        mixed.other.update(lsst_diaObject_diaObjectId=int(OID))
+    elif problem == "artifact":
+        mixed.other.update(lsst_diaSource_glint_trail=True)
+    elif problem == "missing":
+        mixed.other.pop("lsst_diaSource_diaSourceId")
+    elif problem == "epoch":
+        mixed.other["lsst_diaSource_midpointMjdTai"] = MJD
+    elif problem == "legacy":
+        mixed.other["lsst_diaSource_psfFlux"] += 1
+    elif problem == "score":
+        mixed.scorer.score_one.side_effect = [SCORE, ValueError("unscorable")]
+    elif problem == "transaction":
+        mixed.store._exec_write(lambda c: c.execute(f"""
+            CREATE TRIGGER fail_split BEFORE INSERT ON lsst_alerts
+            WHEN NEW.dia_object_id='{OTHER}' BEGIN SELECT RAISE(ABORT, 'interrupt'); END
+        """))
+    assert mixed.retry() == "failed"
+    assert mixed.store.count_alerts() == 1 and mixed.store.get_lightcurve(OID) == before
+    assert mixed.store.get_alert(OID)["model_stage"] == "v9.1"
+    assert mixed.store.get_state("antares_split:"+LID) is None
+
+
+def test_independent_newer_history_survives_split(mixed):
+    mixed.store.upsert_alert(OID, SCORE, dict(latest_mjd=MJD+2), {"mjd": [MJD+2]}, source_broker="fink")
+    assert mixed.retry() == "scored"
+    assert mixed.store.get_lightcurve(OID) == {"mjd": [MJD+2]}
+    assert mixed.store.get_lightcurve(OTHER)["dia_source_id"] == ["124"]
+
+
+def test_search_budget_and_mixed_checkpoint(mixed, monkeypatch):
+    loc = dict(locus_id=LID, properties=mixed.props)
+    singleton = dict(locus_id="ANTother", properties={"newest_alert_id": "lsst:9"})
+    def get(request):
+        if request.url.path.endswith("/alerts"):
+            return httpx.Response(200, json=mixed.alerts)
+        return httpx.Response(200, json={"meta":{"count":2}, "data":[singleton, loc]})
+    cls = httpx.Client
+    monkeypatch.setattr(ant.httpx, "Client", lambda **_: cls(transport=httpx.MockTransport(get)))
+    meta = {}
+    assert ant.fetch_antares_lsst_loci(object_budget=2, out_meta=meta) == [singleton]
+    assert meta["next_offset"] == 1 and not meta["reached_end"]
+    # A known label alone must not hide missing secondary IDs.
+    legacy(mixed)
+    mixed.store.upsert_alert("ANTother", SCORE, dict(fink_main_label="ANTARES:ANTother"))
+    def page():
+        return ant.poll_live_antares_lsst(mixed.store, mixed.scorer, tags=("rubin_all",),
+                                           audit_backfill=True, max_total=2)
+    first = page()
+    assert first["scored"] == 2 and first["audit"]["extra_objects"] == 1
+    assert first["audit"]["duplicates"] == 1 and first["next_offset"] == 2
+    second = page()
+    assert second["scored"] == 0 and second["audit"]["duplicates"] == 2
+    assert mixed.scorer.score_one.call_count == 2
+
+
+def test_interactive_lookup_requires_explicit_object(mixed, monkeypatch, tmp_path):
+    import asyncio
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from broker import lsst_api
+
+    monkeypatch.setattr(lsst_api, "OnnxLSSTEnsembleScorer", lambda *a, **k: mixed.scorer)
+    monkeypatch.setattr(lsst_api, "fetch_antares_locus_bundle", lambda lid: (
+        mixed.loc, mixed.alerts["data"], []))
+    router, _, store = lsst_api.build_lsst_router(
+        db_path=tmp_path/"api.db", bundle_dir=tmp_path,
+        require_admin=lambda _: None, compute_sem_getter=lambda: asyncio.Semaphore(1))
+    app = FastAPI()
+    app.include_router(router)
+    try:
+        with TestClient(app) as client:
+            url = "/api/v1/lsst/classify/antares-live/" + LID
+            assert client.post(url).json() == {"antares_locus_id": LID, "dia_object_ids": [OID, OTHER]}
+            assert client.post(url+"?dia_object_id=1234").status_code == 404
+            assert client.post(url+"?save=true").status_code == 422
+            assert not mixed.scorer.score_one.called
+            result = client.post(url+"?dia_object_id="+OTHER).json()
+            assert result["dia_object_id"] == OTHER and result["photometry"]["dia_source_id"] == ["124"]
+            assert store.count_alerts() == 0
+    finally:
+        store.close()

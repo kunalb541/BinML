@@ -207,7 +207,7 @@ out of the public tree; the `pipeline` modules underneath them are what run. See
 
 ## Bramhaand and the research pipelines
 
-### 1. [Bramhaand](https://www.bramhaand.com/) · Broker v2.39.1 · Dashboard v5.10.1
+### 1. [Bramhaand](https://www.bramhaand.com/) · Broker v2.40.0 · Dashboard v5.11.0
 
 | Track | Data on the public site | Where to check |
 | --- | --- | --- |
@@ -216,7 +216,7 @@ out of the public tree; the `pipeline` modules underneath them are what run. See
 
 **Inspect a Rubin observation.** Select a light-curve point to compare Science, Template and Difference at the same detection ID. Negative difference flux can make the source appear brighter in the reference template. A `Flat` result can mean that more observations are needed. See the [observing guide](unified_streaming_plan.md#reading-rubin-images) for examples of both signs.
 
-**Check coverage.** The worker rechecks recent intervals and retries missed objects separately from historical scans. An ANTARES locus may group multiple Rubin object IDs. Counts include historical observations and cannot establish coverage of every ID. Run `python scripts/check_rubin_coverage.py --limit 3 --json` for a small read-only sample.
+**Check coverage.** The worker rechecks recent intervals and retries missed objects separately from historical scans. When an ANTARES locus groups multiple Rubin IDs, choose an ID in live lookup to inspect its own observations. [Identity checks](unified_streaming_plan.md#rubin-object-identity-in-v2400) explain when the worker can separate older records. Counts include historical observations and cannot establish coverage of every ID. Run `python scripts/check_rubin_coverage.py --limit 3 --json` for a small read-only sample.
 
 **Run a local Roman replay** from a checkout with Python 3.10 or 3.11.
 

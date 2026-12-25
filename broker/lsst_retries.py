@@ -22,6 +22,7 @@ SOURCES = ("GAIA_DR3", "VSX", "SIMBAD")
 ALTERNATIVES = {"GAIA_DR3": "gaia_dr3_gaia_source", "VSX": "vsx"}
 INDEX_KEY = "catalog_retry_scan_v1"
 SCAN_SIZE = 500
+_TRACKING = "catalog_retry_counts_v1"
 
 
 def init_retries(con):
@@ -54,12 +55,54 @@ def init_retries(con):
                       WHERE catalog='VSX' AND via_antares=0""", (int(time.time()) + 300,))
     con.execute("""CREATE INDEX IF NOT EXISTS idx_catalog_archive_due
                    ON lsst_catalog_retry(via_antares, catalog, archive_due)""")
+    if not con.execute("SELECT 1 FROM lsst_state WHERE key=?", (_TRACKING,)).fetchone():
+        initial = dict(con.execute("SELECT catalog,COUNT(*) FROM lsst_catalog_retry GROUP BY catalog"))
+        previous = con.execute("SELECT value FROM lsst_state WHERE key='catalog_retries'").fetchone()
+        total = json.loads(previous[0]).get("repaired_total", 0) if previous else 0
+        baseline = dict(started=utc_now_iso(), queued=initial, repaired_total=total)
+        con.execute("INSERT INTO lsst_state(key,value) VALUES(?,?)", (_TRACKING, json.dumps(baseline)))
+
+
+def _count(con, name, event):
+    # Commit each event with its queue change. A restart between a bulk
+    # repair and the idle status update must not lose or replay that repair.
+    con.execute("""INSERT INTO lsst_state(key,value) VALUES(?, '1')
+                   ON CONFLICT(key) DO UPDATE SET value=value+1""",
+                (f"{_TRACKING}_{name}_{event}",))
+
+
+def _progress(con, now, indexing, counts):
+    con.execute("BEGIN IMMEDIATE")
+    records = dict(con.execute("SELECT key,value FROM lsst_state WHERE key GLOB ?", (_TRACKING + "*",)))
+    baseline = json.loads(records[_TRACKING])
+    previous = con.execute("SELECT value FROM lsst_state WHERE key='catalog_retries'").fetchone()
+    prior = json.loads(previous[0]).get("by_catalog", {}) if previous else {}
+    # This measures individual deadlines. A provider pause can still defer
+    # a due job. Stale jobs and manual refreshes also affect the net change.
+    pending = {name: (total, due) for name, total, due in con.execute("""
+        SELECT catalog,COUNT(*),SUM(due<=?) FROM lsst_catalog_retry GROUP BY catalog
+    """, (now,))}
+    by_catalog = {}
+    for name in SOURCES:
+        queued, due = pending.get(name, (0, 0))
+        detail = dict(queued=queued, due=due, net_change=queued - baseline["queued"].get(name, 0))
+        for event in ("added", "repaired"):
+            value = int(records.get(f"{_TRACKING}_{name}_{event}", 0))
+            detail[event] = value
+            detail[event + "_last"] = value - prior.get(name, {}).get(event, 0)
+        by_catalog[name] = detail
+    status = dict(indexing=indexing, queued={k: v["queued"] for k, v in by_catalog.items()},
+                  last=counts, tracking_since_utc=baseline["started"], by_catalog=by_catalog,
+                  repaired_total=baseline["repaired_total"] + sum(v["repaired"] for v in by_catalog.values()))
+    con.execute("INSERT OR REPLACE INTO lsst_state(key,value) VALUES('catalog_retries',?)",
+                (json.dumps(status),))
+    return status
 
 
 def queue_missing(con, oid, payload, *, legacy=False):
-    if not legacy:
-        con.execute("DELETE FROM lsst_catalog_retry WHERE oid=?", (oid,))
     if not isinstance(payload, dict) or payload.get("ra_deg") is None or payload.get("dec_deg") is None:
+        if not legacy:
+            con.execute("DELETE FROM lsst_catalog_retry WHERE oid=?", (oid,))
         return
     missing = {m.get("catalog") for m in payload.get("matches") or []
                if isinstance(m, dict) and m.get("status") == "error"}
@@ -71,9 +114,15 @@ def queue_missing(con, oid, payload, *, legacy=False):
     for name in SOURCES:
         if name in missing:
             via = name in ALTERNATIVES and ALTERNATIVES[name] in candidates
-            con.execute("""INSERT OR IGNORE INTO lsst_catalog_retry
-                           (oid,catalog,via_antares,due,archive_due) VALUES(?,?,?,?,?)""",
-                        (oid, name, int(via), due, due))
+            inserted = con.execute("""INSERT OR IGNORE INTO lsst_catalog_retry
+                                   (oid,catalog,via_antares,due,archive_due) VALUES(?,?,?,?,?)""",
+                                   (oid, name, int(via), due, due))
+            if inserted.rowcount:
+                _count(con, name, "added")
+        elif not legacy:
+            # A repeated error for the same observation retains its retry
+            # deadline. The stale-alert trigger handles changes of epoch.
+            con.execute("DELETE FROM lsst_catalog_retry WHERE oid=? AND catalog=?", (oid, name))
 
 
 def _current(row):
@@ -276,6 +325,7 @@ def _save(con, jobs, results, now, *, bulk=False):
                 target.update(value, post_score=True, checked_utc=utc_now_iso())
                 changed.append(target)
                 counts["repaired"] += 1
+                _count(con, name, "repaired")
             else:
                 # Fall through to the direct provider after one legacy check.
                 delay = min(86400, 300 * 2 ** min(9, j["failures"]))
@@ -326,13 +376,7 @@ def retry_during_idle(store, matcher, stage, stop, budget_s=12):
         if name == "GAIA_DR3":
             state["single_gaia"] = not success and len(direct) > 1
     store.set_state("catalog_retry_scheduler", state)
-    queued = store._exec_read(lambda con: dict(con.execute(
-        "SELECT catalog,COUNT(*) FROM lsst_catalog_retry GROUP BY catalog")))
     counts.update(elapsed_seconds=round(time.monotonic() - started, 2), finished_utc=utc_now_iso())
-    previous = store.get_state("catalog_retries", {})
-    bulk = sum(v.get("repaired", 0) for v in stage.get("catalog_jobs", {}).values())
-    status = dict(indexing=indexing, queued={k: queued.get(k, 0) for k in SOURCES},
-                  last=counts, repaired_total=previous.get("repaired_total", 0) + counts["repaired"] + bulk)
-    store.set_state("catalog_retries", status)
+    status = store._exec_write(lambda con: _progress(con, int(time.time()), indexing, counts))
     LOG.info("Catalog repairs %s", counts)
     return status

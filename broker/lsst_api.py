@@ -64,6 +64,7 @@ from .ingest.antares_lsst import (
     fetch_antares_magnitude_lightcurve,
     find_antares_locus_by_coords,
     poll_live_antares_lsst,
+    split_antares_tokens,
     tokenize_antares_v2_lsst_locus,
 )
 from .ingest.fink_lsst import (
@@ -648,7 +649,7 @@ def build_lsst_router(
     _aux_cache_lock = threading.Lock()
     _antares_lc_cache: "OrderedDict[str, Tuple[float, Dict[str, Any]]]" = OrderedDict()
     stamps = RubinStamps()
-    _prob_curve_cache: "OrderedDict[Tuple[str, int], Tuple[float, Dict[str, Any]]]" = OrderedDict()
+    _prob_curve_cache: "OrderedDict[tuple, Tuple[float, Dict[str, Any]]]" = OrderedDict()
     _AUX_CACHE_MAX = 96
     _AUX_CACHE_TTL_S = 1800.0
     _refresh_cooldown_state: Dict[str, float] = {"last_ts": 0.0}
@@ -661,7 +662,11 @@ def build_lsst_router(
         """Compute strictly causal probability evolution P(class | t <= t_k) across observing epochs."""
         if not _is_safe_oid(dia_object_id):
             raise HTTPException(status_code=400, detail="Invalid dia_object_id format")
-        cache_key = (dia_object_id, int(max_points))
+        ev = store.get_alert(dia_object_id)
+        if ev is None:
+            raise HTTPException(status_code=404, detail="Alert not found")
+        cache_key = (dia_object_id, int(max_points), ev.get("updated_at"),
+                     ev.get("latest_mjd"), ev.get("n_dia_sources"))
         now_m = time.monotonic()
         with _aux_cache_lock:
             hit = _prob_curve_cache.get(cache_key)
@@ -669,7 +674,6 @@ def build_lsst_router(
                 _prob_curve_cache.move_to_end(cache_key)
                 return hit[1]
 
-        ev = store.get_alert(dia_object_id)
         try:
             lc = store.get_lightcurve(dia_object_id)
         except ValueError as exc:
@@ -1152,7 +1156,7 @@ def build_lsst_router(
             persisted = store.get_enrich_payload(dia_object_id)
             if isinstance(persisted, dict) and persisted.get("matches") is not None:
                 e_mjd, cur_mjd = persisted.get("enriched_mjd"), row.get("latest_mjd")
-                if cur_mjd is None or (e_mjd is not None and float(e_mjd) >= float(cur_mjd) - 1e-4):
+                if e_mjd == cur_mjd:
                     # Legacy records stored the catalog search radius as separation.
                     for item in persisted.get("antares_catalogs") or []:
                         if not item.get("separation_source"):
@@ -1176,6 +1180,7 @@ def build_lsst_router(
             try:
                 store.update_enrichment(
                     dia_object_id,
+                    expected_alert=row,
                     score=enriched["score_update"],
                     model_stage=enriched["best_stage"],
                     enriched_mjd=row.get("latest_mjd"),
@@ -1534,6 +1539,7 @@ def build_lsst_router(
     @router.post("/classify/antares-live/{locus_id}")
     async def lsst_classify_antares_live(
         locus_id: str,
+        dia_object_id: Optional[str] = Query(None, pattern=r"^[0-9]{1,30}$"),
         save: bool = Query(False),
         horizon_days: Optional[float] = Query(None, ge=0.0, le=2000.0),
         authorization: Optional[str] = Header(default=None),
@@ -1550,9 +1556,27 @@ def build_lsst_router(
 
         async with compute_sem_getter():
             def _score_and_store():
-                tok = tokenize_antares_v2_lsst_locus(
-                    loc_data, alerts, cats, use_v2_meta=bool(sc.is_v2), horizon_days=horizon_days
-                )
+                try:
+                    props = loc_data.get("internal_properties") or {}
+                    ids = ((props.get("survey") or {}).get("lsst") or {}).get("dia_object_id", [])
+                    if isinstance(ids, list) and len(ids) > 1:
+                        if save:
+                            raise HTTPException(status_code=422, detail="The worker saves verified groups together")
+                        snapshot, tokens = split_antares_tokens(
+                            loc_data, props, alerts, use_v2_meta=bool(sc.is_v2), horizon_days=horizon_days)
+                        if dia_object_id is None:
+                            return {"antares_locus_id": locus_id, "dia_object_ids": snapshot["ids"]}
+                        if dia_object_id not in tokens:
+                            raise HTTPException(status_code=404, detail="Object not found in this locus")
+                        tok = tokens[dia_object_id]
+                    else:
+                        tok = tokenize_antares_v2_lsst_locus(
+                            loc_data, alerts, cats, use_v2_meta=bool(sc.is_v2), horizon_days=horizon_days
+                        )
+                        if dia_object_id and tok["live_meta"]["dia_object_id"] != dia_object_id:
+                            raise HTTPException(status_code=404, detail="Object not found in this locus")
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    raise HTTPException(status_code=422, detail="Could not verify Rubin object identities")
                 if int(tok.get("n_valid", 0)) == 0:
                     raise HTTPException(status_code=404, detail=f"No Rubin/LSST photometry found for ANTARES locus {locus_id}")
                 score = sc.score_one(tok)

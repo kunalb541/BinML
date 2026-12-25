@@ -33,7 +33,8 @@ def record_backfill_page(store: LSSTAlertStore, cursor: Dict[str, Any],
         "next_offset": result["next_offset"],
         "reached_end": result["reached_end"],
         "es_total_hits": result["es_total_hits"],
-        "scored": result["scored"],
+        "scored": result["scored"] - audit.get("extra_objects", 0),
+        "extra_objects": audit.get("extra_objects", 0),
         **{key: audit[key] for key in _COUNTERS if key != "scored"},
     }
     # The cursor may move only after failed IDs are safely persisted. Jobs
@@ -57,6 +58,7 @@ def backfill_summary(store: LSSTAlertStore) -> Dict[str, Any]:
         "recent_scan": store.get_state(RECENT_KEY, {}),
         "pages": len(ledger),
         "latest": ledger[-1]["page"] if ledger else None,
-        "totals": {key: sum(entry["page"][key] for entry in ledger) for key in _COUNTERS},
+        "totals": {key: sum(entry["page"].get(key, 0) for entry in ledger)
+                   for key in (*_COUNTERS, "extra_objects")},
         "retained_failed_ids": len({lid for entry in ledger for lid in entry["failed_locus_ids"]}),
     }

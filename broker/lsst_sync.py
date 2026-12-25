@@ -60,7 +60,7 @@ def _recent_window(store, previous, newest):
 
 def _advance_recent(store, state, page, audit):
     state["last_page"] = audit
-    for key in ("scored", "scanned", "failed", "fetch_errors"):
+    for key in ("scored", "extra_objects", "scanned", "failed", "fetch_errors"):
         state[key] = state.get(key, 0) + audit.get(key, 0)
     if page.get("by_tag"):
         nxt = next_slice(state["cursor"], page, floor=state["floor_mjd"])

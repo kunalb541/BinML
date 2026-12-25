@@ -23,7 +23,7 @@ import logging
 import math
 import re
 import threading
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import quote
 
 import httpx
@@ -161,6 +161,8 @@ def fetch_antares_lsst_loci(
     api_base: str = ANTARES_V2_API_BASE,
     client: Optional[httpx.Client] = None,
     skip_known: Optional[Dict[str, float]] = None,
+    mixed_complete: Optional[Callable[[str, dict], bool]] = None,
+    object_budget: Optional[int] = None,
     start_offset: int = 0,
     max_scan: int = 9900,
     sort_field: str = "-properties.newest_alert_observation_time",
@@ -186,6 +188,7 @@ def fetch_antares_lsst_loci(
     try:
         # ANTARES v2 paginates via `offset` & `limit` up to 100 loci/page (Elasticsearch max window 10,000)
         target = max(1, int(limit))
+        remaining = object_budget
         offset = max(0, min(int(start_offset), ANTARES_MAX_ES_OFFSET))
         initial_offset = offset
         scan_end = min(ANTARES_MAX_ES_OFFSET, offset + max(target, int(max_scan)))
@@ -255,17 +258,38 @@ def fetch_antares_lsst_loci(
                 if not _is_rubin_locus(props, skip_solar_system=skip_solar_system):
                     continue
                 seen.add(lid)
-                if skip_known and lid in skip_known:
+                count = _object_count(props)
+                if count > 1:
+                    # Malformed histories go to the individual retry queue.
+                    # Never pin an entire valid search page behind one bad ID.
+                    try:
+                        snapshot = _mixed_snapshot(props)
+                    except ValueError:
+                        snapshot = None
+                    if snapshot and mixed_complete and mixed_complete(lid, snapshot):
+                        duplicates += 1
+                        continue
+                elif skip_known and lid in skip_known:
                     if row_mjd is None or row_mjd <= skip_known[lid] + 1e-4:
                         duplicates += 1
                         continue
+                if remaining is not None:
+                    # A locus is atomic. Resume before it if it does not fit.
+                    # If even an empty batch is too small, hand it to recovery.
+                    if count > remaining and out:
+                        consumed -= 1
+                        offset -= 1
+                        break
+                    remaining -= count
                 out.append(loc)
-                if len(out) >= target:
+                if len(out) >= target or (remaining is not None and remaining <= 0):
                     break
             if consumed < len(rows):
                 break
             if len(rows) < page_lim or offset >= ANTARES_MAX_ES_OFFSET:
                 reached_end = es_total_hits is None or offset >= es_total_hits
+                break
+            if remaining is not None and remaining <= 0:
                 break
         if out_meta is not None:
             scanned = offset - initial_offset
@@ -345,6 +369,10 @@ def fetch_antares_locus_bundle(
 
         r_al = cli.get(f"{base}/loci/{lid_q}/alerts")
         r_al.raise_for_status()
+        if isinstance(loc_data, dict) and _object_count(loc_data.get("internal_properties") or {}) > 1:
+            if loc_data.get("id") != lid:
+                raise ValueError("Mismatched ANTARES locus")
+            return loc_data, _checked_antares_data(r_al, lid, collection=True), []
         alerts = [a for a in (_safe_json_obj(r_al).get("data") or []) if isinstance(a, dict)]
 
         cat_matches: List[Dict[str, Any]] = []
@@ -427,7 +455,15 @@ def tokenize_antares_v2_lsst_locus(
             if require_complete:
                 raise ValueError("Incomplete Rubin photometry")
             continue
-        key = (b, round(t, 4))
+        raw_oid = p.get("lsst_diaSource_diaObjectId")
+        if raw_oid is not None:
+            oid = _exact_rubin_id(raw_oid)
+            if not oid or (dia_oid and oid != dia_oid):
+                raise ValueError("Invalid or mixed Rubin object IDs. Select one diaObjectId.")
+            dia_oid = oid
+        # The checked path has verified unique source IDs. Different
+        # detections may share a band and the same rounded observation time.
+        key = al["id"] if require_complete else (b, round(t, 4))
         if key in seen_keys:
             continue
         seen_keys.add(key)
@@ -439,8 +475,6 @@ def tokenize_antares_v2_lsst_locus(
         source_ids.append(_rubin_source_id(al, p))
         object_ids.append(_exact_rubin_id(p.get("lsst_diaSource_diaObjectId")))
 
-        if not dia_oid and p.get("lsst_diaSource_diaObjectId") is not None:
-            dia_oid = str(p["lsst_diaSource_diaObjectId"]).strip()
         if ra_f is None:
             ra_f = _valid_float(p.get("lsst_diaSource_ra") or p.get("ant_ra"), -360.0, 360.0)
         if dec_f is None:
@@ -449,6 +483,8 @@ def tokenize_antares_v2_lsst_locus(
         if rel_v is not None:
             best_rel = rel_v
 
+    if dia_oid and None in object_ids:
+        raise ValueError("Missing object ID in a Rubin history")
     fl_cal, fe_cal = nJy_to_fluxcal(
         np.asarray(fluxes_njy, dtype=np.float64),
         np.asarray(errs_njy, dtype=np.float64),
@@ -795,12 +831,29 @@ def _checked_antares_data(response: httpx.Response, lid: str, *, collection: boo
     return data
 
 
-def _check_history(alerts: list, props: dict, latest: float, oid: str) -> int:
+def _object_count(props):
+    survey = props.get("survey") or {}
+    lsst = survey.get("lsst") if isinstance(survey, dict) else None
+    ids = lsst.get("dia_object_id") if isinstance(lsst, dict) else None
+    return max(1, len(ids)) if isinstance(ids, list) else 1
+
+
+def _mixed_snapshot(props):
+    ids = [_exact_rubin_id(x) for x in props["survey"]["lsst"]["dia_object_id"]]
+    latest = _valid_float(props.get("newest_alert_observation_time"), 40000, 90000)
+    if (not all(ids) or len(set(ids)) != len(ids) or latest is None
+            or type(props.get("num_alerts")) is not int or props["num_alerts"] < len(ids)
+            or not isinstance(props.get("newest_alert_id"), str)):
+        raise ValueError("Incomplete mixed ANTARES identity")
+    return dict(ids=sorted(ids), latest=latest, newest=props["newest_alert_id"], count=props["num_alerts"])
+
+
+def _check_history(alerts: list, props: dict, latest: float, ids: set) -> dict:
     """Verify the latest alert, all identities and the count against the locus snapshot."""
     if len(alerts) != props["num_alerts"]:
         raise ValueError("ANTARES history changed or truncated")
     seen = set()
-    rubin = 0
+    groups = {oid: [] for oid in ids}
     newest = props["newest_alert_id"]
     for alert in alerts:
         aid = alert.get("id")
@@ -815,16 +868,61 @@ def _check_history(alerts: list, props: dict, latest: float, oid: str) -> int:
             raise ValueError("Inconsistent ANTARES survey")
         if not is_rubin:
             continue
-        rubin += 1
+        oid = _exact_rubin_id(p.get("lsst_diaSource_diaObjectId"))
+        if len(ids) > 1 and ("lsst_diaSource_diaSourceId" not in p
+                             or "lsst_diaSource_midpointMjdTai" not in p):
+            raise ValueError("Missing Rubin source ID or time")
         source_id = _exact_rubin_id(p.get("lsst_diaSource_diaSourceId", aid[5:]))
         mjd = _valid_float(p.get("lsst_diaSource_midpointMjdTai", p.get("ant_mjd", epoch)), 40000, 90000)
         if (p.get("ant_survey", 4) != 4 or not source_id or aid != f"lsst:{source_id}"
-                or _exact_rubin_id(p.get("lsst_diaSource_diaObjectId")) != oid
+                or oid not in groups or _exact_rubin_id(p.get("lsst_diaObject_diaObjectId", oid)) != oid
                 or mjd is None or abs(mjd - epoch) > 1e-4):
             raise ValueError("Inconsistent Rubin identity or epoch")
-    if newest not in seen or not rubin:
+        groups[oid].append(alert)
+    if newest not in seen or not all(groups.values()):
         raise ValueError("Missing expected ANTARES alert")
-    return rubin
+    return groups
+
+
+def split_antares_tokens(loc, props, alerts, *, use_v2_meta, horizon_days=None):
+    """Partition before deduplication. Locus-level catalog matches may belong to a sibling."""
+    snapshot = _mixed_snapshot(props)
+    if len(snapshot["ids"]) > 12:
+        raise ValueError("Too many Rubin object IDs to verify in one pass")
+    groups = _check_history(alerts, props, snapshot["latest"], set(snapshot["ids"]))
+    tokens = {}
+    for oid, rows in groups.items():
+        p = max(rows, key=lambda a: a["mjd"])["properties"]
+        for prefix in ("lsst_diaObject_", "lsst_diaSource_"):
+            ra = _valid_float(p.get(prefix + "ra"), 0, 360)
+            dec = _valid_float(p.get(prefix + "dec"), -90, 90)
+            if ra is not None and dec is not None:
+                break
+        else:
+            raise ValueError("Missing object coordinates")
+        tok = tokenize_antares_v2_lsst_locus(
+            dict(loc, ra=ra, dec=dec), rows, use_v2_meta=use_v2_meta, require_complete=True,
+            horizon_days=horizon_days,
+        )
+        if not tok.get("n_valid") or tok["live_meta"]["dia_object_id"] != oid:
+            raise ValueError("No usable detections for a Rubin object")
+        tokens[oid] = tok
+    return snapshot, tokens
+
+
+def _score_split(store, scorer, loc, props, alerts, tag, stop_event, budget):
+    if _object_count(props) > min(budget, 12):
+        raise ValueError("Mixed locus exceeds current scoring budget")
+    lid = str(loc.get("locus_id") or loc["id"])
+    snapshot, tokens = split_antares_tokens(loc, props, alerts, use_v2_meta=bool(getattr(scorer, "is_v2", False)))
+    objects = {}
+    for oid, tok in tokens.items():
+        if stop_event is not None and stop_event.is_set():
+            return 0
+        objects[oid] = (tok, scorer.score_one(tok))
+    if stop_event is not None and stop_event.is_set():
+        return 0
+    return store.save_antares_split(lid, snapshot, objects, tag)
 
 
 def retry_antares_locus(
@@ -834,6 +932,7 @@ def retry_antares_locus(
     *,
     client: httpx.Client,
     stop_event: Optional[threading.Event] = None,
+    budget: int = 12,
 ) -> str:
     """Retry one historical locus without moving the page cursor or writing poll timestamps."""
     def stopped():
@@ -863,6 +962,14 @@ def retry_antares_locus(
             return "filtered"
         # Never merge multiple distinct DIA objects into one recovered light curve.
         ids = props["survey"]["lsst"]["dia_object_id"]
+        if _object_count(props) > 1:
+            if _object_count(props) > min(12, budget):
+                return "failed"
+            if store.mixed_antares_complete(locus_id, _mixed_snapshot(props)):
+                return "unchanged"
+            alerts = _checked_antares_data(client.get(url + "/alerts"), locus_id, collection=True)
+            wrote = _score_split(store, scorer, loc, props, alerts, "antares:rubin_all", stop_event, budget)
+            return "stopped" if stopped() else ("scored" if wrote else "unchanged")
         oid = _exact_rubin_id(ids[0]) if isinstance(ids, list) and len(ids) == 1 else None
         if not oid:
             return "failed"
@@ -879,7 +986,7 @@ def retry_antares_locus(
         alerts = _checked_antares_data(client.get(url + "/alerts"), locus_id, collection=True)
         if stopped():
             return "stopped"
-        rubin = _check_history(alerts, props, latest, oid)
+        rubin = len(_check_history(alerts, props, latest, {oid})[oid])
         cats = _checked_antares_data(client.get(url + "/catalog-matches"), locus_id, collection=True)
         if stopped():
             return "stopped"
@@ -936,6 +1043,7 @@ def poll_live_antares_lsst(
     if audit_backfill and tuple(tags) != ("rubin_all",):
         raise ValueError("Backfill auditing requires a single rubin_all page")
     failed_loci: List[str] = []
+    extra_objects = already_saved = 0
     seen_lids = set()
     by_tag: Dict[str, int] = {}
     known_loci = store.get_known_antares_loci() if skip_existing else {}
@@ -963,6 +1071,8 @@ def poll_live_antares_lsst(
                     api_base=api_base,
                     client=cli,
                     skip_known=known_loci,
+                    mixed_complete=store.mixed_antares_complete if skip_existing else None,
+                    object_budget=rem,
                     start_offset=start_offset,
                     max_scan=max_scan,
                     sort_field=sort_field,
@@ -1002,14 +1112,24 @@ def poll_live_antares_lsst(
 
             def _fetch_one(pair: Tuple[str, Dict[str, Any]]) -> Tuple[str, Dict[str, Any], List[Dict[str, Any]], List[Dict[str, Any]]]:
                 lid_i, loc_i = pair
+                props = loc_i.get("properties", {})
+                if _object_count(props) > 1:
+                    if not _SAFE_LOCUS_ID_RE.fullmatch(lid_i) or ".." in lid_i or lid_i.startswith("."):
+                        raise ValueError("Invalid ANTARES locus ID")
+                    if _object_count(props) > min(12, rem):
+                        raise ValueError("Mixed locus exceeds current scoring budget")
+                    _mixed_snapshot(props)
+                    url = f"{api_base.rstrip('/')}/loci/{quote(lid_i, safe='')}/alerts"
+                    al_i = _checked_antares_data(cli.get(url), lid_i, collection=True)
+                    return lid_i, loc_i, al_i, []
                 al_i, cats_i = fetch_antares_locus_alerts_and_cats(
                     lid_i, api_base=api_base, client=cli,
                     audit_properties=loc_i.get("properties", {}) if audit_backfill else None,
                 )
                 return lid_i, loc_i, al_i, cats_i
 
-            # Process in modest chunks so RAM stays tiny (<2 MB) and stop_event responds rapidly
-            chunk_sz = max(n_workers * 4, 24)
+            # Large histories expand on JSON decode. Keep only one wave in memory.
+            chunk_sz = n_workers
             with ThreadPoolExecutor(max_workers=n_workers) as pool:
                 for c_start in range(0, len(todo), chunk_sz):
                     if scored >= max_total or (stop_event is not None and stop_event.is_set()):
@@ -1019,9 +1139,18 @@ def poll_live_antares_lsst(
                     for fut in as_completed(futs):
                         if scored >= max_total or (stop_event is not None and stop_event.is_set()):
                             break
-                        lid_cur = futs[fut]
+                        lid_cur = futs.pop(fut)
                         try:
                             lid_i, loc_i, al_i, cats_i = fut.result()
+                            props = loc_i.get("properties", {})
+                            if _object_count(props) > 1:
+                                written = _score_split(store, scorer, loc_i, props, al_i, f"antares:{tag}",
+                                                       stop_event, max_total - scored)
+                                extra_objects += max(0, written - 1)
+                                already_saved += int(written == 0)
+                                scored += written
+                                tag_cnt += written
+                                continue
                             tok = tokenize_antares_v2_lsst_locus(loc_i, al_i, cats_i, use_v2_meta=use_v2_meta)
                             if int(tok.get("n_valid", 0)) == 0:
                                 if audit_backfill:
@@ -1069,7 +1198,8 @@ def poll_live_antares_lsst(
         result["audit"] = {
             "scanned": meta_out.get("scanned", 0),
             "filtered": meta_out.get("filtered", 0),
-            "duplicates": meta_out.get("duplicates", 0),
+            "duplicates": meta_out.get("duplicates", 0) + already_saved,
+            **({"extra_objects": extra_objects} if extra_objects else {}),
             "failed": len(failed_loci),
             "fetch_errors": errors - len(failed_loci),
             "failed_locus_ids": sorted(lid for lid in failed_loci

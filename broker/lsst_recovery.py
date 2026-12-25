@@ -62,12 +62,13 @@ def retry_one(store, scorer, stop, *, cap=0, timeout=3.0):
     row = store._exec_read(lambda c: c.execute("""
         SELECT locus_id, attempts, due FROM lsst_locus_retry WHERE due<=?
         ORDER BY due, rowid LIMIT 1""", (int(time.time()),)).fetchone())
-    if not row or (cap and store.count_alerts() >= cap):
+    budget = min(12, cap - store.count_alerts()) if row and cap else 12
+    if not row or budget <= 0:
         return
     lid, attempts, due = row
     try:
         with httpx.Client(timeout=timeout, follow_redirects=False) as client:
-            outcome = retry_antares_locus(store, scorer, lid, client=client, stop_event=stop)
+            outcome = retry_antares_locus(store, scorer, lid, client=client, stop_event=stop, budget=budget)
     except Exception as exc:
         LOG.warning("ANTARES recovery deferred (%s)", type(exc).__name__)
         outcome = "failed"

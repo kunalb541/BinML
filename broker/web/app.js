@@ -254,6 +254,7 @@ const state = {
     alerts: [],
     selectedOid: null,
     selectAbort: null,
+    liveChoice: null,
     antaresAbort: null,
     currentItem: null,
     currentPhot: null,
@@ -2633,7 +2634,10 @@ function renderLsstStreamHealth(alerts) {
   setText('lsstHealthAudit', audit?.pages && totals
     ? `Rolling window · ${count(audit.pages)} / ${count(audit.page_limit)} pages · ` +
       `${count(totals.scanned)} scanned · ${count(totals.filtered)} filtered · ${count(totals.duplicates)} duplicates · ` +
-      `${count(totals.scored)} scored · ${count(totals.failed)} failed · ${count(totals.fetch_errors)} fetch errors · ` +
+      `${count(totals.scored)} ${totals.scored === 1 ? 'locus' : 'loci'} scored · ` +
+      (Number.isSafeInteger(totals.extra_objects) && totals.extra_objects > 0
+        ? `${count(totals.extra_objects)} additional Rubin object${totals.extra_objects === 1 ? '' : 's'} · ` : '') +
+      `${count(totals.failed)} failed · ${count(totals.fetch_errors)} fetch errors · ` +
       `${count(audit.retained_failed_ids)} failed IDs retained`
     : 'Waiting for a page');
 
@@ -2667,8 +2671,9 @@ function renderLsstStreamHealth(alerts) {
     pending: 'awaiting results', failed: 'request failed', expired: 'job expired', idle: 'idle',
     cached: 'using saved archive', updated: 'archive updated',
   };
+  const catalogs = [['GAIA_DR3', 'Gaia DR3'], ['SIMBAD', 'SIMBAD'], ['VSX', 'VSX']];
   const lines = [];
-  for (const [source, label] of [['GAIA_DR3', 'Gaia DR3'], ['SIMBAD', 'SIMBAD'], ['VSX', 'VSX']]) {
+  for (const [source, label] of catalogs) {
     const job = jobs?.[source];
     if (!job) continue;
     const parts = [label, descriptions[job.state] || 'status unknown'];
@@ -2682,14 +2687,38 @@ function renderLsstStreamHealth(alerts) {
 
   const retries = alerts.catalog_retries;
   const q = retries?.queued;
-  setText('lsstHealthQueue', q
-    ? (retries.indexing ? 'Indexing past alerts · ' : '') +
-      `Queued · SIMBAD ${count(q.SIMBAD)} · VSX ${count(q.VSX)} · Gaia DR3 ${count(q.GAIA_DR3)} · ` +
-      `${count(retries.repaired_total)} repaired overall`
-    : 'Waiting for the queue');
+  const progress = document.getElementById('lsstHealthCatalogProgress');
+  const rows = document.getElementById('lsstHealthCatalogRows');
+  const tracked = rows && catalogs.some(([key]) => {
+    const item = retries?.by_catalog?.[key];
+    return item && [item.due, item.added, item.repaired, item.queued, item.net_change].some(Number.isFinite);
+  });
+  const indexing = retries?.indexing ? 'Indexing past alerts · ' : '';
+  if (progress) progress.hidden = !tracked;
+  if (tracked) {
+    const since = stamp(retries.tracking_since_utc);
+    setText('lsstHealthQueue', indexing + (since === '—' ? 'Queue and recovery totals' : `Tracking since ${since}`));
+    const latest = [];
+    rows.innerHTML = catalogs.map(([key, label]) => {
+      const item = retries.by_catalog[key] || {};
+      const change = (Number.isFinite(item.net_change) && item.net_change > 0 ? '+' : '') + count(item.net_change);
+      const values = [item.queued ?? q?.[key], item.due, item.added, item.repaired].map(count);
+      if (Number.isFinite(item.added_last) || Number.isFinite(item.repaired_last)) {
+        latest.push(`${label} ${count(item.added_last)} / ${count(item.repaired_last)}`);
+      }
+      return `<tr><th scope="row" style="text-align:left">${label}</th>` +
+        [...values, change].map(value => `<td>${esc(value)}</td>`).join('') + '</tr>';
+    }).join('');
+    setText('lsstHealthCatalogLatest', latest.length ? `Last update, added / repaired · ${latest.join(' · ')}` : '');
+  } else {
+    setText('lsstHealthQueue', q
+      ? indexing + `Queued · SIMBAD ${count(q.SIMBAD)} · VSX ${count(q.VSX)} · Gaia DR3 ${count(q.GAIA_DR3)}` +
+        (Number.isFinite(retries.repaired_total) ? ` · ${count(retries.repaired_total)} repaired overall` : '')
+      : 'Waiting for the queue');
+  }
   const last = retries?.last;
   setText('lsstHealthRetries', last?.finished_utc
-    ? `Last run ${stamp(last.finished_utc)} · ${duration(last.elapsed_seconds)} · ` +
+    ? `Last idle run ${stamp(last.finished_utc)} · ${duration(last.elapsed_seconds)} · ` +
       `${count(last.attempted)} attempted · ${count(last.repaired)} repaired · ${count(last.failed)} failed · ${count(last.stale)} stale`
     : '');
 }
@@ -2841,7 +2870,7 @@ function resetLsstFilters() {
   if (sInp) sInp.value = '';
   const clsSel = document.getElementById('lsstClassSelect');
   if (clsSel) { clsSel.value = ''; clsSel.classList.remove('active'); }
-  document.getElementById('lsstLiveLookupBanner')?.classList.add('hidden');
+  resetLsstLiveLookup();
   document.querySelectorAll('#lsstClassPills .queue-pill').forEach((p) => {
     p.classList.remove('active');
   });
@@ -2951,7 +2980,7 @@ function renderLsstTable() {
 }
 
 async function selectLsstObject(oid, { throwOnError = false } = {}) {
-  if (state.lsst.selectAbort) state.lsst.selectAbort.abort();
+  resetLsstLiveLookup();
   const ctrl = new AbortController();
   state.lsst.selectAbort = ctrl;
   state.lsst.selectedOid = oid;
@@ -4340,21 +4369,74 @@ function renderLsstLightcurve(phot) {
   }, { responsive: true, displayModeBar: false, displaylogo: false });
 }
 
+function resetLsstLiveLookup() {
+  // Stored selections and live lookups share the same inspector.
+  state.lsst.selectAbort?.abort();
+  state.lsst.liveChoice = null;
+  const picker = document.getElementById('lsstLiveObjectId');
+  if (picker) {
+    picker.hidden = picker.disabled = true;
+    picker.innerHTML = '';
+  }
+  const btn = document.getElementById('btnLsstLiveLookup');
+  if (btn) { btn.disabled = false; btn.textContent = 'Fetch & classify live'; }
+  document.getElementById('lsstLiveLookupBanner')?.classList.add('hidden');
+}
+
+function showLsstLivePrompt(oid, isAntares) {
+  setText('lsstLiveLookupHint', `Fetch live Rubin photometry for ${oid} from ${isAntares ? 'NOIRLab ANTARES' : 'Fink'}`);
+  document.getElementById('lsstLiveLookupBanner')?.classList.remove('hidden');
+}
+
 async function runLsstLiveLookup(explicitOid = null) {
   const inp = document.getElementById('globalLookupInput');
-  const oid = (explicitOid || inp?.value || '').trim();
+  const picker = document.getElementById('lsstLiveObjectId');
+  const choice = explicitOid ? null : state.lsst.liveChoice;
+  const selected = choice ? picker.value : null;
+  if (choice && picker.disabled) return;
+  if (choice && !choice.ids.includes(selected)) {
+    picker.focus();
+    return;
+  }
+  const oid = (explicitOid || choice?.locus || inp?.value || '').trim();
   const isAntares = /^ANT[A-Za-z0-9]{4,32}$/i.test(oid);
+  if (!choice) resetLsstLiveLookup();
   if (!isAntares && !/^\d{6,24}$/.test(oid)) {
     showToast('Enter an ANTARES locus (ANT2026…) or numeric Rubin diaObjectId');
     return;
   }
+  if (choice) picker.disabled = true;
+  else showLsstLivePrompt(oid, isAntares);
+  const ctrl = new AbortController();
+  state.lsst.selectAbort = ctrl;
   const btn = document.getElementById('btnLsstLiveLookup');
   if (btn) { btn.disabled = true; btn.textContent = isAntares ? 'Fetching from ANTARES…' : 'Fetching from Fink…'; }
   try {
     const ep = isAntares
       ? `/api/v1/lsst/classify/antares-live/${encodeURIComponent(oid)}`
       : `/api/v1/lsst/classify/fink-live/${encodeURIComponent(oid)}`;
-    const res = await apiJson(ep, { method: 'POST' });
+    const url = selected ? `${ep}?dia_object_id=${encodeURIComponent(selected)}` : ep;
+    const res = await apiJson(url, { method: 'POST', signal: ctrl.signal });
+    if (ctrl.signal.aborted) return;
+    if (res.dia_object_ids != null) {
+      const ids = res.dia_object_ids;
+      if (!isAntares || selected || res.antares_locus_id !== oid || !Array.isArray(ids) ||
+          ids.length < 2 || !ids.every(id => typeof id === 'string' && lsstSourceId(id)) ||
+          new Set(ids).size !== ids.length) {
+        throw new Error('Cannot verify the Rubin object IDs for this locus');
+      }
+      state.lsst.liveChoice = { locus: oid, ids };
+      setText('lsstLiveLookupHint', `Choose one of ${ids.length} Rubin objects in ${oid}`);
+      picker.innerHTML = '<option value="" disabled selected>Select a Rubin object ID</option>' +
+        ids.map(id => `<option value="${id}">${id}</option>`).join('');
+      picker.hidden = picker.disabled = false;
+      picker.focus();
+      return;
+    }
+    if (!res.score || typeof res.dia_object_id !== 'string' ||
+        (selected && (res.dia_object_id !== selected || res.antares_locus_id !== oid))) {
+      throw new Error('The classification does not match the requested object');
+    }
     const lm = res.live_meta || {};
     const sc = res.score || {};
     const merged = {
@@ -4372,13 +4454,16 @@ async function runLsstLiveLookup(explicitOid = null) {
     state.lsst.selectedOid = res.dia_object_id;
     state.lsst.currentItem = merged;
     state.lsst.currentPhot = res.photometry || {};
-    document.getElementById('lsstLiveLookupBanner')?.classList.add('hidden');
     renderLsstInspector(merged, res.photometry || {});
+    resetLsstLiveLookup();
     showToast(`Classified live Rubin ${res.dia_object_id}: ${sc.top_class} (${(Number(sc.top_prob) * 100).toFixed(1)}%)`);
   } catch (err) {
-    showToast(`Object ${oid} not found (${err.message})`);
+    if (!ctrl.signal.aborted) showToast(`Could not classify ${selected || oid} (${err.message})`);
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = 'Fetch & classify live'; }
+    if (!ctrl.signal.aborted) {
+      if (choice) picker.disabled = false;
+      if (btn) { btn.disabled = false; btn.textContent = state.lsst.liveChoice ? 'Classify selected object' : 'Fetch & classify live'; }
+    }
   }
 }
 
@@ -4935,24 +5020,24 @@ function wireEvents() {
     refreshLsstAlerts({ forceSelectFirst: true });
   });
 
-  document.getElementById('btnLsstLiveLookup')?.addEventListener('click', () => runLsstLiveLookup());
+  document.getElementById('lsstLiveLookupBanner')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    return runLsstLiveLookup();
+  });
   document.getElementById('btnLsstPoll')?.addEventListener('click', pollLsstFink);
 
   // Unified global search pill: live filter + ID lookup + TNS + RA, Dec coordinate search
   let lsstSearchTimer = null;
   const globalLookupInp = document.getElementById('globalLookupInput');
   globalLookupInp?.addEventListener('input', (e) => {
+    resetLsstLiveLookup();
     const val = e.target.value;
     state.lsst.search = val;
     state.lsst.limit = 200;
     const trimmed = val.trim();
     const isAnt = /^ANT[A-Za-z0-9]{6,32}$/i.test(trimmed);
     const isId = isAnt || /^\d{10,24}$/.test(trimmed);
-    const banner = document.getElementById('lsstLiveLookupBanner');
-    if (banner) {
-      banner.classList.toggle('hidden', !isId);
-      if (isId) setText('lsstLiveLookupHint', `Fetch real-time 6-band photometry for ${trimmed} from NOIRLab ANTARES v2:`);
-    }
+    if (isId) showLsstLivePrompt(trimmed, isAnt);
     if (state.activeView === 'lsst') {
       clearTimeout(lsstSearchTimer);
       lsstSearchTimer = setTimeout(() => refreshLsstAlerts({ skipAutoSelect: true }), 200);
@@ -4960,6 +5045,7 @@ function wireEvents() {
   });
   document.getElementById('globalLookupForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    resetLsstLiveLookup();
     const q = (globalLookupInp?.value || '').trim();
     if (!q) {
       state.lsst.search = '';
@@ -4968,23 +5054,24 @@ function wireEvents() {
     }
     if (state.activeView !== 'lsst') {
       await switchView('lsst', { skipLsstAutoSelect: true });
+      if (globalLookupInp.value.trim() !== q) return;
     }
     const isAnt = /^ANT[A-Za-z0-9]{4,32}$/i.test(q);
     const isNumId = /^\d{6,24}$/.test(q);
     if (isAnt || isNumId) {
-      try {
-        if (isNumId) {
+      // A local search can match only one member of a multi-object locus.
+      // The live endpoint returns all verified choices before classification.
+      if (isNumId) {
+        try {
           await selectLsstObject(q, { throwOnError: true });
-          showToast(`Opened Rubin object ${q}`);
+          if (globalLookupInp.value.trim() === q && state.lsst.currentItem?.dia_object_id === q) {
+            showToast(`Opened Rubin object ${q}`);
+          }
           return;
+        } catch (_) {
+          if (globalLookupInp.value.trim() !== q) return;
         }
-        const match = await apiJson(`/api/v1/lsst/alerts?search=${encodeURIComponent(q)}&limit=1`);
-        if (match.alerts?.length) {
-          await selectLsstObject(match.alerts[0].dia_object_id, { throwOnError: true });
-          showToast(`Opened ${q} (${match.alerts[0].dia_object_id})`);
-          return;
-        }
-      } catch (_) {}
+      }
       await runLsstLiveLookup(q);
       return;
     }

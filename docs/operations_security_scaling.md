@@ -1,6 +1,6 @@
 # Operations, Security, Cost Ledger & Scaling Guide (`Bramhaand` · Rubin/LSST + Roman)
 
-The [Bramhaand dashboard](https://www.bramhaand.com) serves live Rubin alerts and 120 synthetic Roman replay events. This runbook describes **broker v2.39.1 and dashboard v5.10.1 on 25 December 2026**. See the [streaming plan](../unified_streaming_plan.md) for the incident record, image validation and release history.
+The [Bramhaand dashboard](https://www.bramhaand.com) serves live Rubin alerts and 120 synthetic Roman replay events. This runbook describes **broker v2.40.0 and dashboard v5.11.0 on 25 December 2026**. See the [streaming plan](../unified_streaming_plan.md) for the incident record, image validation and release history.
 
 ## Check the web app and the worker separately
 
@@ -18,14 +18,18 @@ df -h /srv/roman-binml/data
 
 | Signal | Interpretation and action |
 |---|---|
-| Release | Compare `broker_version` in health, readiness and status responses with `info.version` in `/openapi.json`. Expect `2.39.1` and image `roman-binml:v2.39.1` on both containers. |
+| Release | Compare `broker_version` in health, readiness and status responses with `info.version` in `/openapi.json`. Expect `2.40.0` and image `roman-binml:v2.40.0` on both containers. |
 | `/ready` and `online` | Readiness covers the web app and Roman database. Rubin `online` indicates that the scorer loaded. Check `load_error` and the shared model mount if it is false. |
 | `alerts.last_sync_cycle` | Compare `finished_utc`, `elapsed_seconds` and `errors` across cycles. The worker touches `/tmp/binml-lsst-cycle` after a completed cycle, even if a source failed. The worker health check allows 10 minutes for startup and checks for a completion within 15 minutes. For stale cycles inspect `docker logs --since 15m --tail 100 roman-binml-ingestor`. |
 | `alerts.enrichment` | `v91_current`, `fallback`, `pending` and `waiting_for_data` sum to `with_photometry`. Compare `pending_after` across cycles. Stage B attempts up to 20 eligible rows per cycle, reserving five slots for older records when the batch is full. |
 | `alerts.backfill_audit.recent_scan` | `through_mjd` marks the last completed upper boundary. The cursor tracks an active scan. `head_mjd_watermark` in `alerts` can be ahead of this scan. The recent pass covers tied timestamps, overlaps 15 minutes and runs again after an hour without new data. |
 | `alerts.backfill_audit.recovery` | Check `queued`, `next_due_utc` and `last_result`. Failed ANTARES IDs enter SQLite before the page advances. The worker can retry one due object after catalog work. New failures wait five minutes, then repeated failures back off from ten minutes to a day. The private queue survives rotation of the 128 historical page records. |
-| `alerts.catalog_retries` | Check `indexing` before comparing counts. One prediction can have several missing catalogs. Inspect `last_sync_cycle.stage_b.catalog_jobs` for SIMBAD, VSX and Gaia DR3. A successful negative lookup resolves that catalog. Deferred or failed lookups stay open. Later repairs preserve existing scores. |
+| `alerts.catalog_retries` | Compare `by_catalog` additions, repairs and net change since `tracking_since_utc`. Check `indexing` before comparing counts. One prediction can have several missing catalogs. Inspect `last_sync_cycle.stage_b.catalog_jobs` for SIMBAD, VSX and Gaia DR3. A successful negative lookup resolves that catalog. Deferred or failed lookups stay open. Later repairs preserve existing scores. |
 | `alerts.last_sync_cycle.fink_tags` | Check the last success and next retry before interpreting an empty result. Gateway failures and timeouts defer remaining tags across restarts while other work continues. |
+
+### Check mixed Rubin histories
+
+Compare the object-specific first and latest observation times, signed fluxes and string IDs in the stored light curve with the upstream alert history. The [identity checks](../unified_streaming_plan.md#rubin-object-identity-in-v2400) also apply to retries. A prior release can read the new rows, but its worker can merge histories again. During rollback, keep ingestion paused until the affected interval and backup have been reviewed. Restoring an old database wholesale can discard later observations.
 
 ### If CPU or disk usage rises
 
@@ -37,7 +41,7 @@ A previous connection leak exhausted file descriptors and filled the disk with r
 
 ### Recreate or roll back the split deployment
 
-The host runs Docker directly. [Lightsail Compose settings](../deploy/lightsail-streaming.yml) describe the deployed layout. Both containers use `roman-binml:v2.39.1` and the existing `/srv/roman-binml/data:/data` mount. The generic Compose file uses a different volume.
+The host runs Docker directly. [Lightsail Compose settings](../deploy/lightsail-streaming.yml) describe the deployed layout. Both containers use `roman-binml:v2.40.0` and the existing `/srv/roman-binml/data:/data` mount. The generic Compose file uses a different volume.
 
 1. Verify the database backups and record the active image, mount and worker scan positions. Stop the worker before the web app. Preserve the data mount.
 2. Recreate the web app with the selected image, the original admin environment file, polling disabled and port `127.0.0.1:8080`. For rollback use the prior image and its matching configuration. Check readiness and the Rubin model.
