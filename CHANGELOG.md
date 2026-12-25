@@ -1,5 +1,10 @@
 # Changelog
 
+## Bramhaand v2.42.1 · 25 December 2026
+
+- Dashboard v5.13.1 removes the scoring summary above the Rubin queue. **Stream health** now shows the last Rubin check, the count of objects with photometry and the local TNS catalog’s coverage through the last uninterrupted update. It flags missing hours.
+- [Rubin status](https://www.bramhaand.com/api/v1/lsst/status) still provides scoring, scan, retry and history diagnostics. Ingestion and model predictions are unchanged.
+
 ## Bramhaand v2.42.0 · 25 December 2026
 
 - Dashboard v5.13.0 reports [i-band history checks](unified_streaming_plan.md#rubin-history-checks-in-v2420), including the number of eligible Rubin records with complete detection IDs. The worker can restore missing IDs from exact ANTARES matches without changing the photometry or scores.

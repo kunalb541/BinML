@@ -218,51 +218,16 @@
           <span class="queue-title">Classified Rubin Stream</span>
           <span class="queue-meta mono" id="lsstTableCount">Loading…</span>
         </div>
-        <div id="lsstEnrichment" class="muted mono" style="padding:4px 14px 8px;font-size:11px;line-height:1.4"></div>
         <details id="lsstStreamHealth" class="dossier-drawer queue-subbar" style="padding:3px 14px">
           <summary class="drawer-summary" style="flex-wrap:wrap;gap:4px">
             <span>Stream health</span>
-            <span id="lsstHealthTime" class="mono muted">Waiting for a cycle</span>
+            <span id="lsstHealthTime" class="mono muted">—</span>
           </summary>
           <dl class="muted" style="margin:4px 0 8px;line-height:1.5;font-variant-numeric:tabular-nums">
-            <dt class="drawer-label">Last cycle</dt>
-            <dd id="lsstHealthCycle" style="margin:0 0 8px">Waiting for a cycle</dd>
-            <dt class="drawer-label">Fink tags</dt>
-            <dd id="lsstHealthFink" style="margin:0 0 8px">Waiting for a tag request</dd>
-            <dt class="drawer-label">ANTARES backfill</dt>
-            <dd id="lsstHealthAudit" style="margin:0 0 8px">Waiting for a page</dd>
-            <dt class="drawer-label">Recent ANTARES loci rechecked</dt>
-            <dd id="lsstHealthRecent" style="margin:0 0 8px">Waiting for a scan</dd>
-            <dt class="drawer-label">ANTARES locus retries</dt>
-            <dd id="lsstHealthRecovery" style="margin:0 0 8px">Waiting for the queue</dd>
-            <dt class="drawer-label">Rubin history checks</dt>
-            <dd id="lsstHealthHistory" style="margin:0 0 8px;white-space:pre-line">Waiting for a history check</dd>
-            <dt class="drawer-label">Local TNS catalog</dt>
-            <dd id="lsstHealthTns" style="margin:0 0 8px">Waiting for catalog status</dd>
-            <dt class="drawer-label">Catalog lookups last cycle</dt>
-            <dd id="lsstHealthCatalogJobs" style="margin:0 0 8px;white-space:pre-line">Waiting for catalog results</dd>
-            <dt class="drawer-label">Catalog retries</dt>
-            <dd id="lsstHealthQueue" style="margin:0">Waiting for the queue</dd>
-            <dd id="lsstHealthCatalogProgress" hidden style="margin:3px 0 0">
-              <div style="overflow-x:auto">
-                <table class="num" aria-label="Retry queue and recovery by catalog" style="width:100%;border-spacing:4px 2px;white-space:nowrap">
-                  <thead>
-                    <tr>
-                      <th scope="col" style="text-align:left">Catalog</th>
-                      <th scope="col">Queued</th>
-                      <th scope="col" title="Retry deadline reached, including any provider pauses">Due</th>
-                      <th scope="col">Added</th>
-                      <th scope="col">Repaired</th>
-                      <th scope="col" title="Net change in queue size since tracking began">Change</th>
-                    </tr>
-                  </thead>
-                  <tbody id="lsstHealthCatalogRows"></tbody>
-                </table>
-              </div>
-              <div id="lsstHealthCatalogLatest"></div>
-              <div>Repairs include searches that found no match. Queue changes also reflect removed checks.</div>
-            </dd>
-            <dd id="lsstHealthRetries" style="margin:3px 0 0"></dd>
+            <dt class="drawer-label">Rubin light curves</dt>
+            <dd id="lsstHealthCoverage" style="margin:0 0 8px">—</dd>
+            <dt class="drawer-label">TNS catalog coverage</dt>
+            <dd id="lsstHealthTns" style="margin:0">—</dd>
           </dl>
         </details>
         <details id="lsstCatalogReview" class="dossier-drawer queue-subbar" style="margin-top:0;padding:3px 14px">
@@ -1088,6 +1053,6 @@
   </div>
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=5.13.0" defer></script>
+  <script src="/static/app.js?v=5.13.1" defer></script>
 </body>
 </html>

@@ -2616,197 +2616,42 @@ function tnsSyncLabel(catalog) {
   }
 }
 
-function lsstHistorySummary({ history_audit: audit, total_objects: total }) {
-  const measured = n => Number.isSafeInteger(n) && n >= 0;
-  const lines = [];
-  if (measured(audit?.screened)) {
-    const of = measured(total) && total >= audit.screened ? ` of ${total.toLocaleString()}` : '';
-    const unit = (of ? total : audit.screened) === 1 ? 'object' : 'objects';
-    lines.push(`${audit.screened.toLocaleString()}${of} stored ${unit} screened`);
-  }
-  if (measured(audit?.eligible)) {
-    lines.push(`${audit.eligible.toLocaleString()} eligible · ≥10 distinct i-band detection epochs spanning ≥30 days`);
-  }
-  if (measured(audit?.verified)) {
-    const recovered = measured(audit.recovered) && audit.recovered <= audit.verified
-      ? ` (including ${audit.recovered.toLocaleString()} recovered)` : '';
-    lines.push(`${audit.verified.toLocaleString()} verified${recovered} · object and source IDs on every detection`);
-  }
-  const remaining = [];
-  for (const [key, label] of [['pending', 'awaiting first check'], ['deferred', 'waiting for provider'],
-    ['review', 'awaiting review'], ['unsupported', 'without suitable ANTARES history']]) {
-    if (measured(audit?.[key])) remaining.push(`${audit[key].toLocaleString()} ${label}`);
-  }
-  if (remaining.length) lines.push(remaining.join(' · '));
-  const checked = lsstUtcStamp(audit?.checked_utc);
-  if (checked !== '—') lines.push(`Last check ${checked}`);
-  return lines.join('\n') || 'Waiting for a history check';
-}
-
-function catalogCheckNote(operation, reason, seconds) {
-  // The pause was sampled during the job. It isn't a live countdown.
-  const reasons = { timeout: 'timed out', network: 'connection error',
-    invalid_response: 'invalid response', job_error: 'job failed' };
-  const http = typeof reason === 'string' && /^http_([45]\d{2})$/.exec(reason);
-  const issue = http ? `HTTP ${http[1]}` : (typeof reason === 'string' && Object.hasOwn(reasons, reason) ? reasons[reason] : '');
-  const pause = Number.isFinite(seconds) && seconds > 0 ? `${Math.ceil(seconds).toLocaleString()} s wait at last check` : '';
-  if (!issue && !pause) return '';
-  return [operation, issue, pause].filter(Boolean).join(' · ');
+function lsstPollTime(iso) {
+  const checked = lsstUtcStamp(iso);
+  if (checked === '—') return '';
+  const today = new Date().toISOString().slice(0, 10);
+  return checked.startsWith(today) ? checked.slice(11, 16) + ' UTC' : checked.slice(0, 16) + ' UTC';
 }
 
 function renderLsstStreamHealth(alerts) {
-  const count = n => Number.isFinite(n) ? n.toLocaleString() : '—';
-  const duration = n => Number.isFinite(n) ? `${n.toFixed(1)} s` : '—';
-  const stamp = lsstUtcStamp;
-  const cycle = alerts.last_sync_cycle;
-  setText('lsstHealthTime', cycle?.finished_utc
-    ? `${duration(cycle.elapsed_seconds)} · ${stamp(cycle.finished_utc).slice(11)}` : 'Waiting for a cycle');
-  setText('lsstHealthCycle', cycle?.finished_utc
-    ? `${stamp(cycle.finished_utc)} · ${count(cycle.errors)} errors · ` +
-      `${count(cycle.stage_b?.upgraded)} upgraded · ${count(cycle.stage_b?.cutouts_used)} used images · ${count(cycle.pending_after ?? alerts.enrichment?.pending)} pending`
-    : 'Waiting for a cycle');
+  const time = lsstPollTime(alerts.last_poll_utc);
+  setText('lsstHealthTime', time ? `Checked ${time}` : 'Check time unavailable');
 
-  const tags = cycle?.fink_tags;
-  const poll = [];
-  if (tags) {
-    if (tags.state === 'cooldown') poll.push('Paused');
-    if (tags.attempted) poll.push(`${count(tags.succeeded)} of ${count(tags.attempted)} requests succeeded`);
-    if (tags.failed) poll.push(`${count(tags.failed)} failed`);
-    if (tags.deferred) poll.push(`${count(tags.deferred)} deferred`);
-    if (tags.empty) poll.push(`${count(tags.empty)} empty`);
-    if (tags.object_errors) poll.push(`${count(tags.object_errors)} object errors`);
-    if (tags.reason) poll.push(tags.last_http_status >= 400
-      ? `HTTP ${tags.last_http_status}` : tags.reason.replaceAll('_', ' '));
-    if (tags.retry_at_utc) poll.push(`Retry after ${stamp(tags.retry_at_utc)}`);
-    if (tags.last_success_utc) poll.push(`Last success ${stamp(tags.last_success_utc)}`);
+  const count = alerts.enrichment?.with_photometry;
+  const total = alerts.total_objects;
+  let coverage = 'Unavailable';
+  if (Number.isSafeInteger(count) && count >= 0) {
+    const of = Number.isSafeInteger(total) && total > count ? ` of ${total.toLocaleString()}` : '';
+    const unit = (of ? total : count) === 1 ? 'object' : 'objects';
+    coverage = `${count.toLocaleString()}${of} ${unit}`;
+    if (alerts.mjd_slice_cursor?.done === false) coverage += ' · Historical coverage is partial';
   }
-  setText('lsstHealthFink', poll.join(' · ') || 'Waiting for a tag request');
+  setText('lsstHealthCoverage', coverage);
 
-  const audit = alerts.backfill_audit;
-  const totals = audit?.totals;
-  const scoredLoci = page => `${count(page.scored)} ${page.scored === 1 ? 'locus' : 'loci'} scored` +
-    (Number.isSafeInteger(page.extra_objects) && page.extra_objects > 0
-      ? ` · ${count(page.extra_objects)} additional Rubin object${page.extra_objects === 1 ? '' : 's'}` : '');
-  setText('lsstHealthAudit', audit?.pages && totals
-    ? `Rolling window · ${count(audit.pages)} / ${count(audit.page_limit)} pages · ` +
-      `${count(totals.scanned)} scanned · ${count(totals.filtered)} filtered · ${count(totals.duplicates)} duplicates · ` +
-      `${scoredLoci(totals)} · ` +
-      `${count(totals.failed)} failed · ${count(totals.fetch_errors)} fetch errors · ` +
-      `${count(audit.retained_failed_ids)} failed IDs retained`
-    : 'Waiting for a page');
-
-  const recent = audit?.recent_scan;
-  const scan = [];
-  if (recent?.cursor) scan.push(`In progress · offset ${count(recent.cursor.offset)}`);
-  if (recent?.completed_utc) scan.push(`Last completed ${stamp(recent.completed_utc)}`);
-  if (recent?.last_page) {
-    scan.push(`${count(recent.scanned)} checked · ${scoredLoci(recent)} across all passes`);
-    if (recent.last_page.fetch_errors) scan.push('Page unavailable · will retry');
-  }
-  setText('lsstHealthRecent', scan.join(' · ') || 'Waiting for a scan');
-  const recovery = audit?.recovery;
-  if (recovery) {
-    const detail = [];
-    for (const [key, label] of [['queued', 'queued'], ['scored', 'scored'], ['unchanged', 'already up to date'],
-      ['filtered', 'filtered'], ['failed', 'failed attempts']]) {
-      if (Number.isSafeInteger(recovery[key])) detail.push(`${count(recovery[key])} ${label}`);
-    }
-    if (recovery.queued > 0 && stamp(recovery.next_due_utc) !== '—') {
-      detail.push(Date.parse(recovery.next_due_utc) <= Date.now()
-        ? 'Retry due' : `Next retry after ${stamp(recovery.next_due_utc)}`);
-    }
-    setText('lsstHealthRecovery', detail.join(' · ') || 'Waiting for the queue');
-  } else {
-    setText('lsstHealthRecovery', 'Waiting for the queue');
-  }
-  setText('lsstHealthHistory', lsstHistorySummary(alerts));
-
+  // Later updates can arrive after a gap. Only report uninterrupted coverage.
   const tns = alerts.tns_catalog;
-  const sync = [tnsSyncLabel(tns)];
-  const through = stamp(tns?.through_utc);
-  if (through !== '—') sync.push(`Through ${through}`);
-  if (tns?.state === 'delayed') {
-    if (Number.isSafeInteger(tns.missing_hours) && tns.missing_hours > 0) {
-      sync.push(`${count(tns.missing_hours)} missing hourly update${tns.missing_hours === 1 ? '' : 's'}`);
-    }
-    const latest = stamp(tns.last_applied_utc);
-    if (latest !== '—' && latest !== through) sync.push(`Last applied ${latest}`);
-  }
-  if (['ready', 'updating', 'delayed'].includes(tns?.state)) {
-    for (const [key, label] of [['objects', 'TNS objects'], ['checked', 'Rubin objects checked'],
-      ['matched', 'single positional matches'], ['ambiguous', 'ambiguous'],
-      ['earlier', 'detected before TNS receipt'], ['broker_earlier', 'recorded locally before receipt'],
-      ['unverified', 'single matches without verified detection timing']]) {
-      if (Number.isSafeInteger(tns[key])) sync.push(`${count(tns[key])} ${label}`);
+  const through = lsstUtcStamp(tns?.through_utc);
+  const gaps = tns?.missing_hours;
+  let catalog = tns?.state === 'ready' ? 'Unavailable' : tnsSyncLabel(tns);
+  if (['ready', 'updating', 'delayed'].includes(tns?.state) && through !== '—') {
+    catalog = `Through ${through.slice(0, 16)} UTC`;
+    if (Number.isSafeInteger(gaps) && gaps > 0) {
+      catalog += ` · ${gaps.toLocaleString()} missing hour${gaps === 1 ? '' : 's'}`;
+    } else if (tns.state === 'delayed') {
+      catalog += ' · Update delayed';
     }
   }
-  setText('lsstHealthTns', sync.join(' · '));
-
-  const jobs = cycle?.stage_b?.catalog_jobs;
-  const descriptions = {
-    completed: 'completed', timeout: 'timed out', overloaded: 'service busy', unavailable: 'unavailable',
-    cooldown: 'waiting to retry', invalid_response: 'invalid response', submitted: 'request sent',
-    pending: 'awaiting results', failed: 'request failed', expired: 'job expired', idle: 'idle',
-    cached: 'using saved archive', updated: 'archive updated',
-  };
-  const catalogs = [['GAIA_DR3', 'Gaia DR3'], ['SIMBAD', 'SIMBAD'], ['VSX', 'VSX']];
-  const lines = [];
-  for (const [source, label] of catalogs) {
-    const job = jobs?.[source];
-    if (!job) continue;
-    const parts = [label, descriptions[job.state] || 'status unknown'];
-    if (Number.isFinite(job.live)) parts.push(`${count(job.live)} live`);
-    if (Number.isFinite(job.repaired)) parts.push(`${count(job.repaired)} repaired`);
-    if (job.rotated) parts.push(`${count(job.rotated)} rescheduled`);
-    if (source === 'SIMBAD') {
-      const step = job.operation === 'submit' ? 'submission' : job.operation === 'poll' ? 'poll' : '';
-      parts.push(catalogCheckNote(step, job.reason, job.retry_after_seconds));
-    } else if (source === 'VSX') {
-      const direct = job.direct_ready === false ? 'direct lookup paused' : 'direct lookup';
-      parts.push(catalogCheckNote(direct, job.direct_reason, job.direct_retry_after_seconds) ||
-        (job.direct_ready === false ? direct : ''));
-      parts.push(catalogCheckNote('archive', job.archive_reason, job.archive_retry_after_seconds));
-    }
-    lines.push(parts.filter(Boolean).join(' · '));
-  }
-  setText('lsstHealthCatalogJobs', lines.join('\n') || 'Waiting for catalog results');
-
-  const retries = alerts.catalog_retries;
-  const q = retries?.queued;
-  const progress = document.getElementById('lsstHealthCatalogProgress');
-  const rows = document.getElementById('lsstHealthCatalogRows');
-  const tracked = rows && catalogs.some(([key]) => {
-    const item = retries?.by_catalog?.[key];
-    return item && [item.due, item.added, item.repaired, item.queued, item.net_change].some(Number.isFinite);
-  });
-  const indexing = retries?.indexing ? 'Indexing past alerts · ' : '';
-  if (progress) progress.hidden = !tracked;
-  if (tracked) {
-    const since = stamp(retries.tracking_since_utc);
-    setText('lsstHealthQueue', indexing + (since === '—' ? 'Queue and recovery totals' : `Tracking since ${since}`));
-    const latest = [];
-    rows.innerHTML = catalogs.map(([key, label]) => {
-      const item = retries.by_catalog[key] || {};
-      const change = (Number.isFinite(item.net_change) && item.net_change > 0 ? '+' : '') + count(item.net_change);
-      const values = [item.queued ?? q?.[key], item.due, item.added, item.repaired].map(count);
-      if (Number.isFinite(item.added_last) || Number.isFinite(item.repaired_last)) {
-        latest.push(`${label} ${count(item.added_last)} / ${count(item.repaired_last)}`);
-      }
-      return `<tr><th scope="row" style="text-align:left">${label}</th>` +
-        [...values, change].map(value => `<td>${esc(value)}</td>`).join('') + '</tr>';
-    }).join('');
-    setText('lsstHealthCatalogLatest', latest.length ? `Last update, added / repaired · ${latest.join(' · ')}` : '');
-  } else {
-    setText('lsstHealthQueue', q
-      ? indexing + `Queued · SIMBAD ${count(q.SIMBAD)} · VSX ${count(q.VSX)} · Gaia DR3 ${count(q.GAIA_DR3)}` +
-        (Number.isFinite(retries.repaired_total) ? ` · ${count(retries.repaired_total)} repaired overall` : '')
-      : 'Waiting for the queue');
-  }
-  const last = retries?.last;
-  setText('lsstHealthRetries', last?.finished_utc
-    ? `Last idle run ${stamp(last.finished_utc)} · ${duration(last.elapsed_seconds)} · ` +
-      `${count(last.attempted)} attempted · ${count(last.repaired)} repaired · ${count(last.failed)} failed · ${count(last.stale)} stale`
-    : '');
+  setText('lsstHealthTns', catalog);
 }
 
 function markLsstReviewSelection(oid) {
@@ -2980,22 +2825,8 @@ async function refreshLsstStatus() {
   setText('lsstKpiTns', Number(a.tns_crossmatched ?? 0).toLocaleString());
   if (a.galactic_count != null) setText('lsstKpiGal', Number(a.galactic_count).toLocaleString());
   if (a.extragalactic_count != null) setText('lsstKpiExgal', Number(a.extragalactic_count).toLocaleString());
-  const pollTime = a.last_poll_utc ? `${String(a.last_poll_utc).slice(11, 16)} UTC` : 'ready';
-  setText('lsstHeaderSync', `${total.toLocaleString()} live · ${pollTime}`);
-  const progress = a.enrichment;
-  const cycle = a.last_sync_cycle;
-  const label = document.getElementById('lsstEnrichment');
-  if (label && progress) {
-    const recovered = cycle?.stage_b?.catalog_recovered || {};
-    const missing = Object.entries(cycle?.stage_b?.catalog_unavailable || {})
-      .map(([name, n]) => [name, n - (recovered[name] || 0)]).filter(([, n]) => n > 0);
-    const partial = missing.length ? ' · Unresolved at scoring last cycle (' +
-      missing.map(([name, n]) => (name === 'GAIA_DR3' ? 'Gaia DR3' : name) + ' ' + n).join(', ') + ')' : '';
-    const waiting = progress.waiting_for_data ? ' · ' + progress.waiting_for_data.toLocaleString() + ' awaiting data' : '';
-    label.textContent = `${progress.v91_current.toLocaleString()} scored with v9.1 · ${progress.fallback.toLocaleString()} fallback · ${progress.pending.toLocaleString()} pending` + waiting + partial;
-    label.title = 'Counts include objects with stored photometry. Fallback means a previous model supplied the score. Flat light curves or missing coordinates need more data.' +
-      (cycle?.finished_utc ? ` Last completed cycle ${cycle.finished_utc} · ${cycle.errors} errors` : '');
-  }
+  const pollTime = lsstPollTime(a.last_poll_utc);
+  setText('lsstHeaderSync', pollTime ? `${total.toLocaleString()} live · ${pollTime}` : `${total.toLocaleString()} objects`);
   renderLsstStreamHealth(a);
   renderLsstCatalogReview(a.catalog_review);
   renderLsstTnsReview(a.tns_catalog);

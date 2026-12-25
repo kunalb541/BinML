@@ -144,147 +144,44 @@ test('only show a model cutout when the selected result used it', () => {
   }
 });
 
-test('stream health distinguishes a provider pause from a successful empty result', () => {
+test('stream health limits public details to freshness and coverage', () => {
+  const html = readFileSync(require.resolve('../broker/web/index.html'), 'utf8');
+  const drawer = html.match(/<details id="lsstStreamHealth"[^>]*>([\s\S]*?)<\/details>/)[1];
+  assert.match(drawer, /Rubin light curves/);
+  assert.match(drawer, /TNS catalog coverage/);
+  assert.doesNotMatch(drawer, /queue|retries|backfill|cycle|scoring|history checks|<table/i);
   const { ctx } = fixture();
   const fields = {};
   ctx.document.getElementById = id => (fields[id] ??= {});
-  const render = fink_tags => {
-    ctx.renderLsstStreamHealth({ last_sync_cycle: { fink_tags } });
-    return fields.lsstHealthFink.textContent;
-  };
-  assert.match(render(), /Waiting for a tag request/);
-  const paused = render({ state: 'cooldown', attempted: 1, succeeded: 0, failed: 1, deferred: 5,
-    reason: 'unavailable', last_http_status: 502, error: 'raw upstream error',
-    retry_at_utc: '2026-12-25T12:01:00Z', last_success_utc: '2026-12-25T11:55:00Z' });
-  assert.match(paused, /Paused.*1 failed.*5 deferred.*HTTP 502.*Retry after .*12:01:00 UTC.*Last success .*11:55:00 UTC/);
-  assert.doesNotMatch(paused, /raw upstream error|empty/);
-  const recovered = render({ attempted: 6, succeeded: 6, empty: 2 });
-  assert.match(recovered, /6 of 6 requests succeeded.*2 empty/);
-  assert.doesNotMatch(recovered, /Paused|failed|Retry after/);
-});
-
-test('recent scans, retries and older pages have independent progress', () => {
-  const { ctx } = fixture();
-  const fields = {};
-  ctx.document.getElementById = id => (fields[id] ??= {});
-  ctx.renderLsstStreamHealth({ backfill_audit: {
-    recent_scan: { cursor: { offset: 67 }, last_page: { fetch_errors: 1 }, scanned: 73, scored: 3, extra_objects: 2 },
-    recovery: { queued: 2, failed: 5, next_due_utc: '2000-01-01T00:00:00Z', locus_id: 'secret' },
-  } });
-  assert.match(fields.lsstHealthRecent.textContent, /offset 67.*73 checked.*3 loci scored.*2 additional Rubin objects.*will retry/);
-  assert.match(fields.lsstHealthRecovery.textContent, /2 queued.*5 failed attempts.*Retry due/);
-  assert.doesNotMatch(fields.lsstHealthRecovery.textContent, /secret|0 scored/);
-  assert.match(fields.lsstHealthAudit.textContent, /Waiting for a page/);
-  ctx.renderLsstStreamHealth({ backfill_audit: {
-    recent_scan: { completed_utc: '2026-12-25T13:55:00Z' }, recovery: { queued: 0, scored: 2 },
-  } });
-  assert.match(fields.lsstHealthRecent.textContent, /Last completed .*13:55:00 UTC/);
-  assert.match(fields.lsstHealthRecovery.textContent, /0 queued.*2 scored/);
-  assert.doesNotMatch(fields.lsstHealthRecovery.textContent, /Retry due/);
-});
-
-test('history checks describe the i-band screen, verified subset and remaining work without inferring coverage', () => {
-  const { ctx } = fixture();
-  const fields = {};
-  ctx.document.getElementById = id => (fields[id] ??= {});
-  const render = (history_audit, total_objects) => {
-    ctx.renderLsstStreamHealth({ history_audit, total_objects });
-    return fields.lsstHealthHistory.textContent;
-  };
-  const summary = render({ screened: 80, eligible: 16, verified: 6, recovered: 2,
-    pending: 4, deferred: 3, review: 1, unsupported: 2, checked_utc: '2026-12-25T12:10:00Z' }, 200);
-  assert.match(summary, /80 of 200 stored objects screened/);
-  assert.match(summary, /16 eligible · ≥10 distinct i-band detection epochs spanning ≥30 days/);
-  assert.match(summary, /6 verified \(including 2 recovered\).*object and source IDs on every detection/);
-  assert.match(summary, /4 awaiting first check.*3 waiting for provider.*1 awaiting review.*2 without suitable ANTARES history/);
-  assert.match(summary, /Last check 2026-12-25 12:10:00 UTC/);
-  assert.doesNotMatch(summary, /microlensing|%/i);
-  assert.equal(render({ screened: 0, verified: '1', pending: null }), '0 stored objects screened');
-  assert.equal(render({ screened: 1, deferred: -1 }, 0), '1 stored object screened');
-  assert.match(render({ eligible: 0, verified: 0, recovered: 0 }), /0 verified \(including 0 recovered\)/);
-  assert.equal(render(), 'Waiting for a history check');
-});
-
-test('catalog status separates SIMBAD polling, VSX direct and archive pauses without exposing provider text', () => {
-  const { ctx } = fixture();
-  const fields = {};
-  ctx.document.getElementById = id => (fields[id] ??= {});
-  const render = catalog_jobs => {
-    ctx.renderLsstStreamHealth({ last_sync_cycle: { stage_b: { catalog_jobs } } });
-    return fields.lsstHealthCatalogJobs.textContent;
-  };
-  const summary = render({
-    SIMBAD: { state: 'pending', operation: 'poll', reason: 'http_503', retry_after_seconds: 120 },
-    VSX: { state: 'cached', direct_ready: false, direct_reason: 'http_429', direct_retry_after_seconds: 70,
-      archive_reason: 'network', archive_retry_after_seconds: 45, error: 'private' },
+  ctx.renderLsstStreamHealth({
+    last_poll_utc: '2020-01-02T01:30:20+05:30', total_objects: 90,
+    enrichment: { with_photometry: 75, pending: 9, fallback: 10 },
+    mjd_slice_cursor: { done: false, offset: 456 },
+    last_sync_cycle: { elapsed_seconds: 27.9, errors: 4, fink_tags: { last_http_status: 503 } },
+    history_audit: { review: 18 }, catalog_retries: { queued: { SIMBAD: 3, VSX: 5 } },
   });
-  assert.match(summary, /SIMBAD · awaiting results · poll · HTTP 503 · 120 s wait at last check/);
-  assert.match(summary, /VSX · using saved archive · direct lookup paused · HTTP 429 · 70 s.*archive · connection error · 45 s/);
-  assert.doesNotMatch(summary, /private/);
-  assert.equal(render({ SIMBAD: { state: 'failed', operation: 'submit', reason: 'http_502' } }),
-    'SIMBAD · request failed · submission · HTTP 502');
-  assert.equal(render({ SIMBAD: { state: 'completed', operation: 'private', reason: 'private', retry_after_seconds: -1 },
-    VSX: { state: 'cached', direct_ready: false } }),
-    'SIMBAD · completed\nVSX · using saved archive · direct lookup paused');
+  assert.deepEqual(Object.keys(fields).sort(), ['lsstHealthCoverage', 'lsstHealthTime', 'lsstHealthTns']);
+  for (const id of Object.keys(fields)) assert.ok(drawer.includes(`id="${id}"`));
+  assert.equal(fields.lsstHealthTime.textContent, 'Checked 2020-01-01 20:00 UTC');
+  assert.equal(fields.lsstHealthCoverage.textContent, '75 of 90 objects · Historical coverage is partial');
+  assert.equal(fields.lsstHealthTns.textContent, 'Unavailable');
 });
 
-test('backfill reports additional Rubin objects separately from scored loci', () => {
-  const { ctx } = fixture();
-  const fields = {};
-  ctx.document.getElementById = id => (fields[id] ??= {});
-  const render = extra_objects => {
-    ctx.renderLsstStreamHealth({ backfill_audit: { pages: 2, page_limit: 128,
-      totals: { scanned: 6, filtered: 1, duplicates: 1, scored: 4, failed: 0, fetch_errors: 0, extra_objects },
-      retained_failed_ids: 0,
-    } });
-    return fields.lsstHealthAudit.textContent;
-  };
-  assert.match(render(3), /4 loci scored · 3 additional Rubin objects · 0 failed/);
-  assert.match(render(1), /1 additional Rubin object ·/);
-  for (const absent of [0, null, undefined]) assert.doesNotMatch(render(absent), /additional/);
-});
-
-test('catalog progress keeps queue size, cumulative activity and latest changes separate', () => {
-  const { ctx } = fixture();
-  const fields = {};
-  ctx.document.getElementById = id => (fields[id] ??= {});
-  ctx.renderLsstStreamHealth({ catalog_retries: {
-    tracking_since_utc: '2026-12-25T17:25:00Z', indexing: true, repaired_total: 989,
-    by_catalog: {
-      GAIA_DR3: { queued: 11, due: 5, added: 4, repaired: 8, net_change: -6, added_last: 1, repaired_last: 2 },
-      SIMBAD: { queued: 8, due: 0, added: 12, repaired: 2, net_change: 8, added_last: 2, repaired_last: 0 },
-      VSX: { queued: 0, due: 0, added: 0, repaired: 0, net_change: 0, added_last: 0, repaired_last: 0 },
-      private_name: { queued: 989 },
-    },
-    last: { finished_utc: '2026-12-25T17:35:00Z', elapsed_seconds: 3.2, attempted: 1, repaired: 1, failed: 0, stale: 0 },
-  } });
-  assert.equal(fields.lsstHealthCatalogProgress.hidden, false);
-  assert.match(fields.lsstHealthQueue.textContent, /Indexing past alerts · Tracking since 2026-12-25 17:25:00 UTC/);
-  const table = fields.lsstHealthCatalogRows.innerHTML.replace(/<[^>]+>/g, ' ').replace(/ +/g, ' ');
-  assert.match(table, /Gaia DR3 11 5 4 8 -6 SIMBAD 8 0 12 2 \+8 VSX 0 0 0 0 0/);
-  assert.doesNotMatch(table, /private_name|989/);
-  assert.equal(fields.lsstHealthCatalogLatest.textContent,
-    'Last update, added / repaired · Gaia DR3 1 / 2 · SIMBAD 2 / 0 · VSX 0 / 0');
-  assert.match(fields.lsstHealthRetries.textContent, /Last idle run .*17:35:00 UTC.*1 attempted · 1 repaired/);
-});
-
-test('partial and legacy catalog status never turn missing checks into zeros', () => {
-  const { ctx } = fixture();
-  const fields = {};
-  ctx.document.getElementById = id => (fields[id] ??= {});
-  const queued = { GAIA_DR3: 7, SIMBAD: 8, VSX: 9 };
-  ctx.renderLsstStreamHealth({ catalog_retries: { queued, by_catalog: {
-    GAIA_DR3: { repaired: 2, net_change: '8', added_last: 0 }, VSX: { queued: 6, due: 2 },
-  } } });
-  const table = fields.lsstHealthCatalogRows.innerHTML.replace(/<[^>]+>/g, ' ').replace(/ +/g, ' ');
-  assert.match(table, /Gaia DR3 7 — — 2 — SIMBAD 8 — — — — VSX 6 2 — — —/);
-  assert.equal(fields.lsstHealthCatalogLatest.textContent, 'Last update, added / repaired · Gaia DR3 0 / —');
-  ctx.renderLsstStreamHealth({ catalog_retries: { queued, repaired_total: 93 } });
-  assert.equal(fields.lsstHealthCatalogProgress.hidden, true);
-  assert.match(fields.lsstHealthQueue.textContent, /SIMBAD 8 · VSX 9 · Gaia DR3 7 · 93 repaired overall/);
-  ctx.renderLsstStreamHealth({});
-  assert.equal(fields.lsstHealthCatalogProgress.hidden, true);
-  assert.equal(fields.lsstHealthQueue.textContent, 'Waiting for the queue');
+test('stream health clears stale values and distinguishes missing data from zero', () => {
+  const { ctx, fields } = lookupFixture();
+  const today = new Date().toISOString().slice(0, 10);
+  ctx.renderLsstStreamHealth({ last_poll_utc: today + 'T15:40:04Z', total_objects: 1,
+    enrichment: { with_photometry: 1 }, tns_catalog: tnsCatalog });
+  assert.equal(fields.lsstHealthTime.textContent, 'Checked 15:40 UTC');
+  assert.equal(fields.lsstHealthCoverage.textContent, '1 object');
+  ctx.renderLsstStreamHealth({ total_objects: 10, enrichment: { with_photometry: 0 } });
+  assert.equal(fields.lsstHealthCoverage.textContent, '0 of 10 objects');
+  assert.equal(fields.lsstHealthTns.textContent, 'Unavailable');
+  for (const value of [undefined, null, -1, 2.5, '5']) {
+    ctx.renderLsstStreamHealth({ last_poll_utc: 'invalid', enrichment: { with_photometry: value } });
+    assert.equal(fields.lsstHealthTime.textContent, 'Check time unavailable');
+    assert.equal(fields.lsstHealthCoverage.textContent, 'Unavailable');
+  }
 });
 
 const locus = 'ANT2026mixed';
@@ -393,19 +290,23 @@ const tnsCatalog = {
   matched: 16, ambiguous: 2, earlier: 8, broker_earlier: 1, candidates: [tnsMatch],
 };
 
-test('local TNS status separates observation timing, broker records, unavailable data and empty checks', () => {
+test('TNS coverage stops at the first gap while the earlier detections list stays independent', () => {
   const { ctx, fields } = lookupFixture();
   function render(catalog) {
     ctx.renderLsstStreamHealth({ tns_catalog: catalog });
     ctx.renderLsstTnsReview(catalog);
     return fields.lsstHealthTns.textContent;
   }
-  assert.match(render(tnsCatalog), /Ready · Through 2026-12-25 00:30:00 UTC · 600 TNS objects · 514 Rubin objects checked/);
-  assert.match(fields.lsstHealthTns.textContent, /16 single positional matches · 2 ambiguous · 8 detected before TNS receipt · 1 recorded locally before receipt/);
-  assert.match(render({ ...tnsCatalog, state: 'delayed', missing_hours: 2, last_applied_utc: '2026-12-25T06:00:00Z' }),
-    /Update delayed · Through 2026-12-25 00:30:00 UTC · 2 missing hourly updates · Last applied 2026-12-25 06:00:00 UTC/);
+  const through = 'Through 2026-12-25 00:30 UTC';
+  assert.equal(render(tnsCatalog), through);
+  for (const n of [1, 2]) {
+    assert.equal(render({ ...tnsCatalog, state: 'delayed', missing_hours: n, last_applied_utc: '2026-12-25T06:00:00Z' }),
+      through + (n === 1 ? ' · 1 missing hour' : ' · 2 missing hours'));
+  }
   assert.match(fields.lsstTnsHint.textContent, /Update delayed/);
-  assert.match(render({ ...tnsCatalog, earlier: 0, broker_earlier: 0, candidates: [] }), /0 detected before TNS receipt/);
+  assert.equal(render({ ...tnsCatalog, state: 'delayed', missing_hours: 0 }), through + ' · Update delayed');
+  assert.equal(render({ ...tnsCatalog, through_utc: null }), 'Unavailable');
+  assert.equal(render({ ...tnsCatalog, earlier: 0, broker_earlier: 0, candidates: [] }), through);
   assert.equal(fields.lsstTnsCount.textContent, 'No candidates');
   for (const [state, status] of [['updating', 'Updating'], ['disabled', 'Disabled'], ['unavailable', 'Unavailable'], [null, 'Unavailable']]) {
     assert.equal(render(state && { state }), status);
@@ -506,4 +407,21 @@ test('historical scores and ANTARES metadata cannot establish a classification l
   replay.tns_report = null;
   await ctx.renderLsstProbCurve({ dia_object_id: oid });
   assert.doesNotMatch(fields.lsstProbTimeline.innerHTML, /not yet reported|no TNS|AT example/i);
+});
+
+test('the public Rubin queue omits the scoring backlog across status refreshes', async () => {
+  const html = readFileSync(require.resolve('../broker/web/index.html'), 'utf8');
+  assert.doesNotMatch(html, /lsstEnrichment|Unresolved at scoring|scored with v9\.1/);
+  const { ctx } = fixture();
+  const fields = { lsstHeaderSync: {}, lsstEnrichment: {} };
+  ctx.document.getElementById = id => fields[id] || null;
+  ctx.apiJson = async () => ({ online: true, alerts: {
+    total_objects: 41669, last_poll_utc: '2026-12-25T15:40:04Z',
+    enrichment: { v91_current: 9095, fallback: 2861, pending: 12036, waiting_for_data: 17677 },
+    last_sync_cycle: { stage_b: { catalog_unavailable: { SIMBAD: 20, VSX: 12 } } },
+  } });
+  await ctx.refreshLsstStatus();
+  await ctx.refreshLsstStatus();
+  assert.equal(fields.lsstEnrichment.textContent, undefined);
+  assert.match(fields.lsstHeaderSync.textContent, /live · (?:2026-12-25 )?15:40 UTC/);
 });
