@@ -2598,13 +2598,28 @@ function buildLsstQueryParams(overrideLimit = null) {
   return qp;
 }
 
+function lsstUtcStamp(iso) {
+  if (typeof iso !== 'string' || !iso) return '—';
+  // An absent timestamp or a date alone cannot establish a receipt time.
+  if (!/^\d{4}-\d\d-\d\d[T ]\d\d:\d\d/.test(iso)) return '—';
+  const time = Date.parse(/(Z|[+-]\d\d:\d\d)$/i.test(iso) ? iso : iso + 'Z');
+  return Number.isFinite(time) ? new Date(time).toISOString().slice(0, 19).replace('T', ' ') + ' UTC' : '—';
+}
+
+function tnsSyncLabel(catalog) {
+  switch (catalog?.state) {
+    case 'ready': return 'Ready';
+    case 'updating': return 'Updating';
+    case 'delayed': return 'Update delayed';
+    case 'disabled': return 'Disabled';
+    default: return 'Unavailable';
+  }
+}
+
 function renderLsstStreamHealth(alerts) {
   const count = n => Number.isFinite(n) ? n.toLocaleString() : '—';
   const duration = n => Number.isFinite(n) ? `${n.toFixed(1)} s` : '—';
-  const stamp = iso => {
-    const time = Date.parse(iso);
-    return Number.isFinite(time) ? new Date(time).toISOString().slice(0, 19).replace('T', ' ') + ' UTC' : '—';
-  };
+  const stamp = lsstUtcStamp;
   const cycle = alerts.last_sync_cycle;
   setText('lsstHealthTime', cycle?.finished_utc
     ? `${duration(cycle.elapsed_seconds)} · ${stamp(cycle.finished_utc).slice(11)}` : 'Waiting for a cycle');
@@ -2663,6 +2678,27 @@ function renderLsstStreamHealth(alerts) {
   } else {
     setText('lsstHealthRecovery', 'Waiting for the queue');
   }
+
+  const tns = alerts.tns_catalog;
+  const sync = [tnsSyncLabel(tns)];
+  const through = stamp(tns?.through_utc);
+  if (through !== '—') sync.push(`Through ${through}`);
+  if (tns?.state === 'delayed') {
+    if (Number.isSafeInteger(tns.missing_hours) && tns.missing_hours > 0) {
+      sync.push(`${count(tns.missing_hours)} missing hourly update${tns.missing_hours === 1 ? '' : 's'}`);
+    }
+    const latest = stamp(tns.last_applied_utc);
+    if (latest !== '—' && latest !== through) sync.push(`Last applied ${latest}`);
+  }
+  if (['ready', 'updating', 'delayed'].includes(tns?.state)) {
+    for (const [key, label] of [['objects', 'TNS objects'], ['checked', 'Rubin objects checked'],
+      ['matched', 'single positional matches'], ['ambiguous', 'ambiguous'],
+      ['earlier', 'detected before TNS receipt'], ['broker_earlier', 'recorded locally before receipt'],
+      ['unverified', 'single matches without verified detection timing']]) {
+      if (Number.isSafeInteger(tns[key])) sync.push(`${count(tns[key])} ${label}`);
+    }
+  }
+  setText('lsstHealthTns', sync.join(' · '));
 
   const jobs = cycle?.stage_b?.catalog_jobs;
   const descriptions = {
@@ -2724,28 +2760,39 @@ function renderLsstStreamHealth(alerts) {
 }
 
 function markLsstReviewSelection(oid) {
-  document.querySelectorAll('#lsstReviewList [data-review-oid]').forEach(row => {
+  document.querySelectorAll('[data-review-oid]').forEach(row => {
     const current = row.dataset.reviewOid === oid;
     row.classList.toggle('selected', current);
     row.setAttribute('aria-current', String(current));
   });
 }
 
-function renderLsstCatalogReview(review) {
-  const list = document.getElementById('lsstReviewList');
+function renderLsstReviewRows(id, items, renderRow) {
+  const list = document.getElementById(id);
   if (!list) return;
+  // Keep each drawer's scroll position and keyboard focus across heartbeats.
+  const key = JSON.stringify(items);
+  if (list.reviewKey === key) return;
+  const focused = list.contains?.(document.activeElement) && document.activeElement?.dataset?.reviewOid;
+  const scroll = list.scrollTop;
+  list.innerHTML = items.map(renderRow).join('');
+  list.reviewKey = key;
+  markLsstReviewSelection(state.lsst.currentItem?.dia_object_id);
+  if (focused) {
+    const target = Array.from(list.children).find(row => row.dataset.reviewOid === focused);
+    (target || list.closest('details')?.querySelector('summary'))?.focus({ preventScroll: true });
+  }
+  list.scrollTop = scroll;
+}
+
+function renderLsstCatalogReview(review) {
   const items = Array.isArray(review?.items) ? review.items.slice(0, 10) : [];
   const total = review?.total ?? items.length;
   const label = !review ? 'Unavailable' : !total ? 'No suggestions' :
     total > items.length ? `Newest ${items.length} of ${total.toLocaleString()}` : `${total} suggested`;
   setText('lsstReviewCount', label);
 
-  // Keep the open drawer, scroll position and focused button across heartbeats.
-  const key = JSON.stringify(items);
-  if (state.lsst.reviewKey === key) return;
-  const focused = document.activeElement?.dataset?.reviewOid;
-  const scroll = list.scrollTop;
-  list.innerHTML = items.map(item => {
+  renderLsstReviewRows('lsstReviewList', items, item => {
     const type = item.catalog_class === 'RRL' ? 'RR Lyrae' : 'eclipsing binary';
     const pct = (Number(item.model_prob) * 100).toFixed(1);
     const detail = [`${Number(item.sep_arcsec).toFixed(3)}″`];
@@ -2761,14 +2808,106 @@ function renderLsstCatalogReview(review) {
         <span style="display:block;margin:3px 0;font-size:12px">Sky ${esc(item.model_class)} ${pct}% · VSX ${type} (${esc(item.catalog_type)})</span>
         <span class="muted">${esc(detail.join(' · '))}</span>
       </button>`;
-  }).join('');
-  state.lsst.reviewKey = key;
-  markLsstReviewSelection(state.lsst.currentItem?.dia_object_id);
-  if (focused) {
-    const target = Array.from(list.children).find(row => row.dataset.reviewOid === focused);
-    (target || document.querySelector('#lsstCatalogReview summary'))?.focus({ preventScroll: true });
+  });
+}
+
+function singleTnsPosition(match, oid) {
+  return match?.ambiguous === false && match.candidate_count === 1 &&
+    typeof oid === 'string' && lsstSourceId(oid) && match.dia_object_id === oid &&
+    typeof match.name === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}$/.test(match.name) &&
+    Number.isFinite(match.separation_arcsec) && match.separation_arcsec >= 0;
+}
+
+function tnsTiming(match) {
+  let first = lsstUtcStamp(match.first_detection_utc);
+  if (first === '—' && Number.isFinite(match.first_detection_mjd)) {
+    first = `MJD ${match.first_detection_mjd.toFixed(6)} TAI`;
   }
-  list.scrollTop = scroll;
+  const received = lsstUtcStamp(match.time_received);
+  const days = match.days_before_report;
+  let interval = '';
+  if (first !== '—' && received !== '—' && Number.isFinite(days)) {
+    const span = Math.abs(days);
+    const value = span >= 1 ? `${span.toFixed(2)} d` : span >= 1 / 24 ? `${(span * 24).toFixed(1)} h` :
+      span >= 1 / 1440 ? `${Math.round(span * 1440)} min` : 'Under 1 min';
+    interval = days === 0 ? 'Same recorded time' : `${value} ${days > 0 ? 'before' : 'after'} TNS receipt`;
+  }
+  const evidence = received !== '—' && match.broker_before_report === true
+    ? 'Recorded locally before receipt' : (days > 0 && interval ? 'Observation timing only' : '');
+  return { first, received, interval, evidence };
+}
+
+function tnsObjectName(match) {
+  return [match.name_prefix, match.name].filter(Boolean).join(' ');
+}
+
+function tnsGroups(match) {
+  return [match.reporting_group && `Reported by ${match.reporting_group}`,
+    match.source_group && match.source_group !== match.reporting_group && `Source group ${match.source_group}`]
+    .filter(Boolean).join(' · ');
+}
+
+function renderLsstTnsReview(catalog) {
+  const available = ['ready', 'updating', 'delayed'].includes(catalog?.state);
+  const items = available && Array.isArray(catalog.candidates) ? catalog.candidates.filter(match =>
+    singleTnsPosition(match, match?.dia_object_id) && match.detection_verified !== false && match.days_before_report > 0 && tnsTiming(match).interval).slice(0, 10) : [];
+  const total = catalog?.earlier;
+  let label = tnsSyncLabel(catalog);
+  let hint = 'See Stream health for local TNS catalog status.';
+  if (items.length) {
+    label = total > items.length ? `Latest ${items.length} of ${total.toLocaleString()}` :
+      `${items.length} candidate${items.length === 1 ? '' : 's'}`;
+    hint = 'Sorted by TNS receipt across all filters. Only histories with a matching Rubin ID on every detection are timed. Check that both positions refer to the same source.';
+    if (catalog.state !== 'ready') hint = `${tnsSyncLabel(catalog)}. ${hint}`;
+  } else if (catalog?.state === 'ready') {
+    label = total === 0 && catalog.checked > 0 ? 'No candidates' : 'No entries yet';
+    hint = 'This list compares the earliest stored Rubin detection with TNS receipt for positions with one nearby TNS object.';
+  }
+  setText('lsstTnsCount', label);
+  setText('lsstTnsHint', hint);
+  renderLsstReviewRows('lsstTnsList', items, match => {
+    const timing = tnsTiming(match);
+    return `<button type="button" class="queue-row" style="padding:8px 14px;outline-offset:-3px;overflow-wrap:anywhere"
+             aria-controls="lsstInspectorPanel" data-review-oid="${esc(match.dia_object_id)}">
+        <span class="q-line-1"><span class="q-id mono">${esc(tnsObjectName(match))}</span>
+          <span class="muted q-sub-right">${match.separation_arcsec.toFixed(3)}″</span></span>
+        <span style="display:block;margin:3px 0">Rubin ${esc(match.dia_object_id)} · ${esc(timing.interval)}</span>
+        <span class="muted">${esc([timing.evidence, tnsGroups(match)].filter(Boolean).join(' · '))}</span>
+      </button>`;
+  });
+}
+
+function renderLsstLocalTns(item) {
+  const panel = document.getElementById('lsstLocalTns');
+  if (!panel) return;
+  const match = item.tns_local;
+  const catalog = state.lsst.status?.alerts?.tns_catalog;
+  if (!match) {
+    const empty = catalog?.state === 'ready' ? 'No positional match recorded' : tnsSyncLabel(catalog);
+    panel.textContent = `Local TNS · ${match === undefined ? 'No local check on this response' : empty}`;
+    return;
+  }
+  if (!singleTnsPosition(match, item.dia_object_id)) {
+    panel.textContent = match.ambiguous || match.candidate_count > 1
+      ? 'Local TNS · Ambiguous position. Multiple objects are nearby.'
+      : 'Local TNS · Could not verify this association.';
+    return;
+  }
+  const { first, received, interval, evidence } = tnsTiming(match.detection_verified === false
+    ? { time_received: match.time_received } : match);
+  const description = [match.type, tnsGroups(match)].filter(Boolean).join(' · ');
+  const url = `https://www.wis-tns.org/object/${encodeURIComponent(match.name)}`;
+  panel.innerHTML = `<div class="lsst-xm-card">
+    <div class="lsst-xm-top"><span class="lsst-xm-cat">Local TNS · positional candidate</span>
+      <span class="lsst-xm-sep mono">${match.separation_arcsec.toFixed(3)}″</span></div>
+    <div><a target="_blank" rel="noopener" class="lsst-xm-name" href="${url}">${esc(tnsObjectName(match))} ↗</a>
+      ${description ? ' · ' + esc(description) : ''}</div>
+    <div>${match.detection_verified === false ? 'Timing withheld · Could not verify the Rubin detection history'
+      : `Earliest stored Rubin detection · ${esc(first)}`}</div>
+    <div>TNS receipt · ${esc(received)}</div>
+    ${interval || evidence ? `<div class="lsst-xm-name">${esc([interval, evidence].filter(Boolean).join(' · '))}</div>` : ''}
+    <div class="lsst-xm-sub">Verify the association. These times cannot establish when the broker classified the object.</div>
+  </div>`;
 }
 
 async function openLsstReview(event) {
@@ -2809,6 +2948,7 @@ async function refreshLsstStatus() {
   }
   renderLsstStreamHealth(a);
   renderLsstCatalogReview(a.catalog_review);
+  renderLsstTnsReview(a.tns_catalog);
   const dot = document.getElementById('lsstOnlineDot');
   if (dot) dot.classList.toggle('hidden', !st.online);
   const isV2 = Boolean(st.model?.is_v2 || (st.classes || []).length >= 19);
@@ -2910,7 +3050,7 @@ function renderLsstTable() {
 
     let subLeft = '';
     if (ev.tns_name) {
-      subLeft = `<span class="q-tns">${esc(ev.tns_name)}${ev.tns_type ? ' · ' + esc(ev.tns_type) : ''}</span>`;
+      subLeft = `<span class="q-tns" title="Upstream TNS label">${esc(ev.tns_name)}${ev.tns_type ? ' · ' + esc(ev.tns_type) : ''} · upstream</span>`;
     } else if (ev.simbad_otype) {
       subLeft = `<span>SIMBAD: ${esc(ev.simbad_otype)}</span>`;
     } else if (ev.vsx_type) {
@@ -3054,7 +3194,7 @@ function renderLsstInspector(item, phot) {
   const tnsEl = document.getElementById('lsstInspTnsBadge');
   if (tnsEl) {
     if (item.tns_name) {
-      tnsEl.textContent = `${item.tns_name}${item.tns_type ? ' · ' + item.tns_type : ''}`;
+      tnsEl.textContent = `Upstream TNS · ${item.tns_name}${item.tns_type ? ' · ' + item.tns_type : ''}`;
       tnsEl.classList.remove('hidden');
     } else {
       tnsEl.classList.add('hidden');
@@ -3142,6 +3282,7 @@ function renderLsstInspector(item, phot) {
   if (metaEl) metaEl.innerHTML = chips.join('');
 
   renderLsstKnownCatalogs(item);
+  renderLsstLocalTns(item);
 
   const isV2 = Boolean(state.lsst.status?.model?.is_v2 || Object.keys(probs).length >= 19);
   const finkBtn = document.getElementById('lsstBtnFinkPortal');
@@ -3346,7 +3487,7 @@ function renderLsstKnownCatalogs(item) {
   if (item.tns_name) {
     cards.push(`
       <div class="lsst-xm-card matched">
-        <div class="lsst-xm-top"><span class="lsst-xm-cat">TNS</span><span class="lsst-xm-sep mono">Known</span></div>
+        <div class="lsst-xm-top"><span class="lsst-xm-cat">Upstream TNS</span><span class="lsst-xm-sep mono">Stored</span></div>
         <div class="lsst-xm-name mono">${esc(item.tns_name)}</div>
         <div class="lsst-xm-sub">${esc(item.tns_type || 'Unclassified AT report')}</div>
       </div>`);
@@ -3448,6 +3589,7 @@ function renderLsstXmatchCards(data) {
     m.catalog === 'GAIA_DR3' ? 'gaia_dr3_gaia_source' : String(m.catalog).toLowerCase()));
   const antCats = (data.antares_catalogs || []).filter(ac => !folded.has(String(ac.catalog).toLowerCase()));
   for (const ac of antCats) {
+    const label = ac.catalog === 'tns_public_objects' ? 'TNS via ANTARES' : String(ac.catalog || '').replace(/_/g, ' ');
     const sep = ac.sep_arcsec != null ? `${Number(ac.sep_arcsec).toFixed(2)}″` : '';
     const extraParts = [];
     if (ac.otype) extraParts.push(ac.otype);
@@ -3456,7 +3598,7 @@ function renderLsstXmatchCards(data) {
     if (ac.extra?.photo_z != null) extraParts.push(`z_phot=${Number(ac.extra.photo_z).toFixed(3)}`);
     cards.push(`
       <div class="lsst-xm-card matched">
-        <div class="lsst-xm-top"><span class="lsst-xm-cat">${esc(String(ac.catalog || '').replace(/_/g, ' '))}</span><span class="lsst-xm-sep mono">${esc(sep)}</span></div>
+        <div class="lsst-xm-top"><span class="lsst-xm-cat">${esc(label)}</span><span class="lsst-xm-sep mono">${esc(sep)}</span></div>
         <div class="lsst-xm-name">${esc(ac.match_name || ac.catalog)}</div>
         <div class="lsst-xm-sub">${esc(extraParts.join(' · ') || 'ANTARES catalog match')}</div>
       </div>`);
@@ -3656,6 +3798,7 @@ async function renderLsstProbCurve(item) {
   state.lsst.probCurveCache = state.lsst.probCurveCache || {};
 
   let data = state.lsst.probCurveCache[oid];
+  if (data && data.itemUpdatedAt !== item.updated_at) data = null;
   const tlResetEl = document.getElementById('lsstProbTimeline');
   if (!data) {
     if (tlResetEl) tlResetEl.innerHTML = '';
@@ -3668,7 +3811,7 @@ async function renderLsstProbCurve(item) {
     try {
       data = await apiJson(`/api/v1/lsst/alerts/${encodeURIComponent(oid)}/prob-curve`, { signal: ctrl.signal });
       if (ctrl.signal.aborted || state.lsst.selectedOid !== oid) return;
-      state.lsst.probCurveCache[oid] = data;
+      state.lsst.probCurveCache[oid] = { ...data, itemUpdatedAt: item.updated_at };
     } catch (err) {
       if (err.name === 'AbortError') return;
       if (metaEl) metaEl.textContent = 'Probability curve unavailable';
@@ -3693,19 +3836,20 @@ async function renderLsstProbCurve(item) {
   }
 
   const palette = ['#38BDF8', '#F59E0B', '#A78BFA'];
-  const mjdToIso = (mjd) => new Date((Number(mjd) - 40587.0) * 86400000).toISOString();
+  // A Rubin MJD is TAI. Use only server-converted UTC dates, or keep the full axis in TAI.
+  const useUtc = pts.every(p => lsstUtcStamp(p.utc) !== '—');
   const fmtShortDate = (iso) => {
     if (!iso) return '—';
     const d = new Date(iso.endsWith('Z') ? iso : `${iso}Z`);
     if (Number.isNaN(d.getTime())) return String(iso).slice(0, 10);
     return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
   };
-  const xs = pts.map((p) => mjdToIso(p.mjd));
+  const xs = pts.map(p => useUtc ? p.utc : p.mjd);
   const lastObsMjd = Number(pts[pts.length - 1].mjd);
   const traces = tracked.map((cls, idx) => ({
     x: xs,
     y: pts.map((p) => +(Number(p.probs?.[cls] || 0) * 100).toFixed(1)),
-    customdata: pts.map((p) => [p.n_obs, p.dt_days, Number(p.mjd).toFixed(2)]),
+    customdata: pts.map((p) => [p.n_obs, p.dt_days, Number(p.mjd).toFixed(5)]),
     name: cls,
     type: 'scatter',
     mode: 'lines+markers',
@@ -3713,7 +3857,7 @@ async function renderLsstProbCurve(item) {
     marker: { size: idx === 0 ? 5.5 : 4, color: palette[idx % palette.length] },
     fill: idx === 0 ? 'tozeroy' : 'none',
     fillcolor: idx === 0 ? 'rgba(56, 189, 248, 0.10)' : undefined,
-    hovertemplate: `<b>${esc(cls)}</b>: %{y:.1f}%<br>%{x|%b %d, %Y %H:%M} UTC · MJD %{customdata[2]} (Δt=%{customdata[1]}d, n=%{customdata[0]})<extra></extra>`,
+    hovertemplate: `<b>${esc(cls)}</b> · %{y:.1f}%<br>${useUtc ? '%{x|%b %d, %Y %H:%M} UTC · ' : ''}MJD %{customdata[2]} TAI (Δt=%{customdata[1]}d, n=%{customdata[0]})<extra></extra>`,
   }));
 
   const lead = tracked[0];
@@ -3721,7 +3865,7 @@ async function renderLsstProbCurve(item) {
   const pEnd = (Number(pts[pts.length - 1].probs?.[lead] || 0) * 100).toFixed(1);
   const tnsRep = data.tns_report;
   const ms = data.milestones || {};
-  let metaText = `${lead}: ${pStart}% → ${pEnd}% (${pts.length} causal epochs)`;
+  let metaText = `${lead} · ${pStart}% → ${pEnd}% across ${pts.length} epochs`;
   const shapes = [{
     type: 'line', xref: 'paper', x0: 0, x1: 1, y0: 85, y1: 85,
     line: { color: 'rgba(52, 211, 153, 0.45)', width: 1, dash: 'dot' },
@@ -3750,19 +3894,18 @@ async function renderLsstProbCurve(item) {
     });
   };
 
-  if (tnsRep && tnsRep.added_mjd != null && Number.isFinite(Number(tnsRep.added_mjd))) {
+  if (Number.isFinite(tnsRep?.added_mjd) && (!useUtc || lsstUtcStamp(tnsRep.added_utc) !== '—')) {
     const tMjd = Number(tnsRep.added_mjd);
-    const tIso = mjdToIso(tMjd);
+    const tX = useUtc ? tnsRep.added_utc : tMjd;
     const tDate = tnsRep.added_utc ? fmtShortDate(tnsRep.added_utc) : `MJD ${tMjd.toFixed(1)}`;
-    const tName = tnsRep.name ? `TNS ${tnsRep.name}` : 'Added to TNS';
+    const tName = tnsRep.name ? `${tnsRep.name} via ANTARES` : 'TNS via ANTARES';
     const tInWin = tMjd >= (firstObsMjd - inWinPad) && tMjd <= (lastObsMjd + inWinPad);
-    const hasTyped = Boolean(
-      tnsRep.lastmodified_mjd != null
-      && tnsRep.type
+    const hasUpdate = Boolean(
+      Number.isFinite(tnsRep.lastmodified_mjd) && (!useUtc || lsstUtcStamp(tnsRep.lastmodified_utc) !== '—')
       && Number(tnsRep.lastmodified_mjd) > tMjd + 0.5
     );
-    const mMjd = hasTyped ? Number(tnsRep.lastmodified_mjd) : null;
-    const mInWin = hasTyped && mMjd >= (firstObsMjd - inWinPad) && mMjd <= (lastObsMjd + inWinPad);
+    const mMjd = hasUpdate ? Number(tnsRep.lastmodified_mjd) : null;
+    const mInWin = hasUpdate && mMjd >= (firstObsMjd - inWinPad) && mMjd <= (lastObsMjd + inWinPad);
     const xMinMjd = Math.min(firstObsMjd, tInWin ? tMjd : firstObsMjd);
     const xMaxMjd = Math.max(lastObsMjd, tInWin ? tMjd : lastObsMjd, mInWin ? mMjd : lastObsMjd);
     const xSpan = Math.max(xMaxMjd - xMinMjd, 1e-6);
@@ -3770,11 +3913,11 @@ async function renderLsstProbCurve(item) {
     if (tInWin) {
       const tAnchorRight = (tMjd - xMinMjd) / xSpan > 0.70;
       shapes.push({
-        type: 'line', xref: 'x', yref: 'paper', x0: tIso, x1: tIso, y0: 0, y1: 1,
+        type: 'line', xref: 'x', yref: 'paper', x0: tX, x1: tX, y0: 0, y1: 1,
         line: { color: '#FBBF24', width: 1.8, dash: 'dash' },
       });
       annotations.push({
-        x: tIso, y: 1.0, xref: 'x', yref: 'paper',
+        x: tX, y: 1.0, xref: 'x', yref: 'paper',
         text: esc(`${tName} · ${tDate}`),
         showarrow: false,
         xanchor: tAnchorRight ? 'right' : 'left',
@@ -3786,25 +3929,24 @@ async function renderLsstProbCurve(item) {
         borderwidth: 1, borderpad: 3,
       });
     } else if (tMjd > lastObsMjd + inWinPad) {
-      const ld = tnsRep.lead_days != null && Number(tnsRep.lead_days) > 0 ? ` (+${Number(tnsRep.lead_days).toFixed(1)}d)` : '';
-      addEdgePill('right', `${tName} · ${tDate}${ld} →`, '#FDE68A', 'rgba(251, 191, 36, 0.55)');
+      addEdgePill('right', `${tName} · ${tDate} →`, '#FDE68A', 'rgba(251, 191, 36, 0.55)');
     } else {
       const grp = tnsRep.reporting_group ? ` (${tnsRep.reporting_group})` : '';
       addEdgePill('left', `← ${tName}${grp} · ${tDate}`, '#FDE68A', 'rgba(251, 191, 36, 0.55)');
     }
 
-    if (hasTyped) {
-      const mIso = mjdToIso(mMjd);
+    if (hasUpdate) {
+      const mX = useUtc ? tnsRep.lastmodified_utc : mMjd;
       const mDate = tnsRep.lastmodified_utc ? fmtShortDate(tnsRep.lastmodified_utc) : `MJD ${mMjd.toFixed(1)}`;
       if (mInWin) {
         const mAnchorRight = (mMjd - xMinMjd) / xSpan > 0.70;
         shapes.push({
-          type: 'line', xref: 'x', yref: 'paper', x0: mIso, x1: mIso, y0: 0, y1: 1,
+          type: 'line', xref: 'x', yref: 'paper', x0: mX, x1: mX, y0: 0, y1: 1,
           line: { color: '#34D399', width: 1.6, dash: 'dash' },
         });
         annotations.push({
-          x: mIso, y: 0.78, xref: 'x', yref: 'paper',
-          text: esc(`Typed ${tnsRep.type} · ${mDate}`),
+          x: mX, y: 0.78, xref: 'x', yref: 'paper',
+          text: esc(`TNS updated · ${mDate}`),
           showarrow: false,
           xanchor: mAnchorRight ? 'right' : 'left',
           yanchor: 'top',
@@ -3815,18 +3957,13 @@ async function renderLsstProbCurve(item) {
           borderwidth: 1, borderpad: 3,
         });
       } else if (mMjd > lastObsMjd + inWinPad) {
-        const tld = tnsRep.typed_lead_days != null && Number(tnsRep.typed_lead_days) > 0.5 ? ` (+${Number(tnsRep.typed_lead_days).toFixed(1)}d)` : '';
-        addEdgePill('right', `Typed ${tnsRep.type} · ${mDate}${tld} →`, '#A7F3D0', 'rgba(52, 211, 153, 0.55)');
+        addEdgePill('right', `TNS updated · ${mDate} →`, '#A7F3D0', 'rgba(52, 211, 153, 0.55)');
       } else {
-        addEdgePill('left', `← Typed ${tnsRep.type} · ${mDate}`, '#A7F3D0', 'rgba(52, 211, 153, 0.55)');
+        addEdgePill('left', `← TNS updated · ${mDate}`, '#A7F3D0', 'rgba(52, 211, 153, 0.55)');
       }
     }
 
-    if (tnsRep.lead_days != null && Number(tnsRep.lead_days) > 0) {
-      metaText += ` · TNS added ${tDate} (+${Number(tnsRep.lead_days).toFixed(1)}d lead)`;
-    } else {
-      metaText += ` · TNS added ${tDate}`;
-    }
+    metaText += ` · TNS receipt via ANTARES ${tDate}`;
   }
   if (metaEl) metaEl.textContent = metaText;
 
@@ -3838,9 +3975,9 @@ async function renderLsstProbCurve(item) {
     hovermode: 'x unified',
     legend: { orientation: 'h', y: 1.18, x: 0, font: { size: 11 } },
     xaxis: {
-      type: 'date',
-      title: { text: 'UTC Date', font: { size: 10.5, color: '#9CA3B2' } },
-      hoverformat: '%b %d, %Y',
+      type: useUtc ? 'date' : 'linear',
+      title: { text: useUtc ? 'UTC Date' : 'MJD (TAI)', font: { size: 10.5, color: '#9CA3B2' } },
+      hoverformat: useUtc ? '%b %d, %Y' : '.5f',
       gridcolor: 'rgba(148,163,184,0.10)',
       tickfont: { size: 10, color: '#9CA3B2' },
     },
@@ -3873,7 +4010,7 @@ async function renderLsstProbCurve(item) {
     if (ms.first_obs_utc) {
       steps.push({
         color: '#94A3B8', bg: 'rgba(148,163,184,0.08)', border: 'rgba(148,163,184,0.24)',
-        title: '1st Rubin Detection',
+        title: 'First stored point',
         badge: 't₀',
         date: fmtDate(ms.first_obs_utc),
         sub: `${fmtTime(ms.first_obs_utc)} · MJD ${Number(ms.first_obs_mjd).toFixed(1)}`,
@@ -3883,7 +4020,7 @@ async function renderLsstProbCurve(item) {
       const dt0 = t0Mjd != null ? Math.max(0, Number(ms.first_call_mjd) - t0Mjd) : null;
       steps.push({
         color: '#38BDF8', bg: 'rgba(56,189,248,0.09)', border: 'rgba(56,189,248,0.32)',
-        title: 'BinML First Call',
+        title: 'Replay ≥50%',
         badge: dt0 != null ? `+${dt0.toFixed(1)}d` : '',
         date: fmtDate(ms.first_call_utc),
         sub: `${ms.first_call_class} · ${(Number(ms.first_call_prob || 0) * 100).toFixed(1)}% · ${fmtTime(ms.first_call_utc)}`,
@@ -3893,40 +4030,27 @@ async function renderLsstProbCurve(item) {
       const dt0 = t0Mjd != null ? Math.max(0, Number(ms.high_conf_mjd) - t0Mjd) : null;
       steps.push({
         color: '#818CF8', bg: 'rgba(129,140,248,0.09)', border: 'rgba(129,140,248,0.32)',
-        title: 'High Confidence ≥85%',
+        title: 'Replay ≥85%',
         badge: dt0 != null ? `+${dt0.toFixed(1)}d` : '',
         date: fmtDate(ms.high_conf_utc),
         sub: `${ms.high_conf_class} · ${(Number(ms.high_conf_prob || 0) * 100).toFixed(1)}% · ${fmtTime(ms.high_conf_utc)}`,
       });
     }
     if (tnsRep && tnsRep.added_utc) {
-      const ld = tnsRep.lead_days != null ? Number(tnsRep.lead_days) : null;
-      const leadBadge = ld != null && ld > 0.05 ? `+${ld.toFixed(1)}d lead` : (ld != null && ld < -0.05 ? `${Math.abs(ld).toFixed(1)}d prior` : 'Same day');
       steps.push({
         color: '#FBBF24', bg: 'rgba(251,191,36,0.09)', border: 'rgba(251,191,36,0.38)',
-        title: `Added to TNS${tnsRep.reporting_group ? ` (${tnsRep.reporting_group})` : ''}`,
-        badge: leadBadge,
+        title: 'TNS via ANTARES',
         date: fmtDate(tnsRep.added_utc),
-        sub: `${tnsRep.name || 'TNS'} · ${fmtTime(tnsRep.added_utc)}`,
+        sub: [tnsRep.name, tnsGroups(tnsRep), `Received ${fmtTime(tnsRep.added_utc)}`].filter(Boolean).join(' · '),
       });
       if (tnsRep.type && tnsRep.lastmodified_utc) {
-        const tld = tnsRep.typed_lead_days != null && Number(tnsRep.typed_lead_days) > 0.5 ? `+${Number(tnsRep.typed_lead_days).toFixed(1)}d` : 'Confirmed';
         steps.push({
           color: '#34D399', bg: 'rgba(52,211,153,0.09)', border: 'rgba(52,211,153,0.38)',
-          title: 'TNS Typed / Updated',
-          badge: tld,
+          title: 'TNS record updated',
           date: fmtDate(tnsRep.lastmodified_utc),
           sub: `${tnsRep.type}${tnsRep.redshift != null ? ` · z = ${tnsRep.redshift}` : ''}`,
         });
       }
-    } else if (steps.length > 0) {
-      steps.push({
-        color: '#64748B', bg: 'rgba(100,116,139,0.07)', border: 'rgba(100,116,139,0.24)',
-        title: 'TNS Status',
-        badge: 'No TNS match on file',
-        date: 'Not yet reported',
-        sub: 'No match in ANTARES TNS',
-      });
     }
     tlEl.innerHTML = steps.length ? `
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(148px,1fr));gap:8px;">
@@ -4916,6 +5040,7 @@ function wireEvents() {
 
   // Live Rubin / LSST view controls
   document.getElementById('lsstReviewList')?.addEventListener('click', openLsstReview);
+  document.getElementById('lsstTnsList')?.addEventListener('click', openLsstReview);
   document.querySelectorAll('#lsstPriorMode .seg-btn').forEach((b) => {
     b.addEventListener('click', () => {
       state.lsst.priorMode = b.dataset.prior;
@@ -5156,13 +5281,18 @@ function wireEvents() {
       ? `${mm.top_class} (${(Number(mm.top_prob) * 100).toFixed(1)}%, ${mmTag}; ${stageLabel}: ${it.top_class} ${(Number(it.top_prob) * 100).toFixed(1)}%)`
       : `${it.top_class} (${(Number(it.top_prob) * 100).toFixed(1)}%, ${stageLabel})`;
     const cset = (mm?.conformal_set_95 || it.conformal_set_95 || []).join(', ');
-    const tnsLine = it.tns_name ? `${it.tns_name}${it.tns_type ? ` (${it.tns_type})` : ''}` : 'No TNS or VSX match on file';
+    const tnsLine = it.tns_name ? `${it.tns_name}${it.tns_type ? ` (${it.tns_type})` : ''}` : 'No stored label';
+    const local = it.tns_local;
+    const localLines = singleTnsPosition(local, it.dia_object_id)
+      ? [[`Local TNS positional candidate · ${tnsObjectName(local)}`, `${local.separation_arcsec.toFixed(3)}″`, tnsGroups(local)]
+        .filter(Boolean).join(' · ')] : [];
     const report = [
       `Rubin/LSST Transient Candidate — LSST diaObjectId ${oid}`,
       `RA (J2000): ${raStr} | Dec (J2000): ${decStr}`,
       `Observations: ${it.n_valid_obs ?? '—'} epochs | MJD ${it.first_mjd != null ? Number(it.first_mjd).toFixed(2) : '—'} -> ${it.latest_mjd != null ? Number(it.latest_mjd).toFixed(2) : '—'}`,
       `BinML Classification: ${clsLine} | 95% Conformal Set: {${cset}}`,
-      `Catalog Status: ${tnsLine}`,
+      `Upstream TNS · ${tnsLine}`,
+      ...localLines,
       `Live Dossier: https://www.bramhaand.com/?view=lsst&oid=${encodeURIComponent(oid)}`,
     ].join('\n');
     try { await navigator.clipboard.writeText(report); showToast('TNS / ATel follow-up summary copied!'); }
@@ -5198,7 +5328,7 @@ function wireEvents() {
         e.preventDefault();
         document.getElementById('globalLookupInput')?.focus();
       } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        if (e.target.closest?.('#lsstCatalogReview') || !state.lsst.alerts.length) return;
+        if (e.target.closest?.('#lsstCatalogReview, #lsstTnsReview') || !state.lsst.alerts.length) return;
         e.preventDefault();
         const idx = state.lsst.alerts.findIndex((a) => a.dia_object_id === state.lsst.selectedOid);
         const next = e.key === 'ArrowDown'

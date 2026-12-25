@@ -56,6 +56,7 @@ from pipeline.lsst.features_lsst_v2 import (
     map_plasticc_v1_meta8_to_v2_meta15,
     tokenize_lsst_v2_lightcurve,
 )
+from . import tns_catalog
 from .lsst_simulator import LSST_SIM_PRESETS, simulate_lsst_event
 from .ingest.antares_lsst import (
     ANTARES_V2_API_BASE,
@@ -369,6 +370,7 @@ def build_lsst_router(
         stats["backfill_audit"] = backfill_summary(store)
         stats["catalog_review"] = catalog_review_summary(store)
         stats["catalog_retries"] = store.get_state("catalog_retries", {})
+        stats["tns_catalog"] = tns_catalog.catalog_status(store.db_path)
         return {
             "survey": "Vera C. Rubin Observatory / LSST (6-band ugrizy)",
             "broker_version": BROKER_VERSION,
@@ -571,11 +573,17 @@ def build_lsst_router(
         )
         return Response(content=xml_body, media_type="application/atom+xml; charset=utf-8")
 
+    @router.get("/tns/candidates")
+    def lsst_tns_candidates(limit: int = Query(10, ge=1, le=100), offset: int = Query(0, ge=0, le=250000)):
+        """Positional candidates with a stored Rubin detection before TNS receipt, newest reports first."""
+        return tns_catalog.catalog_status(store.db_path, limit=limit, offset=offset)
+
     @router.get("/alerts/{dia_object_id}")
     def lsst_get_alert(dia_object_id: str):
         ev = store.get_alert(dia_object_id)
         if ev is None:
             raise HTTPException(status_code=404, detail=f"LSST diaObjectId {dia_object_id!r} not found")
+        ev["tns_local"] = tns_catalog.local_match(store.db_path, ev)
         return ev
 
     @router.get("/alerts/{dia_object_id}/lightcurve")
@@ -659,14 +667,17 @@ def build_lsst_router(
         dia_object_id: str,
         max_points: int = Query(default=12, ge=3, le=20),
     ):
-        """Compute strictly causal probability evolution P(class | t <= t_k) across observing epochs."""
+        """Replay sampled observation prefixes. Thresholds are not live classification timestamps."""
+        from .db import angular_sep_deg
+        from .ingest.antares_lsst import _exact_rubin_id
+        from .tns_match import rubin_mjd_to_utc, tns_timestamp
         if not _is_safe_oid(dia_object_id):
             raise HTTPException(status_code=400, detail="Invalid dia_object_id format")
         ev = store.get_alert(dia_object_id)
         if ev is None:
             raise HTTPException(status_code=404, detail="Alert not found")
         cache_key = (dia_object_id, int(max_points), ev.get("updated_at"),
-                     ev.get("latest_mjd"), ev.get("n_dia_sources"))
+                     ev.get("latest_mjd"), ev.get("n_dia_sources"), ev.get("fink_main_label"))
         now_m = time.monotonic()
         with _aux_cache_lock:
             hit = _prob_curve_cache.get(cache_key)
@@ -692,8 +703,13 @@ def build_lsst_router(
             return {"dia_object_id": dia_object_id, "tracked_classes": [], "points": []}
 
         # Sort strictly chronologically by MJD
+        point_oids = lc.get("point_dia_object_id")
         rows_lc = []
         for i in range(n_raw):
+            if point_oids is not None and dia_object_id.isdigit():
+                if (not isinstance(point_oids, list) or i >= len(point_oids)
+                        or _exact_rubin_id(point_oids[i]) != dia_object_id):
+                    continue
             try:
                 m_f = float(mjds[i])
                 f_f = float(fluxes[i])
@@ -716,7 +732,7 @@ def build_lsst_router(
         t0 = float(mjd_a[0])
 
         # Select up to max_points strictly increasing causal prefix cutoffs (always including first and last)
-        uniq_t = np.unique(np.round(mjd_a, 4))
+        uniq_t = np.unique(mjd_a)
         if len(uniq_t) <= max_points:
             cut_ts = [float(x) for x in uniq_t]
         else:
@@ -724,12 +740,12 @@ def build_lsst_router(
             cut_ts = [float(uniq_t[k]) for k in idxs]
 
         def _opt_finite(v: Any) -> Optional[float]:
-            if v is None:
+            if v is None or isinstance(v, bool):
                 return None
             try:
                 fv = float(v)
                 return fv if math.isfinite(fv) else None
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 return None
 
         ra_f = _opt_finite(ev.get("ra_deg"))
@@ -759,7 +775,7 @@ def build_lsst_router(
             toks = []
             meta_pts = []
             for tc in cut_ts:
-                mask = mjd_a <= tc + 1e-3
+                mask = mjd_a <= tc
                 if not np.any(mask):
                     continue
                 if sc.is_v2:
@@ -819,11 +835,12 @@ def build_lsst_router(
                 top_c = str(s.get("top_class_sky") or s.get("top_class") or "")
                 top_p = float(s.get("top_prob_sky") if s.get("top_prob_sky") is not None else (s.get("top_prob") or 0.0))
                 pts.append({
-                    "mjd": round(m_end, 5),
+                    "mjd": m_end,
+                    "utc": rubin_mjd_to_utc(m_end),
                     "dt_days": round(m_end - t0, 2),
                     "n_obs": n_o,
                     "top_class": top_c,
-                    "top_prob": round(top_p, 4),
+                    "top_prob": top_p,
                     "is_flat": bool(s.get("suppress_probabilities", False) or s.get("is_flat", False) or top_c == "Flat"),
                     "probs": {c: round(float(pm.get(c, 0.0)), 4) for c in tracked},
                 })
@@ -833,79 +850,66 @@ def build_lsst_router(
                 "points": pts,
             }
 
-        def _mjd_to_iso(mjd_val: Optional[float]) -> Optional[str]:
-            if mjd_val is None or not math.isfinite(float(mjd_val)):
-                return None
-            from datetime import datetime, timedelta, timezone
-            try:
-                dt = datetime(1858, 11, 17, 0, 0, 0, tzinfo=timezone.utc) + timedelta(days=float(mjd_val))
-                return dt.strftime("%Y-%m-%dT%H:%M:%S")
-            except Exception:
-                return None
-
-        def _iso_to_mjd(ts_str: Any) -> Optional[float]:
-            if not ts_str or not isinstance(ts_str, str):
-                return None
-            from datetime import datetime, timezone
-            s = ts_str.strip().replace("Z", "+00:00").replace(" ", "T")
-            try:
-                dt = datetime.fromisoformat(s)
-                if dt.tzinfo is None:
-                    dt = dt.replace(tzinfo=timezone.utc)
-                mjd_epoch = datetime(1858, 11, 17, 0, 0, 0, tzinfo=timezone.utc)
-                return round((dt - mjd_epoch).total_seconds() / 86400.0, 5)
-            except Exception:
-                return None
-
         async def _fetch_tns_timeline() -> Optional[Dict[str, Any]]:
             fink_lbl = str(ev.get("fink_main_label") or "")
-            locus_id = fink_lbl.split("ANTARES:", 1)[1].strip() if fink_lbl.startswith("ANTARES:") else None
-            if not locus_id and not ev.get("tns_name"):
-                return None
-            if not locus_id:
+            locus_id = fink_lbl[8:].strip() if fink_lbl.startswith("ANTARES:") else ""
+            if not _is_safe_oid(locus_id) or ra_f is None or dec_f is None:
                 return None
             try:
                 async with httpx.AsyncClient(timeout=3.5, follow_redirects=False) as cli:
                     r = await cli.get(f"{ANTARES_V2_API_BASE}/loci/{quote(locus_id, safe='')}/catalog-matches")
                     if r.status_code != 200:
                         return None
-                    items = r.json().get("data") or []
-            except Exception:
+                    items = r.json().get("data")
+            except (httpx.HTTPError, ValueError, AttributeError):
                 return None
-            for it in items:
-                cn = str(it.get("catalog_name") or (it.get("attributes") or {}).get("catalog_name") or "").strip()
-                if cn != "tns_public_objects":
-                    continue
-                props = it.get("properties") or (it.get("attributes") or {}).get("properties") or {}
-                added_str = props.get("time_received") or props.get("creationdate") or props.get("discoverydate")
-                disc_str = props.get("discoverydate")
-                mod_str = props.get("lastmodified")
-                added_mjd = _iso_to_mjd(added_str)
-                disc_mjd = _iso_to_mjd(disc_str)
-                mod_mjd = _iso_to_mjd(mod_str)
-                if added_mjd is None and disc_mjd is None:
+            if not isinstance(items, list):
+                return None
+
+            # A locus can group distinct Rubin objects. Do not transfer the
+            # timeline of a neighboring object or pick the first of several.
+            candidate = None
+            for item in items:
+                if not isinstance(item, dict):
                     return None
-                prefix = str(props.get("name_prefix") or "").strip()
-                raw_name = str(props.get("name") or ev.get("tns_name") or "").strip()
-                full_name = f"{prefix} {raw_name}".strip() if (prefix and raw_name and not raw_name.startswith(prefix)) else raw_name
-                z_val = props.get("redshift")
-                try:
-                    z_clean = round(float(z_val), 4) if z_val not in (None, "", -999, -9999) and math.isfinite(float(z_val)) else None
-                except (TypeError, ValueError):
-                    z_clean = None
-                return {
-                    "name": full_name or None,
-                    "type": str(props.get("type") or ev.get("tns_type") or "").strip() or None,
-                    "redshift": z_clean,
-                    "reporting_group": str(props.get("reporting_group") or "").strip() or None,
-                    "added_utc": str(added_str)[:19] if added_str else None,
-                    "added_mjd": added_mjd if added_mjd is not None else disc_mjd,
-                    "discovery_utc": str(disc_str)[:19] if disc_str else None,
-                    "discovery_mjd": disc_mjd,
-                    "lastmodified_utc": str(mod_str)[:19] if mod_str else None,
-                    "lastmodified_mjd": mod_mjd,
-                }
-            return None
+                attrs = item.get("attributes") or {}
+                if not isinstance(attrs, dict):
+                    return None
+                if (item.get("catalog_name") or attrs.get("catalog_name")) != "tns_public_objects":
+                    continue
+                if candidate is not None:
+                    return None
+                candidate = {**attrs, **item}
+            if not candidate:
+                return None
+            props = candidate.get("properties")
+            x, y = _opt_finite(candidate.get("ra")), _opt_finite(candidate.get("dec"))
+            if (not isinstance(props, dict) or x is None or y is None
+                    or not (0 <= x <= 360 and -90 <= y <= 90 and 0 <= ra_f <= 360 and -90 <= dec_f <= 90)
+                    or angular_sep_deg(ra_f, dec_f, x, y) * 3600 > 1.0 + 1e-9):
+                return None
+
+            # Only time_received dates a report. Record edits have no known
+            # relationship to when a spectrum or a classification arrived.
+            receipt, receipt_mjd = tns_timestamp(props.get("time_received"))
+            discovery, discovery_mjd = tns_timestamp(props.get("discoverydate"))
+            modified, modified_mjd = tns_timestamp(props.get("lastmodified"))
+            if not (receipt or discovery or modified):
+                return None
+            prefix = str(props.get("name_prefix") or "").strip()
+            name = str(props.get("name") or "").strip()
+            if prefix and name and not name.upper().startswith(prefix.upper()):
+                name = f"{prefix} {name}"
+            redshift = _opt_finite(props.get("redshift"))
+            return {
+                "name": name or None,
+                "type": str(props.get("type") or "").strip() or None,
+                "redshift": round(redshift, 4) if redshift not in (None, -999, -9999) else None,
+                "reporting_group": str(props.get("reporting_group") or "").strip() or None,
+                "added_utc": receipt, "added_mjd": receipt_mjd,
+                "discovery_utc": discovery, "discovery_mjd": discovery_mjd,
+                "lastmodified_utc": modified, "lastmodified_mjd": modified_mjd,
+            }
 
         async def _run_curve_guarded() -> Dict[str, Any]:
             async with compute_sem_getter():
@@ -922,26 +926,21 @@ def build_lsst_router(
             None,
         )
         res["milestones"] = {
-            "first_obs_mjd": pts_list[0]["mjd"] if pts_list else None,
-            "first_obs_utc": _mjd_to_iso(pts_list[0]["mjd"]) if pts_list else None,
-            "latest_obs_mjd": pts_list[-1]["mjd"] if pts_list else None,
-            "latest_obs_utc": _mjd_to_iso(pts_list[-1]["mjd"]) if pts_list else None,
+            "mode": "replay",
+            "mjd_scale": "TAI",
+            "first_obs_mjd": t0,
+            "first_obs_utc": rubin_mjd_to_utc(t0),
+            "latest_obs_mjd": float(mjd_a[-1]),
+            "latest_obs_utc": rubin_mjd_to_utc(float(mjd_a[-1])),
             "first_call_mjd": first_call["mjd"] if first_call else None,
-            "first_call_utc": _mjd_to_iso(first_call["mjd"]) if first_call else None,
+            "first_call_utc": first_call["utc"] if first_call else None,
             "first_call_class": first_call.get("top_class") if first_call else None,
             "first_call_prob": first_call.get("top_prob") if first_call else None,
             "high_conf_mjd": high_conf["mjd"] if high_conf else None,
-            "high_conf_utc": _mjd_to_iso(high_conf["mjd"]) if high_conf else None,
+            "high_conf_utc": high_conf["utc"] if high_conf else None,
             "high_conf_class": high_conf.get("top_class") if high_conf else None,
             "high_conf_prob": high_conf.get("top_prob") if high_conf else None,
         }
-        if isinstance(tns_report, dict) and tns_report.get("added_mjd") is not None:
-            added_mjd = float(tns_report["added_mjd"])
-            if first_call is not None:
-                tns_report["lead_days"] = round(added_mjd - float(first_call["mjd"]), 2)
-                tns_report["first_call_class"] = first_call.get("top_class")
-                if tns_report.get("lastmodified_mjd") is not None and tns_report.get("type"):
-                    tns_report["typed_lead_days"] = round(float(tns_report["lastmodified_mjd"]) - float(first_call["mjd"]), 2)
         res["tns_report"] = tns_report
         with _aux_cache_lock:
             _prob_curve_cache[cache_key] = (time.monotonic(), res)

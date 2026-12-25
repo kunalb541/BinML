@@ -1,0 +1,106 @@
+"""Offline regression checks for the Rubin probability replay timeline."""
+import asyncio
+from contextlib import closing
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from broker import lsst_api
+
+_OID = "171172017820139611"
+_PATH = f"/api/v1/lsst/alerts/{_OID}/prob-curve"
+
+
+@pytest.fixture
+def replay(tmp_path, monkeypatch):
+    def scores(tokens):
+        # Values just below the thresholds would pass if rounded first.
+        probabilities = (.49999, .84999, .95)
+        return [dict(top_class="SNIa", top_prob=p, probabilities={"SNIa": p})
+                for p in probabilities[:len(tokens)]]
+
+    scorer = SimpleNamespace(is_v2=True, meta_dim=15, score_batch=scores)
+    monkeypatch.setattr(lsst_api, "OnnxLSSTEnsembleScorer", lambda *args, **kwargs: scorer)
+    router, _, store = lsst_api.build_lsst_router(
+        db_path=tmp_path / "replay.db", bundle_dir=tmp_path, require_admin=lambda _: None,
+        compute_sem_getter=lambda: asyncio.Semaphore(1))
+    event = dict(fink_main_label="ANTARES:ANT2026test", ra_deg=359.9999, dec_deg=0)
+    phot = dict(mjd=[60001, 60000, 60000.0002], band=["g", "r", "i"],
+                flux_fluxcal=[12, 5, -20], flux_err_fluxcal=[1, 1, 1], detected=[True, False, True])
+    monkeypatch.setattr(store, "get_alert", lambda oid: event)
+    monkeypatch.setattr(store, "get_lightcurve", lambda oid: phot)
+
+    candidate = dict(catalog_name="tns_public_objects", ra=0.0001, dec=0,
+                     properties=dict(name_prefix="AT", name="2023abc", type="SN Ia",
+                                     time_received="2023-02-25T05:29:23+05:30",
+                                     discoverydate="2023-02-23 23:59:23",
+                                     creationdate="2023-02-24 18:00:00",
+                                     lastmodified="2023-02-26 23:59:23"))
+    items = [candidate]
+
+    def handle(req):
+        assert req.url.path == "/v2/loci/ANT2026test/catalog-matches"
+        return httpx.Response(200, json={"data": items})
+
+    client_class = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient",
+                        lambda **kw: client_class(transport=httpx.MockTransport(handle), **kw))
+    app = FastAPI()
+    app.include_router(router)
+    with closing(store), TestClient(app) as client:
+        yield client, items, phot
+
+
+def test_thresholds_are_replayed_without_lookahead_and_report_is_separate(replay):
+    client, items, _ = replay
+    items[0] = {"attributes": items[0]}
+    data = client.get(_PATH).json()
+    assert [p["n_obs"] for p in data["points"]] == [1, 2, 3]
+    ms = data["milestones"]
+    assert ms["mjd_scale"] == "TAI" and ms["mode"] == "replay"
+    assert ms["first_obs_utc"] == data["points"][0]["utc"] == "2023-02-24T23:59:23Z"
+    assert ms["first_call_mjd"] == 60000.0002
+    assert ms["first_call_utc"] == data["points"][1]["utc"]
+    assert ms["high_conf_mjd"] == 60001
+    assert ms["high_conf_utc"] == ms["latest_obs_utc"] == "2023-02-25T23:59:23Z"
+    report = data["tns_report"]
+    assert report["name"] == "AT 2023abc"
+    assert report["added_utc"] == ms["first_obs_utc"] and report["added_mjd"] == 60000
+    assert report["discovery_mjd"] == 59999 and report["lastmodified_mjd"] == 60002
+    assert not {"lead_days", "typed_lead_days", "first_call_class"}.intersection(report)
+
+
+@pytest.mark.parametrize("receipt", [None, "", "2023-02-25", "not a date"])
+def test_missing_receipt_never_uses_discovery_or_creation(replay, receipt):
+    client, items, _ = replay
+    items[0]["properties"]["time_received"] = receipt
+    report = client.get(_PATH).json()["tns_report"]
+    assert report["added_mjd"] is None and report["added_utc"] is None
+    assert report["discovery_utc"] == "2023-02-23T23:59:23Z"
+    assert report["lastmodified_utc"] == "2023-02-26T23:59:23Z"
+
+
+@pytest.mark.parametrize("invalid", ["ambiguous", "distant", "missing_coordinates", "malformed"])
+def test_unreliable_antares_associations_leave_replay_intact(replay, invalid):
+    client, items, _ = replay
+    if invalid == "ambiguous":
+        items.append(dict(items[0], properties={"name": "2023xyz"}))
+    elif invalid == "distant":
+        items[0]["ra"] = 0.002
+    elif invalid == "missing_coordinates":
+        items[0].pop("dec")
+    else:
+        items[0]["attributes"] = "bad"
+    data = client.get(_PATH).json()
+    assert data["tns_report"] is None and len(data["points"]) == 3
+
+
+def test_replay_uses_only_the_requested_rubin_object(replay):
+    client, _, phot = replay
+    phot["point_dia_object_id"] = [_OID, str(int(_OID) + 1), _OID]
+    data = client.get(_PATH).json()
+    assert [p["mjd"] for p in data["points"]] == [60000.0002, 60001]
+    assert data["milestones"]["first_obs_mjd"] == 60000.0002

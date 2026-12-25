@@ -130,7 +130,7 @@
           <button class="seg-btn" data-domain="galactic">Galactic <span class="q-count mono" id="lsstKpiGal">—</span></button>
           <button class="seg-btn" data-domain="extragalactic">Extragalactic <span class="q-count mono" id="lsstKpiExgal">—</span></button>
         </div>
-        <button class="queue-pill" id="btnLsstFreshSNe" data-lcls="__FRESH_SN__" title="Supernova candidates with P ≥ 80% and no stored TNS, VSX or Gaia match. Catalog checks may be incomplete." style="border-color:rgba(56,189,248,0.45);color:#7DD3FC;">✦ SNe without a stored match</button>
+        <button class="queue-pill" id="btnLsstFreshSNe" data-lcls="__FRESH_SN__" title="Supernova candidates with P ≥ 80% and no stored upstream TNS, VSX or Gaia match. The local TNS catalog is checked separately." style="border-color:rgba(56,189,248,0.45);color:#7DD3FC;">✦ SNe without an upstream match</button>
         <button class="queue-pill pill-ood" data-lcls="__OOD__" title="Toggle unusual (out-of-distribution) alerts">Unusual <span class="q-count mono" id="lsstKpiOod">—</span></button>
         <select id="lsstClassSelect" class="queue-select" aria-label="Filter by transient class">
           <option value="">All 20 classes</option>
@@ -235,6 +235,8 @@
             <dd id="lsstHealthRecent" style="margin:0 0 8px">Waiting for a scan</dd>
             <dt class="drawer-label">ANTARES object retries</dt>
             <dd id="lsstHealthRecovery" style="margin:0 0 8px">Waiting for the queue</dd>
+            <dt class="drawer-label">Local TNS catalog</dt>
+            <dd id="lsstHealthTns" style="margin:0 0 8px">Waiting for catalog status</dd>
             <dt class="drawer-label">Catalog lookups last cycle</dt>
             <dd id="lsstHealthCatalogJobs" style="margin:0 0 8px;white-space:pre-line">Waiting for catalog results</dd>
             <dt class="drawer-label">Catalog retries</dt>
@@ -268,6 +270,15 @@
           </summary>
           <p class="muted" id="lsstReviewHint" style="margin:4px 0 8px">Suggestions span all filters. A VSX source within 1″ may be unrelated. Compare its type with the sky-prior prediction. Scores stay unchanged.</p>
           <div id="lsstReviewList" role="group" aria-label="Newest suggested alerts" aria-describedby="lsstReviewHint"
+               style="max-height:min(18rem,40vh);overflow-y:auto;margin:0 -14px;overscroll-behavior:contain"></div>
+        </details>
+        <details id="lsstTnsReview" class="dossier-drawer queue-subbar" style="margin-top:0;padding:3px 14px">
+          <summary class="drawer-summary" style="flex-wrap:wrap;gap:4px">
+            <span>Earlier Rubin detections</span>
+            <span id="lsstTnsCount" class="mono muted">Loading…</span>
+          </summary>
+          <p class="muted" id="lsstTnsHint" style="margin:4px 0 8px">Waiting for the local TNS catalog</p>
+          <div id="lsstTnsList" role="group" aria-label="Rubin detections before TNS receipt" aria-describedby="lsstTnsHint"
                style="max-height:min(18rem,40vh);overflow-y:auto;margin:0 -14px;overscroll-behavior:contain"></div>
         </details>
         <div class="queue-list-wrap">
@@ -327,6 +338,7 @@
                 </div>
                 <p class="verdict-detail" id="lsstVerdictDetail">—</p>
               </div>
+              <div id="lsstLocalTns" class="muted" aria-live="polite" style="margin-top:8px;overflow-wrap:anywhere"></div>
             </div>
 
             <!-- In-Flow Sky / Rubin Cutout Picture Inside Observation Box -->
@@ -453,10 +465,11 @@
           <div class="dossier-section" id="lsstProbCurveSection">
             <div class="section-head">
               <div class="section-title-group">
-                <h2>Classification Probability Over Time</h2>
-                <span class="muted mono" id="lsstProbCurveMeta">Causal P(class | t ≤ tₖ) as observations arrive</span>
+                <h2>Classification replay</h2>
+                <span class="muted mono" id="lsstProbCurveMeta">Reconstructing probabilities from stored observations</span>
               </div>
             </div>
+            <p class="muted" style="margin:0 0 6px">Each point uses photometry through that date. The replay cannot establish when a classification was issued.</p>
             <div id="lsstProbCurvePlot" style="width:100%;height:185px;"></div>
             <div id="lsstProbTimeline" style="margin-top:10px;"></div>
           </div>
@@ -1073,6 +1086,6 @@
   </div>
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=5.11.0" defer></script>
+  <script src="/static/app.js?v=5.12.0" defer></script>
 </body>
 </html>

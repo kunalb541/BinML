@@ -1,5 +1,11 @@
 # Changelog
 
+## Bramhaand v2.41.0 · 25 December 2026
+
+- The worker can now compare stored Rubin positions with a local copy of the [Transient Name Server public catalog](https://www.wis-tns.org/content/tns-getting-started#Daily%20CSV%20staging). It checks the UTC interval of each hourly update.
+- Dashboard v5.12.0 and the read-only [candidate list](https://www.bramhaand.com/api/v1/lsst/tns/candidates?limit=10&offset=0) show earlier Rubin detections for positions with one TNS object within one arcsecond. Timing requires object IDs on every detection. A separate count tracks histories verified locally before receipt.
+- Probability charts label replay results and separate TNS discovery, receipt and subsequent edits. The replay now stops at each exact observation time. The scientific models and stored predictions are unchanged.
+
 ## Bramhaand v2.40.0 · 25 December 2026
 
 - Separate mixed ANTARES histories by exact Rubin object and source ID before scoring. A complete, verified group is saved in one transaction. Protect independent histories and reject late catalog updates after a correction.

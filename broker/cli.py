@@ -163,6 +163,7 @@ def _run_ingest_daemon(args: argparse.Namespace) -> int:
     from .lsst_retries import retry_during_idle
     from .lsst_recovery import retry_one
     from .lsst_sync import sync_once
+    from .tns_catalog import run_worker
     from .lsst_scorer import OnnxLSSTEnsembleScorer
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -212,6 +213,12 @@ def _run_ingest_daemon(args: argparse.Namespace) -> int:
     raw_max_obj = int(os.environ.get("BINML_LSST_MAX_OBJECTS", "250000"))
     max_obj = 0 if raw_max_obj <= 0 else max(500, raw_max_obj)
     poll_s = max(10, int(getattr(args, "poll_seconds", 60)))
+    guest = os.environ.get("BINML_TNS_GUEST_NAME", "").strip()
+    tns_thread = None
+    if guest and lsst_store.db_path != ":memory:":
+        tns_thread = threading.Thread(target=run_worker, name="tns-staging",
+                                      args=(lsst_store.db_path, guest, stop_evt), daemon=True)
+        tns_thread.start()
 
     try:
         while not stop_evt.is_set():
@@ -261,6 +268,9 @@ def _run_ingest_daemon(args: argparse.Namespace) -> int:
                         log.exception("ANTARES repair pass failed")
             stop_evt.wait(max(0.0, deadline - time.monotonic()))
     finally:
+        if tns_thread is not None:
+            stop_evt.set()
+            tns_thread.join(timeout=12)
         if kafka_ingestor is not None:
             kafka_ingestor.close()
         lsst_store.close()
