@@ -1,5 +1,25 @@
 # Changelog
 
+## Bramhaand v2.39.1 · 25 December 2026
+
+- The dashboard, [OpenAPI schema](https://www.bramhaand.com/openapi.json), health, readiness and status responses identify the broker release separately from the research package and model versions. Dashboard v5.10.1 identifies the live Rubin feed and synthetic Roman replay in page and link previews. Both Atom feeds are discoverable.
+- [Swagger UI](https://www.bramhaand.com/docs) and [ReDoc](https://www.bramhaand.com/redoc) authorize their generated scripts with per-response nonces. The main dashboard keeps its own content security policy.
+- Updated the [observing guide](unified_streaming_plan.md), [operations runbook](docs/operations_security_scaling.md) and [release procedure](docs/releasing.md). The paper package stays at 1.0.0.
+
+## Bramhaand v2.39 · 25 December 2026
+
+- Recheck a 15-minute overlap for late observations and objects that share a timestamp at a batch boundary. Keep the end of each scan fixed while reading its pages.
+- Save failed ANTARES IDs for individual retries. Report recent scans and queued retries separately in Stream health. Added a [read-only coverage probe](scripts/check_rubin_coverage.py) for small samples.
+
+## Bramhaand v2.38 · 25 December 2026
+
+- Schedule catalog repairs independently, back off on Fink outages and merge concurrent results only when the object, observation and position still match. Later catalog matches keep the saved prediction intact.
+
+## Bramhaand through v2.37.1 · 25 December 2026
+
+- Close SQLite readers after use, separate web requests from ingestion and limit the worker to half a CPU and 700 MiB. Bound log growth and track completed cycles.
+- Keep signed Rubin difference flux and exact detection IDs. Verify Science, Template and Difference images against the selected observation and distinguish the model image from the latest preview. Added a VSX disagreement review list.
+
 ## `BinML-LSST v2.1` Real-Rubin Fine-Tuning, Stage-0 `Flat` Gate, Per-Epoch Cutouts & Class Legend (2026-12-11)
 
 > **Paper Provenance Firewall:** Archival manuscript tags (`submitted-ac-2026-08-15` = `08337ed`, `resubmitted-ac-2026-09-15` = `fd29a01`) and frozen `BinML 1.0.0` science artifacts (`paper/`, `binml/weights/`, `pipeline/photometry.py`, `binml.__version__ == "1.0.0"`) remain strictly untouched.

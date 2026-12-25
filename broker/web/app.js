@@ -1,4 +1,4 @@
-/* Roman·BinML Observatory Dashboard Client (v1.5) */
+/* Bramhaand dashboard for Rubin observations and Roman light curves. */
 const CLASS_COLORS = {
   NonPSPL: '#FF6B4A',
   PSPL: '#38BDF8',
@@ -2514,7 +2514,8 @@ lc = requests.get(f"{BASE}/api/v1/alerts/{oid}/lightcurve").json()
 pg = requests.get(f"{BASE}/api/v1/alerts/{oid}/periodogram").json()`;
 
   const rows = [
-    ['BinML Version', esc(prov.binml_version || '1.0.0')],
+    ['Bramhaand broker', esc(s.broker_version || '—')],
+    ['BinML package', esc(prov.binml_version || '1.0.0')],
     ['Checkpoint / Ensemble', `${esc(prov.weights_name)} (${esc(prov.backend)}, ${prov.n_ensemble || 1}×)`],
     ['Weights SHA-256', `<span class="mono">${esc((prov.weights_sha256 || '').slice(0, 24))}…</span>`],
     ['Anomaly Threshold (90% purity)', `<span class="mono">${Number(prov.anomaly_threshold || 0).toFixed(6)}</span>`],

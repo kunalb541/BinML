@@ -1,7 +1,7 @@
 # Existing single-host deployment. Use the same broker image for the web and worker.
 # The standalone Compose stack has a different volume and a Kafka-capable worker.
 x-runtime: &runtime
-  image: roman-binml:v2.39
+  image: roman-binml:v2.39.1
   restart: unless-stopped
   volumes:
     - /srv/roman-binml/data:/data

@@ -4,8 +4,8 @@
 
 This policy covers:
 - The **`binml`** Python package and CLI (`binml/`).
-- The **Roman·BinML Live Galactic Bulge Broker & Observatory Dashboard** (`broker/`, deployed at `roman.bramhaand.com`).
-- The **BinML v2** training/simulation utilities (`pipeline/v2/`, `scripts/`, `deploy/`).
+- The [Bramhaand dashboard](https://www.bramhaand.com/), API and ingestion worker (`broker/`) for live Rubin alerts and Roman replay.
+- The Roman and Rubin pipelines and deployment utilities (`pipeline/`, `scripts/`, `deploy/`).
 
 ## Reporting a Vulnerability
 
@@ -19,4 +19,4 @@ We aim to acknowledge reports within 48 hours and publish a verified patch and a
 
 ## Production Hardening Baseline
 
-See [`docs/operations_security_scaling.md`](docs/operations_security_scaling.md) for the broker's defense-in-depth configuration (`BINML_ADMIN_TOKEN`, CORS origin lockdown, bounded per-IP rate limiting, 3 MB streaming payload cap, Nginx `limit_req` + `limit_conn`, Cloudflare Real-IP + WAF, CSP headers, and zero AWS credentials on the web host).
+See the [operations guide](docs/operations_security_scaling.md) for web and worker isolation, admin authentication, request limits, content security policies and backup practices. The guide lists optional edge services separately from the deployed configuration.

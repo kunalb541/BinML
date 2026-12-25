@@ -2,6 +2,8 @@
 
 > **Status:** Merged into `main` (PR #1, zero impact on frozen `BinML 1.0.0` / [arXiv:2612.04300](https://arxiv.org/abs/2612.04300) paper reproducibility firewall).
 
+For current production behavior, see the [Bramhaand guide](broker.md) and [streaming notes](../unified_streaming_plan.md). The benchmarks below describe the model versions evaluated in each study.
+
 ## 1. Why LSST Needs a Continuous-Time Extension (Instead of Roman's 72-Day Dense Grid)
 
 Direct inspection of `lincc-frameworks/plasticc` (`rev 3b5229ee`, `3.49M` unblinded objects across `5` object files & `193` source files) confirms four physical differences between **Roman GBTDS** (`BinML v2.2`) and **Rubin/LSST** (`BinML-LSST`):

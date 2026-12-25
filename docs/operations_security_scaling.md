@@ -1,22 +1,63 @@
 # Operations, Security, Cost Ledger & Scaling Guide (`Bramhaand` · Rubin/LSST + Roman)
 
-This document is the production runbook for hosting the live co-hosted **[Bramhaand](https://www.bramhaand.com)** multi-survey observatory broker (**Vera C. Rubin Observatory / LSST** + **Nancy Grace Roman Space Telescope**, serving **`www.bramhaand.com`**), protecting it from abuse under community traffic (Roman/Rubin Slack, RGES-PIT, TVS, Reddit), tracking exact AWS Lightsail & storage costs, and scaling cleanly from today's live Rubin stream + Roman replay to full multi-survey operations (**Roman GBTDS Season 1 starts February 12, 2027**).
+The [Bramhaand dashboard](https://www.bramhaand.com) serves live Rubin alerts and 120 synthetic Roman replay events. This runbook describes **broker v2.39.1 and dashboard v5.10.1 on 25 December 2026**. See the [streaming plan](../unified_streaming_plan.md) for the incident record, image validation and release history.
+
+## Check the web app and the worker separately
+
+The web app can respond while ingestion is stalled. Start with these read-only checks on `roman-binml-broker`. The status filter uses `jq`. The same information is available in [Rubin status](https://www.bramhaand.com/api/v1/lsst/status) and **Stream health**.
+
+```bash
+curl -fsS http://127.0.0.1:8080/api/v1/health
+curl -fsS http://127.0.0.1:8080/api/v1/ready
+curl -fsS http://127.0.0.1:8080/api/v1/lsst/status |
+  jq '{online, load_error, alerts: (.alerts | {total_objects, last_sync_cycle, enrichment, backfill_audit, catalog_retries})}'
+docker stats --no-stream roman-binml roman-binml-ingestor
+docker inspect --format '{{.Name}} {{.Config.Image}} {{.State.Health.Status}} restarts={{.RestartCount}}' roman-binml roman-binml-ingestor
+df -h /srv/roman-binml/data
+```
+
+| Signal | Interpretation and action |
+|---|---|
+| Release | Compare `broker_version` in health, readiness and status responses with `info.version` in `/openapi.json`. Expect `2.39.1` and image `roman-binml:v2.39.1` on both containers. |
+| `/ready` and `online` | Readiness covers the web app and Roman database. Rubin `online` indicates that the scorer loaded. Check `load_error` and the shared model mount if it is false. |
+| `alerts.last_sync_cycle` | Compare `finished_utc`, `elapsed_seconds` and `errors` across cycles. The worker touches `/tmp/binml-lsst-cycle` after a completed cycle, even if a source failed. The worker health check allows 10 minutes for startup and checks for a completion within 15 minutes. For stale cycles inspect `docker logs --since 15m --tail 100 roman-binml-ingestor`. |
+| `alerts.enrichment` | `v91_current`, `fallback`, `pending` and `waiting_for_data` sum to `with_photometry`. Compare `pending_after` across cycles. Stage B attempts up to 20 eligible rows per cycle, reserving five slots for older records when the batch is full. |
+| `alerts.backfill_audit.recent_scan` | `through_mjd` marks the last completed upper boundary. The cursor tracks an active scan. `head_mjd_watermark` in `alerts` can be ahead of this scan. The recent pass covers tied timestamps, overlaps 15 minutes and runs again after an hour without new data. |
+| `alerts.backfill_audit.recovery` | Check `queued`, `next_due_utc` and `last_result`. Failed ANTARES IDs enter SQLite before the page advances. The worker can retry one due object after catalog work. New failures wait five minutes, then repeated failures back off from ten minutes to a day. The private queue survives rotation of the 128 historical page records. |
+| `alerts.catalog_retries` | Check `indexing` before comparing counts. One prediction can have several missing catalogs. Inspect `last_sync_cycle.stage_b.catalog_jobs` for SIMBAD, VSX and Gaia DR3. A successful negative lookup resolves that catalog. Deferred or failed lookups stay open. Later repairs preserve existing scores. |
+| `alerts.last_sync_cycle.fink_tags` | Check the last success and next retry before interpreting an empty result. Gateway failures and timeouts defer remaining tags across restarts while other work continues. |
+
+### If CPU or disk usage rises
+
+Check both containers and compare several cycles. In the Lightsail console inspect CPU utilization and remaining burst capacity for the same period. Confirm exactly one scheduled ingestor and `BINML_LSST_AUTO_POLL_MINUTES=0` on the web app. The worker has half a CPU and 700 MiB of memory. Its 25-second interval starts after each cycle. Catalog repairs and targeted recovery share that interval. The public **Sync** button adds a separate quick ANTARES poll.
+
+Recent and historical scans alternate within a shared allowance of up to 60 objects per cycle. With v9.1 enabled and at least 100 eligible records pending, the worker reduces that allowance to 2–10. At `BINML_LSST_MAX_OBJECTS=250000` stored objects, interval scans and targeted recovery pause while the fast polls continue. Check this threshold before investigating a stalled scan. Repeated scans count the same object more than once. A completed interval can still have unresolved IDs.
+
+A previous connection leak exhausted file descriptors and filled the disk with repeated errors. Current SQLite readers close with their threads. Each container rotates three 10 MB log files. If disk space falls, check Docker logs, database sizes and local backup retention before intervening. Preserve the databases, their WAL files and the saved scan positions.
+
+### Recreate or roll back the split deployment
+
+The host runs Docker directly. [Lightsail Compose settings](../deploy/lightsail-streaming.yml) describe the deployed layout. Both containers use `roman-binml:v2.39.1` and the existing `/srv/roman-binml/data:/data` mount. The generic Compose file uses a different volume.
+
+1. Verify the database backups and record the active image, mount and worker scan positions. Stop the worker before the web app. Preserve the data mount.
+2. Recreate the web app with the selected image, the original admin environment file, polling disabled and port `127.0.0.1:8080`. For rollback use the prior image and its matching configuration. Check readiness and the Rubin model.
+3. Start one `roman-binml-ingestor` with `binml-broker ingest-daemon --poll-seconds 25` and the resource limits above. Keep the admin environment file on the web app only. Check the next completed cycle, queue counts and cursor progress.
 
 ---
 
-## 1. Live Infrastructure Inventory & Monthly Cost Ledger
+## 1. Infrastructure and historical cost estimates
 
-All production broker infrastructure runs in AWS **`us-east-1` (Northern Virginia)** — the exact same AWS region as **MAST Roman Open Data S3 buckets** — so pulling Level-4 Roman photometry and fiducial catalogs incurs **\$0.00 cross-region data egress**, while live Rubin alerts stream free over HTTPS from **NOIRLab ANTARES v2** and **Fink LSST**.
+The broker runs in Northern Virginia (`us-east-1`). The original planning figures below cover selected resources. For current charges, compare the billing period, actual storage, snapshots, requests and transfer in the AWS account.
 
 | Resource | Name / ID | Region / AZ | Spec | Monthly Cost | Notes |
 |---|---|---|---|---:|---|
-| **AWS Lightsail Instance** | `roman-binml-broker` | `us-east-1a` | `small_3_0` — 2 vCPU (burstable), 2 GB RAM, 60 GB SSD, **3 TB/mo** outbound transfer included, Ubuntu 24.04 | **\$12.00 / mo** | Co-hosts Roman ONNX (`2.0 MB`) + 3× `BinML-LSST v2` ONNX (`21.43 MB`) at **`~115 MiB` combined RSS** (zero PyTorch/SciPy at runtime) |
+| **AWS Lightsail Instance** | `roman-binml-broker` | `us-east-1a` | `small_3_0`, 2 burstable vCPUs, 2 GB RAM, 60 GB SSD, 3 TB monthly outbound allowance | **\$12.00 / mo** | Web and ingestion containers share this host |
 | **Lightsail Static IP** | `roman-binml-ip` (`<LIGHTSAIL_STATIC_IP>`) | `us-east-1` | Attached to `roman-binml-broker` | **\$0.00 / mo** | Free while attached to a running instance (\$0.005/hr if detached/idle!) |
-| **Live Rubin Upstream Feeds** | NOIRLab ANTARES v2 (Extragalactic + Galactic VSX/Dwarf-Nova) | External HTTPS | Continuous 24/7 dual-cursor backfill (`25s` backfill → `120s` live, `skip_existing=True`) | **\$0.00 / mo** | Zero login required; `young_rubin_transients` (`10k+`) + `rubin_galactic_vsx` (`~7.3k`) + `rubin_dwarf_novae` (`~197`) stored in `/data/lsst_broker.db` |
-| **Catalog Cross-Match (SIMBAD / VSX / Gaia DR3)** | On-demand TAP + SQLite cache | External | Cached in SQLite WAL | **\$0.00 / mo** | Queries only active/clicked stars |
+| **Live Rubin feeds** | NOIRLab ANTARES v2 and Fink LSST | External HTTPS | Scheduled HTTP polling | **\$0.00 / mo** | Rubin objects and retry state share `/data/lsst_broker.db` |
+| **Catalog matching** | SIMBAD, VSX and Gaia DR3 | External HTTPS | Scheduled and interactive checks | **\$0.00 / mo** | Saved results, provider-specific retries and labeled archive or mirror sources |
 | **Cloudflare Free CDN / WAF** *(recommended before major traffic spikes)* | `www.bramhaand.com` | Global Edge | Free plan (DDoS, TLS, edge caching) | **\$0.00 / mo** | Proxies `www.bramhaand.com → <LIGHTSAIL_STATIC_IP>`, hiding origin IP (rotate static IP & restrict ports 80/443 to Cloudflare CIDRs when enabling) |
 | **Optional Archival S3 Training Shards** | `s3://<YOUR_S3_BUCKET>` | `us-east-1` | `504` `v2.2` shards (`63.82 GiB` if retained in S3 Standard) | **\$0.00 – \$1.47 / mo** | Standard `$0.023/GB-mo`; **\$0.00/mo** once archived locally/deleted *(Spot generation nodes are all self-terminated)* |
-| **TOTAL LIVE BROKER RUN-RATE** | | | | **\$12.00 / mo** | (**\$12.00 – \$13.47/mo** if S3 training shards are kept online) |
+| **Original budget** | | | | **\$12.00 / mo** | Up to \$13.47/mo with the listed optional S3 storage |
 
 ---
 
@@ -36,12 +77,12 @@ To withstand public community traffic and automated scanners on `https://www.bra
 - **Hard Streaming Request Body Cap & Packet Bounds (Breaker #12):**
   - Rejects oversized `POST` payloads (including chunked `Transfer-Encoding` without `Content-Length`) above `BINML_MAX_REQUEST_BYTES=3145728` (`3 MB`) with HTTP `413 Payload Too Large`.
   - `_validate_packet_list_bounds` caps packet list fields (`sources`, `diaSources`, `forcedSources`, `photometry`, `prv_candidates`, `alerts`, `timeseries`, etc.) to `<= 5,000` rows; malformed non-list inputs and zero-observation packets return clean HTTP `422` (never `500`).
-  - `_is_safe_oid` validates `diaObjectId` and ANTARES `locus_id` (blocking `..`, leading `.`, and path traversal); upstream Fink and ANTARES HTTP clients enforce a `10 MB` response safety cap (`MAX_FINK_RESPONSE_BYTES` / `MAX_ANTARES_RESPONSE_BYTES`).
+  - `_is_safe_oid` validates object and locus identifiers. Fink and ANTARES JSON readers enforce 10 MiB and 24 MiB limits respectively.
 - **CSV Formula Injection & Atom XML Hardening:**
   - All string cells in `/api/v1/alerts.csv`, `/api/v1/vetting/export.csv`, and `/api/v1/lsst/alerts.csv` neutralize leading `=`, `+`, `-`, `@`, `\t`, `\r`, `\n` formula characters while preserving real numbers. Atom XML strips illegal control bytes and URL-encodes `oid`.
 - **Isolated Compute Concurrency & Non-Blocking Background Polling:**
   - `asyncio.Semaphore(2)` caps concurrent CPU classification/simulation work so uploads never starve the 2-vCPU event loop.
-  - External Fink/ANTARES network I/O runs *outside* `_compute_sem()`, and the background auto-backfill loop runs under a dedicated `_lsst_poll_lock()` so upstream network latency never blocks interactive inference.
+  - The scheduled worker runs separately from the web app. A web-process lock coalesces interactive refresh requests. The lock applies within that process only.
 - **Admin Bearer Auth (`BINML_ADMIN_TOKEN`):**
   - Constant-time `hmac.compare_digest` guards `/api/v1/alerts/{oid}/vetting`, `/api/v1/replay/*`, `/api/v1/simulate/inject`, live-mode `/xmatch`, `?force=true` on `/xmatch`, `/api/v1/lsst/ingest/poll`, and `save=true` on `/api/v1/classify/roman`, `/api/v1/classify/alert`, `/api/v1/lsst/classify/fink-live/*`, and `/api/v1/lsst/classify/antares-live/*`.
   - Admin `save=true` on Roman alerts preserves the global replay `current_day` clock (`advance_clock=False`), and LSST `save=true` refuses empty IDs (`saved: false`).
@@ -86,30 +127,30 @@ Current Lightsail firewall ports on `roman-binml-broker`: `80/tcp`, `443/tcp`, `
    sqlite3 /srv/roman-binml/data/lsst_broker.db  ".timeout 30000" ".backup '/srv/roman-binml/data/backup_lsst_$(date +\%F).db'"
    find /srv/roman-binml/data -name 'backup_*.db' -mtime +7 -delete
    ```
-5. **Uptime & Readiness Monitoring:** Point UptimeRobot / BetterStack at `https://www.bramhaand.com/api/v1/ready` every 5 minutes (HTTP `200` healthy, `503` degraded).
+5. **Monitor both services.** Probe [readiness](https://www.bramhaand.com/api/v1/ready) and track the most recent completed worker cycle through [Rubin status](https://www.bramhaand.com/api/v1/lsst/status).
 
 ---
 
 ## 3. 4-Tier Scaling Architecture & Co-Hosted Capacity Math
 
-Because both ONNX engines are compact (`2.0 MB` Roman + `21.43 MB` 3-seed `BinML-LSST v2`, running together at **`~115 MiB` RSS** on 1 CPU thread), **Bramhaand** scales over four orders of magnitude without rewriting the architecture:
+These scenarios preserve the original capacity estimates. Recheck throughput, storage per object and memory on the deployed release before sizing a larger host.
 
-| Tier | Star / Alert Count & Traffic | Infrastructure (Verified AWS Lightsail Gen-3 Specs) | Est. Monthly Cost | Key Architectural Pattern |
+| Tier | Star / Alert Count & Traffic | Infrastructure scenario | Est. Monthly Cost | Key Architectural Pattern |
 |---|---|---|---:|---|
-| **Tier 1 (Live Now — `www.bramhaand.com`)** | `1k – 100k` combined Rubin + Roman objects; `< 50 req/s` | Single Lightsail `small_3_0` (2 burstable vCPU, 2 GB RAM, 60 GB SSD, 3 TB transfer) + Cloudflare Free | **\$12 / mo** | Single zero-PyTorch ONNX container (**`~115 MiB` combined RSS**), continuous ANTARES v2 + Fink auto-backfill (`15 min`), isolated SQLite WAL DBs (`< 6%` of 60 GB SSD even at 100k objects) |
+| **Tier 1 (current host)** | Measure stored objects and completed cycles via Rubin status | Lightsail `small_3_0` | **\$12 / mo** | Separate web and ingestion containers with shared SQLite WAL stores |
 | **Tier 2 (Public Launch / Season 1 Peak)** | `100k – 1M` tracked objects; Reddit/Slack spikes (`500+ req/s`) | Lightsail `medium_3_0` (2 vCPU, 4 GB RAM, 80 GB SSD, **\$24/mo**), `large_3_0` (2 vCPU, 8 GB RAM, 160 GB SSD, **\$44/mo**), or `xlarge_3_0` (4 vCPU, 16 GB RAM, 320 GB SSD, **\$84/mo**) + Cloudflare caching | **\$24 – \$84 / mo** | 2–4 Uvicorn read workers (read-only WAL pools) + `1` dedicated ingest worker (`BINML_BROKER_THREADS=1`) + Cloudflare 30–60 s caching on `/alerts`, `/lsst/alerts`, `/skymap`, `/feeds/alerts.atom` |
 | **Tier 3 (1M – 10M Objects — Multi-Season Archive)** | `1M – 10M` stars/transients across Rubin Y1–Y10 & Roman S1–S6 | Decoupled **Ingest Worker** (AWS Spot `c7i-flex`, `~$2/mo`) + stateless Web API (Lightsail `medium_3_0`) + S3/R2 light-curve archive | **\$40 – \$75 / mo** | Batch ingest pulls ANTARES/Fink/MAST S3 in `us-east-1`, scores on Spot CPUs, writes compact Parquet/SQLite snapshot + sharded light-curve bundles to S3; web API serves metadata and streams light curves on demand |
 | **Tier 4 (Full 200M-Star Roman GBTDS + Full Rubin Nightly Stream)** | All `~200M` bulge stars + `10M/night` Rubin stream | Upstream pre-filter (**ANTARES / Fink / RAPID** `→ ~200k–500k` active objects) → Spot ONNX pool | **\$60 – \$140 / mo** | Scoring `500k` active Roman stars takes `~1,350 CPU-s` = **< 3 min on 8 vCPUs** (`< $0.02`/run on Spot); quiet catalog stars remain in MAST S3 and are fetched lazily by coordinates |
 
-### Capacity Math & Operational Caveats (Empirically Measured)
+### Earlier capacity measurements and planning assumptions
 - **Measured `roman_broker.db` SQLite WAL storage per star (`lc_blob` + `bin_state` + `prob_history` + indexes):**
   - Day 24 mid-season: `bin_state ~4.7 KB` + `lc_blob ~6.9 KB` + metadata ≈ **`~12.5 KB / star`** (`100k` stars ≈ **`~1.25 GB`**).
   - Day 72 full season: `bin_state ~12.2 KB` + `lc_blob ~9.6 KB` + `prob_history`/indexes `~3–5 KB` ≈ **`~22–25 KB / star`** (`100k` stars ≈ **`~2.3–2.5 GB`**, `< 5%` of the 60 GB Lightsail SSD; skipping `lc_blobs` for `Flat` stars cuts this by `> 50%`).
 - **Measured `lsst_broker.db` SQLite WAL storage per Rubin transient (`lsst_alerts` + zlib `lc_blob` + indexes):**
   - Metadata + 20-class sky/balanced JSON + 95% conformal sets ≈ `~2–3 KB/object`, plus zlib-compressed 6-band `lc_blob` (strictly capped at `<= 2,000` points) ≈ `~2–10 KB/object` → **`~5–13 KB / object`**.
   - `10,000` live Rubin objects (full `young_rubin_transients` backlog) ≈ **`~50–130 MB`**; `100,000` objects ≈ **`~0.5–1.3 GB`** (`~2%` of the 60 GB Lightsail SSD).
-- **Combined ONNX CPU Throughput & RAM:**
-  - Combined container RSS on Lightsail `small_3_0` (Roman `gapaware.onnx` + 3× `BinML-LSST v2` ONNX with `enable_cpu_mem_arena=False`, `intra_op_num_threads=1`, dynamic sequence trimming, `max_batch_size=4`): **`~115 MiB`** (`> 1.3 GB` free headroom inside the 1500 MB Docker limit).
+- **Original single-container ONNX measurements.** These figures predate the split worker, v9.1 enrichment and persistent retry queues.
+  - In the original single-container benchmark, Roman `gapaware.onnx` and three `BinML-LSST v2` ONNX models used about 115 MiB RSS with one inference thread, dynamic sequence trimming and `max_batch_size=4`. Measure each current container separately.
   - Roman throughput: `~2.7 ms/star` single-threaded (`100k` stars in `~4.5 min`). LSST 3-seed throughput: `~5–7 ms/alert` (`150`-alert incremental ANTARES cycle scores in `~1 s` of CPU time).
 - **AWS Cost & Burst Guardrails:** Lightsail `small_3_0` has burstable CPU (~20% baseline), so enable Cloudflare caching before major community announcements so burst credits do not drain; outbound transfer above `3 TB/mo` bills `$0.09/GB`; Lightsail automated snapshots bill `$0.05/GB-mo`.
 
@@ -118,15 +159,16 @@ Because both ONNX engines are compact (`2.0 MB` Roman + `21.43 MB` 3-seed `BinML
 ## 4. Production Milestone Status & Launch Roadmap
 
 ### Completed Milestones (`[DONE]`)
+- **`[DONE]` Stream recovery in v2.39, 25 December 2026.** The split deployment adds independent recent and historical scans, durable ANTARES recovery, per-catalog retries, verified Rubin cutouts and signed photometry. The [release record](../unified_streaming_plan.md) includes the image checks and known coverage limits.
 - **`[DONE]` `BinML v2.2` 10-Class Roman Pipeline & 5-Dataset Validation:** Generated full `504`-shard (`5.04M` events) `v2.2` corpus, trained 3-seed `BinMLv6` post-calibrated ensemble (`T_ens = 0.8655`, `ECE = 0.00197`, `q95_ens`, continuous Mahalanobis OOD, epistemic JSD), stress-tested across `3.6M` unseen S3 shards (`0.9738` Macro-F1, `0.00130` ECE, `0 / 349,138` `Flat → NonPSPL` at `p >= 0.99`), and validated strictly zero-shot across **all 5 public Roman / WFIRST datasets (`149,997` star-seasons)** ([`docs/scientific_verification_v2.md`](scientific_verification_v2.md)).
 - **`[DONE]` `BinML-LSST v1` (PLAsTiCC 14-Class) & `BinML-LSST v2` (ELAsTiCC v2 20-Class):** Built the continuous-time 6-band `ugrizy` Fourier Transformer, validated `v1` across PLAsTiCC + unseen Class-99 + ELAsTiCC v2 + `Zenodo-ML`, and trained the 3-seed **`BinML-LSST v2`** 20-class (`uLens-Single` + `uLens-Binary`, 15-D observation-time metadata) `H100:2` DDP ensemble on `1.545M` ELAsTiCC v2 objects (`87.77%` 20-class Acc / `0.8637` Macro-F1 / `0.00123` ECE; `88.08%` / `0.9007` official 19-class; `98.55%` 5-broad; `99.996%` 2-top; `21.43 MB` opset-17 ONNX; [`docs/lsst_architecture.md`](lsst_architecture.md)).
-- **`[DONE]` Live Co-Hosted `www.bramhaand.com` Production Deployment (`Bramhaand`):** Deployed co-hosted Rubin/LSST (`BinML-LSST v2`) + Roman (`GBTDS/HLTDS/HLWAS/GAS`) on a single \$12/mo AWS Lightsail `small_3_0` (`~115–290 MiB` combined ONNX RSS, zero PyTorch/SciPy), with **`v4.1` Obsidian Precision UI**, sky & Rubin cutout stamps, **direct ANTARES MJD light curves (`From ANTARES` + `?refresh=1`)**, **`Galactic / Extragalactic`** domain toggle & graph badges, unified **`Lookup ID, TNS, or RA, Dec`** topbar search, **`sort=n_obs`** ("Most observations"), **15 Rubin/LSST (9 multi-season + 6 single-season) + 14 Roman simulator presets**, universal `POST /api/v1/classify/roman` & `POST /api/v1/classify/alert`, and continuous 24/7 **NOIRLab ANTARES v2** Extragalactic + Galactic (`rubin_galactic_vsx`, `rubin_dwarf_novae`) dual-cursor backfill (`5,500+` live Rubin alerts and growing).
+- **`[DONE]` Earlier dashboard launch.** The v4.1 dashboard combined live Rubin observations and Roman replay, direct ANTARES light curves, sky search, 15 Rubin and 14 Roman simulator presets, and universal alert classification. The original rollout recorded over 5,500 Rubin objects.
 - **`[DONE]` `BinML-LSST v2` Full Benchmarks 1–5 & Publication Figures:** Completed all 5 benchmarks locally on MPS ([`results/lsst_v2/lsst_v2_ens3_eval.json`](../results/lsst_v2/lsst_v2_ens3_eval.json)) — Benchmark 1 (`154,936` test: `87.77%` 20-class / `88.08%` 19-official / `98.55%` 5-broad / `99.996%` 2-top / `0.00123` ECE), Benchmark 2 (`+1d` `64.65%` → `+60d` `84.99%` → `full` `87.77%`), Benchmark 3 (`86.97%` live parity, `86.87%` no-photo-z, `85.31%` pure photometry, Year-1 3-band `7d/14d` `54.21%/58.76%` with `maha95 92.0%/85.0%`, 1-band `r` `61.95%`), Benchmark 4 (unseen Mira OOD `AUROC = 0.9544`), Benchmark 5 (`Zenodo-ML` `>175×` uLens selectivity) — and generated both visually verified figures (`docs/figures/lsst_v2_ens3_overview.png`, `docs/figures/lsst_v2_external_transfer.png`).
 - **`[DONE]` Breaker #6–#12 Scientific & Security Hardening:** Enforced Nginx + FastAPI `/api/v1/classify/` & `/api/v1/lsst/*` rate limits, packet list bounds, `422` validation, OID path-traversal blocks, `10–24 MB` upstream HTTP caps, `1 MB` zip-bomb caps, non-destructive DB merge, word-boundary TNS spectroscopic matching, `BINML_ADMIN_TOKEN` Bearer auth via `broker.env`, and `BINML_LSST_ONNX_DIR` auto-preference for `v2`.
 
 ### Active & Remaining Milestones (`[TODO]`)
 - **`[TODO]` `BinML-LSST v2.1` Real-Rubin Domain-Adaptation & Early-Horizon Fine-Tuning:** Export live Rubin alerts from `bramhaand.com` (`5,500–10,000+` ANTARES loci, anchored on temporally split confirmed TNS & VSX Galactic objects), fine-tune the 3-seed ensemble at low LR with short-baseline (`+1d..+45d`) & live-ANTARES metadata-dropout replay, recalibrate 128-D Mahalanobis & Mondrian conformal quantiles on real Rubin embeddings, and hot-swap the ONNX bundle live.
-- **`[TODO]` Wire 10-Class `BinML v2.2` into Live Roman Broker Scorer:** Export and integrate the calibrated 3-seed `BinML v2.2` ONNX ensemble with **dynamic survey-cadence normalization** (`expected_per_bin = bin_width / nominal_cadence`, proven on 2018 WFIRST `15.16 min` data to cut off-peak OOD `10×`: `18.6% → 1.9%`) ahead of Roman GBTDS Season 1 (Feb 12, 2027).
+- **`[TODO]` Validate and activate the ten-class Roman v2.2 scorer.** Verify the ONNX bundle, class order, preprocessing, calibration and conformal coverage on held-out events. The original 2018 WFIRST cadence experiment reduced off-peak OOD from 18.6% to 1.9% using `expected_per_bin = bin_width / nominal_cadence`.
 - **`[TODO]` Edge/Host Hardening & Load Verification Before Wide Publicity:** Confirm Cloudflare orange-cloud proxy + origin firewall lockdown (`80/443` restricted to Cloudflare CIDRs), SSH IP lock + `fail2ban` + daily dual-DB backup cron (`roman_broker.db` + `lsst_broker.db`), UptimeRobot probe on `https://www.bramhaand.com/api/v1/ready`, and `k6`/`locust` load test at 10k–50k stored objects (`p95 < 150 ms`).
 - **`[TODO]` PyPI Release (`binml==1.0.0`) & Public Community Announcement:** Publish frozen `binml==1.0.0` from `main` (exact [arXiv:2612.04300](https://arxiv.org/abs/2612.04300) release; [`docs/releasing.md`](releasing.md)), then announce `https://www.bramhaand.com` across Roman/RGES-PIT Slack, Rubin TVS, and Reddit.
 
@@ -134,7 +176,7 @@ Because both ONNX engines are compact (`2.0 MB` Roman + `21.43 MB` 3-seed `BinML
 
 ## 5. Next-Phase Multi-Survey Expansion Roadmap (`[TODO]`)
 
-With live Vera C. Rubin / LSST (`BinML-LSST v2`) and universal Roman alerting already running in production on `www.bramhaand.com`, the remaining multi-survey science upgrades focus on:
+The current deployment uses Rubin HTTP feeds and Roman replay. Additional sources need recorded-packet validation and source-specific configuration.
 
 1. **Live Roman Operations Cutover (Jan–Feb 2027, `[TODO]`):** Connect `broker/ingest/roman_live.py` to live **RAPID Kafka** and **MAST S3 (`us-east-1`)** streams during commissioning/early science ops (Jan 1, 2027) and switch `BINML_BROKER_MODE=live` for GBTDS Season 1 (Feb 12, 2027).
 2. **Joint Rubin/LSST + Roman Galactic Plane Cross-Match (`[TODO]`):** Automatically cross-match live Rubin Galactic Plane alerts in `lsst_broker.db` against Roman GBTDS footprints in `roman_broker.db` to surface joint optical (`ugrizy`) + NIR (`F087/F146/F213`) microlensing parallax targets.

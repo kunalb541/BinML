@@ -1,13 +1,17 @@
 # Bramhaand unified streaming
 
+[Dashboard](https://www.bramhaand.com/) · [API explorer](https://www.bramhaand.com/docs) · [OpenAPI schema](https://www.bramhaand.com/openapi.json) · [Operations](docs/operations_security_scaling.md)
+
 ## Deployed on 25 December 2026
+
+Broker v2.39.1 reports its version in the OpenAPI schema and as `broker_version` on the health, readiness and status endpoints. Dashboard v5.10.1 displays this separately from the classification model. The research package remains at 1.0.0.
 
 The public [Rubin status endpoint](https://www.bramhaand.com/api/v1/lsst/status) reports the model bundle, the counts of current v9.1 scores, fallbacks and pending objects, and the last completed worker cycle. The count of cataloged objects includes historical backfill. It cannot establish complete coverage of the Rubin stream. The [web readiness endpoint](https://www.bramhaand.com/api/v1/ready) covers the Roman application and its database.
 
 | Component | Live behavior |
 | --- | --- |
-| Web | `roman-binml:v2.39`, container `roman-binml`, loopback port 8080 behind nginx. Background polling disabled. Roman serves 120 replay events. Interactive cross-match reads shared storage on every request and checks the observation date. |
-| Worker | Worker image `roman-binml:v2.39`, container `roman-binml-ingestor`. Launches `binml-broker ingest-daemon --poll-seconds 25`. Up to half a CPU and 700 MiB. The delay starts after a cycle finishes. |
+| Web | `roman-binml:v2.39.1`, container `roman-binml`, loopback port 8080 behind nginx. Background polling disabled. Roman serves 120 replay events. Interactive cross-match reads shared storage on every request and checks the observation date. |
+| Worker | Worker image `roman-binml:v2.39.1`, container `roman-binml-ingestor`. Launches `binml-broker ingest-daemon --poll-seconds 25`. Up to half a CPU and 700 MiB. The delay starts after a cycle finishes. |
 | Rubin | ANTARES and Fink HTTP polling, adaptive time slices, and Stage B in batches of 20. Identified solar-system-only tracklets filtered. Known ANTARES loci skipped when unchanged. New observations invalidate stale enrichments. |
 | Optional streams | Kafka requires a configured source, credentials where applicable, and the Kafka-capable worker image. The ten-class Roman v2.2 sidecar needs its own validated ONNX bundle and calibration metadata. Neither is active here. |
 
@@ -21,6 +25,10 @@ Open **Stream health** to see the recent scan and object retry queue. The [JSON 
 - The worker retries at most one due object in the idle interval after catalog repairs. New failures wait five minutes. Further failures back off from ten minutes to one day. The worker checks the locus, source IDs, observation times and history counts. Ambiguous multi-object histories remain unresolved. A newer or equally recent result already saved in the meantime wins.
 - To compare two small public samples, run `python scripts/check_rubin_coverage.py --limit 3 --json` with the broker dependencies. This read-only check compares a curated Fink tag with ANTARES, a sample in the most recent historical ANTARES interval with Fink, and both with the deployed broker. Exit codes are 0 for every sampled object found, 1 for missing objects and 2 for incomplete or ambiguous checks. The worker may still be working toward the sampled dates.
 - Older late arrivals, a history revision with an unchanged latest observation time, and changes in upstream page order can still escape detection. A sample cannot establish full-stream completeness.
+
+### What the recent sample measured
+
+On 25 December, 46 of 180 sampled ANTARES loci were excluded as solar-system observations. The broker had an observation at the expected time or later for all 134 eligible loci. Of those, 31 grouped several Rubin object IDs. In that sample, 33 secondary IDs lacked their own broker row. Earlier stored light curves do not consistently identify the object for each point. Splitting these histories requires the original associations from upstream.
 
 ## Catalog and stream recovery in v2.38
 
@@ -105,7 +113,7 @@ The old ANTARES cursor could move beyond the part of a page actually consumed. T
 The running host uses Docker directly. [Lightsail Compose settings](deploy/lightsail-streaming.yml) record the equivalent split layout for recreation with the existing image and bind mount. The generic Compose file uses a different volume. Only one scheduled ingestion process should write to the live feed. The web process needs its existing admin env file. The polling worker does not need that token.
 
 - Inspect `alerts.last_sync_cycle` for finished time, source results, errors and Stage B counts. A process heartbeat means a loop completed, even if a source had errors. Check `alerts.enrichment` for score coverage. The worker health check allows 10 minutes for startup and checks for a completed cycle within 15 minutes.
-- Image v2.39 retains the deployed ONNX bundles and the split worker configuration. To roll back, stop both containers and preserve their data mount. Restore the previous web and worker containers with their original environment and cursor. Start the web container before the worker. Only one ingestion worker should run at a time.
+- Image v2.39.1 retains the deployed ONNX bundles and the split worker configuration. To roll back, stop both containers and preserve their data mount. Restore the previous web and worker containers with their original environment and cursor. Start the web container before the worker. Only one ingestion worker should run at a time.
 
 ## Next engineering priorities
 

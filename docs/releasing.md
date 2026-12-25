@@ -1,90 +1,46 @@
-# Release, Versioning & PyPI Publishing Guide
+# BinML releases and PyPI publishing
 
-This guide documents how to maintain clean semantic versioning, preserve the frozen manuscript
-reproducibility firewall for **[arXiv:2612.04300](https://arxiv.org/abs/2612.04300)** (*Astronomy
-and Computing*, `ASCOM-D-26-00349`), and publish `binml` to **TestPyPI** and **PyPI** (`pip install binml`).
+## Match each version to its artifact
 
----
+| Artifact | Current version | Where to check |
+|---|---|---|
+| Python distribution and six-class API | `binml==1.0.0` | [pyproject.toml](../pyproject.toml), [binml.__version__](../binml/__init__.py), [CITATION.cff](../CITATION.cff) |
+| Bramhaand broker | `2.39.1` | [broker.__version__](../broker/__init__.py) and the shared `roman-binml:v2.39.1` image for web and worker in the [Lightsail manifest](../deploy/lightsail-streaming.yml) |
+| Dashboard JavaScript | `5.10.1` | [index.html](../broker/web/index.html) loads `/static/app.js?v=5.10.1` |
 
-## 1. Release Track & Paper Reproducibility Firewall
+For a broker release, update the broker version, image tag and [release notes](../CHANGELOG.md). Bump the asset query string when JavaScript changes. Verify that `broker_version` on `/api/v1/health`, `/api/v1/ready`, `/api/v1/status` and `/api/v1/lsst/status` matches `info.version` in `/openapi.json`. The [operations guide](operations_security_scaling.md) covers deployment and rollback.
 
-PyPI package versions are **immutable** (once `binml==1.0.0` is uploaded, it can never be overwritten).
-Keep the manuscript release strictly separated from post-v1.0 broker and v2.1 10-class releases:
+## Preserve the paper record
 
-| PyPI Version | Source Branch / Tag | Contents | Paper Impact |
-|---|---|---|---|
-| **`binml==1.0.0`** | `main` (frozen manuscript) | 6-class `BinMLv5` API + `binml.pt` + `binml-gapaware.pt` + `pipeline/` | Exact reproducible release for **arXiv:2612.04300** (`ASCOM-D-26-00349`) |
-| **`binml==1.5.0`** | `feat/roman-broker` (post-review merge or dedicated release) | Adds `binml-broker` (`broker/` v1.5.0 + ONNX + Observatory UI) & `pipeline.v2` (`2.1.0-dev`) while keeping `binml` 1.0 API 100% backwards-compatible | Zero breaking changes to v1.0 inference API or `binml/weights/*.pt` |
-| **`binml==2.0.0`** | `feat/roman-broker` after full `BinMLv6` training & RMDC26 verification | Ships trained 10-class `BinMLv6` checkpoint + calibrated Mahalanobis OOD + Mondrian conformal sets | Major version bump; v1.0 weights remain archived in `binml==1.0.0` |
+For [arXiv:2612.04300](https://arxiv.org/abs/2612.04300), the initial and revised journal submissions are archived at `submitted-ac-2026-08-15` (`08337ed`) and `resubmitted-ac-2026-09-15` (`fd29a01`). Keep those tags, `paper/` including its [results manifest](../paper/results/MANIFEST.json), `binml/weights/` and `pipeline/photometry.py` intact.
 
-> **Important while `ASCOM-D-26-00349` is under review:** Do **not** merge `feat/roman-broker` into `main` until peer review concludes. You *can* publish `binml==1.0.0` to PyPI directly from `main` right now so anyone reading arXiv:2612.04300 can run `pip install binml`!
+Current `main` also packages the broker and later pipelines. The version string alone cannot identify a manuscript snapshot. Before publishing, verify the source commit and inspect the wheel and source distribution against [MANIFEST.in](../MANIFEST.in) and the package lists in `pyproject.toml`, including checkpoint files and web assets.
 
----
+## Verify the release
 
-## 2. One-Time PyPI Trusted Publishing Setup (5 Minutes, Zero API Tokens)
+[Tests](../.github/workflows/tests.yml) run on pushes and pull requests. Python 3.10 and 3.11 run pytest with the `dev,broker,onnx` extras. Python 3.11 also builds and checks distributions. Python 3.12 and 3.14 run the paper dependency preflight. The separate [paper build](../.github/workflows/paper-build.yml) checks a clean Git archive on matching changes and manual dispatch.
 
-The package name `binml` is currently **unclaimed** on both **PyPI** and **TestPyPI**, and [`.github/workflows/publish-pypi.yml`](../.github/workflows/publish-pypi.yml) uses PyPI **Trusted Publishing (OIDC)** so no static secret token ever needs to be stored:
-
-> **Note for `binml==1.0.0` (frozen `main`):** Because `.github/workflows/publish-pypi.yml` lives on `feat/roman-broker` (leaving `main` untouched for peer review), publish `binml==1.0.0` from a clean checkout of `main` using **Option B (local `twine upload`)** below. Use **Option A (automated GitHub Release OIDC)** for `binml>=1.5.0` (which enforces a fail-closed version/tag gate so `feat/roman-broker` can never accidentally overwrite `1.0.0`).
->
-> **Pre-`1.5.0` Packaging Prerequisite:** Before publishing `1.5.0` to PyPI, nest `broker/` and `pipeline/v2/` under `binml/` (or publish `binml-broker` as a companion distribution) so `pip install binml` does not claim generic top-level `broker` / `pipeline` module names in users' `site-packages`.
-
-1. Create GitHub repository environments named **`testpypi`** and **`pypi`** under:
-   `Settings → Environments` on `kunalb541/BinML`.
-2. On **TestPyPI** (`https://test.pypi.org/manage/account/publishing/`) add a **pending publisher**:
-   - **PyPI Project Name:** `binml`
-   - **Owner:** `kunalb541`
-   - **Repository name:** `BinML`
-   - **Workflow name:** `publish-pypi.yml`
-   - **Environment name:** `testpypi`
-3. Repeat on **PyPI** (`https://pypi.org/manage/account/publishing/`) with **Environment name:** `pypi`.
-
----
-
-## 3. Pre-Release Verification Checklist
-
-Run these locally before tagging any PyPI release:
+For a local release check with the test dependencies installed, run these commands from a clean checkout. The Node test is an additional dashboard check.
 
 ```bash
-# 1. Verify full test suite passes
-python3 -m pytest tests/ -m "not slow" -q
-
-# 2. Verify clean sdist + wheel build (currently ~6.7 MB wheel, zero bloat)
-rm -rf dist/ build/
-python3 -m build
-python3 -m twine check --strict dist/*
-
-# 3. Smoke-test wheel installation in an isolated virtualenv
-python3 -m venv /tmp/binml-smoke
-/tmp/binml-smoke/bin/pip install dist/*.whl
-/tmp/binml-smoke/bin/python -c "import binml; clf = binml.Classifier(); print(binml.__version__, binml.CLASS_NAMES)"
-rm -rf /tmp/binml-smoke
+python -m pytest tests/ -q
+node --test tests/test_rubin_cutouts.cjs
+python -m build
+python -m twine check --strict dist/*
 ```
 
-### Version Bump Files (for `1.5.0` / `2.0.0`)
-When preparing a new release version:
-1. Update `version` (and `description` for `2.0.0`) in [`pyproject.toml`](../pyproject.toml), `__version__` in [`binml/__init__.py`](../binml/__init__.py), [`broker/__init__.py`](../broker/__init__.py), and [`pipeline/v2/__init__.py`](../pipeline/v2/__init__.py) (and update `tests/test_package_api.py`).
-2. Update `version` and `date-released` in [`CITATION.cff`](../CITATION.cff).
-3. Add a dated release entry at the top of [`CHANGELOG.md`](../CHANGELOG.md).
-4. Update install instructions in [`README.md`](../README.md), [`docs/usage.md`](usage.md), and [`CONTRIBUTING.md`](../CONTRIBUTING.md).
+[Package tests](../tests/test_package_api.py) pin the six-class API version. [Broker tests](../tests/test_broker.py) check public metadata and documentation pages. [Pipeline tests](../tests/test_v2_pipeline.py) check that the Lightsail image matches the broker version.
 
----
+## Publish a Python distribution
 
-## 4. Publishing a Release
+Configure Trusted Publishing for project `binml` on [TestPyPI](https://test.pypi.org/manage/account/publishing/) and [PyPI](https://pypi.org/manage/account/publishing/). Use owner `kunalb541`, repository `BinML`, workflow `publish-pypi.yml` and matching GitHub environments `testpypi` and `pypi`. The upload jobs use OIDC.
 
-### Option A — Automated via GitHub Actions (Recommended)
-1. **Dry-run on TestPyPI:** GitHub → **Actions** → **publish to PyPI** → **Run workflow** → `target: testpypi`.
-   Verify installation from TestPyPI:
-   ```bash
-   pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ binml
-   ```
-2. **Publish to Production PyPI:** Create a GitHub Release (e.g., tag `v1.0.0` on `main`, or `v1.5.0` when ready) → GitHub Actions automatically builds, validates with `twine check --strict`, smoke-tests the wheel, and uploads to `https://pypi.org/project/binml/`.
+| [Publishing workflow](../.github/workflows/publish-pypi.yml) event | Result |
+|---|---|
+| Manual `workflow_dispatch` | Uploads to TestPyPI only. The sole target is `testpypi`. |
+| GitHub Release `published` | Uploads to PyPI after verification. The tag must exactly equal `v<project.version>`, currently `v1.0.0`. |
+| Branch or tag push alone | No upload. |
 
-### Option B — Local Manual Upload via Twine (Fallback)
-```bash
-rm -rf dist/ && python3 -m build && python3 -m twine check --strict dist/*
-# TestPyPI first:
-python3 -m twine upload --repository testpypi dist/*
-# Production PyPI:
-python3 -m twine upload dist/*
-```
+Both paths require `binml.__version__` to match `pyproject.toml`. A published broker release tagged `v2.39.1` will trigger the workflow and fail the package tag check. The guard checks versions only, so verify the intended source commit separately.
+
+The build job installs NumPy because the version check imports `binml`. It then builds both distributions, runs strict Twine checks, installs the wheel in a virtual environment and runs a classifier prediction and package API tests before upload.

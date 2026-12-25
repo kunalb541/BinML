@@ -1,10 +1,9 @@
-"""BinML Roman Microlensing Alert Broker & Live Observatory Dashboard.
+"""Bramhaand broker for Rubin/LSST observations and Roman light curves.
 
-A lightweight, low-cost (~$10-$20/mo AWS Lightsail us-east-1) live microlensing triage
-broker powered by BinML (gap-aware checkpoint), designed for Roman's ~2-day photometry
-turnaround and plug-compatible with ``kunalb541/Brahmaand``.
+The application version is independent of the BinML research package and
+the version of the model that scored a particular observation.
 """
 from .config import BrokerConfig
 
-__version__ = "1.5.0"
+__version__ = "2.39.1"
 __all__ = ["BrokerConfig", "__version__"]

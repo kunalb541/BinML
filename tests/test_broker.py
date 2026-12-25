@@ -502,6 +502,37 @@ def test_lc_blobs_dip_and_spike_preservation_and_bin_state_fallback(tmp_path):
     engine.db.close()
 
 
+def test_public_metadata_and_docs_scripts(tmp_path):
+    import re
+    import broker
+
+    engine = BrokerEngine(config=BrokerConfig(db_path=str(tmp_path / "docs.db"), mode="replay"))
+    client = TestClient(create_app(engine))
+    info = client.get("/openapi.json").json()["info"]
+    assert info["version"] == broker.__version__
+    assert "Bramhaand" in info["title"]
+    for path in ("health", "ready", "status", "lsst/status"):
+        assert client.get(f"/api/v1/{path}").json()["broker_version"] == broker.__version__
+    dashboard = client.get("/")
+    assert 'rel="canonical" href="https://www.bramhaand.com/"' in dashboard.text
+    assert 'name="description"' in dashboard.text
+    assert dashboard.text.count('type="application/atom+xml"') == 2
+    assert "cdn.jsdelivr.net" not in dashboard.headers["Content-Security-Policy"]
+    seen = set()
+    for url in ("/docs", "/redoc", "/docs", "/redoc"):
+        response = client.get(url)
+        assert response.status_code == 200
+        assert "./openapi.json" in response.text
+        assert response.headers["Cache-Control"] == "no-store"
+        policy = response.headers["Content-Security-Policy"]
+        nonce = re.search(r"script-src 'nonce-([^']+)';", policy).group(1)
+        assert nonce not in seen
+        seen.add(nonce)
+        scripts = re.findall(r"<script[^>]*>", response.text)
+        assert scripts and all(f'nonce="{nonce}"' in script for script in scripts)
+    engine.db.close()
+
+
 def test_v15_api_ready_atom_periodogram_upload_vetting_and_admin_auth(tmp_path):
     import xml.etree.ElementTree as ET
 

@@ -1,7 +1,7 @@
 """FastAPI router for Live Vera C. Rubin Observatory / LSST (`BinML-LSST` 3-seed ONNX) endpoints.
 
 Mounted under `/api/v1/lsst/*` inside `broker/api.py`, co-hosted seamlessly alongside Roman GBTDS
-within the same 2 GB RAM AWS Lightsail container (~21 MB static RSS delta, zero PyTorch!).
+in the web process. The scheduled Rubin ingestion worker shares its SQLite database.
 
 Endpoints:
   - `GET  /api/v1/lsst/status` — ONNX ensemble provenance, benchmark metrics, live alert counts
@@ -73,6 +73,7 @@ from .ingest.fink_lsst import (
     poll_live_fink_lsst,
     score_fink_object_payload,
 )
+from . import __version__ as BROKER_VERSION
 from .lsst_coverage import backfill_summary
 from .catalog_review import catalog_review, catalog_review_summary
 from .rubin_stamps import RubinStamps
@@ -369,6 +370,7 @@ def build_lsst_router(
         stats["catalog_retries"] = store.get_state("catalog_retries", {})
         return {
             "survey": "Vera C. Rubin Observatory / LSST (6-band ugrizy)",
+            "broker_version": BROKER_VERSION,
             "online": scorer is not None,
             "load_error": load_error,
             "model": scorer.info() if scorer is not None else None,

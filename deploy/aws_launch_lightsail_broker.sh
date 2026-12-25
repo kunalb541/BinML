@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Deploy live BinML Multi-Survey Observatory Broker (Roman GBTDS + Rubin/LSST) to AWS Lightsail (us-east-1, $12/mo small_3_0).
+# Legacy single-container bootstrap for a new Lightsail host.
+# For the existing split web and worker deployment see lightsail-streaming.yml
+# and docs/operations_security_scaling.md before changing production.
 #
 # - Same region (us-east-1) as MAST Roman S3 (zero egress fees)
 # - Allocates & attaches Static IP (`roman-binml-ip`) + opens ports 80 & 443

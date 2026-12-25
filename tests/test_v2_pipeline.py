@@ -273,7 +273,8 @@ def test_local_ssd_trainer_4way_split_resume_logitnorm_cal_and_masked_carry(tmp_
     import pipeline.v2 as pv2
 
     assert binml.__version__ == "1.0.0"
-    assert broker.__version__ == "1.5.0"
+    release = (Path(__file__).resolve().parents[1] / "deploy/lightsail-streaming.yml").read_text()
+    assert f"image: roman-binml:v{broker.__version__}\n" in release
     assert pv2.__version__.startswith("2.2.")
 
     # 1. Verify L-BFGS-B unit-norm LogitNorm calibration converges cleanly below old e^-3 floor

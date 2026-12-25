@@ -1,7 +1,7 @@
 # Using BinML (the 6-class inference API)
 
 Install from a checked-out repository with `pip install .` (or `pip install -e .` for development).
-The project is not currently published on PyPI; the built wheel includes the trained weights.
+The built wheel includes the trained weights. For live Rubin data and the synthetic Roman dashboard, see the [Bramhaand guide](broker.md).
 The checkpoint is a synthetic benchmark trained on a legacy one-season Roman-like schedule, not
 on the current GBTDS cadence and photometric calibration.
 

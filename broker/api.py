@@ -1,7 +1,7 @@
-"""FastAPI REST API & Observatory Dashboard server for the BinML Roman Broker.
+"""Bramhaand API and dashboard for Rubin observations and Roman light curves.
 
 Endpoints:
-  - ``/``: Standalone Galactic Bulge Observatory Dashboard
+  - ``/``: Bramhaand multi-survey dashboard
   - ``/api/v1/health`` & ``/api/v1/ready``: Liveness & deep readiness probes (DB, WAL, disk)
   - ``/api/v1/status``: Live telemetry, 6-class counts, SHA-256 provenance, verified Roman timeline
   - ``/api/v1/alerts`` & ``/api/v1/alerts.csv``: Full filterable/cone-searchable stream + streaming CSV
@@ -26,6 +26,7 @@ import math
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import threading
 import time
@@ -36,7 +37,8 @@ import xml.etree.ElementTree as ET
 import numpy as np
 from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
+from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -585,17 +587,49 @@ def create_app(engine: BrokerEngine) -> FastAPI:
                 pass
 
     app = FastAPI(
-        title="BinML Multi-Survey Time-Domain Broker (Roman GBTDS + Vera C. Rubin / LSST)",
+        title="Bramhaand | Rubin and Roman alert broker",
         description=(
-            "Low-cost, zero-PyTorch ONNX multi-survey stellar & extragalactic time-domain broker "
-            "co-hosting Nancy Grace Roman (GBTDS/HLTDS/HLWAS/GAS) and live Vera C. Rubin Observatory / LSST "
-            "(20-class ELAsTiCC v2 + Class-99 OOD 6-band ugrizy via NOIRLab ANTARES v2 & Fink). Powered by BinML."
+            "Explore Rubin/LSST alerts from ANTARES and Fink, inspect signed difference photometry "
+            "and retrieve cutouts by detection ID. Check [/api/v1/lsst/status](/api/v1/lsst/status) "
+            "for model availability, historical scan progress and unresolved catalog lookups.\n\n"
+            "The public Bramhaand site uses synthetic replay for Roman. "
+            "Check [/api/v1/status](/api/v1/status) for this server's mode and model provenance."
         ),
+        contact={"name": "BinML on GitHub", "url": "https://github.com/kunalb541/BinML"},
+        license_info={"name": "MIT", "url": "https://github.com/kunalb541/BinML/blob/main/LICENSE"},
+        docs_url=None, redoc_url=None,
         version=BROKER_VERSION,
         lifespan=lifespan,
     )
 
     app.include_router(lsst_router)
+
+    # The dashboard policy blocks the default docs bootstrap. Limit the
+    # exception to scripts in the server-generated documentation templates.
+    def _docs_html(page: HTMLResponse) -> HTMLResponse:
+        nonce = secrets.token_urlsafe(24)
+        body = page.body.decode("utf-8").replace("<script", f'<script nonce="{nonce}"')
+        policy = (
+            f"default-src 'none'; script-src 'nonce-{nonce}'; "
+            "style-src 'self' https://cdn.jsdelivr.net 'unsafe-inline'; "
+            "img-src 'self' data:; font-src 'self' data:; connect-src 'self'; "
+            "worker-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+        )
+        return HTMLResponse(body, headers={"Content-Security-Policy": policy, "Cache-Control": "no-store"})
+
+    @app.get("/docs", include_in_schema=False)
+    def swagger_docs():
+        return _docs_html(get_swagger_ui_html(
+            openapi_url="./openapi.json", title="Bramhaand API | Swagger UI",
+            swagger_ui_parameters={"validatorUrl": None}, swagger_favicon_url="data:,",
+        ))
+
+    @app.get("/redoc", include_in_schema=False)
+    def redoc_docs():
+        return _docs_html(get_redoc_html(
+            openapi_url="./openapi.json", title="Bramhaand API | ReDoc",
+            with_google_fonts=False, redoc_favicon_url="data:,",
+        ))
 
     origins = [o.strip() for o in cfg.cors_origins.split(",") if o.strip()] or ["*"]
     app.add_middleware(
@@ -765,12 +799,12 @@ def create_app(engine: BrokerEngine) -> FastAPI:
     def serve_dashboard():
         index = WEB_DIR / "index.html"
         if not index.is_file():
-            return PlainTextResponse("Roman·BinML Broker API is running. Visit /docs for OpenAPI.")
+            return PlainTextResponse("Bramhaand API is running. Visit /docs for OpenAPI.")
         return FileResponse(str(index))
 
     @app.get("/api/v1/health")
     def health():
-        return {"status": "ok", "utc": utc_now_iso(), "mode": cfg.mode}
+        return {"status": "ok", "utc": utc_now_iso(), "mode": cfg.mode, "broker_version": BROKER_VERSION}
 
     @app.get("/api/v1/ready")
     def readiness():
@@ -783,6 +817,7 @@ def create_app(engine: BrokerEngine) -> FastAPI:
             "status": "ok" if healthy else "degraded",
             "utc": utc_now_iso(),
             "mode": cfg.mode,
+            "broker_version": BROKER_VERSION,
             "season_id": cfg.season_id,
             "db": db_info,
             "disk_free_gb": free_gb,
@@ -798,6 +833,7 @@ def create_app(engine: BrokerEngine) -> FastAPI:
             "status": "ok",
             "utc": utc_now_iso(),
             "mode": cfg.mode,
+            "broker_version": BROKER_VERSION,
             "season_id": cfg.season_id,
             "replay_enabled": cfg.mode == "replay" and engine.ingestor is not None,
             "admin_protected": bool(cfg.admin_token),

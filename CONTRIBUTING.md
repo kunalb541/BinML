@@ -1,21 +1,15 @@
 # Contributing to BinML
 
-Thanks for your interest in BinML — a six-class deep-learning classifier for gravitational
-microlensing and variable-star light curves, built for Nancy Grace Roman Space Telescope-like
-cadence. Contributions of all kinds are welcome: bug reports, new survey
-loaders, documentation fixes, tests, and improvements to the model or research pipeline.
+This repository hosts the BinML light-curve classifiers and [Bramhaand](https://www.bramhaand.com/), which serves live Rubin alerts and synthetic Roman replay. Contributions can cover survey loaders, documentation, tests, models and the broker.
 
 By participating you agree that your contributions will be released under the project's
 [MIT License](LICENSE). Please be respectful and constructive in all discussions.
 
 ## Repository layout
 
-BinML is two things in one repository. Knowing which part your change belongs in makes
-review much faster.
-
-- **`binml/`** — the installable 6-class inference API (`1.0.0`, frozen for [arXiv:2612.04300](https://arxiv.org/abs/2612.04300)). Install from a checkout or Git URL (or PyPI once published). Exposes `classifier.py`, `preprocess.py`, `onnx_export.py`, and `cli.py`, bundles the trained weights, and imports the shared network definition from `pipeline/model.py`. The earlier 3-class API lives under **`binml/legacy/`**.
-- **`broker/`** (`v1.5.0`, branch `feat/roman-broker`) — the live Roman Galactic Bulge alert broker, SQLite WAL store, ONNX engine, GLS periodogram, and Observatory Web UI.
-- **`pipeline/`** & **`pipeline/v2/`** — the v1 research pipeline (`pipeline/`) and the next-generation 10-class `BinMLv6` pipeline (`pipeline/v2/`, `v2.1.0-dev`).
+- **`binml/`** — the installable 6-class inference API (`1.0.0`, frozen for [arXiv:2612.04300](https://arxiv.org/abs/2612.04300)). Install from a checkout or Git URL. Exposes `classifier.py`, `preprocess.py`, `onnx_export.py`, and `cli.py`, bundles the trained weights, and imports the shared network definition from `pipeline/model.py`. The earlier 3-class API lives under **`binml/legacy/`**.
+- **`broker/`** runs the [Bramhaand dashboard and API](docs/broker.md), SQLite storage, ONNX scoring and an independent ingestion worker. See the [release guide](docs/releasing.md) for version checks. When changing the Rubin dashboard, run `node --test tests/test_rubin_cutouts.cjs` alongside the Python tests.
+- **`pipeline/`**, **`pipeline/v2/`** and **`pipeline/lsst/`** contain the original research pipeline, the ten-class Roman v2.2 pipeline and the Rubin models.
 - **`deploy/`** & **`scripts/`** — 2-stage Auto-ONNX Dockerfile, Nginx/Caddy configs, AWS Lightsail/Spot launchers, local SSD trainer (`scripts/train_v2_local_ssd.py`), and shard verification scripts.
 - **`validation/`** & **`paper/`** — frozen manuscript artifacts and fail-closed paper build. **Do not modify `paper/` or `binml/weights/`** while `ASCOM-D-26-00349` is under review!
 
@@ -83,7 +77,7 @@ For feature requests, describe the use case and, where relevant, which part of t
 
 ## Pull requests
 
-1. Fork the repository and create a branch from `feat/roman-broker` for broker/v2 work (keep `main` untouched while `ASCOM-D-26-00349` is under review).
+1. Fork the repository and create a branch from `main`. Keep the archived paper and weights unchanged.
 2. Make your change, keeping it scoped to a single concern.
 3. Add or update tests and documentation as needed.
 4. Run `python -m pytest tests/ -q` and confirm it passes.
