@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from .db import utc_now_iso
 from .ingest.antares_lsst import ALL_ANTARES_LSST_TAGS, poll_live_antares_lsst
 from .ingest.fink_lsst import DEFAULT_FINK_LSST_TAGS, poll_live_fink_lsst
-from .lsst_coverage import record_backfill_page
+from .lsst_coverage import RECENT_KEY, record_backfill_page
 from .lsst_enrichment import enrich_batch_sync
 
 LOG = logging.getLogger(__name__)
@@ -15,7 +15,7 @@ MIN_MJD = 60500.0
 CURSOR = "antares_mjd_slice_cursor"
 
 
-def next_slice(cursor, result):
+def next_slice(cursor, result, *, floor=MIN_MJD):
     """Advance only consumed rows. Subdivide dense intervals before the ES cap."""
     hi, lo = float(cursor["mjd_hi"]), float(cursor["mjd_lo"])
     offset = int(result.get("next_offset", cursor["offset"]))
@@ -25,9 +25,51 @@ def next_slice(cursor, result):
             raise RuntimeError("ANTARES time interval too dense to paginate safely")
         return dict(mjd_hi=hi, mjd_lo=mid, offset=0, done=False)
     if result.get("reached_end"):
-        return dict(mjd_hi=lo, mjd_lo=max(MIN_MJD, lo - min(14.0, (hi - lo) * 2)),
-                    offset=0, done=lo <= MIN_MJD)
+        return dict(mjd_hi=lo, mjd_lo=max(floor, lo - min(14.0, (hi - lo) * 2)),
+                    offset=0, done=lo <= floor)
     return dict(cursor, offset=offset)
+
+
+def _recent_window(store, previous, newest):
+    """Freeze a second, independent interval before advancing the fast poll.
+
+    Revisit 15 minutes below the prior observation boundary. The upper bound
+    stays fixed across pages even while the fast poll keeps finding new alerts.
+    A later pass handles anything that arrives beyond the frozen interval.
+    """
+    state = store.get_state(RECENT_KEY, {})
+    if previous is None and not state:
+        # A fresh installation starts its historical sweep at the first head.
+        return {}
+    if state.get("cursor"):
+        return state
+    through = state.get("through_mjd", previous)
+    if through is None:
+        return state
+    target = max(float(previous or through), float(newest or through), float(through))
+    if target == through and time.time() < state.get("revisit_after", 0):
+        return state
+    floor = max(MIN_MJD, float(through) - 15.0 / 1440)
+    if target < floor:
+        return state
+    state.update(target_mjd=target, floor_mjd=floor,
+                 cursor=dict(mjd_hi=target + 1e-7, mjd_lo=floor, offset=0, done=False))
+    store.set_state(RECENT_KEY, state)
+    return state
+
+
+def _advance_recent(store, state, page, audit):
+    state["last_page"] = audit
+    for key in ("scored", "scanned", "failed", "fetch_errors"):
+        state[key] = state.get(key, 0) + audit.get(key, 0)
+    if page.get("by_tag"):
+        nxt = next_slice(state["cursor"], page, floor=state["floor_mjd"])
+        if nxt["done"]:
+            state.update(through_mjd=state["target_mjd"], cursor=None,
+                         completed_utc=utc_now_iso(), revisit_after=int(time.time()) + 3600)
+        else:
+            state["cursor"] = nxt
+    store.set_state(RECENT_KEY, state)
 
 
 def sync_once(store, scorer, matcher, stop, cap):
@@ -35,6 +77,8 @@ def sync_once(store, scorer, matcher, stop, cap):
     stats = dict(started_utc=utc_now_iso(), errors=0)
     started = time.monotonic()
     watermark = store.get_state("antares_head_mjd_watermark")
+    recent = {}
+    newest = None
     try:
         head = poll_live_antares_lsst(
             store, scorer, tags=ALL_ANTARES_LSST_TAGS, per_tag=30, max_total=90,
@@ -46,9 +90,11 @@ def sync_once(store, scorer, matcher, stop, cap):
         stats["antares_head"] = head["scored"]
         stats["errors"] += head["errors"]
         newest = head.get("newest_mjd_seen")
-        if newest is not None and not head["errors"] and not stop.is_set():
-            watermark = max(float(watermark or 0), float(newest))
-            store.set_state("antares_head_mjd_watermark", watermark)
+        if not stop.is_set():
+            recent = _recent_window(store, watermark, newest)
+            if newest is not None and not head["errors"]:
+                watermark = max(float(watermark or 0), float(newest))
+                store.set_state("antares_head_mjd_watermark", watermark)
     except Exception:
         stats["errors"] += 1
         LOG.exception("ANTARES head poll failed")
@@ -67,40 +113,50 @@ def sync_once(store, scorer, matcher, stop, cap):
         LOG.exception("Fink poll failed")
     if stop.is_set():
         return stats
-    cur = store.get_state(CURSOR)
+    history = store.get_state(CURSOR)
+    history_done = bool(history and history.get("done"))
     remaining = cap - store.count_alerts() if cap else 60
-    if remaining > 0 and not (cur and cur.get("done")):
+    # Alternate work on the recent interval with older history. Both share
+    # the original single-page budget and neither can starve the other.
+    check_recent = bool(recent.get("cursor")) and (history_done or not recent.get("history_next"))
+    if remaining > 0 and (check_recent or not history_done):
         try:
+            if recent.get("cursor"):
+                recent["history_next"] = check_recent
+                store.set_state(RECENT_KEY, recent)
+            cur = recent["cursor"] if check_recent else history
             if not cur:
                 hi = float(watermark or (datetime.now(timezone.utc).timestamp() / 86400 + 40587)) + .05
                 cur = dict(mjd_hi=hi, mjd_lo=max(MIN_MJD, hi - 14), offset=0, done=False)
-            # Preserve live polling. When fusion falls behind, spend fewer slots
-            # on historical retrieval and leave room to drain the existing queue.
             budget = 60
             if getattr(scorer, "v91_physics_fusion", None) and store.pending_enrichment_count() >= BATCH_SIZE * 5:
                 live = stats.get("antares_head", 0) + stats.get("fink", 0)
                 budget = max(2, BATCH_SIZE // 2 - live)
-            stats["backfill_limit"] = min(budget, remaining)
+            kind = "recent" if check_recent else "backfill"
+            stats[kind + "_limit"] = min(budget, remaining)
             page = poll_live_antares_lsst(
-                store, scorer, tags=("rubin_all",), per_tag=60, max_total=stats["backfill_limit"],
+                store, scorer, tags=("rubin_all",), per_tag=60, max_total=stats[kind + "_limit"],
                 start_offset=int(cur["offset"]), max_scan=600,
                 sort_field="-properties.newest_alert_observation_time",
                 mjd_lo=cur["mjd_lo"], mjd_hi=cur["mjd_hi"],
                 skip_solar_system=True, stop_event=stop, skip_existing=True, max_workers=5, audit_backfill=True,
             )
-            stats["backfill"] = page["scored"]
+            stats[kind] = page["scored"]
             stats["errors"] += page["errors"]
             if not stop.is_set():
-                stats["backfill_page"] = record_backfill_page(store, cur, page)
-            if not stop.is_set() and page.get("by_tag"):
-                nxt = next_slice(cur, page)
-                store.set_state(CURSOR, nxt)
-                store.set_state("antares_backfill_phase", "live" if nxt["done"] else "mjd_sweep")
-                store.set_state("antares_backfill_offset", nxt["offset"])
-                stats["advanced"] = nxt != cur
+                audit = record_backfill_page(store, cur, page, recent=check_recent)
+                stats[kind + "_page"] = audit
+                if check_recent:
+                    _advance_recent(store, recent, page, audit)
+                elif page.get("by_tag"):
+                    nxt = next_slice(cur, page)
+                    store.set_state(CURSOR, nxt)
+                    store.set_state("antares_backfill_phase", "live" if nxt["done"] else "mjd_sweep")
+                    store.set_state("antares_backfill_offset", nxt["offset"])
+                    stats["advanced"] = nxt != cur
         except Exception:
             stats["errors"] += 1
-            LOG.exception("ANTARES backfill failed")
+            LOG.exception("ANTARES page processing failed")
     if stop.is_set():
         return stats
     try:

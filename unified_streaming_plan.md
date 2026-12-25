@@ -6,10 +6,21 @@ The public [Rubin status endpoint](https://www.bramhaand.com/api/v1/lsst/status)
 
 | Component | Live behavior |
 | --- | --- |
-| Web | `roman-binml:v2.38`, container `roman-binml`, loopback port 8080 behind nginx. Background polling disabled. Roman serves 120 replay events. Interactive cross-match reads shared storage on every request and checks the observation date. |
-| Worker | Worker image `roman-binml:v2.38`, container `roman-binml-ingestor`. Launches `binml-broker ingest-daemon --poll-seconds 25`. Up to half a CPU and 700 MiB. The delay starts after a cycle finishes. |
+| Web | `roman-binml:v2.39`, container `roman-binml`, loopback port 8080 behind nginx. Background polling disabled. Roman serves 120 replay events. Interactive cross-match reads shared storage on every request and checks the observation date. |
+| Worker | Worker image `roman-binml:v2.39`, container `roman-binml-ingestor`. Launches `binml-broker ingest-daemon --poll-seconds 25`. Up to half a CPU and 700 MiB. The delay starts after a cycle finishes. |
 | Rubin | ANTARES and Fink HTTP polling, adaptive time slices, and Stage B in batches of 20. Identified solar-system-only tracklets filtered. Known ANTARES loci skipped when unchanged. New observations invalidate stale enrichments. |
 | Optional streams | Kafka requires a configured source, credentials where applicable, and the Kafka-capable worker image. The ten-class Roman v2.2 sidecar needs its own validated ONNX bundle and calibration metadata. Neither is active here. |
+
+## Recent observations and missed objects in v2.39
+
+The fast poll prioritizes new observations and can fill its batch before it reads a complete time interval. A second scan now saves the prior boundary and checks the interval independently with `rubin_all`. It includes objects sharing the same observation time, overlaps the previous boundary by 15 minutes and revisits that window after an hour when the head is quiet. Newer arrivals cannot move the end of an in-progress scan. Recent and historical pages take turns using the existing backfill budget. Each keeps its own offset across restarts. Dense intervals subdivide before reaching the upstream pagination limit.
+
+Open **Stream health** to see the recent scan and object retry queue. The [JSON status](https://www.bramhaand.com/api/v1/lsst/status) includes `alerts.backfill_audit.recent_scan` and `alerts.backfill_audit.recovery`. Counts describe repeated scan attempts and retries. Use `through_mjd` as the last completed upper boundary. A completed scan can have unresolved objects.
+
+- Failed object IDs go into a private SQLite queue before the cursor advances. The upgrade imports failures still present in the rolling audit. Later audit rotation cannot drop these jobs. An invalid page keeps its previous offset.
+- The worker retries at most one due object in the idle interval after catalog repairs. New failures wait five minutes. Further failures back off from ten minutes to one day. The worker checks the locus, source IDs, observation times and history counts. Ambiguous multi-object histories remain unresolved. A newer or equally recent result already saved in the meantime wins.
+- To compare two small public samples, run `python scripts/check_rubin_coverage.py --limit 3 --json` with the broker dependencies. This read-only check compares a curated Fink tag with ANTARES, a sample in the most recent historical ANTARES interval with Fink, and both with the deployed broker. Exit codes are 0 for every sampled object found, 1 for missing objects and 2 for incomplete or ambiguous checks. The worker may still be working toward the sampled dates.
+- Older late arrivals, a history revision with an unchanged latest observation time, and changes in upstream page order can still escape detection. A sample cannot establish full-stream completeness.
 
 ## Catalog and stream recovery in v2.38
 
@@ -94,11 +105,11 @@ The old ANTARES cursor could move beyond the part of a page actually consumed. T
 The running host uses Docker directly. [Lightsail Compose settings](deploy/lightsail-streaming.yml) record the equivalent split layout for recreation with the existing image and bind mount. The generic Compose file uses a different volume. Only one scheduled ingestion process should write to the live feed. The web process needs its existing admin env file. The polling worker does not need that token.
 
 - Inspect `alerts.last_sync_cycle` for finished time, source results, errors and Stage B counts. A process heartbeat means a loop completed, even if a source had errors. Check `alerts.enrichment` for score coverage. The worker health check allows 10 minutes for startup and checks for a completed cycle within 15 minutes.
-- Image v2.38 retains the deployed ONNX bundles and the split worker configuration. To roll back, stop both containers and preserve their data mount. Restore the previous web and worker containers with their original environment and cursor. Start the web container before the worker. Only one ingestion worker should run at a time.
+- Image v2.39 retains the deployed ONNX bundles and the split worker configuration. To roll back, stop both containers and preserve their data mount. Restore the previous web and worker containers with their original environment and cursor. Start the web container before the worker. Only one ingestion worker should run at a time.
 
 ## Next engineering priorities
 
 1. **Track successful recovery over time.** Compare the rate of resolved catalog queries against new failures for each provider. Sample direct and fallback matches on the same coordinates before changing the model or the ordering of sources. Keep post-score repairs separate from the original inference.
-2. **Recover gaps.** Retry individual ANTARES scoring failures from the retained ledger with backoff. Compare distinct objects with an independent source for several nights before claiming complete coverage. A single newest-observation watermark can miss late arrivals.
+2. **Measure coverage over several nights.** Compare distinct objects from the two brokers over completed intervals. Investigate late arrivals outside the overlap and cases where old photometry changes without a new observation time.
 3. **Make return visits useful.** Let users save a filter, see what changed since their last visit, and export a feed restricted to fresh classifications. Label fallback predictions and show the observation time behind each score.
 4. **Activate additional streams only with real inputs.** Validate Kafka schema and replay behavior against recorded packets before switching source. Check the Roman bundle's class order, preprocessing, calibration, and conformal coverage on held-out reference events. Preserve replay as a visibly distinct mode.

@@ -161,6 +161,7 @@ def _run_ingest_daemon(args: argparse.Namespace) -> int:
     from .ingest.kafka_lsst import RubinKafkaIngestor
     from .lsst_db import LSSTAlertStore
     from .lsst_retries import retry_during_idle
+    from .lsst_recovery import retry_one
     from .lsst_sync import sync_once
     from .lsst_scorer import OnnxLSSTEnsembleScorer
 
@@ -250,6 +251,14 @@ def _run_ingest_daemon(args: argparse.Namespace) -> int:
                                       stop_evt, budget_s=min(12.0, poll_s - 2.0))
                 except Exception:
                     log.exception("Catalog repair pass failed")
+                # One targeted recovery uses only time left after catalog work.
+                spare = deadline - time.monotonic() - 1
+                if spare >= 6 and not stop_evt.is_set():
+                    try:
+                        retry_one(lsst_store, lsst_scorer, stop_evt, cap=max_obj,
+                                  timeout=min(3.0, spare / 3))
+                    except Exception:
+                        log.exception("ANTARES repair pass failed")
             stop_evt.wait(max(0.0, deadline - time.monotonic()))
     finally:
         if kafka_ingestor is not None:

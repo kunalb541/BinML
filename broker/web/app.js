@@ -2636,6 +2636,29 @@ function renderLsstStreamHealth(alerts) {
       `${count(audit.retained_failed_ids)} failed IDs retained`
     : 'Waiting for a page');
 
+  const recent = audit?.recent_scan;
+  const scan = [];
+  if (recent?.cursor) scan.push(`In progress · offset ${count(recent.cursor.offset)}`);
+  if (recent?.completed_utc) scan.push(`Last completed ${stamp(recent.completed_utc)}`);
+  if (recent?.last_page) {
+    scan.push(`${count(recent.scanned)} checked · ${count(recent.scored)} scored across all passes`);
+    if (recent.last_page.fetch_errors) scan.push('Page unavailable · will retry');
+  }
+  setText('lsstHealthRecent', scan.join(' · ') || 'Waiting for a scan');
+  const recovery = audit?.recovery;
+  if (recovery) {
+    const detail = [`${count(recovery.queued)} queued`, `${count(recovery.scored ?? 0)} scored`,
+      `${count(recovery.unchanged ?? 0)} already up to date`, `${count(recovery.filtered ?? 0)} filtered`];
+    if (recovery.failed) detail.push(`${count(recovery.failed)} failed attempts`);
+    if (recovery.queued && recovery.next_due_utc) {
+      detail.push(Date.parse(recovery.next_due_utc) <= Date.now()
+        ? 'Ready to retry' : `Next retry after ${stamp(recovery.next_due_utc)}`);
+    }
+    setText('lsstHealthRecovery', detail.join(' · '));
+  } else {
+    setText('lsstHealthRecovery', 'Waiting for the queue');
+  }
+
   const jobs = cycle?.stage_b?.catalog_jobs;
   const descriptions = {
     completed: 'completed', timeout: 'timed out', overloaded: 'service busy', unavailable: 'unavailable',

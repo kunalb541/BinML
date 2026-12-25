@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import zlib
 
 from .lsst_retries import init_retries, queue_missing
+from .lsst_recovery import init_recovery
 from .db import _ThreadReaders, angular_sep_deg, utc_now_iso
 
 
@@ -283,6 +284,7 @@ class LSSTAlertStore:
                     if col_name not in existing_cols:
                         con.execute(f"ALTER TABLE lsst_alerts ADD COLUMN {col_name} {col_def}")
                 init_retries(con)
+                init_recovery(con)
                 con.execute("""CREATE INDEX IF NOT EXISTS idx_lsst_vsx_review
                     ON lsst_alerts(latest_mjd DESC, dia_object_id)
                     WHERE vsx_type IS NOT NULL AND top_prob_sky >= 0.90
@@ -322,7 +324,8 @@ class LSSTAlertStore:
         enriched_mjd: Optional[float] = None,
         enrich_payload: Optional[Dict[str, Any]] = None,
         source_broker: Optional[str] = None,
-    ) -> None:
+        only_if_newer: bool = False,
+    ) -> Optional[bool]:
         now = utc_now_iso()
         blob = _compress_json(_cap_photometry(raw_photometry)) if raw_photometry is not None else None
         stage = str(model_stage or score.get("model_stage") or "v2.1")
@@ -352,6 +355,21 @@ class LSSTAlertStore:
         with self._write_lock:
             con = self._connect_rw()
             try:
+                if only_if_newer:
+                    # Recheck under a write lock in case a newer alert arrived
+                    # between fetching a missing locus and completing its score.
+                    epoch = live_meta.get("latest_mjd")
+                    if epoch is None or not math.isfinite(float(epoch)):
+                        return False
+                    label = live_meta.get("fink_main_label") or ""
+                    if not label.startswith("ANTARES:"):
+                        label = None
+                    con.execute("BEGIN IMMEDIATE")
+                    if con.execute("""SELECT 1 FROM lsst_alerts
+                            WHERE (dia_object_id=? OR fink_main_label=?) AND latest_mjd>=? LIMIT 1""",
+                            (str(dia_object_id), label, float(epoch))).fetchone():
+                        con.rollback()
+                        return False
                 con.execute(
                     f"""
                     INSERT INTO lsst_alerts (
@@ -472,6 +490,11 @@ class LSSTAlertStore:
                     ),
                 )
                 con.commit()
+                if only_if_newer:
+                    return True
+            except Exception:
+                con.rollback()
+                raise
             finally:
                 if not self._is_memory:
                     con.close()

@@ -6,18 +6,20 @@ worker owns the ledger. Failed IDs stay in SQLite for targeted recovery.
 """
 from __future__ import annotations
 
+import time
 from typing import Any, Dict
 
 from .lsst_db import LSSTAlertStore
+from .lsst_recovery import LEDGER_KEY, enqueue, recovery_summary
 
-LEDGER_KEY = "antares_backfill_ledger_v1"
+RECENT_KEY = "antares_recent_scan_v1"
 PAGE_LIMIT = 128
 FAILED_IDS_PER_PAGE = 60  # Maximum historical batch size
 _COUNTERS = ("scanned", "filtered", "duplicates", "scored", "failed", "fetch_errors")
 
 
 def record_backfill_page(store: LSSTAlertStore, cursor: Dict[str, Any],
-                         result: Dict[str, Any]) -> Dict[str, Any]:
+                         result: Dict[str, Any], *, recent: bool = False) -> Dict[str, Any]:
     """Append one page attempt and return only safe status fields."""
     audit = result.get("audit")
     if audit is None:
@@ -34,6 +36,12 @@ def record_backfill_page(store: LSSTAlertStore, cursor: Dict[str, Any],
         "scored": result["scored"],
         **{key: audit[key] for key in _COUNTERS if key != "scored"},
     }
+    # The cursor may move only after failed IDs are safely persisted. Jobs
+    # outlive the page ledger and duplicate observations preserve backoff.
+    if audit["failed_locus_ids"]:
+        store._exec_write(lambda c: enqueue(c, audit["failed_locus_ids"], int(time.time()) + 300))
+    if recent:
+        return page
     ledger = store.get_state(LEDGER_KEY, [])
     ledger.append({"page": page, "failed_locus_ids": audit["failed_locus_ids"][:FAILED_IDS_PER_PAGE]})
     store.set_state(LEDGER_KEY, ledger[-PAGE_LIMIT:])
@@ -45,6 +53,8 @@ def backfill_summary(store: LSSTAlertStore) -> Dict[str, Any]:
     ledger = store.get_state(LEDGER_KEY, [])
     return {
         "page_limit": PAGE_LIMIT,
+        "recovery": recovery_summary(store),
+        "recent_scan": store.get_state(RECENT_KEY, {}),
         "pages": len(ledger),
         "latest": ledger[-1]["page"] if ledger else None,
         "totals": {key: sum(entry["page"][key] for entry in ledger) for key in _COUNTERS},

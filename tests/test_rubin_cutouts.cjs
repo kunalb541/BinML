@@ -111,3 +111,23 @@ test('stream health distinguishes a provider pause from a successful empty resul
   assert.match(recovered, /6 of 6 requests succeeded.*2 empty/);
   assert.doesNotMatch(recovered, /Paused|failed|Retry after/);
 });
+
+test('recent scans, retries and older pages have independent progress', () => {
+  const { ctx } = fixture();
+  const fields = {};
+  ctx.document.getElementById = id => (fields[id] ??= {});
+  ctx.renderLsstStreamHealth({ backfill_audit: {
+    recent_scan: { cursor: { offset: 67 }, last_page: { fetch_errors: 1 }, scanned: 73, scored: 3 },
+    recovery: { queued: 2, failed: 5, next_due_utc: '2000-01-01T00:00:00Z', locus_id: 'secret' },
+  } });
+  assert.match(fields.lsstHealthRecent.textContent, /offset 67.*73 checked.*3 scored.*will retry/);
+  assert.match(fields.lsstHealthRecovery.textContent, /2 queued.*5 failed attempts.*Ready to retry/);
+  assert.doesNotMatch(fields.lsstHealthRecovery.textContent, /secret/);
+  assert.match(fields.lsstHealthAudit.textContent, /Waiting for a page/);
+  ctx.renderLsstStreamHealth({ backfill_audit: {
+    recent_scan: { completed_utc: '2026-12-25T13:55:00Z' }, recovery: { queued: 0, scored: 2 },
+  } });
+  assert.match(fields.lsstHealthRecent.textContent, /Last completed .*13:55:00 UTC/);
+  assert.match(fields.lsstHealthRecovery.textContent, /0 queued.*2 scored/);
+  assert.doesNotMatch(fields.lsstHealthRecovery.textContent, /Ready to retry/);
+});

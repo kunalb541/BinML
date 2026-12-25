@@ -112,6 +112,20 @@ def _safe_json_obj(resp: httpx.Response) -> Dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
+def _is_rubin_locus(props: dict, *, skip_solar_system: bool) -> bool:
+    """Include multi-survey loci even when the newest alert is not Rubin."""
+    survey = props.get("survey")
+    lsst = survey.get("lsst") if isinstance(survey, dict) else None
+    if isinstance(lsst, dict):
+        dia, ss = bool(lsst.get("dia_object_id")), bool(lsst.get("ss_object_id"))
+        if skip_solar_system and ss and not dia:
+            return False
+        has_lsst = dia or (ss and not skip_solar_system)
+    else:
+        has_lsst = bool(lsst)
+    return has_lsst or str(props.get("newest_alert_id") or "").startswith("lsst:")
+
+
 def _build_antares_es_query(
     tag: str,
     *,
@@ -238,19 +252,7 @@ def fetch_antares_lsst_loci(
                 if row_mjd is not None:
                     newest_mjd_seen = row_mjd if newest_mjd_seen is None else max(newest_mjd_seen, row_mjd)
                     oldest_mjd_seen = row_mjd if oldest_mjd_seen is None else min(oldest_mjd_seen, row_mjd)
-                newest_id = str(props.get("newest_alert_id") or "")
-                survey_map = props.get("survey") if isinstance(props.get("survey"), dict) else {}
-                lsst_survey = survey_map.get("lsst")
-                is_pure_ss = isinstance(lsst_survey, dict) and bool(lsst_survey.get("ss_object_id")) and not bool(lsst_survey.get("dia_object_id"))
-                if skip_solar_system and is_pure_ss:
-                    continue
-                has_lsst_survey = bool(lsst_survey) and (
-                    not isinstance(lsst_survey, dict)
-                    or bool(lsst_survey.get("dia_object_id"))
-                    or (not skip_solar_system and bool(lsst_survey.get("ss_object_id")))
-                )
-                # Keep strictly loci with genuine Vera C. Rubin / LSST photometry (supports both LSST-only and multi-survey Galactic VSX loci)
-                if not newest_id.startswith("lsst:") and not has_lsst_survey:
+                if not _is_rubin_locus(props, skip_solar_system=skip_solar_system):
                     continue
                 seen.add(lid)
                 if skip_known and lid in skip_known:
@@ -286,6 +288,7 @@ def fetch_antares_locus_alerts_and_cats(
     *,
     api_base: str = ANTARES_V2_API_BASE,
     client: Optional[httpx.Client] = None,
+    audit_properties: Optional[dict] = None,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Fetch alert history and catalog cross-matches for one ANTARES v2 locus (skips redundant `/loci/{id}` GET)."""
     own = client is None
@@ -298,7 +301,13 @@ def fetch_antares_locus_alerts_and_cats(
     try:
         r_al = cli.get(f"{base}/loci/{lid_q}/alerts")
         r_al.raise_for_status()
-        alerts = [a for a in (_safe_json_obj(r_al).get("data") or []) if isinstance(a, dict)]
+        if audit_properties is None:
+            alerts = [a for a in (_safe_json_obj(r_al).get("data") or []) if isinstance(a, dict)]
+        else:
+            alerts = _checked_antares_data(r_al, lid, collection=True)
+            expected = audit_properties.get("num_alerts", len(alerts))
+            if type(expected) is not int or expected != len(alerts):
+                raise ValueError("ANTARES history count differs from the search snapshot")
 
         cat_matches: List[Dict[str, Any]] = []
         try:
@@ -377,6 +386,7 @@ def tokenize_antares_v2_lsst_locus(
     horizon_days: Optional[float] = None,
     max_len: int = MAX_SEQ_LEN_LSST,
     filter_artifacts: bool = True,
+    require_complete: bool = False,
 ) -> Dict[str, Any]:
     """Convert an ANTARES v2 Rubin/LSST locus + alerts + catalog matches into `BinML-LSST` tensors."""
     mjds: List[float] = []
@@ -412,10 +422,10 @@ def tokenize_antares_v2_lsst_locus(
         b_raw = p.get("lsst_diaSource_band") or p.get("ant_passband")
         fl = _valid_float(p.get("lsst_diaSource_psfFlux"))
         fe = _valid_float(p.get("lsst_diaSource_psfFluxErr"), 1e-9, 1e15)
-        if t is None or b_raw is None or fl is None or fe is None:
-            continue
         b = str(b_raw).strip().lower()
-        if b not in ("u", "g", "r", "i", "z", "y"):
+        if t is None or fl is None or fe is None or b not in ("u", "g", "r", "i", "z", "y"):
+            if require_complete:
+                raise ValueError("Incomplete Rubin photometry")
             continue
         key = (b, round(t, 4))
         if key in seen_keys:
@@ -765,6 +775,140 @@ def fetch_antares_magnitude_lightcurve(
             cli.close()
 
 
+def _checked_antares_data(response: httpx.Response, lid: str, *, collection: bool):
+    """A partial v2 page or an HTTP 200 error envelope cannot close a retry."""
+    if response.status_code != 200 or "content-range" in response.headers:
+        raise ValueError("Incomplete ANTARES response")
+    packet = _safe_json_obj(response)
+    data = packet.get("data")
+    if packet.get("error") or packet.get("errors") or (packet.get("links") or {}).get("next"):
+        raise ValueError("ANTARES error or incomplete page")
+    if not collection:
+        if not isinstance(data, dict) or data.get("id") != lid or data.get("locus_id", lid) != lid:
+            raise ValueError("Mismatched ANTARES locus")
+        return data
+    count = (packet.get("meta") or {}).get("count")
+    if (not isinstance(data, list) or type(count) is not int or count != len(data)
+            or any(not isinstance(row, dict) or row.get("locus_id", lid) != lid
+                   or not isinstance(row.get("properties"), dict) for row in data)):
+        raise ValueError("Incomplete ANTARES collection")
+    return data
+
+
+def _check_history(alerts: list, props: dict, latest: float, oid: str) -> int:
+    """Verify the latest alert, all identities and the count against the locus snapshot."""
+    if len(alerts) != props["num_alerts"]:
+        raise ValueError("ANTARES history changed or truncated")
+    seen = set()
+    rubin = 0
+    newest = props["newest_alert_id"]
+    for alert in alerts:
+        aid = alert.get("id")
+        epoch = _valid_float(alert.get("mjd"), 40000, 90000)
+        if (not isinstance(aid, str) or not aid or aid in seen or epoch is None
+                or epoch > latest + 1e-4 or (aid == newest and abs(epoch - latest) > 1e-4)):
+            raise ValueError("Inconsistent ANTARES alert")
+        seen.add(aid)
+        p = alert["properties"]
+        is_rubin = p.get("ant_survey") == 4 or "lsst_diaSource_psfFlux" in p
+        if is_rubin != aid.startswith("lsst:"):
+            raise ValueError("Inconsistent ANTARES survey")
+        if not is_rubin:
+            continue
+        rubin += 1
+        source_id = _exact_rubin_id(p.get("lsst_diaSource_diaSourceId", aid[5:]))
+        mjd = _valid_float(p.get("lsst_diaSource_midpointMjdTai", p.get("ant_mjd", epoch)), 40000, 90000)
+        if (p.get("ant_survey", 4) != 4 or not source_id or aid != f"lsst:{source_id}"
+                or _exact_rubin_id(p.get("lsst_diaSource_diaObjectId")) != oid
+                or mjd is None or abs(mjd - epoch) > 1e-4):
+            raise ValueError("Inconsistent Rubin identity or epoch")
+    if newest not in seen or not rubin:
+        raise ValueError("Missing expected ANTARES alert")
+    return rubin
+
+
+def retry_antares_locus(
+    store: LSSTAlertStore,
+    scorer: OnnxLSSTEnsembleScorer,
+    locus_id: str,
+    *,
+    client: httpx.Client,
+    stop_event: Optional[threading.Event] = None,
+) -> str:
+    """Retry one historical locus without moving the page cursor or writing poll timestamps."""
+    def stopped():
+        return stop_event is not None and stop_event.is_set()
+
+    if stopped():
+        return "stopped"
+    if (not isinstance(locus_id, str) or not _SAFE_LOCUS_ID_RE.fullmatch(locus_id)
+            or ".." in locus_id or locus_id.startswith(".")):
+        return "failed"
+    try:
+        # The direct v2 endpoint uses id/internal_properties, unlike the search index.
+        url = f"{ANTARES_V2_API_BASE}/loci/{quote(locus_id, safe='')}"
+        loc = _checked_antares_data(client.get(url), locus_id, collection=False)
+        if stopped():
+            return "stopped"
+        props = loc["internal_properties"]
+        latest = _valid_float(props.get("newest_alert_observation_time"), 40000, 90000)
+        newest = props.get("newest_alert_id")
+        if (latest is None or not isinstance(newest, str) or ":" not in newest
+                or type(props.get("num_alerts")) is not int or props["num_alerts"] < 1
+                or not isinstance(props.get("survey"), dict) or not props["survey"]
+                or _valid_float(loc.get("ra"), 0, 360) is None
+                or _valid_float(loc.get("dec"), -90, 90) is None):
+            return "failed"
+        if not _is_rubin_locus(props, skip_solar_system=True):
+            return "filtered"
+        # Never merge multiple distinct DIA objects into one recovered light curve.
+        ids = props["survey"]["lsst"]["dia_object_id"]
+        oid = _exact_rubin_id(ids[0]) if isinstance(ids, list) and len(ids) == 1 else None
+        if not oid:
+            return "failed"
+
+        def saved(epoch):
+            return store._exec_read(lambda con: con.execute(
+                """SELECT 1 FROM lsst_alerts WHERE (fink_main_label=? OR dia_object_id IN (?,?))
+                   AND latest_mjd >= ? LIMIT 1""",
+                (f"ANTARES:{locus_id}", locus_id, oid, epoch - 1e-4),
+            ).fetchone()) is not None
+
+        if saved(latest):
+            return "unchanged"
+        alerts = _checked_antares_data(client.get(url + "/alerts"), locus_id, collection=True)
+        if stopped():
+            return "stopped"
+        rubin = _check_history(alerts, props, latest, oid)
+        cats = _checked_antares_data(client.get(url + "/catalog-matches"), locus_id, collection=True)
+        if stopped():
+            return "stopped"
+        if any(not c.get("catalog_name") for c in cats):
+            return "failed"
+        tok = tokenize_antares_v2_lsst_locus(
+            loc, alerts, cats, use_v2_meta=bool(getattr(scorer, "is_v2", False)), require_complete=True,
+        )
+        meta = tok["live_meta"]
+        if not tok.get("n_valid"):
+            return "filtered" if meta["n_filtered_artifacts"] == rubin else "failed"
+        if meta["dia_object_id"] != oid or meta["antares_locus_id"] != locus_id:
+            return "failed"
+        # The newest usable Rubin point can predate a ZTF alert or a rejected artifact.
+        if saved(meta["latest_mjd"]):
+            return "unchanged"
+        score = scorer.score_one(tok)
+        if stopped():
+            return "stopped"
+        written = store.upsert_alert(
+            dia_object_id=oid, score=score, live_meta=meta, raw_photometry=tok["raw_photometry"],
+            fink_tag="antares:rubin_all", source_broker="antares", only_if_newer=True,
+        )
+        return "scored" if written else "unchanged"
+    except Exception as exc:
+        log.debug("ANTARES recovery failed (%s)", type(exc).__name__)
+        return "stopped" if stopped() else "failed"
+
+
 def poll_live_antares_lsst(
     store: LSSTAlertStore,
     scorer: OnnxLSSTEnsembleScorer,
@@ -858,7 +1002,10 @@ def poll_live_antares_lsst(
 
             def _fetch_one(pair: Tuple[str, Dict[str, Any]]) -> Tuple[str, Dict[str, Any], List[Dict[str, Any]], List[Dict[str, Any]]]:
                 lid_i, loc_i = pair
-                al_i, cats_i = fetch_antares_locus_alerts_and_cats(lid_i, api_base=api_base, client=cli)
+                al_i, cats_i = fetch_antares_locus_alerts_and_cats(
+                    lid_i, api_base=api_base, client=cli,
+                    audit_properties=loc_i.get("properties", {}) if audit_backfill else None,
+                )
                 return lid_i, loc_i, al_i, cats_i
 
             # Process in modest chunks so RAM stays tiny (<2 MB) and stop_event responds rapidly
