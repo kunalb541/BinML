@@ -1,13 +1,16 @@
 """Persistent catalog accounting and bounded recovery, offline."""
 import asyncio
 from contextlib import closing
+from email.utils import formatdate
 from threading import Event
 import time
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from broker import lsst_bulk as bulk, lsst_retries as retry
+from broker.catalogs import CatalogMatcher
 from broker.lsst_db import LSSTAlertStore
 
 
@@ -166,3 +169,140 @@ def test_vsx_deadline_keeps_completed_lookups(store, monkeypatch):
                                           [(11, 22), (11.5, 22)], now))
     assert rows[0] == _ok("VSX") and rows[1]["status"] == "error"
     assert status["direct_ok"] and status["direct_ready"]
+
+
+def test_full_vsx_cache_does_not_evict_field_cooldown(store, monkeypatch):
+    _queue(store, 1, "VSX")
+    store._exec_write(lambda c: c.execute("UPDATE lsst_catalog_retry SET archive_due=0"))
+    now = int(time.time()) + 10
+    cached = {f"vsx_{i * 2 + 1}_13": now + 86000 for i in range(64)}
+    store.set_state(bulk._VSX_CACHE, cached)
+    store.set_state("vsx_direct_after", now + 900)
+    requests = []
+
+    async def unavailable(client, x, y):
+        requests.append((x, y))
+        return None
+
+    monkeypatch.setattr(bulk, "fetch_tile", unavailable)
+    asyncio.run(bulk._vsx(store, None, None, [], now))
+    _, stats = asyncio.run(bulk._vsx(store, None, None, [(11, 22)], now + 60))
+    assert requests == [(11, 23)] and stats["archive_retry_after_seconds"] == 1740
+    assert store.get_state(bulk._VSX_CACHE) == cached
+    assert bulk._due(store, "VSX", 1)[0]["archive_due"] == now + 1800
+
+
+@pytest.mark.parametrize("header,delay", [("1", 300), ("1300", 1300), ("9999999", 86400), ("bad", 300)])
+def test_simbad_submission_respects_retry_after_and_redacts_failures(store, header, delay):
+    _queue(store, 1, "SIMBAD")
+    now = int(time.time()) + 10
+    calls = []
+
+    def respond(request):
+        calls.append(request.method)
+        return httpx.Response(503, headers={"Retry-After": header}, text="private response")
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            _, first = await bulk._simbad(store, client, [], now)
+            _, later = await bulk._simbad(store, client, [], now + 90)
+            assert first["reason"] == later["reason"] == "http_503"
+            assert first["operation"] == "submit" and first["retry_after_seconds"] == delay
+            assert later["state"] == "cooldown" and later["retry_after_seconds"] == delay - 90
+            assert "private" not in str((first, later))
+    asyncio.run(run())
+    assert calls == ["POST"]
+
+
+def test_simbad_transient_poll_pauses_existing_job_and_resumes(store):
+    _queue(store, 1, "SIMBAD")
+    now = int(time.time()) + 10
+    store.set_state(bulk._SIM_JOB, dict(id="private-job", created=now, targets=[["1", 11, 22, 61000]]))
+    calls = []
+    replies = iter([httpx.Response(429, headers={"Retry-After": "600"}),
+                    httpx.Response(200, text="COMPLETED"), httpx.Response(200, json={"data": []}),
+                    httpx.Response(303)])
+
+    def respond(request):
+        calls.append(request.method)
+        return next(replies)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            _, stats = await bulk._simbad(store, client, [], now)
+            assert stats["reason"] == "http_429" and stats["operation"] == "poll"
+            assert stats["state"] == "pending" and "private-job" not in str(stats)
+            assert (await bulk._simbad(store, client, [], now + 599))[1]["state"] == "cooldown"
+            assert calls == ["GET"] and store.get_state(bulk._SIM_JOB)["id"] == "private-job"
+            assert (await bulk._simbad(store, client, [], now + 600))[1]["repaired"] == 1
+
+    asyncio.run(run())
+    assert calls == ["GET", "GET", "GET", "DELETE"]
+
+
+def test_concurrent_failures_have_independent_diagnostics(store, monkeypatch):
+    now = 1900000000
+    monkeypatch.setattr(time, "time", lambda: now)
+    _queue(store, 1, "SIMBAD")
+    store.set_state(bulk._VSX_CACHE, {"vsx_11_23": now + 3600})
+
+    async def respond(request):
+        await asyncio.sleep(0)
+        if request.method == "POST":
+            return httpx.Response(503, headers={"Retry-After": formatdate(now + 600, usegmt=True)})
+        raise httpx.ReadTimeout("private")
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            return await asyncio.gather(bulk._simbad(store, client, [], now),
+                                        bulk._vsx(store, CatalogMatcher(), client, [(11, 22)], now))
+
+    (_, sim), (_, vsx) = asyncio.run(run())
+    assert sim["reason"] == "http_503" and sim["retry_after_seconds"] == 600
+    assert vsx["direct_reason"] == "timeout" and vsx["direct_retry_after_seconds"] == 900
+    assert "private" not in str((sim, vsx))
+
+
+def test_vsx_retry_after_separates_archive_and_direct_across_fields(store):
+    now = int(time.time()) + 10
+    calls = []
+
+    def respond(request):
+        calls.append(request.url.host)
+        if request.url.host == "vizier.idia.ac.za":
+            return httpx.Response(503, headers={"Retry-After": "2400"})
+        return httpx.Response(429, headers={"Retry-After": "1900"})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            _, stats = await bulk._vsx(store, CatalogMatcher(), client, [(11, 22)], now)
+            assert stats["archive_reason"] == "http_503" and stats["archive_retry_after_seconds"] == 2400
+            assert stats["direct_reason"] == "http_429" and stats["direct_retry_after_seconds"] == 1900
+            await bulk._vsx(store, CatalogMatcher(), client, [(35, 22)], now + 1200)
+    asyncio.run(run())
+    assert calls == ["vizier.idia.ac.za", "vsx.aavso.org"]
+
+
+def test_idle_vsx_retry_after_applies_to_subsequent_cycle(tmp_path, monkeypatch):
+    path = tmp_path / "idle.db"
+    calls = []
+    now = int(time.time())
+
+    def respond(request):
+        calls.append(request.url.host)
+        return httpx.Response(503, headers={"Retry-After": "3600"})
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient",
+                        lambda **kw: client(transport=httpx.MockTransport(respond), **kw))
+    stage = {"catalog_jobs": {"VSX": {"direct_ready": True}}}
+    with closing(LSSTAlertStore(path)) as db:
+        _queue(db, 1, "VSX")
+        result = retry.retry_during_idle(db, CatalogMatcher(), stage, Event())
+        assert result["last"]["failed"] == 1 and db.get_state("vsx_direct_after") >= now + 3600
+    with closing(LSSTAlertStore(path)) as db:
+        _queue(db, 2, "VSX")
+        status = retry.retry_during_idle(db, CatalogMatcher(), stage, Event())
+        assert status["last"]["attempted"] == 0
+        assert db.get_state("vsx_direct_reason") == "http_503"
+    assert calls == ["vsx.aavso.org"]

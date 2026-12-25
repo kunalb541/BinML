@@ -81,6 +81,57 @@ test('switching preview kind during decoding keeps the newer image and its pinne
   URL.revokeObjectURL(img.src);
 });
 
+function curveFixture() {
+  const { ctx, requests } = fixture();
+  const fields = {};
+  const lsst = vm.runInNewContext('state.lsst', ctx);
+  lsst.selectedOid = oid;
+  ctx.document.getElementById = id => (fields[id] ??= {
+    classList: { add() {}, remove() {}, toggle() {} }, on() {},
+  });
+  ctx.resetLsstEpochCutout = ctx.renderLsstProbCurve = () => {};
+  ctx.Plotly = ctx.window.Plotly = { react(el, traces, layout) { Object.assign(el, { traces, layout }); } };
+  const item = { dia_object_id: oid, latest_mjd: point.mjd, n_valid_obs: 1, updated_at: '2026-12-25T15:00:00Z' };
+  const revised = { ...item, updated_at: '2026-12-25T15:12:00Z' };
+  const curve = { dia_object_id: oid, mjd: [point.mjd], band: ['i'], mag: [20], dia_source_id: [point.dsid] };
+  return { ctx, fields, lsst, requests, item, revised, curve };
+}
+
+test('a repaired Rubin history invalidates cached IDs even with unchanged observation time and count', async () => {
+  const { ctx, lsst, requests, item, revised, curve } = curveFixture();
+  ctx.apiJson = async url => {
+    requests.push(url);
+    return requests.length === 1 ? { ...curve, dia_source_id: [null] } : curve;
+  };
+  await ctx.renderLsstAntaresGraph(item);
+  await ctx.renderLsstAntaresGraph({ ...item });
+  assert.equal(requests.length, 1);
+  assert.equal(lsst.epochPoints[0].dsid, '');
+  await ctx.renderLsstAntaresGraph(revised);
+  assert.equal(requests.length, 2);
+  assert.equal(lsst.epochPoints[0].dsid, point.dsid);
+  assert.equal(lsst.antaresCache[oid].itemUpdatedAt, revised.updated_at);
+});
+
+test('stale ANTARES responses and errors cannot overwrite a newer refresh for the same Rubin ID', async () => {
+  const { ctx, lsst, fields, requests, item, revised, curve } = curveFixture();
+  ctx.apiJson = () => new Promise((resolve, reject) => requests.push({ resolve, reject }));
+  const first = ctx.renderLsstAntaresGraph(item);
+  const second = ctx.renderLsstAntaresGraph(item, { forceRefresh: true });
+  const latest = ctx.renderLsstAntaresGraph(revised, { forceRefresh: true });
+  requests[0].reject(Error('stale'));
+  await first;
+  assert.equal(fields.btnLsstGraphRefresh.disabled, true);
+  assert.match(fields.lsstLcPlot.layout.annotations[0].text, /Refreshing/);
+  requests[2].resolve(curve);
+  await latest;
+  requests[1].resolve({ ...curve, dia_source_id: ['123'] });
+  await second;
+  assert.equal(fields.btnLsstGraphRefresh.disabled, false);
+  assert.equal(lsst.epochPoints[0].dsid, point.dsid);
+  assert.equal(lsst.antaresCache[oid].payload, curve);
+});
+
 test('only show a model cutout when the selected result used it', () => {
   const { ctx, caption } = fixture();
   const model = { top_class: 'EB', dia_source_id: point.dsid, stamp_meta: { psf_flux_njy: -27 } };
@@ -117,19 +168,64 @@ test('recent scans, retries and older pages have independent progress', () => {
   const fields = {};
   ctx.document.getElementById = id => (fields[id] ??= {});
   ctx.renderLsstStreamHealth({ backfill_audit: {
-    recent_scan: { cursor: { offset: 67 }, last_page: { fetch_errors: 1 }, scanned: 73, scored: 3 },
+    recent_scan: { cursor: { offset: 67 }, last_page: { fetch_errors: 1 }, scanned: 73, scored: 3, extra_objects: 2 },
     recovery: { queued: 2, failed: 5, next_due_utc: '2000-01-01T00:00:00Z', locus_id: 'secret' },
   } });
-  assert.match(fields.lsstHealthRecent.textContent, /offset 67.*73 checked.*3 scored.*will retry/);
-  assert.match(fields.lsstHealthRecovery.textContent, /2 queued.*5 failed attempts.*Ready to retry/);
-  assert.doesNotMatch(fields.lsstHealthRecovery.textContent, /secret/);
+  assert.match(fields.lsstHealthRecent.textContent, /offset 67.*73 checked.*3 loci scored.*2 additional Rubin objects.*will retry/);
+  assert.match(fields.lsstHealthRecovery.textContent, /2 queued.*5 failed attempts.*Retry due/);
+  assert.doesNotMatch(fields.lsstHealthRecovery.textContent, /secret|0 scored/);
   assert.match(fields.lsstHealthAudit.textContent, /Waiting for a page/);
   ctx.renderLsstStreamHealth({ backfill_audit: {
     recent_scan: { completed_utc: '2026-12-25T13:55:00Z' }, recovery: { queued: 0, scored: 2 },
   } });
   assert.match(fields.lsstHealthRecent.textContent, /Last completed .*13:55:00 UTC/);
   assert.match(fields.lsstHealthRecovery.textContent, /0 queued.*2 scored/);
-  assert.doesNotMatch(fields.lsstHealthRecovery.textContent, /Ready to retry/);
+  assert.doesNotMatch(fields.lsstHealthRecovery.textContent, /Retry due/);
+});
+
+test('history checks describe the i-band screen, verified subset and remaining work without inferring coverage', () => {
+  const { ctx } = fixture();
+  const fields = {};
+  ctx.document.getElementById = id => (fields[id] ??= {});
+  const render = (history_audit, total_objects) => {
+    ctx.renderLsstStreamHealth({ history_audit, total_objects });
+    return fields.lsstHealthHistory.textContent;
+  };
+  const summary = render({ screened: 80, eligible: 16, verified: 6, recovered: 2,
+    pending: 4, deferred: 3, review: 1, unsupported: 2, checked_utc: '2026-12-25T12:10:00Z' }, 200);
+  assert.match(summary, /80 of 200 stored objects screened/);
+  assert.match(summary, /16 eligible · ≥10 distinct i-band detection epochs spanning ≥30 days/);
+  assert.match(summary, /6 verified \(including 2 recovered\).*object and source IDs on every detection/);
+  assert.match(summary, /4 awaiting first check.*3 waiting for provider.*1 awaiting review.*2 without suitable ANTARES history/);
+  assert.match(summary, /Last check 2026-12-25 12:10:00 UTC/);
+  assert.doesNotMatch(summary, /microlensing|%/i);
+  assert.equal(render({ screened: 0, verified: '1', pending: null }), '0 stored objects screened');
+  assert.equal(render({ screened: 1, deferred: -1 }, 0), '1 stored object screened');
+  assert.match(render({ eligible: 0, verified: 0, recovered: 0 }), /0 verified \(including 0 recovered\)/);
+  assert.equal(render(), 'Waiting for a history check');
+});
+
+test('catalog status separates SIMBAD polling, VSX direct and archive pauses without exposing provider text', () => {
+  const { ctx } = fixture();
+  const fields = {};
+  ctx.document.getElementById = id => (fields[id] ??= {});
+  const render = catalog_jobs => {
+    ctx.renderLsstStreamHealth({ last_sync_cycle: { stage_b: { catalog_jobs } } });
+    return fields.lsstHealthCatalogJobs.textContent;
+  };
+  const summary = render({
+    SIMBAD: { state: 'pending', operation: 'poll', reason: 'http_503', retry_after_seconds: 120 },
+    VSX: { state: 'cached', direct_ready: false, direct_reason: 'http_429', direct_retry_after_seconds: 70,
+      archive_reason: 'network', archive_retry_after_seconds: 45, error: 'private' },
+  });
+  assert.match(summary, /SIMBAD · awaiting results · poll · HTTP 503 · 120 s wait at last check/);
+  assert.match(summary, /VSX · using saved archive · direct lookup paused · HTTP 429 · 70 s.*archive · connection error · 45 s/);
+  assert.doesNotMatch(summary, /private/);
+  assert.equal(render({ SIMBAD: { state: 'failed', operation: 'submit', reason: 'http_502' } }),
+    'SIMBAD · request failed · submission · HTTP 502');
+  assert.equal(render({ SIMBAD: { state: 'completed', operation: 'private', reason: 'private', retry_after_seconds: -1 },
+    VSX: { state: 'cached', direct_ready: false } }),
+    'SIMBAD · completed\nVSX · using saved archive · direct lookup paused');
 });
 
 test('backfill reports additional Rubin objects separately from scored loci', () => {

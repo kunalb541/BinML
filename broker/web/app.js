@@ -2616,6 +2616,44 @@ function tnsSyncLabel(catalog) {
   }
 }
 
+function lsstHistorySummary({ history_audit: audit, total_objects: total }) {
+  const measured = n => Number.isSafeInteger(n) && n >= 0;
+  const lines = [];
+  if (measured(audit?.screened)) {
+    const of = measured(total) && total >= audit.screened ? ` of ${total.toLocaleString()}` : '';
+    const unit = (of ? total : audit.screened) === 1 ? 'object' : 'objects';
+    lines.push(`${audit.screened.toLocaleString()}${of} stored ${unit} screened`);
+  }
+  if (measured(audit?.eligible)) {
+    lines.push(`${audit.eligible.toLocaleString()} eligible · ≥10 distinct i-band detection epochs spanning ≥30 days`);
+  }
+  if (measured(audit?.verified)) {
+    const recovered = measured(audit.recovered) && audit.recovered <= audit.verified
+      ? ` (including ${audit.recovered.toLocaleString()} recovered)` : '';
+    lines.push(`${audit.verified.toLocaleString()} verified${recovered} · object and source IDs on every detection`);
+  }
+  const remaining = [];
+  for (const [key, label] of [['pending', 'awaiting first check'], ['deferred', 'waiting for provider'],
+    ['review', 'awaiting review'], ['unsupported', 'without suitable ANTARES history']]) {
+    if (measured(audit?.[key])) remaining.push(`${audit[key].toLocaleString()} ${label}`);
+  }
+  if (remaining.length) lines.push(remaining.join(' · '));
+  const checked = lsstUtcStamp(audit?.checked_utc);
+  if (checked !== '—') lines.push(`Last check ${checked}`);
+  return lines.join('\n') || 'Waiting for a history check';
+}
+
+function catalogCheckNote(operation, reason, seconds) {
+  // The pause was sampled during the job. It isn't a live countdown.
+  const reasons = { timeout: 'timed out', network: 'connection error',
+    invalid_response: 'invalid response', job_error: 'job failed' };
+  const http = typeof reason === 'string' && /^http_([45]\d{2})$/.exec(reason);
+  const issue = http ? `HTTP ${http[1]}` : (typeof reason === 'string' && Object.hasOwn(reasons, reason) ? reasons[reason] : '');
+  const pause = Number.isFinite(seconds) && seconds > 0 ? `${Math.ceil(seconds).toLocaleString()} s wait at last check` : '';
+  if (!issue && !pause) return '';
+  return [operation, issue, pause].filter(Boolean).join(' · ');
+}
+
 function renderLsstStreamHealth(alerts) {
   const count = n => Number.isFinite(n) ? n.toLocaleString() : '—';
   const duration = n => Number.isFinite(n) ? `${n.toFixed(1)} s` : '—';
@@ -2646,12 +2684,13 @@ function renderLsstStreamHealth(alerts) {
 
   const audit = alerts.backfill_audit;
   const totals = audit?.totals;
+  const scoredLoci = page => `${count(page.scored)} ${page.scored === 1 ? 'locus' : 'loci'} scored` +
+    (Number.isSafeInteger(page.extra_objects) && page.extra_objects > 0
+      ? ` · ${count(page.extra_objects)} additional Rubin object${page.extra_objects === 1 ? '' : 's'}` : '');
   setText('lsstHealthAudit', audit?.pages && totals
     ? `Rolling window · ${count(audit.pages)} / ${count(audit.page_limit)} pages · ` +
       `${count(totals.scanned)} scanned · ${count(totals.filtered)} filtered · ${count(totals.duplicates)} duplicates · ` +
-      `${count(totals.scored)} ${totals.scored === 1 ? 'locus' : 'loci'} scored · ` +
-      (Number.isSafeInteger(totals.extra_objects) && totals.extra_objects > 0
-        ? `${count(totals.extra_objects)} additional Rubin object${totals.extra_objects === 1 ? '' : 's'} · ` : '') +
+      `${scoredLoci(totals)} · ` +
       `${count(totals.failed)} failed · ${count(totals.fetch_errors)} fetch errors · ` +
       `${count(audit.retained_failed_ids)} failed IDs retained`
     : 'Waiting for a page');
@@ -2661,23 +2700,26 @@ function renderLsstStreamHealth(alerts) {
   if (recent?.cursor) scan.push(`In progress · offset ${count(recent.cursor.offset)}`);
   if (recent?.completed_utc) scan.push(`Last completed ${stamp(recent.completed_utc)}`);
   if (recent?.last_page) {
-    scan.push(`${count(recent.scanned)} checked · ${count(recent.scored)} scored across all passes`);
+    scan.push(`${count(recent.scanned)} checked · ${scoredLoci(recent)} across all passes`);
     if (recent.last_page.fetch_errors) scan.push('Page unavailable · will retry');
   }
   setText('lsstHealthRecent', scan.join(' · ') || 'Waiting for a scan');
   const recovery = audit?.recovery;
   if (recovery) {
-    const detail = [`${count(recovery.queued)} queued`, `${count(recovery.scored ?? 0)} scored`,
-      `${count(recovery.unchanged ?? 0)} already up to date`, `${count(recovery.filtered ?? 0)} filtered`];
-    if (recovery.failed) detail.push(`${count(recovery.failed)} failed attempts`);
-    if (recovery.queued && recovery.next_due_utc) {
-      detail.push(Date.parse(recovery.next_due_utc) <= Date.now()
-        ? 'Ready to retry' : `Next retry after ${stamp(recovery.next_due_utc)}`);
+    const detail = [];
+    for (const [key, label] of [['queued', 'queued'], ['scored', 'scored'], ['unchanged', 'already up to date'],
+      ['filtered', 'filtered'], ['failed', 'failed attempts']]) {
+      if (Number.isSafeInteger(recovery[key])) detail.push(`${count(recovery[key])} ${label}`);
     }
-    setText('lsstHealthRecovery', detail.join(' · '));
+    if (recovery.queued > 0 && stamp(recovery.next_due_utc) !== '—') {
+      detail.push(Date.parse(recovery.next_due_utc) <= Date.now()
+        ? 'Retry due' : `Next retry after ${stamp(recovery.next_due_utc)}`);
+    }
+    setText('lsstHealthRecovery', detail.join(' · ') || 'Waiting for the queue');
   } else {
     setText('lsstHealthRecovery', 'Waiting for the queue');
   }
+  setText('lsstHealthHistory', lsstHistorySummary(alerts));
 
   const tns = alerts.tns_catalog;
   const sync = [tnsSyncLabel(tns)];
@@ -2716,8 +2758,16 @@ function renderLsstStreamHealth(alerts) {
     if (Number.isFinite(job.live)) parts.push(`${count(job.live)} live`);
     if (Number.isFinite(job.repaired)) parts.push(`${count(job.repaired)} repaired`);
     if (job.rotated) parts.push(`${count(job.rotated)} rescheduled`);
-    if (label === 'VSX' && job.direct_ready === false) parts.push('direct lookup paused');
-    lines.push(parts.join(' · '));
+    if (source === 'SIMBAD') {
+      const step = job.operation === 'submit' ? 'submission' : job.operation === 'poll' ? 'poll' : '';
+      parts.push(catalogCheckNote(step, job.reason, job.retry_after_seconds));
+    } else if (source === 'VSX') {
+      const direct = job.direct_ready === false ? 'direct lookup paused' : 'direct lookup';
+      parts.push(catalogCheckNote(direct, job.direct_reason, job.direct_retry_after_seconds) ||
+        (job.direct_ready === false ? direct : ''));
+      parts.push(catalogCheckNote('archive', job.archive_reason, job.archive_retry_after_seconds));
+    }
+    lines.push(parts.filter(Boolean).join(' · '));
   }
   setText('lsstHealthCatalogJobs', lines.join('\n') || 'Waiting for catalog results');
 
@@ -4081,20 +4131,23 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
   resetLsstEpochCutout();
   document.getElementById('lsstNegativeFluxNote')?.classList.add('hidden');
   setText('lsstGraphSourceNote', '');
+  setText('lsstObsCountBadge', '');
   renderLsstProbCurve(item);
 
   if (state.lsst.antaresAbort) state.lsst.antaresAbort.abort();
   const ctrl = new AbortController();
   state.lsst.antaresAbort = ctrl;
+  // A repair can change point identities without adding observations.
+  const itemUpdatedAt = item.updated_at;
+  const current = () => !ctrl.signal.aborted && state.lsst.selectedOid === oid && item.updated_at === itemUpdatedAt;
 
-  if (forceRefresh) {
-    delete state.lsst.antaresCache[oid];
-    refBtn?.classList.add('is-spinning');
-    if (refBtn) refBtn.disabled = true;
-  }
+  if (forceRefresh) delete state.lsst.antaresCache[oid];
+  refBtn?.classList.toggle('is-spinning', forceRefresh);
+  if (refBtn) refBtn.disabled = forceRefresh;
 
   const cached = state.lsst.antaresCache[oid];
-  let data = cached?.latestMjd === item.latest_mjd && cached?.nObs === item.n_valid_obs ? cached?.payload : null;
+  let data = cached?.itemUpdatedAt === itemUpdatedAt && cached?.latestMjd === item.latest_mjd &&
+    cached?.nObs === item.n_valid_obs ? cached?.payload : null;
   if (!data) {
     plotEl.classList.remove('hidden');
     if (window.Plotly) {
@@ -4106,11 +4159,11 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
     try {
       const qs = forceRefresh ? '?refresh=1' : '';
       data = await apiJson(`/api/v1/lsst/alerts/${encodeURIComponent(oid)}/antares-lightcurve${qs}`, { signal: ctrl.signal });
-      if (ctrl.signal.aborted || state.lsst.selectedOid !== oid) return;
+      if (!current()) return;
       if (data.dia_object_id != null && String(data.dia_object_id) !== oid) throw Error('Mismatched Rubin object');
-      state.lsst.antaresCache[oid] = { latestMjd: item.latest_mjd, nObs: item.n_valid_obs, payload: data };
+      state.lsst.antaresCache[oid] = { itemUpdatedAt, latestMjd: item.latest_mjd, nObs: item.n_valid_obs, payload: data };
     } catch (err) {
-      if (err.name === 'AbortError') return;
+      if (err.name === 'AbortError' || !current()) return;
       if (window.Plotly) {
         Plotly.react(plotEl, [], {
           paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)', font: PLOTLY_FONT,
@@ -4119,12 +4172,14 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
       }
       return;
     } finally {
-      refBtn?.classList.remove('is-spinning');
-      if (refBtn) refBtn.disabled = false;
+      if (state.lsst.antaresAbort === ctrl && refBtn) {
+        refBtn.classList.remove('is-spinning');
+        refBtn.disabled = false;
+      }
     }
   }
 
-  if (state.lsst.selectedOid !== oid) return;
+  if (!current()) return;
 
   // Upgrade the ANTARES Portal link directly to the exact ANTARES locus URL once resolved
   if (data.antares_locus_id) {
@@ -4280,7 +4335,7 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
     plotEl.removeAllListeners('plotly_click');
   }
   plotEl.on('plotly_click', (evt) => {
-    if (ctrl.signal.aborted || state.lsst.selectedOid !== oid) return;
+    if (!current()) return;
     const pt = evt?.points?.[0];
     if (!pt || !Array.isArray(pt.customdata)) return;
     const epIdx = Number(pt.customdata[1]);

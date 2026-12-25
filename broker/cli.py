@@ -162,6 +162,7 @@ def _run_ingest_daemon(args: argparse.Namespace) -> int:
     from .lsst_db import LSSTAlertStore
     from .lsst_retries import retry_during_idle
     from .lsst_recovery import retry_one
+    from .lsst_history import audit_during_idle
     from .lsst_sync import sync_once
     from .tns_catalog import run_worker
     from .lsst_scorer import OnnxLSSTEnsembleScorer
@@ -266,6 +267,12 @@ def _run_ingest_daemon(args: argparse.Namespace) -> int:
                                   timeout=min(3.0, spare / 3))
                     except Exception:
                         log.exception("ANTARES repair pass failed")
+                spare = deadline - time.monotonic() - 1
+                if spare >= 2 and not stop_evt.is_set():
+                    try:
+                        audit_during_idle(lsst_store, stop_evt, budget_s=spare)
+                    except Exception:
+                        log.exception("Rubin history audit failed")
             stop_evt.wait(max(0.0, deadline - time.monotonic()))
     finally:
         if tns_thread is not None:

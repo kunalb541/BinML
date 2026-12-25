@@ -10,6 +10,8 @@ mirroring terabytes of catalogs onto Lightsail).
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
+from contextvars import ContextVar
 import math
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -26,6 +28,41 @@ SIMBAD_TAP_URLS = (
 SIMBAD_TAP_URL = SIMBAD_TAP_URLS[0]
 VSX_API_URL = "https://vsx.aavso.org/index.php"
 GAIA_TAP_URL = "https://gea.esac.esa.int/tap-server/tap/sync"
+
+# Keep the existing provider return types. A scheduled request can collect
+# safe diagnostics without attaching private job URLs to catalog matches.
+_FAILURE = ContextVar("catalog_failure", default=None)
+
+
+@contextmanager
+def capture_failure():
+    detail = {}
+    token = _FAILURE.set(detail)
+    try:
+        yield detail
+    finally:
+        _FAILURE.reset(token)
+
+
+def record_failure(exc=None, *, response=None, reason="invalid_response"):
+    detail = _FAILURE.get()
+    if detail is None:
+        return
+    if isinstance(exc, httpx.HTTPStatusError):
+        response = exc.response
+    if response is not None:
+        if response.status_code >= 400:
+            reason = f"http_{response.status_code}"
+        if "Retry-After" in response.headers:
+            # Same bounded delta-seconds / HTTP-date policy as the live poller.
+            from .ingest.fink_lsst import _retry_after
+            detail["delay"] = _retry_after(response.headers["Retry-After"], time.time())
+    elif isinstance(exc, (asyncio.TimeoutError, httpx.TimeoutException)):
+        reason = "timeout"
+    elif isinstance(exc, httpx.HTTPError):
+        reason = "network"
+    detail["reason"] = reason
+
 
 # Known variable object-type tokens in legacy & modern SIMBAD otype strings
 _VAR_OTYPE_TOKENS = (
@@ -130,7 +167,7 @@ def _check_status(payload):
 
 def _catalog_payload(response):
     response.raise_for_status()
-    if response.status_code != 200:
+    if response.status_code != 200 or "content-range" in response.headers:
         raise ValueError("Incomplete catalog response")
     payload = response.json()
     _check_status(payload)
@@ -330,6 +367,7 @@ class CatalogMatcher:
                 },
             }
         except Exception as exc:
+            record_failure(exc)
             return {"catalog": "VSX", "matched": False, "status": "error", "raw": {"error": str(exc)}}
 
     async def query_gaia_dr3(

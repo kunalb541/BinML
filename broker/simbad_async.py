@@ -8,6 +8,7 @@ from typing import Optional, Sequence
 
 import httpx
 
+from .catalogs import _check_status, record_failure
 from .db import angular_sep_deg
 
 _BASE = "https://simbad.cfa.harvard.edu/simbad/sim-tap/async"
@@ -50,7 +51,8 @@ async def _request(client, method, url, **kwargs):
             client.request(method, url, follow_redirects=False, timeout=_TIMEOUT, **kwargs),
             timeout=_TIMEOUT,
         )
-    except (httpx.HTTPError, httpx.InvalidURL, asyncio.TimeoutError):
+    except (httpx.HTTPError, httpx.InvalidURL, asyncio.TimeoutError) as exc:
+        record_failure(exc)
         return None
     finally:
         logger.removeFilter(hide_job)
@@ -71,18 +73,21 @@ async def submit_simbad(client: httpx.AsyncClient, coords: _COORDS) -> Optional[
         "REQUEST": "doQuery", "LANG": "ADQL", "FORMAT": "json", "PHASE": "RUN",
         "QUERY": query, "MAXREC": str(_LIMIT + 1),
     })
-    if response is None or response.status_code != 303:
+    if response is None:
+        return None
+    if response.status_code != 303:
+        record_failure(response=response)
         return None
     match = _LOCATION.fullmatch(response.headers.get("Location", ""))
+    if not match:
+        record_failure()
     return match.group(1) if match else None
 
 
 def _matches(payload, targets):
+    _check_status(payload)
     rows = payload["data"]
-    if (not isinstance(rows, list) or len(rows) > _LIMIT or payload.get("overflow")
-            or payload.get("error") or payload.get("errors")
-            or any(str(payload.get(key, "OK")).upper() != "OK"
-                   for key in ("status", "QUERY_STATUS", "query_status"))):
+    if not isinstance(rows, list) or len(rows) > _LIMIT:
         raise ValueError("Incomplete SIMBAD TAP reply")
     if "metadata" in payload:
         if [c["name"].lower() for c in payload["metadata"]] != ["main_id", "otype", "ra", "dec"]:
@@ -129,19 +134,26 @@ async def poll_simbad(client: httpx.AsyncClient, job_id: str, coords: _COORDS) -
         targets = _targets(coords)
         for path in ("phase", "results/result"):
             reply = await _request(client, "GET", f"{_BASE}/{job_id}/{path}")
-            if reply is None or reply.status_code in (408, 429) or reply.status_code >= 500:
+            if reply is None:
                 return "pending", []
             if reply.status_code != 200:
+                record_failure(response=reply)
+                if reply.status_code in (408, 429) or reply.status_code >= 500:
+                    return "pending", []
                 return "failed", []
+            if "content-range" in reply.headers:
+                raise ValueError("Partial SIMBAD reply")
             if path == "phase":
                 phase = reply.text.strip().upper()
                 if phase in {"PENDING", "QUEUED", "EXECUTING", "SUSPENDED"}:
                     return "pending", []
                 if phase != "COMPLETED":
+                    record_failure(reason="job_error" if phase in ("ABORTED", "ERROR") else "invalid_response")
                     return "failed", []
             else:
                 return "completed", _matches(reply.json(), targets)
     except (TypeError, ValueError, KeyError, AttributeError, OverflowError):
+        record_failure()
         return "failed", []
 
 

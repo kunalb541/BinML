@@ -14,7 +14,7 @@ import time
 
 import httpx
 
-from .catalogs import summarize_xmatch
+from .catalogs import capture_failure, summarize_xmatch
 from .db import utc_now_iso
 
 LOG = logging.getLogger(__name__)
@@ -345,6 +345,14 @@ def _save(con, jobs, results, now, *, bulk=False):
     return counts
 
 
+def pause_vsx(store, now, issue):
+    """Share the direct AAVSO pause across scheduled and idle requests."""
+    until = max(store.get_state("vsx_direct_after", 0), now + max(900, issue.get("delay", 0)))
+    store.set_state("vsx_direct_after", until)
+    store.set_state("vsx_direct_reason", issue.get("reason", "invalid_response"))
+    return until
+
+
 def retry_during_idle(store, matcher, stage, stop, budget_s=12):
     """Run once after a completed live cycle. Never overlap live catalog traffic."""
     started = time.monotonic()
@@ -355,12 +363,15 @@ def retry_during_idle(store, matcher, stage, stop, budget_s=12):
         indexing = store._exec_write(_seed)
         if not indexing or stop.is_set() or time.monotonic() - started >= min(2, budget_s / 3):
             break
+    resume = state.setdefault("resume_at", {})
+    resume["VSX"] = max(resume.get("VSX", 0), store.get_state("vsx_direct_after", 0))
     jobs = store._exec_read(lambda con: _select(con, state, stage, now))
     valid = [j for j in jobs if _current(j)]
     remaining = budget_s - (time.monotonic() - started)
     if stop.is_set() or remaining <= 0:
         return
-    results = asyncio.run(_lookup(matcher, valid, remaining)) if valid else {}
+    with capture_failure() as issue:
+        results = asyncio.run(_lookup(matcher, valid, remaining)) if valid else {}
     if stop.is_set():
         return
     counts = store._exec_write(lambda con: _save(con, jobs, results, now))
@@ -370,9 +381,9 @@ def retry_during_idle(store, matcher, stage, stop, budget_s=12):
     if direct:
         name = direct[0][1]
         success = any(key in results for key in direct)
-        state.setdefault("resume_at", {})[name] = now + (0 if success else 300)
-        if name == "VSX" and not success and stage.get("catalog_jobs"):
-            store.set_state("vsx_direct_after", max(store.get_state("vsx_direct_after", 0), now + 900))
+        resume[name] = now + (0 if success else 300)
+        if name == "VSX" and not success:
+            resume[name] = pause_vsx(store, int(time.time()), issue)
         if name == "GAIA_DR3":
             state["single_gaia"] = not success and len(direct) > 1
     store.set_state("catalog_retry_scheduler", state)

@@ -8,15 +8,16 @@ import time
 
 import httpx
 
-from .catalogs import summarize_xmatch
+from .catalogs import capture_failure, summarize_xmatch
 from .gaia_async import query_gaia_async
-from .lsst_retries import _current, _save
+from .lsst_retries import _current, _save, pause_vsx
 from .simbad_async import submit_simbad, poll_simbad, delete_simbad
 from .vsx_archive import fetch_tile, match_tile
 
 LOG = logging.getLogger(__name__)
 _SIM_JOB = "simbad_async_job"
 _VSX_CACHE = "vsx_fields"
+_VSX_PAUSES = "vsx_archive_pauses"
 _VSX_BUDGET = 26.0
 _SELECT = """SELECT q.oid, q.catalog, q.failures, q.via_antares, q.due, q.archive_due,
                     a.dia_object_id, a.ra_deg, a.dec_deg, a.latest_mjd, a.enriched_mjd,
@@ -108,12 +109,21 @@ def _simbad_targets(store, targets):
     return [(i, by_target[tuple(t)]) for i, t in enumerate(targets) if tuple(t) in by_target]
 
 
-def _simbad_backoff(store, jobs, now, size):
+def _simbad_pause(now, issue, operation):
+    pause = {"until": now + max(300, issue.get("delay", 0))}
+    if issue:
+        pause.update(operation=operation, reason=issue["reason"])
+    return pause
+
+
+def _simbad_backoff(store, jobs, now, size, issue, operation):
     # A dense field, bad query or expired job must not monopolize the queue.
     # A failed submission can also be service-wide, so pause the provider.
+    if issue:
+        now = max(now, int(time.time()))
     counts = store._exec_write(lambda c: _save(c, jobs, {}, now, bulk=True))
     next_size = max(10, size // 2)
-    store.set_state(_SIM_JOB, {"until": now + 300, "size": next_size})
+    store.set_state(_SIM_JOB, dict(_simbad_pause(now, issue, operation), size=next_size))
     return counts["failed"]
 
 
@@ -122,13 +132,22 @@ async def _simbad(store, client, live, now):
     job = state.get("id")
     size = min(80, max(10, int(state.get("size", 80))))
     outcome, repaired, rotated = "idle", 0, 0
-    if job:
+    if now < state.get("until", 0):
+        outcome = "cooldown"
+    elif job:
         targets = state["targets"]
         pts = [(x, y) for _, x, y, _ in targets]
+        issue = {}
         if now - state["created"] >= 1800:
             outcome, answers = "expired", []
         else:
-            outcome, answers = await poll_simbad(client, job, pts)
+            with capture_failure() as issue:
+                outcome, answers = await poll_simbad(client, job, pts)
+        if outcome == "pending" and issue:
+            # A busy service still owns this job. Keep its private handle and
+            # respect the pause before polling or attempting cleanup.
+            state.update(_simbad_pause(max(now, int(time.time())), issue, "poll"))
+            store.set_state(_SIM_JOB, state)
         if outcome != "pending":
             current = _simbad_targets(store, targets)
             jobs = [j for _, j in current]
@@ -138,23 +157,27 @@ async def _simbad(store, client, live, now):
             else:
                 if outcome == "completed":
                     outcome = "failed"
-                rotated = _simbad_backoff(store, jobs, now, size)
-            await delete_simbad(client, job)
-    elif now < state.get("until", 0):
-        outcome = "cooldown"
+                rotated = _simbad_backoff(store, jobs, now, size, issue, "poll")
+            if not issue.get("delay"):
+                await delete_simbad(client, job)
     else:
         jobs = _due(store, "SIMBAD", size)
         if jobs:
             targets = [(j["oid"], *_coords(j), j["latest_mjd"]) for j in jobs]
-            job = await submit_simbad(client, [_coords(j) for j in jobs])
+            with capture_failure() as issue:
+                job = await submit_simbad(client, [_coords(j) for j in jobs])
             if job:
                 store.set_state(_SIM_JOB, dict(id=job, created=now, targets=targets, size=size))
                 outcome = "submitted"
             else:
-                rotated = _simbad_backoff(store, jobs, now, size)
+                rotated = _simbad_backoff(store, jobs, now, size, issue, "submit")
                 outcome = "failed"
-    return [_defer("SIMBAD", "queued") for _ in live], dict(
-        state=outcome, repaired=repaired, rotated=rotated, batch_limit=size)
+    stats = dict(state=outcome, repaired=repaired, rotated=rotated, batch_limit=size)
+    current = store.get_state(_SIM_JOB, {})
+    remaining = current.get("until", 0) - max(now, int(time.time()))
+    if remaining > 0:
+        stats.update(retry_after_seconds=remaining, operation=current.get("operation"), reason=current.get("reason"))
+    return [_defer("SIMBAD", "queued") for _ in live], stats
 
 
 def _center(ra, dec):
@@ -167,6 +190,10 @@ async def _vsx(store, matcher, client, live, now):
     deadline = time.monotonic() + _VSX_BUDGET - 1.0
     # Cache a small number of fields. A mirror miss cannot disprove a VSX match.
     index = store.get_state(_VSX_CACHE, {})
+    # A short failure deadline would evict itself from a full cache of
+    # day-long successes. Keep pauses separate and prune expired ones.
+    pauses = {k: v for k, v in store.get_state(_VSX_PAUSES, {}).items() if v["until"] > now}
+    archive_pause = None
     jobs = _due(store, "VSX", 180, archive=True)
     fields = Counter(_center(*p) for p in live + [_coords(j) for j in jobs])
     tiles = {}
@@ -182,16 +209,27 @@ async def _vsx(store, matcher, client, live, now):
             continue
         if outcome in ("updated", "unavailable"):
             continue
-        tile = await fetch_tile(client, x, y)
+        if key in pauses or "*" in pauses:
+            archive_pause = pauses.get(key) or pauses["*"]
+            continue
+        with capture_failure() as issue:
+            tile = await fetch_tile(client, x, y)
         outcome = "updated" if tile else "unavailable"
         if tile:
+            archive_pause = None
             tiles[x, y] = tile
             store.set_state(key, tile)
+            index[key] = now + 86400
         else:
-            # A failed refresh uses the same index for its cooldown. Remove
-            # any expired tile so that pause cannot make it look fresh.
+            finished = max(now, int(time.time()))
+            delay = issue.get("delay", 0)
+            reason = issue.get("reason", "invalid_response")
+            archive_pause = pauses[key] = dict(until=finished + max(1800, delay), reason=reason)
+            if delay:
+                pauses["*"] = dict(until=finished + delay, reason=reason)
+            store.set_state(_VSX_PAUSES, pauses)
+            index.pop(key, None)
             store._exec_write(lambda c: c.execute("DELETE FROM lsst_state WHERE key=?", (key,)))
-        index[key] = now + (86400 if tile else 1800)
         if len(index) > 64:
             old = min(index, key=index.get)
             index.pop(old)
@@ -210,7 +248,9 @@ async def _vsx(store, matcher, client, live, now):
             x, y = _center(*_coords(j))
             if (x, y) in tiles:
                 return index.get(f"vsx_{x}_{y}", now + 86400)
-            return max(now + 60, index.get(f"vsx_{x}_{y}", 0))
+            key = f"vsx_{x}_{y}"
+            return max(now + 60, index.get(key, 0), pauses.get(key, {}).get("until", 0),
+                       pauses.get("*", {}).get("until", 0))
         store._exec_write(lambda c: c.executemany("""
             UPDATE lsst_catalog_retry SET archive_due=?
             WHERE oid=? AND catalog='VSX' AND archive_due=? AND via_antares=0
@@ -229,19 +269,24 @@ async def _vsx(store, matcher, client, live, now):
         if remaining <= 0:
             break
         try:
-            row = await asyncio.wait_for(matcher.query_vsx(client, *p), timeout=remaining)
+            with capture_failure() as issue:
+                row = await asyncio.wait_for(matcher.query_vsx(client, *p), timeout=remaining)
         except asyncio.TimeoutError:
             # Only this cycle's allowance ran out. Keep earlier verified
             # responses and do not label the whole provider unavailable.
             break
         if row["status"] != "ok":
-            retry = now + 900
-            store.set_state("vsx_direct_after", retry)
+            retry = pause_vsx(store, max(now, int(time.time())), issue)
             break
         direct_ok = True
         rows[i] = row
-    return [m or _defer("VSX", "unavailable") for m in rows], dict(
-        state=outcome, repaired=repaired, direct_ok=direct_ok, direct_ready=now >= retry)
+    stats = dict(state=outcome, repaired=repaired, direct_ok=direct_ok, direct_ready=now >= retry)
+    finished = max(now, int(time.time()))
+    if retry > finished:
+        stats.update(direct_reason=store.get_state("vsx_direct_reason"), direct_retry_after_seconds=retry - finished)
+    if archive_pause and archive_pause["until"] > finished:
+        stats.update(archive_reason=archive_pause["reason"], archive_retry_after_seconds=archive_pause["until"] - finished)
+    return [m or _defer("VSX", "unavailable") for m in rows], stats
 
 
 async def scheduled_catalogs(store, matcher, coords):

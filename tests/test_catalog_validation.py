@@ -44,6 +44,12 @@ def test_empty_vsx_still_means_no_match(root):
     assert result["raw"]["count"] == 0
 
 
+def test_vsx_partial_body_never_means_no_match():
+    def handler(request):
+        return httpx.Response(200, headers={"Content-Range": "bytes 0-10/80"}, json={"VSXObjects": []})
+    assert_retry(query("vsx", handler))
+
+
 @pytest.mark.parametrize("payload", [
     {}, None, {"VSXObjects": None}, {"VSXObjects": "temporarily unavailable"},
     {"VSXObjects": {"Error": "quota exceeded", "VSXObject": []}},

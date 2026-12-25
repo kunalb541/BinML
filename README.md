@@ -207,7 +207,7 @@ out of the public tree; the `pipeline` modules underneath them are what run. See
 
 ## Bramhaand and the research pipelines
 
-### 1. [Bramhaand](https://www.bramhaand.com/) · Broker v2.41.0 · Dashboard v5.12.0
+### 1. [Bramhaand](https://www.bramhaand.com/) · Broker v2.42.0 · Dashboard v5.13.0
 
 | Track | Data on the public site | Where to check |
 | --- | --- | --- |

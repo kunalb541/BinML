@@ -18,6 +18,7 @@ import zlib
 
 from .lsst_retries import init_retries, queue_missing
 from .lsst_recovery import init_recovery
+from .lsst_history import init_history
 from .db import _ThreadReaders, angular_sep_deg, utc_now_iso
 
 
@@ -310,6 +311,7 @@ class LSSTAlertStore:
                         con.execute(f"ALTER TABLE lsst_alerts ADD COLUMN {col_name} {col_def}")
                 init_retries(con)
                 init_recovery(con)
+                init_history(con)
                 con.execute("""CREATE INDEX IF NOT EXISTS idx_lsst_vsx_review
                     ON lsst_alerts(latest_mjd DESC, dia_object_id)
                     WHERE vsx_type IS NOT NULL AND top_prob_sky >= 0.90

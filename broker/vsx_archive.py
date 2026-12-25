@@ -12,6 +12,7 @@ import re
 
 import httpx
 
+from .catalogs import record_failure
 from .db import angular_sep_deg
 
 _URL = "https://vizier.idia.ac.za/viz-bin/asu-tsv"
@@ -81,6 +82,7 @@ async def fetch_tile(client: httpx.AsyncClient, ra: float, dec: float) -> dict |
         }
         async with client.stream("GET", _URL, params=params, timeout=_TIMEOUT, follow_redirects=False) as r:
             if r.status_code != 200 or "content-range" in r.headers:
+                record_failure(response=r if r.status_code != 200 else None)
                 return None
             body = bytearray()
             async for chunk in r.aiter_bytes():
@@ -92,8 +94,8 @@ async def fetch_tile(client: httpx.AsyncClient, ra: float, dec: float) -> dict |
     try:
         if _valid_point(ra, dec):
             return await asyncio.wait_for(read(), timeout=_TIMEOUT)
-    except (asyncio.TimeoutError, httpx.HTTPError, ValueError, LookupError, TypeError, OverflowError):
-        pass
+    except (asyncio.TimeoutError, httpx.HTTPError, ValueError, LookupError, TypeError, OverflowError) as exc:
+        record_failure(exc)
     return None
 
 

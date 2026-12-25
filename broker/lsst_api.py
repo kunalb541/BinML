@@ -56,7 +56,7 @@ from pipeline.lsst.features_lsst_v2 import (
     map_plasticc_v1_meta8_to_v2_meta15,
     tokenize_lsst_v2_lightcurve,
 )
-from . import tns_catalog
+from . import lsst_history, tns_catalog
 from .lsst_simulator import LSST_SIM_PRESETS, simulate_lsst_event
 from .ingest.antares_lsst import (
     ANTARES_V2_API_BASE,
@@ -371,6 +371,7 @@ def build_lsst_router(
         stats["catalog_review"] = catalog_review_summary(store)
         stats["catalog_retries"] = store.get_state("catalog_retries", {})
         stats["tns_catalog"] = tns_catalog.catalog_status(store.db_path)
+        stats["history_audit"] = store.get_state(lsst_history.SUMMARY)
         return {
             "survey": "Vera C. Rubin Observatory / LSST (6-band ugrizy)",
             "broker_version": BROKER_VERSION,
@@ -1013,7 +1014,7 @@ def build_lsst_router(
         ev = store.get_alert(dia_object_id)
         if ev is None:
             raise HTTPException(status_code=404, detail=f"LSST diaObjectId {dia_object_id!r} not found")
-        cache_key = repr((dia_object_id, ev.get("latest_mjd"), ev.get("n_valid_obs")))
+        cache_key = repr((dia_object_id, ev.get("latest_mjd"), ev.get("n_valid_obs"), ev.get("updated_at")))
         now_m = time.monotonic()
         if not refresh:
             with _aux_cache_lock:

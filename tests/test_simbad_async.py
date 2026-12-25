@@ -127,6 +127,7 @@ def test_validated_empty_result_is_a_nonmatch():
 
 @pytest.mark.parametrize("payload", [
     {}, {"data": None}, {"data": [], "overflow": True}, {"data": [], "QUERY_STATUS": "OVERFLOW"},
+    {"data": [], "truncated": True}, {"data": [], "OVERFLOW": True}, {"data": [], "Error": "quota"},
     {"data": [], "error": "failed"}, {"data": [], "metadata": []},
     {"data": [["name", "type", 0, 0]]*501}, {"data": [["", "type", 0, 0]]},
     {"data": [["a", "type", 0, 0], ["a", "type", 0, 0]]},
@@ -139,6 +140,7 @@ def test_incomplete_or_malformed_reply_is_never_a_negative_match(payload):
 
 @pytest.mark.parametrize("reply,expected", [
     (httpx.Response(200, content=b""), "failed"), (httpx.Response(206, json={"data": []}), "failed"),
+    (httpx.Response(200, headers={"Content-Range": "bytes 0-10/200"}, json={"data": []}), "failed"),
     (_redirect("https://example.org"), "failed"), (httpx.ConnectError(ID), "pending"),
     (httpx.Response(429), "pending"),
 ])

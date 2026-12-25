@@ -1,5 +1,11 @@
 # Changelog
 
+## Bramhaand v2.42.0 · 25 December 2026
+
+- Dashboard v5.13.0 reports [i-band history checks](unified_streaming_plan.md#rubin-history-checks-in-v2420), including the number of eligible Rubin records with complete detection IDs. The worker can restore missing IDs from exact ANTARES matches without changing the photometry or scores.
+- Updated histories refresh the stored light-curve display even if the last observation time stays the same.
+- Failed VSX fields retain their retry delays when the cache fills. SIMBAD and VSX show provider failures and waits separately. Incomplete responses remain unresolved.
+
 ## Bramhaand v2.41.0 · 25 December 2026
 
 - The worker can now compare stored Rubin positions with a local copy of the [Transient Name Server public catalog](https://www.wis-tns.org/content/tns-getting-started#Daily%20CSV%20staging). It checks the UTC interval of each hourly update.
