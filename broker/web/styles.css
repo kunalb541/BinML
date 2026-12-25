@@ -1088,7 +1088,9 @@ input[type="range"]::-webkit-slider-thumb {
   display: block;
   image-rendering: auto;
 }
-.obs-cutout-frame img.pixelated-stamp {
+.obs-cutout-frame img.pixelated-stamp,
+.epoch-stamp-frame img.pixelated-stamp {
+  object-fit: contain;
   image-rendering: pixelated;
 }
 .obs-cutout-fallback {
@@ -1236,6 +1238,32 @@ input[type="range"]::-webkit-slider-thumb {
   color: var(--text-dim);
 }
 .dossier-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+/* Keep the Rubin position together beneath the ID, across the full header. */
+#lsstInspectorPanel .dossier-hero-main { container-type: inline-size; }
+#lsstInspectorPanel .dossier-head { display: grid; justify-content: stretch; gap: 10px; }
+#lsstInspectorPanel .dossier-sub-row {
+  flex-wrap: wrap;
+  gap: 3px 10px;
+  white-space: nowrap;
+}
+.lsst-decimal-coords { display: inline-flex; align-items: center; gap: 4px; }
+#lsstInspOid { font-size: clamp(18px, 9cqi, 22px); }
+
+@container (max-width: 380px) {
+  #lsstInspectorPanel .dossier-actions { display: grid; grid-template-columns: repeat(2, 1fr); }
+}
+
+@container (min-width: 640px) {
+  #lsstInspectorPanel .dossier-head {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 5px 16px;
+  }
+  #lsstInspectorPanel .dossier-head-main { display: contents; }
+  #lsstInspectorPanel .dossier-actions { grid-area: 1 / 2; }
+  #lsstInspectorPanel .dossier-sub-row { grid-column: 1 / -1; margin-top: 0; }
+}
 
 /* Minimalist Plain-English Verdict Summary */
 .verdict-card {
@@ -2071,10 +2099,10 @@ input[type="range"]::-webkit-slider-thumb {
 .epoch-cutout-hint-note strong { color: var(--text-muted); font-weight: 600; }
 a.epoch-stamp-frame {
   display: block;
-  cursor: zoom-in;
   transition: border-color 0.14s ease;
 }
-a.epoch-stamp-frame:hover {
+a.epoch-stamp-frame[href] { cursor: zoom-in; }
+a.epoch-stamp-frame[href]:hover {
   border-color: #38BDF8;
 }
 .lsst-xmatch-grid {
@@ -2139,8 +2167,8 @@ a.epoch-stamp-frame:hover {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  min-width: 195px;
-  flex: 1 1 200px;
+  min-width: 0;
+  flex: 1 1 270px;
 }
 .epoch-cutout-top {
   display: flex;
@@ -2161,6 +2189,10 @@ a.epoch-stamp-frame:hover {
   background: #38BDF8;
 }
 .epoch-mjd {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1em;
+  white-space: nowrap;
   font-size: 12px;
   font-weight: 600;
   color: var(--text);
@@ -2187,11 +2219,15 @@ a.epoch-stamp-frame:hover {
   text-align: center;
 }
 .epoch-stamps-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  flex-wrap: nowrap;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  width: min(100%, 328px);
 }
+.epoch-stamps-row .obs-reticle { stroke-width: .75; opacity: .8; }
+.epoch-stamps-row .obs-cutout-fallback { padding: 2px; font-size: 10px; overflow-wrap: anywhere; }
+.epoch-stamps-row .epoch-stamp-label { font-size: clamp(9px, 2.65vw, 10.5px); letter-spacing: 0; }
+#lsstEpochImageStatus { font-size: 12px; }
 .epoch-stamp-tile {
   display: flex;
   flex-direction: column;
@@ -2200,8 +2236,8 @@ a.epoch-stamp-frame:hover {
 }
 .epoch-stamp-frame {
   position: relative;
-  width: 96px;
-  height: 96px;
+  width: 100%;
+  aspect-ratio: 1;
   border-radius: 8px;
   overflow: hidden;
   border: 1px solid rgba(255, 255, 255, 0.14);

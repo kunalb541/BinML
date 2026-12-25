@@ -254,6 +254,7 @@ const state = {
     alerts: [],
     selectedOid: null,
     selectAbort: null,
+    pendingOid: null,
     liveChoice: null,
     antaresAbort: null,
     currentItem: null,
@@ -271,8 +272,10 @@ const state = {
     antaresShowErr: true,
     antaresCache: {},
     cutoutMode: 'sky',
+    previewVisit: null,
     epochPoints: [],
     selectedEpochIdx: -1,
+    selectedEpoch: null,
     showAllProbs: false,
     limit: 200,
     total: 0,
@@ -2623,89 +2626,6 @@ function lsstPollTime(iso) {
   return checked.startsWith(today) ? checked.slice(11, 16) + ' UTC' : checked.slice(0, 16) + ' UTC';
 }
 
-function renderLsstStreamHealth(alerts) {
-  const time = lsstPollTime(alerts.last_poll_utc);
-  setText('lsstHealthTime', time ? `Checked ${time}` : 'Check time unavailable');
-
-  const count = alerts.enrichment?.with_photometry;
-  const total = alerts.total_objects;
-  let coverage = 'Unavailable';
-  if (Number.isSafeInteger(count) && count >= 0) {
-    const of = Number.isSafeInteger(total) && total > count ? ` of ${total.toLocaleString()}` : '';
-    const unit = (of ? total : count) === 1 ? 'object' : 'objects';
-    coverage = `${count.toLocaleString()}${of} ${unit}`;
-    if (alerts.mjd_slice_cursor?.done === false) coverage += ' · Historical coverage is partial';
-  }
-  setText('lsstHealthCoverage', coverage);
-
-  // Later updates can arrive after a gap. Only report uninterrupted coverage.
-  const tns = alerts.tns_catalog;
-  const through = lsstUtcStamp(tns?.through_utc);
-  const gaps = tns?.missing_hours;
-  let catalog = tns?.state === 'ready' ? 'Unavailable' : tnsSyncLabel(tns);
-  if (['ready', 'updating', 'delayed'].includes(tns?.state) && through !== '—') {
-    catalog = `Through ${through.slice(0, 16)} UTC`;
-    if (Number.isSafeInteger(gaps) && gaps > 0) {
-      catalog += ` · ${gaps.toLocaleString()} missing hour${gaps === 1 ? '' : 's'}`;
-    } else if (tns.state === 'delayed') {
-      catalog += ' · Update delayed';
-    }
-  }
-  setText('lsstHealthTns', catalog);
-}
-
-function markLsstReviewSelection(oid) {
-  document.querySelectorAll('[data-review-oid]').forEach(row => {
-    const current = row.dataset.reviewOid === oid;
-    row.classList.toggle('selected', current);
-    row.setAttribute('aria-current', String(current));
-  });
-}
-
-function renderLsstReviewRows(id, items, renderRow) {
-  const list = document.getElementById(id);
-  if (!list) return;
-  // Keep each drawer's scroll position and keyboard focus across heartbeats.
-  const key = JSON.stringify(items);
-  if (list.reviewKey === key) return;
-  const focused = list.contains?.(document.activeElement) && document.activeElement?.dataset?.reviewOid;
-  const scroll = list.scrollTop;
-  list.innerHTML = items.map(renderRow).join('');
-  list.reviewKey = key;
-  markLsstReviewSelection(state.lsst.currentItem?.dia_object_id);
-  if (focused) {
-    const target = Array.from(list.children).find(row => row.dataset.reviewOid === focused);
-    (target || list.closest('details')?.querySelector('summary'))?.focus({ preventScroll: true });
-  }
-  list.scrollTop = scroll;
-}
-
-function renderLsstCatalogReview(review) {
-  const items = Array.isArray(review?.items) ? review.items.slice(0, 10) : [];
-  const total = review?.total ?? items.length;
-  const label = !review ? 'Unavailable' : !total ? 'No suggestions' :
-    total > items.length ? `Newest ${items.length} of ${total.toLocaleString()}` : `${total} suggested`;
-  setText('lsstReviewCount', label);
-
-  renderLsstReviewRows('lsstReviewList', items, item => {
-    const type = item.catalog_class === 'RRL' ? 'RR Lyrae' : 'eclipsing binary';
-    const pct = (Number(item.model_prob) * 100).toFixed(1);
-    const detail = [`${Number(item.sep_arcsec).toFixed(3)}″`];
-    if (item.period_days != null) detail.push(`P ${Number(item.period_days).toFixed(3)} d`);
-    if (item.match_name) detail.push(item.match_name);
-    return `
-      <button type="button" class="queue-row" style="padding:8px 14px;outline-offset:-3px;overflow-wrap:anywhere"
-              aria-controls="lsstInspectorPanel" data-review-oid="${esc(item.dia_object_id)}">
-        <span class="q-line-1">
-          <span class="q-id mono">${esc(item.dia_object_id)}</span>
-          <span class="muted q-sub-right">${esc(formatShortDate(item.latest_mjd))}</span>
-        </span>
-        <span style="display:block;margin:3px 0;font-size:12px">Sky ${esc(item.model_class)} ${pct}% · VSX ${type} (${esc(item.catalog_type)})</span>
-        <span class="muted">${esc(detail.join(' · '))}</span>
-      </button>`;
-  });
-}
-
 function singleTnsPosition(match, oid) {
   return match?.ambiguous === false && match.candidate_count === 1 &&
     typeof oid === 'string' && lsstSourceId(oid) && match.dia_object_id === oid &&
@@ -2742,36 +2662,6 @@ function tnsGroups(match) {
     .filter(Boolean).join(' · ');
 }
 
-function renderLsstTnsReview(catalog) {
-  const available = ['ready', 'updating', 'delayed'].includes(catalog?.state);
-  const items = available && Array.isArray(catalog.candidates) ? catalog.candidates.filter(match =>
-    singleTnsPosition(match, match?.dia_object_id) && match.detection_verified !== false && match.days_before_report > 0 && tnsTiming(match).interval).slice(0, 10) : [];
-  const total = catalog?.earlier;
-  let label = tnsSyncLabel(catalog);
-  let hint = 'See Stream health for local TNS catalog status.';
-  if (items.length) {
-    label = total > items.length ? `Latest ${items.length} of ${total.toLocaleString()}` :
-      `${items.length} candidate${items.length === 1 ? '' : 's'}`;
-    hint = 'Sorted by TNS receipt across all filters. Only histories with a matching Rubin ID on every detection are timed. Check that both positions refer to the same source.';
-    if (catalog.state !== 'ready') hint = `${tnsSyncLabel(catalog)}. ${hint}`;
-  } else if (catalog?.state === 'ready') {
-    label = total === 0 && catalog.checked > 0 ? 'No candidates' : 'No entries yet';
-    hint = 'This list compares the earliest stored Rubin detection with TNS receipt for positions with one nearby TNS object.';
-  }
-  setText('lsstTnsCount', label);
-  setText('lsstTnsHint', hint);
-  renderLsstReviewRows('lsstTnsList', items, match => {
-    const timing = tnsTiming(match);
-    return `<button type="button" class="queue-row" style="padding:8px 14px;outline-offset:-3px;overflow-wrap:anywhere"
-             aria-controls="lsstInspectorPanel" data-review-oid="${esc(match.dia_object_id)}">
-        <span class="q-line-1"><span class="q-id mono">${esc(tnsObjectName(match))}</span>
-          <span class="muted q-sub-right">${match.separation_arcsec.toFixed(3)}″</span></span>
-        <span style="display:block;margin:3px 0">Rubin ${esc(match.dia_object_id)} · ${esc(timing.interval)}</span>
-        <span class="muted">${esc([timing.evidence, tnsGroups(match)].filter(Boolean).join(' · '))}</span>
-      </button>`;
-  });
-}
-
 function renderLsstLocalTns(item) {
   const panel = document.getElementById('lsstLocalTns');
   if (!panel) return;
@@ -2805,16 +2695,6 @@ function renderLsstLocalTns(item) {
   </div>`;
 }
 
-async function openLsstReview(event) {
-  const oid = event.target.closest('[data-review-oid]')?.dataset.reviewOid;
-  if (!oid) return;
-  await selectLsstObject(oid);
-  if (state.activeView === 'lsst' && state.lsst.selectedOid === oid &&
-      state.lsst.currentItem?.dia_object_id === oid && window.matchMedia('(max-width: 1180px)').matches) {
-    document.getElementById('lsstInspectorPanel')?.scrollIntoView({ block: 'start' });
-  }
-}
-
 async function refreshLsstStatus() {
   const st = await apiJson('/api/v1/lsst/status');
   state.lsst.status = st;
@@ -2827,9 +2707,6 @@ async function refreshLsstStatus() {
   if (a.extragalactic_count != null) setText('lsstKpiExgal', Number(a.extragalactic_count).toLocaleString());
   const pollTime = lsstPollTime(a.last_poll_utc);
   setText('lsstHeaderSync', pollTime ? `${total.toLocaleString()} live · ${pollTime}` : `${total.toLocaleString()} objects`);
-  renderLsstStreamHealth(a);
-  renderLsstCatalogReview(a.catalog_review);
-  renderLsstTnsReview(a.tns_catalog);
   const dot = document.getElementById('lsstOnlineDot');
   if (dot) dot.classList.toggle('hidden', !st.online);
   const isV2 = Boolean(st.model?.is_v2 || (st.classes || []).length >= 19);
@@ -2870,7 +2747,7 @@ async function refreshLsstAlerts({ skipAutoSelect = false, forceSelectFirst = fa
   if (preserveScroll && listEl) {
     listEl.scrollTop = prevScroll;
   }
-  // A review selection can arrive while the filtered list is still loading.
+  // Keep any selection made while the filtered list was loading.
   if (state.lsst.selectAbort !== selectionAtRequest) return;
   if (forceSelectFirst && state.lsst.alerts.length) {
     selectLsstObject(state.lsst.alerts[0].dia_object_id);
@@ -3000,22 +2877,31 @@ function renderLsstTable() {
   });
 }
 
-async function selectLsstObject(oid, { throwOnError = false } = {}) {
-  resetLsstLiveLookup();
-  const ctrl = new AbortController();
-  state.lsst.selectAbort = ctrl;
+function markLsstSelection(oid) {
   state.lsst.selectedOid = oid;
   document.querySelectorAll('#lsstTableBody [data-loid]').forEach((row) => {
     const isSel = row.dataset.loid === oid;
     row.classList.toggle('selected', isSel);
     row.setAttribute('aria-selected', isSel ? 'true' : 'false');
   });
+}
+
+async function selectLsstObject(oid, { throwOnError = false } = {}) {
+  resetLsstLiveLookup();
+  const ctrl = new AbortController();
+  state.lsst.selectAbort = ctrl;
+  // Keep the highlighted row and its images together until both responses agree.
+  state.lsst.pendingOid = oid;
   try {
     const [detail, lcRes] = await Promise.all([
       apiJson(`/api/v1/lsst/alerts/${encodeURIComponent(oid)}`, { signal: ctrl.signal }),
       apiJson(`/api/v1/lsst/alerts/${encodeURIComponent(oid)}/lightcurve`, { signal: ctrl.signal }),
     ]);
     if (ctrl.signal.aborted) return;
+    if (detail?.dia_object_id !== oid || lcRes?.dia_object_id !== oid) {
+      throw new Error('The returned Rubin data does not match the selected object');
+    }
+    markLsstSelection(oid);
     state.lsst.currentItem = detail;
     state.lsst.currentPhot = lcRes.photometry || {};
     if (state.activeView === 'lsst') {
@@ -3026,14 +2912,22 @@ async function selectLsstObject(oid, { throwOnError = false } = {}) {
     }
     renderLsstInspector(detail, lcRes.photometry || {});
   } catch (err) {
-    if (err.name === 'AbortError') return;
+    if (ctrl.signal.aborted || err.name === 'AbortError') return;
     if (throwOnError) throw err;
     showToast(`Could not load Rubin object ${oid}: ${err.message}`);
+  } finally {
+    if (state.lsst.selectAbort === ctrl) state.lsst.pendingOid = null;
   }
 }
 
+function renderLsstCoordinates(ra, dec) {
+  const available = ra != null && dec != null;
+  setText('lsstInspCoords', available ? `${raToHms(ra)} ${decToDms(dec)}` : 'Coordinates unavailable');
+  setText('lsstInspDegrees', available ? `(${Number(ra).toFixed(4)}°, ${Number(dec).toFixed(4)}°)` : '');
+  document.getElementById('btnLsstCopyCoords').hidden = !available;
+}
+
 function renderLsstInspector(item, phot) {
-  markLsstReviewSelection(item.dia_object_id);
   document.getElementById('lsstInspectorEmpty')?.classList.add('hidden');
   document.getElementById('lsstInspectorContent')?.classList.remove('hidden');
 
@@ -3083,9 +2977,7 @@ function renderLsstInspector(item, phot) {
   }
 
   const ra = item.ra_deg, dec = item.dec_deg;
-  setText('lsstInspCoords', (ra != null && dec != null)
-    ? `${raToHms(ra)}  ${decToDms(dec)}  (${Number(ra).toFixed(4)}°, ${Number(dec).toFixed(4)}°)`
-    : 'Coordinates unavailable');
+  renderLsstCoordinates(ra, dec);
 
   // Plain-English Verdict Summary
   const maha = Number(item.mahalanobis_norm_score ?? 0);
@@ -3262,12 +3154,15 @@ function showLsstImage(img, href, title) {
   link.querySelector('.obs-reticle')?.classList.remove('hidden');
 }
 
-async function loadLsstStamp(img, kind, oid, signal, point = null) {
-  const id = point && lsstSourceId(point.dsid);
+async function loadLsstStamp(img, kind, oid, signal, point = null, preview = null) {
+  // Pin the upper viewer to the same visit when changing image type.
+  // A clicked light-curve point has its own independent, mandatory source ID.
+  const expected = point || preview?.visit;
+  const id = expected && lsstSourceId(expected.dsid);
   clearLsstImage(img, 'Loading…');
   // Only the object preview may use the latest source. A historical request
   // without a verified ID must never silently switch observations.
-  if ((typeof oid === 'number' && !Number.isSafeInteger(oid)) || (point && !id)) {
+  if ((typeof oid === 'number' && !Number.isSafeInteger(oid)) || (expected && !id)) {
     clearLsstImage(img, 'No verified ID');
     return;
   }
@@ -3276,7 +3171,12 @@ async function loadLsstStamp(img, kind, oid, signal, point = null) {
   const label = LSST_STAMPS[kind];
   try {
     const res = await fetch(id ? exact(id) : path, { signal, cache: 'no-store' });
-    if (res.status === 502 && !signal.aborted) {
+    if (signal.aborted) return;
+    if (point && res.status === 404) {
+      clearLsstImage(img, 'Unavailable');
+      return 'missing';
+    }
+    if (res.status === 502) {
       clearLsstImage(img, 'Image request failed · retry later');
       if (!point) setText('lsstCutoutCaption', `Latest ${label} unavailable`);
       return;
@@ -3287,7 +3187,8 @@ async function loadLsstStamp(img, kind, oid, signal, point = null) {
     const mjd = Number(res.headers.get('X-Mjd-Tai'));
     if (res.headers.get('X-Cutout-Kind') !== kind ||
         !source || !/^[ugrizy]$/.test(band) || !Number.isFinite(mjd) || mjd <= 0 ||
-        (point && (id !== source || band !== point.band || Math.abs(mjd - point.mjd) > 60 / 86400))) {
+        (expected && (id !== source || band !== expected.band || !Number.isFinite(expected.mjd) ||
+          Math.abs(mjd - expected.mjd) > 60 / 86400))) {
       throw Error();
     }
     const blob = await res.blob();
@@ -3295,9 +3196,12 @@ async function loadLsstStamp(img, kind, oid, signal, point = null) {
     img.src = URL.createObjectURL(blob);
     await img.decode();
     if (signal.aborted) return;
-    const title = `Rubin ${label} · ${band} · MJD TAI ${mjd.toFixed(6)} · diaSourceId ${source}`;
-    showLsstImage(img, exact(source), title);
-    if (!point) setText('lsstCutoutCaption', `Latest ${label} · ${band} band\nMJD TAI ${mjd.toFixed(6)}\ndiaSourceId ${source}`);
+    showLsstImage(img, exact(source), `Open Rubin ${label} image`);
+    if (!point) {
+      if (preview) preview.visit = { dsid: source, band, mjd };
+      setText('lsstCutoutCaption', `Latest ${label} · ${band} band\nMJD ${mjd.toFixed(6)} TAI`);
+    }
+    return 'shown';
   } catch {
     if (signal.aborted) return;
     clearLsstImage(img, 'Unavailable');
@@ -3319,8 +3223,11 @@ async function renderLsstCutout(item) {
   img.classList.toggle('pixelated-stamp', mode !== 'sky');
   if (mode !== 'sky') {
     setText('lsstCutoutCaption', `Latest ${LSST_STAMPS[mode]}`);
-    return loadLsstStamp(img, mode, item.dia_object_id, ctrl.signal);
+    const key = [item.dia_object_id, item.latest_mjd, item.updated_at].join('/');
+    if (state.lsst.previewVisit?.key !== key) state.lsst.previewVisit = { key };
+    return loadLsstStamp(img, mode, item.dia_object_id, ctrl.signal, null, state.lsst.previewVisit);
   }
+  state.lsst.previewVisit = null;
   clearLsstImage(img, 'Loading…');
   const ra = Number(item.ra_deg);
   const dec = Number(item.dec_deg);
@@ -3589,8 +3496,9 @@ async function runLsstXmatch({ silent = false } = {}) {
 
 const EPOCH_STAMPS = { science: 'lsstEpochImgSci', template: 'lsstEpochImgTmp', difference: 'lsstEpochImgDiff' };
 
-function resetLsstEpochCutout() {
+function resetLsstEpochCutout({ keepSelection = false } = {}) {
   state.lsst.epochAbort?.abort();
+  if (!keepSelection) state.lsst.selectedEpoch = null;
   for (const imgId of Object.values(EPOCH_STAMPS)) {
     const img = document.getElementById(imgId);
     if (img) clearLsstImage(img, 'Unavailable');
@@ -3604,7 +3512,30 @@ function resetLsstEpochCutout() {
   }
 }
 
-function renderLsstEpochCutout(epochIdx) {
+async function showEpochImages(oid, pt, signal) {
+  const row = document.getElementById('lsstEpochImages');
+  const status = document.getElementById('lsstEpochImageStatus');
+  if (!row || !status) return;
+  const images = Object.entries(EPOCH_STAMPS).map(([kind, id]) => [kind, document.getElementById(id)]);
+  const hasId = !!lsstSourceId(pt.dsid);
+  row.classList.toggle('hidden', !hasId);
+  status.classList.toggle('hidden', hasId);
+  if (!hasId) {
+    for (const [, img] of images) clearLsstImage(img, '');
+    status.textContent = 'Images unavailable for this detection (no source ID).';
+    return;
+  }
+  const results = await Promise.all(images.map(([kind, img]) =>
+    loadLsstStamp(img, kind, oid, signal, pt)));
+  if (signal.aborted || results.includes('shown')) return;
+  row.classList.add('hidden');
+  status.textContent = results.every(result => result === 'missing')
+    ? 'No verified images for this detection.'
+    : 'Images could not be verified. Try again later.';
+  status.classList.remove('hidden');
+}
+
+function renderLsstEpochCutout(epochIdx, { reuseStamps = false } = {}) {
   const pts = state.lsst.epochPoints || [];
   const item = state.lsst.currentItem;
   const strip = document.getElementById('lsstEpochCutoutStrip');
@@ -3613,12 +3544,10 @@ function renderLsstEpochCutout(epochIdx) {
     resetLsstEpochCutout();
     return;
   }
-  state.lsst.epochAbort?.abort();
-  const ctrl = new AbortController();
-  state.lsst.epochAbort = ctrl;
   state.lsst.selectedEpochIdx = epochIdx;
   const pt = pts[epochIdx];
   const oid = item.dia_object_id;
+  state.lsst.selectedEpoch = pt.dsid ? { oid, dsid: pt.dsid, band: pt.band, mjd: pt.mjd } : null;
   strip.classList.remove('hidden');
   hint?.classList.add('hidden');
 
@@ -3627,15 +3556,13 @@ function renderLsstEpochCutout(epochIdx) {
     bandEl.textContent = pt.band || '—';
     bandEl.style.background = LSST_BAND_COLORS[pt.band] || '#38BDF8';
   }
-  setText('lsstEpochMjd', `MJD ${pt.mjd.toFixed(6)} · ${pt.utc}`);
+  setText('lsstEpochMjd', `MJD ${pt.mjd.toFixed(6)}`);
+  setText('lsstEpochDate', `${pt.taiDate} TAI`);
   const magTxt = Number.isFinite(pt.mag)
-    ? `${pt.negative ? 'AB mag of |ΔF|' : 'AB mag'} ${pt.mag.toFixed(3)}${Number.isFinite(pt.err) && pt.err > 0 ? ` ± ${pt.err.toFixed(3)}` : ''}`
+    ? `AB mag of |ΔF| ${pt.mag.toFixed(3)}${Number.isFinite(pt.err) && pt.err > 0 ? ` ± ${pt.err.toFixed(3)}` : ''}`
     : 'Detection';
-  setText('lsstEpochMag', magTxt);
-  setText('lsstEpochSourceId', pt.dsid ? `diaSourceId ${pt.dsid}` : 'No source ID for this detection');
-  setText('lsstEpochNote', pt.negative
-    ? 'Negative residual. Science contains less flux than the reference template.'
-    : 'Science shows the observation. Template is the reference. Difference shows the residual after subtraction.');
+  setText('lsstEpochMag', pt.negative ? `${magTxt} · Negative residual` : magTxt);
+  setText('lsstEpochSourceId', pt.dsid ? `diaSourceId ${pt.dsid}` : '');
   setText('lsstEpochCounter', `${epochIdx + 1} / ${pts.length}`);
 
   const prevBtn = document.getElementById('btnLsstEpochPrev');
@@ -3643,9 +3570,11 @@ function renderLsstEpochCutout(epochIdx) {
   if (prevBtn) prevBtn.disabled = epochIdx <= 0;
   if (nextBtn) nextBtn.disabled = epochIdx >= pts.length - 1;
 
-  for (const [kind, imgId] of Object.entries(EPOCH_STAMPS)) {
-    const img = document.getElementById(imgId);
-    if (img) loadLsstStamp(img, kind, oid, ctrl.signal, pt);
+  if (!reuseStamps) {
+    state.lsst.epochAbort?.abort();
+    const ctrl = new AbortController();
+    state.lsst.epochAbort = ctrl;
+    showEpochImages(oid, pt, ctrl.signal);
   }
 
   // Draw crisp vertical epoch cursor line on the ANTARES Plotly chart (without re-fetching!)
@@ -3958,8 +3887,6 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
 
   const oid = String(item.dia_object_id || '');
   const refBtn = document.getElementById('btnLsstGraphRefresh');
-  state.lsst.epochPoints = [];
-  resetLsstEpochCutout();
   document.getElementById('lsstNegativeFluxNote')?.classList.add('hidden');
   setText('lsstGraphSourceNote', '');
   setText('lsstObsCountBadge', '');
@@ -3979,6 +3906,11 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
   const cached = state.lsst.antaresCache[oid];
   let data = cached?.itemUpdatedAt === itemUpdatedAt && cached?.latestMjd === item.latest_mjd &&
     cached?.nObs === item.n_valid_obs ? cached?.payload : null;
+  const sameObject = state.lsst.selectedEpoch?.oid === oid;
+  if (!data || !sameObject) {
+    state.lsst.epochPoints = [];
+    resetLsstEpochCutout({ keepSelection: sameObject });
+  }
   if (!data) {
     plotEl.classList.remove('hidden');
     if (window.Plotly) {
@@ -4045,40 +3977,42 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
   const byBand = {};
   const visMjds = [];
   const epochPts = [];
-  let minMjd = Infinity, maxMjd = -Infinity, visPts = 0;
+  let visPts = 0;
   for (let i = 0; i < mjds.length; i++) {
     const m = Number(mjds[i]);
     if (!Number.isFinite(m) || m < minWindowMjd) continue;
     const b = String(bands[i] || '').toLowerCase();
     if (!byBand[b]) byBand[b] = { dx: [], dy: [], de: [], du: [], symbol: [], ux: [], uy: [], uu: [] };
-    const utcStr = formatUtcDate(m);
-    if (m < minMjd) minMjd = m;
-    if (m > maxMjd) maxMjd = m;
+    const taiDate = mjdToIso(m).slice(0, 10);  // Keep the Rubin MJD time scale.
     if (!isUls[i] && mags[i] != null && Number.isFinite(Number(mags[i]))) {
       const magV = Number(mags[i]);
       const errV = Number(errs[i] ?? 0);
       const dsidV = lsstSourceId(dsids[i]);
       const negative = negatives[i] === true;
       const epIdx = epochPts.length;
-      epochPts.push({ mjd: m, utc: utcStr, band: b, mag: magV, err: errV, dsid: dsidV, negative });
+      epochPts.push({ mjd: m, taiDate, band: b, mag: magV, err: errV, dsid: dsidV, negative });
       byBand[b].dx.push(m);
       byBand[b].dy.push(magV);
       byBand[b].de.push(errV);
       byBand[b].symbol.push(negative ? 'diamond' : 'circle');
-      byBand[b].du.push([utcStr, epIdx, dsidV ? 'Click for images' : 'No source ID',
-        negative ? 'Negative residual · AB mag of |ΔF|' : 'AB mag']);
+      byBand[b].du.push([taiDate, epIdx, dsidV ? 'Check images' : 'No source ID',
+        negative ? 'Negative residual · AB mag of |ΔF|' : 'AB mag of |ΔF|']);
       visMjds.push(m);
       visPts += 1;
     } else if (lims[i] != null && Number.isFinite(Number(lims[i]))) {
       byBand[b].ux.push(m);
       byBand[b].uy.push(Number(lims[i]));
-      byBand[b].uu.push(utcStr);
+      byBand[b].uu.push(taiDate);
       visMjds.push(m);
       visPts += 1;
     }
   }
   state.lsst.epochPoints = epochPts;
-  resetLsstEpochCutout();
+  // A range change reindexes detections. Only restore the same verified observation.
+  const selected = state.lsst.selectedEpoch;
+  const restoreIdx = selected?.oid === oid ? epochPts.findIndex(pt =>
+    pt.dsid === selected.dsid && pt.band === selected.band && pt.mjd === selected.mjd) : -1;
+  if (restoreIdx < 0) resetLsstEpochCutout();
   const hasNegative = epochPts.some(pt => pt.negative);
   document.getElementById('lsstNegativeFluxNote')?.classList.toggle('hidden', !hasNegative);
 
@@ -4122,7 +4056,7 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
         x: g.dx, y: g.dy, customdata: g.du,
         error_y: state.lsst.antaresShowErr ? { type: 'data', array: g.de, visible: true, thickness: 1.0, width: 0, color: `${col}66` } : undefined,
         marker: { color: col, size: 7, symbol: g.symbol, opacity: 0.94, line: { color: '#07080A', width: 0.5 } },
-        hovertemplate: `<b>${b}</b> (${source}) · MJD <b>%{x:.6f}</b> (%{customdata[0]})<br>%{customdata[3]} <b>%{y:.3f}</b> · <i>%{customdata[2]}</i><extra></extra>`,
+        hovertemplate: `<b>${b}</b> (${source}) · MJD <b>%{x:.6f}</b> (%{customdata[0]} TAI)<br>%{customdata[3]} <b>%{y:.3f}</b> · <i>%{customdata[2]}</i><extra></extra>`,
       });
     }
     if (g.ux.length) {
@@ -4130,7 +4064,7 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
         type: 'scatter', mode: 'markers', name: `${b} lim`, showlegend: !g.dx.length,
         x: g.ux, y: g.uy, customdata: g.uu,
         marker: { color: col, size: 7.0, opacity: 0.70, symbol: 'triangle-down-open', line: { width: 1.2 } },
-        hovertemplate: `<b>${b}</b> 5σ limit (${source}) · MJD <b>%{x:.3f}</b> (%{customdata})<br>Mag &gt; <b>%{y:.2f}</b><extra></extra>`,
+        hovertemplate: `<b>${b}</b> 5σ limit (${source}) · MJD <b>%{x:.3f}</b> (%{customdata} TAI)<br>Mag &gt; <b>%{y:.2f}</b><extra></extra>`,
       });
     }
   }
@@ -4150,8 +4084,8 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
     margin: { l: 58, r: 16, t: 24, b: 42 },
     font: PLOTLY_FONT,
     hoverlabel: PLOTLY_HOVERLABEL,
-    xaxis: makeObsidianAxis(`MJD (${minMjd.toFixed(1)} → ${maxMjd.toFixed(1)}) · ${visPts.toLocaleString()} obs · ${source}`, { tickformat: '.1f', separatethousands: false }),
-    yaxis: makeObsidianAxis(hasNegative ? 'AB magnitude of |ΔF|' : 'AB magnitude', { autorange: 'reversed' }),
+    xaxis: makeObsidianAxis('MJD (TAI)', { tickformat: '.1f', separatethousands: false }),
+    yaxis: makeObsidianAxis('AB magnitude of |ΔF|', { autorange: 'reversed' }),
     shapes: gapShapes,
     annotations: gapAnnots,
     legend: {
@@ -4162,6 +4096,7 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
   }, { responsive: true, displayModeBar: false, displaylogo: false });
 
   // Click any detection dot to view its exact per-epoch Rubin Science / Template / Difference cutouts
+  if (restoreIdx >= 0) renderLsstEpochCutout(restoreIdx, { reuseStamps: state.lsst.selectedEpochIdx >= 0 });
   if (typeof plotEl.removeAllListeners === 'function') {
     plotEl.removeAllListeners('plotly_click');
   }
@@ -4382,6 +4317,7 @@ function renderLsstLightcurve(phot) {
 function resetLsstLiveLookup() {
   // Stored selections and live lookups share the same inspector.
   state.lsst.selectAbort?.abort();
+  state.lsst.pendingOid = null;
   state.lsst.liveChoice = null;
   const picker = document.getElementById('lsstLiveObjectId');
   if (picker) {
@@ -4461,7 +4397,7 @@ async function runLsstLiveLookup(explicitOid = null) {
       fink_tag: isAntares ? 'antares:live_lookup' : 'live_lookup',
       ...sc,
     };
-    state.lsst.selectedOid = res.dia_object_id;
+    markLsstSelection(res.dia_object_id);
     state.lsst.currentItem = merged;
     state.lsst.currentPhot = res.photometry || {};
     renderLsstInspector(merged, res.photometry || {});
@@ -4925,8 +4861,6 @@ function wireEvents() {
   });
 
   // Live Rubin / LSST view controls
-  document.getElementById('lsstReviewList')?.addEventListener('click', openLsstReview);
-  document.getElementById('lsstTnsList')?.addEventListener('click', openLsstReview);
   document.querySelectorAll('#lsstPriorMode .seg-btn').forEach((b) => {
     b.addEventListener('click', () => {
       state.lsst.priorMode = b.dataset.prior;
@@ -5214,9 +5148,10 @@ function wireEvents() {
         e.preventDefault();
         document.getElementById('globalLookupInput')?.focus();
       } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        if (e.target.closest?.('#lsstCatalogReview, #lsstTnsReview') || !state.lsst.alerts.length) return;
+        if (!state.lsst.alerts.length) return;
         e.preventDefault();
-        const idx = state.lsst.alerts.findIndex((a) => a.dia_object_id === state.lsst.selectedOid);
+        const target = state.lsst.pendingOid || state.lsst.selectedOid;
+        const idx = state.lsst.alerts.findIndex((a) => a.dia_object_id === target);
         const next = e.key === 'ArrowDown'
           ? Math.min(state.lsst.alerts.length - 1, idx + 1)
           : Math.max(0, idx <= 0 ? 0 : idx - 1);

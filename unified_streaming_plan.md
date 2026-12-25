@@ -4,16 +4,16 @@
 
 ## Deployed on 25 December 2026
 
-Broker v2.42.1 reports its version in the OpenAPI schema and as `broker_version` on the health, readiness and status endpoints. Dashboard v5.13.1 displays this separately from the classification model. The research package remains at 1.0.0.
+Broker v2.42.2 reports its version in the OpenAPI schema and as `broker_version` on the health, readiness and status endpoints. Dashboard v5.13.2 displays this separately from the classification model. The research package remains at 1.0.0.
 
-In the Rubin queue, open **Stream health** to see the last check and how many stored objects have photometry. The TNS timestamp marks the end of uninterrupted catalog coverage. The drawer flags missing hourly updates even when later ones have arrived.
+See [Rubin status](https://www.bramhaand.com/api/v1/lsst/status) for the last check and the number of objects with photometry. The TNS timestamp marks the end of uninterrupted catalog coverage. Missing hourly updates can persist even when later ones have arrived.
 
 The public [Rubin status endpoint](https://www.bramhaand.com/api/v1/lsst/status) reports the model bundle, the counts of current v9.1 scores, fallbacks and pending objects, and the last completed worker cycle. The count of cataloged objects includes historical backfill. It cannot establish complete coverage of the Rubin stream. The [web readiness endpoint](https://www.bramhaand.com/api/v1/ready) covers the Roman application and its database.
 
 | Component | Live behavior |
 | --- | --- |
-| Web | `roman-binml:v2.42.1`, container `roman-binml`, loopback port 8080 behind nginx. Background polling disabled. Roman serves 120 replay events. Interactive cross-match reads shared storage on every request and checks the observation date. |
-| Worker | Worker image `roman-binml:v2.42.1`, container `roman-binml-ingestor`. Launches `binml-broker ingest-daemon --poll-seconds 25`. Up to half a CPU and 700 MiB. The delay starts after a cycle finishes. |
+| Web | `roman-binml:v2.42.2`, container `roman-binml`, loopback port 8080 behind nginx. Background polling disabled. Roman serves 120 replay events. Interactive cross-match reads shared storage on every request and checks the observation date. |
+| Worker | Worker image `roman-binml:v2.42.2`, container `roman-binml-ingestor`. Launches `binml-broker ingest-daemon --poll-seconds 25`. Up to half a CPU and 700 MiB. The delay starts after a cycle finishes. |
 | Rubin | ANTARES and Fink HTTP polling, adaptive time slices, and Stage B in batches of 20. Identified solar-system-only tracklets filtered. Known ANTARES loci skipped when unchanged. New observations invalidate stale enrichments. |
 | Optional streams | Kafka requires a configured source, credentials where applicable, and the Kafka-capable worker image. The ten-class Roman v2.2 sidecar needs its own validated ONNX bundle and calibration metadata. Neither is active here. |
 
@@ -78,7 +78,7 @@ Click a detection on the light curve to open **Science**, **Template** and **Dif
 - [Fink identifies each detection by diaSourceId](https://doc.lsst.fink-broker.org/services/api/imagesearch/). Keep these integers as strings in JavaScript. Each panel checks the ID, band, time and image kind. Older stored data can recover an ID only from a unique match in band and time with consistent signed flux. Missing data leaves the panel unavailable. Sky imagery is confined to Sky mode.
 - The preview uses the latest verified observation. The model selects the detection with the largest absolute reported signal-to-noise ratio. New refinements store the selected band, time and signed PSF flux when image features are used. In Rubin status, `alerts.last_sync_cycle.stage_b.cutouts_used` reports how many upgraded predictions used cutouts. Classifications can use other inputs when images are missing.
 - Verified PNGs can be reused for one hour by exact object, source and channel. The latest observation is resolved from an index cached for two minutes. The broker retries HTTP 502, 503 or 504 once on image or source lookups unless the provider specifies a retry delay. Background batches share a budget of three retries.
-- The review list shows the ten newest qualifying disagreements between the sky-prior classifier and AAVSO VSX. These are suggestions for inspection. They leave the classifications intact.
+- The `alerts.catalog_review` field in Rubin status lists the ten newest qualifying disagreements between the sky-prior classifier and AAVSO VSX. These are suggestions for inspection. They leave the classifications intact.
 
 ### Live checks on 25 December 2026
 
@@ -146,7 +146,7 @@ The old ANTARES cursor could move beyond the part of a page actually consumed. T
 The running host uses Docker directly. [Lightsail Compose settings](deploy/lightsail-streaming.yml) record the equivalent split layout for recreation with the existing image and bind mount. The generic Compose file uses a different volume. Only one scheduled ingestion process should write to the live feed. The web process needs its existing admin env file. The polling worker does not need that token.
 
 - Inspect `alerts.last_sync_cycle` for finished time, source results, errors and Stage B counts. A process heartbeat means a loop completed, even if a source had errors. Check `alerts.enrichment` for score coverage. The worker health check allows 10 minutes for startup and checks for a completed cycle within 15 minutes.
-- Image v2.42.1 retains the deployed ONNX bundles and the split worker configuration. To roll back, stop both containers and preserve their data mount. Restore the previous web and worker containers with their original environment and cursor. Start the web container before the worker. Only one ingestion worker should run at a time.
+- Image v2.42.2 retains the deployed ONNX bundles and the split worker configuration. To roll back, stop both containers and preserve their data mount. Restore the previous web and worker containers with their original environment and cursor. Start the web container before the worker. Only one ingestion worker should run at a time.
 
 ## Next engineering priorities
 

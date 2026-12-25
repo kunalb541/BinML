@@ -5,7 +5,7 @@
   <a href="https://www.bramhaand.com/">Explore Bramhaand</a> ·
   <a href="docs/broker.md">Broker guide</a> ·
   <a href="https://www.bramhaand.com/docs">API explorer</a> ·
-  <a href="unified_streaming_plan.md">Reading Rubin images and stream health</a>
+  <a href="unified_streaming_plan.md">Rubin images and data coverage</a>
 </p>
 
 <p align="center">
@@ -207,7 +207,7 @@ out of the public tree; the `pipeline` modules underneath them are what run. See
 
 ## Bramhaand and the research pipelines
 
-### 1. [Bramhaand](https://www.bramhaand.com/) · Broker v2.42.1 · Dashboard v5.13.1
+### 1. [Bramhaand](https://www.bramhaand.com/) · Broker v2.42.2 · Dashboard v5.13.2
 
 | Track | Data on the public site | Where to check |
 | --- | --- | --- |
@@ -216,7 +216,7 @@ out of the public tree; the `pipeline` modules underneath them are what run. See
 
 **Inspect a Rubin observation.** Select a light-curve point to compare Science, Template and Difference at the same detection ID. Negative difference flux can make the source appear brighter in the reference template. A `Flat` result can mean that more observations are needed. See the [observing guide](unified_streaming_plan.md#reading-rubin-images) for examples of both signs.
 
-**Check coverage.** Open **Stream health** in the Rubin queue for the last check, the number of objects with stored photometry and any gaps in the local TNS catalog. The worker rechecks recent intervals and retries missed ANTARES loci separately from historical scans. When an ANTARES locus groups multiple Rubin IDs, choose an ID in live lookup to inspect its own observations. [Identity checks](unified_streaming_plan.md#rubin-object-identity-in-v2400) explain when the worker can separate older records. Counts include historical observations and cannot establish coverage of every ID. Run `python scripts/check_rubin_coverage.py --limit 3 --json` for a small read-only sample.
+**Check coverage.** See [Rubin status](https://www.bramhaand.com/api/v1/lsst/status) for the last check, the number of objects with stored photometry and any gaps in the local TNS catalog. The worker rechecks recent intervals and retries missed ANTARES loci separately from historical scans. When an ANTARES locus groups multiple Rubin IDs, choose an ID in live lookup to inspect its own observations. [Identity checks](unified_streaming_plan.md#rubin-object-identity-in-v2400) explain when the worker can separate older records. Counts include historical observations and cannot establish coverage of every ID. Run `python scripts/check_rubin_coverage.py --limit 3 --json` for a small read-only sample.
 
 **Compare observation and report times.** The [TNS candidate list](https://www.bramhaand.com/api/v1/lsst/tns/candidates?limit=10&offset=0) shows stored Rubin detections that predate receipt of a report by the Transient Name Server. A nearby position alone cannot establish identity or discovery priority. [Read the timing guide](unified_streaming_plan.md#local-tns-comparisons-in-v2410).
 

@@ -19,7 +19,7 @@
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" defer></script>
   <script src="https://aladin.cds.unistra.fr/AladinLite/api/v3/latest/aladin.js" defer></script>
-  <link rel="stylesheet" href="/static/styles.css?v=4.6" />
+  <link rel="stylesheet" href="/static/styles.css?v=4.7" />
 </head>
 <body>
   <div class="sky-backdrop" aria-hidden="true"></div>
@@ -218,36 +218,6 @@
           <span class="queue-title">Classified Rubin Stream</span>
           <span class="queue-meta mono" id="lsstTableCount">Loading…</span>
         </div>
-        <details id="lsstStreamHealth" class="dossier-drawer queue-subbar" style="padding:3px 14px">
-          <summary class="drawer-summary" style="flex-wrap:wrap;gap:4px">
-            <span>Stream health</span>
-            <span id="lsstHealthTime" class="mono muted">—</span>
-          </summary>
-          <dl class="muted" style="margin:4px 0 8px;line-height:1.5;font-variant-numeric:tabular-nums">
-            <dt class="drawer-label">Rubin light curves</dt>
-            <dd id="lsstHealthCoverage" style="margin:0 0 8px">—</dd>
-            <dt class="drawer-label">TNS catalog coverage</dt>
-            <dd id="lsstHealthTns" style="margin:0">—</dd>
-          </dl>
-        </details>
-        <details id="lsstCatalogReview" class="dossier-drawer queue-subbar" style="margin-top:0;padding:3px 14px">
-          <summary class="drawer-summary" style="flex-wrap:wrap;gap:4px">
-            <span>Catalog review</span>
-            <span id="lsstReviewCount" class="mono muted">Loading…</span>
-          </summary>
-          <p class="muted" id="lsstReviewHint" style="margin:4px 0 8px">Suggestions span all filters. A VSX source within 1″ may be unrelated. Compare its type with the sky-prior prediction. Scores stay unchanged.</p>
-          <div id="lsstReviewList" role="group" aria-label="Newest suggested alerts" aria-describedby="lsstReviewHint"
-               style="max-height:min(18rem,40vh);overflow-y:auto;margin:0 -14px;overscroll-behavior:contain"></div>
-        </details>
-        <details id="lsstTnsReview" class="dossier-drawer queue-subbar" style="margin-top:0;padding:3px 14px">
-          <summary class="drawer-summary" style="flex-wrap:wrap;gap:4px">
-            <span>Earlier Rubin detections</span>
-            <span id="lsstTnsCount" class="mono muted">Loading…</span>
-          </summary>
-          <p class="muted" id="lsstTnsHint" style="margin:4px 0 8px">Waiting for the local TNS catalog</p>
-          <div id="lsstTnsList" role="group" aria-label="Rubin detections before TNS receipt" aria-describedby="lsstTnsHint"
-               style="max-height:min(18rem,40vh);overflow-y:auto;margin:0 -14px;overscroll-behavior:contain"></div>
-        </details>
         <div class="queue-list-wrap">
           <div class="queue-list" id="lsstTableBody" role="listbox" aria-label="Rubin objects">
             <div class="empty-state">Loading live Vera C. Rubin / LSST alerts…</div>
@@ -282,7 +252,10 @@
                   </div>
                   <div class="dossier-sub-row">
                     <span class="mono" id="lsstInspCoords">—</span>
-                    <button class="inline-copy-btn" id="btnLsstCopyCoords" title="Copy RA/Dec coordinates">Copy</button>
+                    <span class="lsst-decimal-coords">
+                      <span class="mono" id="lsstInspDegrees"></span>
+                      <button class="inline-copy-btn" id="btnLsstCopyCoords" title="Copy RA/Dec coordinates" hidden>Copy</button>
+                    </span>
                   </div>
                 </div>
                 <div class="dossier-actions">
@@ -357,29 +330,28 @@
             </div>
 
             <div id="lsstLcPlot" class="plot-box plot-box-lg"></div>
-            <p class="muted hidden" id="lsstNegativeFluxNote">Diamonds mark negative detections. The science image has less flux than the template. The AB magnitude uses the absolute flux difference |ΔF|. Open triangles mark upper limits.</p>
+            <p class="muted hidden" id="lsstNegativeFluxNote">Diamonds mark negative difference flux. Open triangles mark upper limits.</p>
 
             <!-- In-Flow Per-Epoch Rubin Cutout Strip (click button below graph OR any point on graph; zero floating elements) -->
             <div class="epoch-cutout-hint hidden" id="lsstEpochCutoutHint">
-              <button type="button" class="btn btn-ghost btn-sm" id="btnLsstOpenEpochCutouts" title="Inspect Rubin Science, Template, and Difference cutout stamps for this object">
+              <button type="button" class="btn btn-ghost btn-sm" id="btnLsstOpenEpochCutouts" title="Look up the most recent detection with a source ID">
                 <svg class="ico ico-xs" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <rect x="2" y="3" width="12" height="10" rx="1.5"/>
                   <circle cx="6" cy="6.5" r="1.1"/>
                   <path d="M14 10.5l-3.2-3.2L4.5 13"/>
                 </svg>
-                <span>View latest detection with a source ID</span>
+                <span>Check latest images</span>
               </button>
-              <span class="epoch-cutout-hint-note">Select a detection to inspect its Rubin images.</span>
+              <span class="epoch-cutout-hint-note">Or select a point on the light curve.</span>
             </div>
             <div class="epoch-cutout-strip hidden" id="lsstEpochCutoutStrip" aria-live="polite">
               <div class="epoch-cutout-info">
                 <div class="epoch-cutout-top">
                   <span class="epoch-band-badge mono" id="lsstEpochBand">—</span>
-                  <span class="epoch-mjd mono" id="lsstEpochMjd">MJD —</span>
+                  <span class="epoch-mjd mono"><span id="lsstEpochMjd">MJD —</span> <span id="lsstEpochDate"></span></span>
                 </div>
                 <div class="epoch-cutout-sub mono" id="lsstEpochMag">—</div>
                 <div class="epoch-cutout-id mono" id="lsstEpochSourceId">diaSourceId —</div>
-                <div class="muted" id="lsstEpochNote"></div>
                 <div class="epoch-cutout-nav">
                   <button type="button" class="obs-mini-btn" id="btnLsstEpochPrev" title="Previous observation">‹ Prev</button>
                   <span class="epoch-idx-label mono" id="lsstEpochCounter">0 / 0</span>
@@ -387,7 +359,8 @@
                   <button type="button" class="obs-mini-btn" id="btnLsstEpochClose" title="Hide epoch cutouts" aria-label="Hide epoch cutouts">×</button>
                 </div>
               </div>
-              <div class="epoch-stamps-row" style="flex-wrap:wrap;max-width:100%">
+              <div class="muted hidden" id="lsstEpochImageStatus"></div>
+              <div class="epoch-stamps-row" id="lsstEpochImages">
                 <div class="epoch-stamp-tile">
                   <a id="lsstEpochLinkSci" class="epoch-stamp-frame" href="#" target="_blank" rel="noopener" title="Science image">
                     <img id="lsstEpochImgSci" class="pixelated-stamp" alt="Rubin Science stamp for clicked epoch" />
@@ -398,7 +371,7 @@
                       <circle cx="50" cy="50" r="10" fill="none" />
                     </svg>
                   </a>
-                  <span class="epoch-stamp-label mono">Science</span>
+                  <span class="epoch-stamp-label mono" title="Observed exposure">Science</span>
                 </div>
                 <div class="epoch-stamp-tile">
                   <a id="lsstEpochLinkTmp" class="epoch-stamp-frame" href="#" target="_blank" rel="noopener" title="Template image">
@@ -410,7 +383,7 @@
                       <circle cx="50" cy="50" r="10" fill="none" />
                     </svg>
                   </a>
-                  <span class="epoch-stamp-label mono">Template</span>
+                  <span class="epoch-stamp-label mono" title="Reference image">Template</span>
                 </div>
                 <div class="epoch-stamp-tile epoch-stamp-tile-diff">
                   <a id="lsstEpochLinkDiff" class="epoch-stamp-frame" href="#" target="_blank" rel="noopener" title="Difference image">
@@ -422,7 +395,7 @@
                       <circle cx="50" cy="50" r="10" fill="none" />
                     </svg>
                   </a>
-                  <span class="epoch-stamp-label mono">Difference</span>
+                  <span class="epoch-stamp-label mono" title="Residual after reference subtraction. Each panel has its own brightness scale.">Difference</span>
                 </div>
               </div>
             </div>
@@ -1053,6 +1026,6 @@
   </div>
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=5.13.1" defer></script>
+  <script src="/static/app.js?v=5.13.2" defer></script>
 </body>
 </html>

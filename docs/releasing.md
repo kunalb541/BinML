@@ -5,8 +5,8 @@
 | Artifact | Current version | Where to check |
 |---|---|---|
 | Python distribution and six-class API | `binml==1.0.0` | [pyproject.toml](../pyproject.toml), [binml.__version__](../binml/__init__.py), [CITATION.cff](../CITATION.cff) |
-| Bramhaand broker | `2.42.1` | [broker.__version__](../broker/__init__.py) and the shared `roman-binml:v2.42.1` image for web and worker in the [Lightsail manifest](../deploy/lightsail-streaming.yml) |
-| Dashboard JavaScript | `5.13.1` | [index.html](../broker/web/index.html) loads `/static/app.js?v=5.13.1` |
+| Bramhaand broker | `2.42.2` | [broker.__version__](../broker/__init__.py) and the shared `roman-binml:v2.42.2` image for web and worker in the [Lightsail manifest](../deploy/lightsail-streaming.yml) |
+| Dashboard JavaScript | `5.13.2` | [index.html](../broker/web/index.html) loads `/static/app.js?v=5.13.2` |
 
 For a broker release, update the broker version, image tag and [release notes](../CHANGELOG.md). Bump the asset query string when JavaScript changes. Verify that `broker_version` on `/api/v1/health`, `/api/v1/ready`, `/api/v1/status` and `/api/v1/lsst/status` matches `info.version` in `/openapi.json`. The [operations guide](operations_security_scaling.md) covers deployment and rollback.
 
@@ -41,6 +41,6 @@ Configure Trusted Publishing for project `binml` on [TestPyPI](https://test.pypi
 | GitHub Release `published` | Uploads to PyPI after verification. The tag must exactly equal `v<project.version>`, currently `v1.0.0`. |
 | Branch or tag push alone | No upload. |
 
-Both paths require `binml.__version__` to match `pyproject.toml`. A published broker release tagged `v2.42.1` will trigger the workflow and fail the package tag check. The guard checks versions only, so verify the intended source commit separately.
+Both paths require `binml.__version__` to match `pyproject.toml`. A published broker release tagged `v2.42.2` will trigger the workflow and fail the package tag check. The guard checks versions only, so verify the intended source commit separately.
 
 The build job installs NumPy because the version check imports `binml`. It then builds both distributions, runs strict Twine checks, installs the wheel in a virtual environment and runs a classifier prediction and package API tests before upload.

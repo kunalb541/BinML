@@ -144,44 +144,24 @@ test('only show a model cutout when the selected result used it', () => {
   }
 });
 
-test('stream health limits public details to freshness and coverage', () => {
+test('the Rubin queue starts with the object list directly below its title and count', () => {
   const html = readFileSync(require.resolve('../broker/web/index.html'), 'utf8');
-  const drawer = html.match(/<details id="lsstStreamHealth"[^>]*>([\s\S]*?)<\/details>/)[1];
-  assert.match(drawer, /Rubin light curves/);
-  assert.match(drawer, /TNS catalog coverage/);
-  assert.doesNotMatch(drawer, /queue|retries|backfill|cycle|scoring|history checks|<table/i);
-  const { ctx } = fixture();
-  const fields = {};
-  ctx.document.getElementById = id => (fields[id] ??= {});
-  ctx.renderLsstStreamHealth({
-    last_poll_utc: '2020-01-02T01:30:20+05:30', total_objects: 90,
-    enrichment: { with_photometry: 75, pending: 9, fallback: 10 },
-    mjd_slice_cursor: { done: false, offset: 456 },
-    last_sync_cycle: { elapsed_seconds: 27.9, errors: 4, fink_tags: { last_http_status: 503 } },
-    history_audit: { review: 18 }, catalog_retries: { queued: { SIMBAD: 3, VSX: 5 } },
-  });
-  assert.deepEqual(Object.keys(fields).sort(), ['lsstHealthCoverage', 'lsstHealthTime', 'lsstHealthTns']);
-  for (const id of Object.keys(fields)) assert.ok(drawer.includes(`id="${id}"`));
-  assert.equal(fields.lsstHealthTime.textContent, 'Checked 2020-01-01 20:00 UTC');
-  assert.equal(fields.lsstHealthCoverage.textContent, '75 of 90 objects · Historical coverage is partial');
-  assert.equal(fields.lsstHealthTns.textContent, 'Unavailable');
+  const queue = html.match(/<section [^>]*aria-label="Rubin alert queue">([\s\S]*?)<\/section>/)[1];
+  assert.match(queue, /id="lsstTableCount"[^>]*>[^<]*<\/span>\s*<\/div>\s*<div class="queue-list-wrap">\s*<div [^>]*id="lsstTableBody"/);
+  assert.doesNotMatch(queue, /<details|Stream health|Catalog review|Earlier Rubin detections/i);
+  assert.match(html, /id="lsstLocalTns"/);
+  assert.match(html, /id="lsstXmatchGrid"/);
 });
 
-test('stream health clears stale values and distinguishes missing data from zero', () => {
-  const { ctx, fields } = lookupFixture();
-  const today = new Date().toISOString().slice(0, 10);
-  ctx.renderLsstStreamHealth({ last_poll_utc: today + 'T15:40:04Z', total_objects: 1,
-    enrichment: { with_photometry: 1 }, tns_catalog: tnsCatalog });
-  assert.equal(fields.lsstHealthTime.textContent, 'Checked 15:40 UTC');
-  assert.equal(fields.lsstHealthCoverage.textContent, '1 object');
-  ctx.renderLsstStreamHealth({ total_objects: 10, enrichment: { with_photometry: 0 } });
-  assert.equal(fields.lsstHealthCoverage.textContent, '0 of 10 objects');
-  assert.equal(fields.lsstHealthTns.textContent, 'Unavailable');
-  for (const value of [undefined, null, -1, 2.5, '5']) {
-    ctx.renderLsstStreamHealth({ last_poll_utc: 'invalid', enrichment: { with_photometry: value } });
-    assert.equal(fields.lsstHealthTime.textContent, 'Check time unavailable');
-    assert.equal(fields.lsstHealthCoverage.textContent, 'Unavailable');
-  }
+test('the selected object still shows its VSX review alongside the catalog match', () => {
+  const { ctx, caption } = fixture();
+  ctx.renderLsstXmatchCards({
+    matches: [{ catalog: 'VSX', matched: true, match_name: 'Example RR Lyrae' }],
+    catalog_review: { catalog: 'VSX', catalog_class: 'RRL', catalog_type: 'RRAB',
+      sep_arcsec: 0.175, model_class: 'EB', model_prob: 0.82 },
+  });
+  assert.match(caption.innerHTML, /Review suggested.*EB \(82\.0%\).*RR Lyrae star \(RRAB\) 0\.175″.*score is unchanged/s);
+  assert.match(caption.innerHTML, /Example RR Lyrae/);
 });
 
 const locus = 'ANT2026mixed';
@@ -216,6 +196,26 @@ function lookupFixture() {
   type(locus);
   return { ctx, requests, renders, fields, notices, banner, picker: ctx.document.getElementById('lsstLiveObjectId'), type, submit };
 }
+
+test('Rubin coordinates keep both formats paired and copy full precision for the current object', async () => {
+  const { ctx, fields } = lookupFixture();
+  const lsst = vm.runInNewContext('state.lsst', ctx);
+  lsst.currentItem = { dia_object_id: '313963405651214357', ra_deg: 150.371618, dec_deg: 1.287729 };
+  const copied = [];
+  ctx.navigator = { clipboard: { writeText: value => copied.push(value) } };
+  ctx.renderLsstCoordinates(lsst.currentItem.ra_deg, lsst.currentItem.dec_deg);
+  assert.equal(fields.lsstInspCoords.textContent, '10h 01m 29.2s +01° 17′ 16″');
+  assert.equal(fields.lsstInspDegrees.textContent, '(150.3716°, 1.2877°)');
+  assert.equal(fields.btnLsstCopyCoords.hidden, false);
+  await fields.btnLsstCopyCoords.click();
+  assert.deepEqual(copied, ['150.371618, 1.287729']);
+  ctx.renderLsstCoordinates(0, -0.5);
+  assert.equal(fields.lsstInspDegrees.textContent, '(0.0000°, -0.5000°)');
+  ctx.renderLsstCoordinates(null, -0.5);
+  assert.equal(fields.lsstInspCoords.textContent, 'Coordinates unavailable');
+  assert.equal(fields.lsstInspDegrees.textContent, '');
+  assert.equal(fields.btnLsstCopyCoords.hidden, true);
+});
 
 test('global lookup requests an explicit Rubin ID before classifying a mixed ANTARES locus', async () => {
   const { requests, renders, fields, banner, picker, submit } = lookupFixture();
@@ -290,54 +290,6 @@ const tnsCatalog = {
   matched: 16, ambiguous: 2, earlier: 8, broker_earlier: 1, candidates: [tnsMatch],
 };
 
-test('TNS coverage stops at the first gap while the earlier detections list stays independent', () => {
-  const { ctx, fields } = lookupFixture();
-  function render(catalog) {
-    ctx.renderLsstStreamHealth({ tns_catalog: catalog });
-    ctx.renderLsstTnsReview(catalog);
-    return fields.lsstHealthTns.textContent;
-  }
-  const through = 'Through 2026-12-25 00:30 UTC';
-  assert.equal(render(tnsCatalog), through);
-  for (const n of [1, 2]) {
-    assert.equal(render({ ...tnsCatalog, state: 'delayed', missing_hours: n, last_applied_utc: '2026-12-25T06:00:00Z' }),
-      through + (n === 1 ? ' · 1 missing hour' : ' · 2 missing hours'));
-  }
-  assert.match(fields.lsstTnsHint.textContent, /Update delayed/);
-  assert.equal(render({ ...tnsCatalog, state: 'delayed', missing_hours: 0 }), through + ' · Update delayed');
-  assert.equal(render({ ...tnsCatalog, through_utc: null }), 'Unavailable');
-  assert.equal(render({ ...tnsCatalog, earlier: 0, broker_earlier: 0, candidates: [] }), through);
-  assert.equal(fields.lsstTnsCount.textContent, 'No candidates');
-  for (const [state, status] of [['updating', 'Updating'], ['disabled', 'Disabled'], ['unavailable', 'Unavailable'], [null, 'Unavailable']]) {
-    assert.equal(render(state && { state }), status);
-    assert.equal(fields.lsstTnsCount.textContent, status);
-    assert.equal(fields.lsstTnsList.innerHTML, '');
-  }
-});
-
-test('the earlier detections drawer lists only unambiguous positions with valid timing and opens the exact ID', async () => {
-  const { ctx, fields } = lookupFixture();
-  const candidates = [
-    { ...tnsMatch, name: '2026invalid', ambiguous: true, candidate_count: 2 },
-    { ...tnsMatch, name: '2026invalid', dia_object_id: Number(oid) },
-    { ...tnsMatch, name: '2026invalid', days_before_report: -2.25 },
-    { ...tnsMatch, name: '2026invalid', time_received: null },
-    { ...tnsMatch, broker_before_report: false },
-    { ...tnsMatch, name: '2026next', dia_object_id: sibling, broker_before_report: true },
-  ];
-  ctx.renderLsstTnsReview({ ...tnsCatalog, candidates });
-  const list = fields.lsstTnsList;
-  assert.equal(fields.lsstTnsCount.textContent, 'Latest 2 of 8');
-  assert.match(list.innerHTML, /AT 2026aiha.*0\.123″.*2\.25 d before TNS receipt.*Observation timing only/s);
-  assert.match(list.innerHTML, /AT 2026next.*Recorded locally before receipt.*Reported by Team A · Source group Survey B/s);
-  assert.doesNotMatch(list.innerHTML, /2026invalid|discovery|classified/i);
-  assert.ok(list.innerHTML.includes(`data-review-oid="${sibling}"`));
-  let selected;
-  ctx.selectLsstObject = id => { selected = id; };
-  await list.click({ target: { closest: () => ({ dataset: { reviewOid: sibling } }) } });
-  assert.equal(selected, sibling);
-});
-
 test('local TNS detail labels positional evidence, protects attribution text and handles unknown or later dates', () => {
   const { ctx, fields } = lookupFixture();
   function detail(match) {
@@ -409,19 +361,203 @@ test('historical scores and ANTARES metadata cannot establish a classification l
   assert.doesNotMatch(fields.lsstProbTimeline.innerHTML, /not yet reported|no TNS|AT example/i);
 });
 
-test('the public Rubin queue omits the scoring backlog across status refreshes', async () => {
+test('Rubin status refreshes update the header and filters without rendering diagnostics or review lists', async () => {
   const html = readFileSync(require.resolve('../broker/web/index.html'), 'utf8');
   assert.doesNotMatch(html, /lsstEnrichment|Unresolved at scoring|scored with v9\.1/);
-  const { ctx } = fixture();
-  const fields = { lsstHeaderSync: {}, lsstEnrichment: {} };
-  ctx.document.getElementById = id => fields[id] || null;
-  ctx.apiJson = async () => ({ online: true, alerts: {
-    total_objects: 41669, last_poll_utc: '2026-12-25T15:40:04Z',
-    enrichment: { v91_current: 9095, fallback: 2861, pending: 12036, waiting_for_data: 17677 },
-    last_sync_cycle: { stage_b: { catalog_unavailable: { SIMBAD: 20, VSX: 12 } } },
-  } });
+  const { ctx, fields, requests } = lookupFixture();
+  ctx.document.getElementById('lsstOnlineDot').classList.toggle = () => {};
+  ctx.apiJson = async url => {
+    requests.push(url);
+    return { online: true, alerts: {
+      total_objects: 41669, last_poll_utc: '2026-12-25T21:10:04+05:30', galactic_count: 350,
+      catalog_review: { total: 1, items: [{ dia_object_id: oid }] }, tns_catalog: tnsCatalog,
+      enrichment: { v91_current: 9095, fallback: 2861, pending: 12036, waiting_for_data: 17677 },
+      last_sync_cycle: { stage_b: { catalog_unavailable: { SIMBAD: 20, VSX: 12 } } },
+    } };
+  };
   await ctx.refreshLsstStatus();
   await ctx.refreshLsstStatus();
-  assert.equal(fields.lsstEnrichment.textContent, undefined);
+  assert.deepEqual(requests, ['/api/v1/lsst/status', '/api/v1/lsst/status']);
+  assert.deepEqual(Object.keys(fields).filter(id =>
+    /^lsst(Enrichment|StreamHealth|Health|CatalogReview|Review|Tns(Review|Hint|Count|List))/.test(id)), []);
+  assert.equal(fields.lsstKpiGal.textContent, '350');
+  assert.equal(fields.lsstKpiTotal.textContent, (41669).toLocaleString());
   assert.match(fields.lsstHeaderSync.textContent, /live · (?:2026-12-25 )?15:40 UTC/);
+});
+
+test('the highlighted Rubin row stays paired with its inspector until both replacement IDs verify', async () => {
+  const { ctx, renders, notices } = lookupFixture();
+  ctx.window.location = { href: 'https://example.test/?view=lsst' };
+  ctx.window.history = { replaceState() {} };
+  const lsst = vm.runInNewContext('state.lsst', ctx);
+  const rows = [oid, sibling].map(loid => ({
+    dataset: { loid }, classList: { toggle() {} },
+    setAttribute(k, v) { this[k] = v; },
+  }));
+  ctx.document.querySelectorAll = () => rows;
+  const current = () => [lsst.selectedOid, lsst.currentItem.dia_object_id, ...rows.map(r => r['aria-selected'])];
+  const original = [oid, oid, 'true', 'false'];
+  ctx.apiJson = async () => ({ dia_object_id: oid });
+  await ctx.selectLsstObject(oid);
+  const pending = [];
+  ctx.apiJson = () => new Promise((resolve, reject) => pending.push({ resolve, reject }));
+  const first = ctx.selectLsstObject(sibling);
+  assert.deepEqual(current(), original);
+  pending[0].resolve({ dia_object_id: sibling });
+  pending[1].reject(Error('offline'));
+  await first;
+  assert.deepEqual(current(), original);
+  assert.match(notices.pop(), /offline/);
+
+  const stale = ctx.selectLsstObject(sibling);
+  ctx.apiJson = async url => ({ dia_object_id: url.endsWith('/lightcurve') ? oid : sibling });
+  await ctx.selectLsstObject(sibling);
+  assert.deepEqual(current(), original);
+  assert.match(notices.pop(), /does not match/);
+  pending[2].resolve({ dia_object_id: sibling });
+  pending[3].resolve({ dia_object_id: sibling });
+  await stale;
+  assert.deepEqual(current(), original);
+  ctx.apiJson = async () => ({ dia_object_id: sibling });
+  await ctx.selectLsstObject(sibling);
+  assert.deepEqual(current(), [sibling, sibling, 'false', 'true']);
+  assert.deepEqual(renders, [oid, sibling]);
+  assert.equal(lsst.pendingOid, null);
+});
+
+function epochRedrawFixture() {
+  const { ctx } = fixture();
+  const lsst = vm.runInNewContext('state.lsst', ctx);
+  const fields = {}, stamps = [];
+  ctx.document.getElementById = id => (fields[id] ??= {
+    classList: { add() {}, remove() {}, toggle() {} }, style: {},
+    on(event, cb) { this[event] = cb; },
+  });
+  ctx.clearLsstImage = ctx.renderLsstProbCurve = () => {};
+  ctx.loadLsstStamp = async (_img, kind, id, _signal, pt) => {
+    stamps.push([id, pt.dsid, kind]);
+    return true;
+  };
+  ctx.Plotly = ctx.window.Plotly = {
+    react(el, traces, layout) { Object.assign(el, { traces, layout }); },
+    relayout(el, layout) { Object.assign(el.layout, layout); },
+  };
+  lsst.selectedOid = oid;
+  lsst.currentItem = { dia_object_id: oid, latest_mjd: point.mjd + 1, n_valid_obs: 3 };
+  const curve = { dia_object_id: oid, mjd: [point.mjd - 50, point.mjd, point.mjd + 1],
+    band: ['g', 'g', 'g'], mag: [19, 20, 21], dia_source_id: ['123', point.dsid, '234'] };
+  ctx.apiJson = async () => curve;
+  const draw = opts => ctx.renderLsstAntaresGraph(lsst.currentItem, opts);
+  const click = index => {
+    const plot = fields.lsstLcPlot;
+    plot.plotly_click({ points: [{ customdata: plot.traces[0].customdata[index] }] });
+  };
+  return { ctx, lsst, fields, stamps, draw, click, curve };
+}
+
+test('Rubin redraws retain the exact detection, cursor and images when its array index changes', async () => {
+  const { lsst, fields, stamps, draw, click } = epochRedrawFixture();
+  await draw();
+  click(1);
+  assert.equal(lsst.selectedEpochIdx, 1);
+  const original = lsst.epochAbort;
+  lsst.antaresShowErr = !lsst.antaresShowErr;
+  await draw();
+  lsst.rangeMode = '30d';
+  await draw();
+  assert.equal(lsst.selectedEpochIdx, 0);
+  assert.equal(lsst.epochPoints[0].dsid, point.dsid);
+  assert.equal(fields.btnLsstEpochPrev.disabled, true);
+  assert.equal(fields.btnLsstEpochNext.disabled, false);
+  assert.ok(fields.lsstLcPlot.layout.shapes.some(shape => shape.x0 === point.mjd));
+  assert.equal(stamps.length, 3);
+  assert.ok(stamps.every(([id, sid]) => id === oid && sid === point.dsid));
+  assert.equal(original.signal.aborted, false);
+  await draw({ forceRefresh: true });
+  assert.equal(original.signal.aborted, true);
+  assert.equal(lsst.selectedEpochIdx, 0);
+  assert.equal(stamps.length, 6);
+});
+
+test('a hidden, repaired, closed or different-object epoch cannot silently reopen', async () => {
+  for (const change of ['range', 'source', 'band', 'time', 'object', 'close']) {
+    const { ctx, lsst, stamps, draw, click, curve } = epochRedrawFixture();
+    await draw();
+    click(0);
+    const original = lsst.epochAbort;
+    if (change === 'range') lsst.rangeMode = '30d';
+    if (change === 'source') curve.dia_source_id[0] = '321';
+    if (change === 'band') curve.band[0] = 'z';
+    if (change === 'time') curve.mjd[0] += 1;
+    if (change === 'object') lsst.selectedOid = lsst.currentItem.dia_object_id = curve.dia_object_id = sibling;
+    if (change === 'close') ctx.resetLsstEpochCutout();
+    await draw({ forceRefresh: change !== 'range' });
+    lsst.rangeMode = 'full';
+    await draw();
+    assert.equal(original.signal.aborted, true, change);
+    assert.equal(lsst.selectedEpochIdx, -1, change);
+    assert.equal(lsst.selectedEpoch, null, change);
+    assert.equal(stamps.length, 3, change);
+  }
+});
+
+test('Rubin preview reuses the verified visit across image types, never across objects', async () => {
+  const { ctx, requests, headers, img, link } = fixture();
+  const lsst = vm.runInNewContext('state.lsst', ctx);
+  lsst.cutoutMode = 'science';
+  await ctx.renderLsstCutout({ dia_object_id: oid });
+  assert.ok(!requests[0].includes('dia_source_id'));
+  lsst.cutoutMode = headers['X-Cutout-Kind'] = 'template';
+  await ctx.renderLsstCutout({ dia_object_id: oid });
+  assert.ok(requests[1].endsWith('kind=template&dia_source_id=' + point.dsid));
+  assert.ok(link.href.endsWith(point.dsid));
+  headers['X-DiaSourceId'] = '123';
+  lsst.cutoutMode = headers['X-Cutout-Kind'] = 'difference';
+  await ctx.renderLsstCutout({ dia_object_id: oid });
+  assert.equal(link.href, undefined);
+  await ctx.renderLsstCutout({ dia_object_id: sibling });
+  assert.ok(!requests[3].includes('dia_source_id'));
+  assert.ok(link.href.endsWith('dia_source_id=123'));
+  URL.revokeObjectURL(img.src);
+});
+
+test('one image notice per visit, partial images retained, stale responses ignored', async () => {
+  const { ctx } = fixture();
+  const images = Object.fromEntries(['Sci','Tmp','Diff'].map(k => ['lsstEpochImg'+k, fixture().img]));
+  function panel() {
+    const names = new Set();
+    return { classList: { toggle(k,on) { if (on) names.add(k); else names.delete(k); },
+      add(k) { names.add(k); }, remove(k) { names.delete(k); } }, hidden: () => names.has('hidden') };
+  }
+  const row = panel(), status = panel();
+  ctx.document.getElementById = id => ({ lsstEpochImages: row, lsstEpochImageStatus: status, ...images })[id];
+  const pending = [];
+  ctx.fetch = url => new Promise(resolve => pending.push({url,resolve}));
+  await ctx.showEpochImages(oid, {...point, dsid: ''}, {});
+  assert.equal(pending.length, 0);
+  assert.ok(row.hidden() && !status.hidden());
+  assert.match(status.textContent, /no source ID/);
+  const ctrl = new AbortController();
+  const old = ctx.showEpochImages(oid, point, ctrl.signal);
+  ctrl.abort();
+  const recent = ctx.showEpochImages(oid, {...point, dsid:'42'}, {});
+  for (const {url,resolve} of pending.slice(3)) {
+    assert.ok(url.endsWith('dia_source_id=42'));
+    if (url.includes('kind=science')) {
+      resolve(new Response('PNG', { headers: {...fixture().headers, 'X-DiaSourceId':'42'} }));
+    } else resolve(new Response('', { status: 404 }));
+  }
+  await recent;
+  for (const r of pending.slice(0,3)) r.resolve(new Response('', { status:404 }));
+  await old;
+  assert.ok(!row.hidden() && status.hidden());
+  assert.ok(images.lsstEpochImgSci.parentElement.href.endsWith('dia_source_id=42'));
+  assert.equal(images.lsstEpochImgTmp.parentElement.href, undefined);
+  for (const code of [404, 502]) {
+    ctx.fetch = async () => new Response('', { status:code });
+    await ctx.showEpochImages(oid, point, {});
+    assert.ok(row.hidden() && !status.hidden());
+    assert.match(status.textContent, code === 404 ? /No verified images/ : /Try again/);
+    for (const img of Object.values(images)) assert.equal(img.parentElement.href, undefined);
+  }
 });

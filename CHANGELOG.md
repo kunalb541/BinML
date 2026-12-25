@@ -1,5 +1,11 @@
 # Changelog
 
+## Bramhaand v2.42.2 · 25 December 2026
+
+- Dashboard v5.13.2 removes Stream health, Catalog review and Earlier Rubin detections from the Rubin queue. The object list follows the header directly.
+- Rubin coordinates wrap in pairs. Changing the plot range or error bars keeps the selected detection when it remains in view. The image preview stays on one visit as the image type changes. Missing images now share one notice when none of the three are available.
+- Per-object catalog evidence, the [Rubin status API](https://www.bramhaand.com/api/v1/lsst/status) and the [TNS candidate list](https://www.bramhaand.com/api/v1/lsst/tns/candidates) remain available. Ingestion and model predictions are unchanged.
+
 ## Bramhaand v2.42.1 · 25 December 2026
 
 - Dashboard v5.13.1 removes the scoring summary above the Rubin queue. **Stream health** now shows the last Rubin check, the count of objects with photometry and the local TNS catalog’s coverage through the last uninterrupted update. It flags missing hours.
