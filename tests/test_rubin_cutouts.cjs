@@ -92,3 +92,22 @@ test('only show a model cutout when the selected result used it', () => {
     assert.match(caption.innerHTML, /highest .SNR. cutout.*3835945178796313728.*-27.00 nJy/);
   }
 });
+
+test('stream health distinguishes a provider pause from a successful empty result', () => {
+  const { ctx } = fixture();
+  const fields = {};
+  ctx.document.getElementById = id => (fields[id] ??= {});
+  const render = fink_tags => {
+    ctx.renderLsstStreamHealth({ last_sync_cycle: { fink_tags } });
+    return fields.lsstHealthFink.textContent;
+  };
+  assert.match(render(), /Waiting for a tag request/);
+  const paused = render({ state: 'cooldown', attempted: 1, succeeded: 0, failed: 1, deferred: 5,
+    reason: 'unavailable', last_http_status: 502, error: 'raw upstream error',
+    retry_at_utc: '2026-12-25T12:01:00Z', last_success_utc: '2026-12-25T11:55:00Z' });
+  assert.match(paused, /Paused.*1 failed.*5 deferred.*HTTP 502.*Retry after .*12:01:00 UTC.*Last success .*11:55:00 UTC/);
+  assert.doesNotMatch(paused, /raw upstream error|empty/);
+  const recovered = render({ attempted: 6, succeeded: 6, empty: 2 });
+  assert.match(recovered, /6 of 6 requests succeeded.*2 empty/);
+  assert.doesNotMatch(recovered, /Paused|failed|Retry after/);
+});

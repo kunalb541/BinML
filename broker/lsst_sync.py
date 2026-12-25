@@ -60,6 +60,7 @@ def sync_once(store, scorer, matcher, stop, cap):
             include_fp=True, stop_event=stop, skip_existing=True, max_workers=3,
         )
         stats["fink"] = fink["scored"]
+        stats["fink_tags"] = fink.get("tag_poll")
         stats["errors"] += fink.get("errors", 0)
     except Exception:
         stats["errors"] += 1

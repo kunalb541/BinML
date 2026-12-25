@@ -94,6 +94,107 @@ def gaia_match(row, sep, count):
     }
 
 
+_SIMBAD_COLUMNS = ("main_id", "otype", "ra", "dec")
+_GAIA_COLUMNS = (
+    "source_id", "ra", "dec", "phot_g_mean_mag", "bp_rp", "parallax",
+    "parallax_over_error", "pm", "pmra", "pmdec", "ruwe",
+    "classprob_dsc_combmod_star", "classprob_dsc_combmod_galaxy",
+    "classprob_dsc_combmod_quasar", "phot_variable_flag",
+)
+
+
+def _finite(value):
+    number = float(value)
+    if isinstance(value, bool) or not math.isfinite(number):
+        raise ValueError("Invalid catalog numeric field")
+    return number
+
+
+def _position(ra, dec):
+    # Check before haversine clamping, which can turn NaN into a zero distance.
+    ra, dec = _finite(ra), _finite(dec)
+    if not (0 <= ra <= 360 and -90 <= dec <= 90):
+        raise ValueError("Invalid catalog position")
+    return ra % 360, dec
+
+
+def _check_status(payload):
+    if not isinstance(payload, dict):
+        raise ValueError("Expected a catalog result object")
+    for key, value in payload.items():
+        field = key.lower()
+        if ((field in ("error", "errors", "overflow", "truncated") and value)
+                or (field in ("query_status", "status") and str(value).upper() != "OK")):
+            raise ValueError("Incomplete catalog result")
+
+
+def _catalog_payload(response):
+    response.raise_for_status()
+    if response.status_code != 200:
+        raise ValueError("Incomplete catalog response")
+    payload = response.json()
+    _check_status(payload)
+    return payload
+
+
+def _tap_candidates(response, columns, ra, dec, radius):
+    """Validate the requested projection and recompute the nearest neighbor locally."""
+    payload = _catalog_payload(response)
+    if "metadata" in payload:
+        names = tuple(c["name"].lower() for c in payload["metadata"])
+        if names != columns + ("dist_deg",):
+            raise ValueError("Unexpected catalog columns")
+    rows = payload.get("data")
+    simbad = columns == _SIMBAD_COLUMNS
+    if not isinstance(rows, list) or len(rows) > (5 if simbad else 3):
+        raise ValueError("Invalid TAP result length")
+    candidates = []
+    seen = set()
+    for row in rows:
+        if not isinstance(row, list) or len(row) != len(columns) + 1:
+            raise ValueError("Invalid TAP row")
+        if simbad:
+            if not isinstance(row[0], str) or not row[0].strip():
+                raise ValueError("Missing SIMBAD name")
+            if row[1] is not None and not isinstance(row[1], str):
+                raise ValueError("Invalid SIMBAD type")
+            key = row[0].strip()
+            pos = _position(row[2], row[3])
+        else:
+            # Keep Gaia's full 64-bit identifier out of binary floating point.
+            sid = str(row[0])
+            if not sid.isascii() or not sid.isdecimal() or not 0 < int(sid) < 2**63:
+                raise ValueError("Invalid Gaia source ID")
+            key = int(sid)
+            pos = _position(row[1], row[2])
+            for value in row[3:-2]:
+                if value is not None:
+                    _finite(value)
+            if row[-2] is not None and not isinstance(row[-2], str):
+                raise ValueError("Invalid Gaia variability flag")
+        if key in seen:
+            raise ValueError("Duplicate catalog source")
+        seen.add(key)
+        sep = angular_sep_deg(ra, dec, *pos) * 3600
+        if sep > radius + 1e-8 or (row[-1] is not None and not 0 <= _finite(row[-1]) * 3600 <= radius + 1e-6):
+            raise ValueError("Catalog source outside requested cone")
+        candidates.append((sep, row))
+    return sorted(candidates, key=lambda candidate: candidate[0])
+
+
+def _vsx_objects(payload):
+    root = payload.get("VSXObjects")
+    if root == {} or root == []:
+        return []
+    _check_status(root)
+    objects = root.get("VSXObject")
+    if isinstance(objects, dict):
+        objects = [objects]
+    if not isinstance(objects, list):
+        raise ValueError("Invalid VSX object list")
+    return objects
+
+
 class CatalogMatcher:
     """Async rate-limited cross-matcher against SIMBAD, AAVSO VSX, and Gaia DR3.
 
@@ -117,10 +218,9 @@ class CatalogMatcher:
 
     @staticmethod
     def _validate_coords(ra_deg: float, dec_deg: float, radius_arcsec: float) -> None:
-        if not (math.isfinite(ra_deg) and math.isfinite(dec_deg) and math.isfinite(radius_arcsec)):
-            raise ValueError("coordinates and radius must be finite")
-        if not (-90.0 <= dec_deg <= 90.0) or radius_arcsec <= 0.0:
-            raise ValueError(f"invalid sky cone: ra={ra_deg}, dec={dec_deg}, r={radius_arcsec}")
+        _position(ra_deg, dec_deg)
+        if _finite(radius_arcsec) <= 0.0:
+            raise ValueError("Invalid search radius")
 
     async def query_simbad(
         self, client: httpx.AsyncClient, ra_deg: float, dec_deg: float, radius_arcsec: float = 5.0,
@@ -129,10 +229,10 @@ class CatalogMatcher:
         self._validate_coords(ra_deg, dec_deg, radius_arcsec)
         sr_deg = radius_arcsec / 3600.0
         adql = (
-            "SELECT TOP 5 main_id, otype, ra, dec, "
-            f"DISTANCE(POINT('ICRS', ra, dec), POINT('ICRS', {ra_deg:.7f}, {dec_deg:.7f})) AS dist_deg "
+            f"SELECT TOP 5 {', '.join(_SIMBAD_COLUMNS)}, "
+            f"DISTANCE(POINT('ICRS', ra, dec), POINT('ICRS', {ra_deg:.12f}, {dec_deg:.12f})) AS dist_deg "
             "FROM basic "
-            f"WHERE 1 = CONTAINS(POINT('ICRS', ra, dec), CIRCLE('ICRS', {ra_deg:.7f}, {dec_deg:.7f}, {sr_deg:.7f})) "
+            f"WHERE 1 = CONTAINS(POINT('ICRS', ra, dec), CIRCLE('ICRS', {ra_deg:.12f}, {dec_deg:.12f}, {sr_deg:.12f})) "
             "ORDER BY dist_deg ASC"
         )
         last_exc: Optional[Exception] = None
@@ -151,17 +251,10 @@ class CatalogMatcher:
                         data={"request": "doQuery", "lang": "adql", "format": "json", "query": adql},
                         timeout=self.timeout_s,
                     )
-                resp.raise_for_status()
-                payload = resp.json()
-                rows = payload["data"]
-                if not isinstance(rows, list):
-                    raise ValueError("Invalid SIMBAD TAP rows")
+                rows = _tap_candidates(resp, _SIMBAD_COLUMNS, ra_deg, dec_deg, radius_arcsec)
                 if not rows:
                     return {"catalog": "SIMBAD", "matched": False, "status": "ok", "raw": {"count": 0, "mirror": tap_url}}
-                main_id, otype, ra_m, dec_m, dist_deg = rows[0]
-                sep = float(dist_deg) * 3600.0 if dist_deg is not None else (
-                    angular_sep_deg(ra_deg, dec_deg, float(ra_m), float(dec_m)) * 3600.0
-                )
+                sep, (main_id, otype, ra_m, dec_m, _) = rows[0]
                 return {
                     "catalog": "SIMBAD",
                     "matched": True,
@@ -184,9 +277,9 @@ class CatalogMatcher:
         radius_deg = radius_arcsec / 3600.0
         params = {
             "view": "api.list",
-            "ra": f"{ra_deg:.6f}",
-            "dec": f"{dec_deg:.6f}",
-            "radius": f"{radius_deg:.6f}",
+            "ra": f"{ra_deg:.12f}",
+            "dec": f"{dec_deg:.12f}",
+            "radius": f"{radius_deg:.12f}",
             "format": "json",
         }
         try:
@@ -195,45 +288,37 @@ class CatalogMatcher:
                     resp = await client.get(VSX_API_URL, params=params, timeout=self.timeout_s)
             else:
                 resp = await client.get(VSX_API_URL, params=params, timeout=self.timeout_s)
-            resp.raise_for_status()
-            data = resp.json()
-            vsx_root = data.get("VSXObjects") if isinstance(data, dict) else None
-            if not isinstance(data, dict) or "VSXObjects" not in data:
-                raise ValueError("Invalid VSX response")
-            objs = vsx_root.get("VSXObject") if isinstance(vsx_root, dict) else []
-            if isinstance(objs, dict):
-                objs = [objs]
-            if not isinstance(objs, list) or not objs:
-                return {"catalog": "VSX", "matched": False, "status": "ok", "raw": {"count": 0}}
-
-            best = None
-            best_sep = 1e9
+            objs = _vsx_objects(_catalog_payload(resp))
+            candidates = []
             for obj in objs:
-                if not isinstance(obj, dict):
-                    continue
-                try:
-                    ra_v = float(obj.get("RA2000"))
-                    dec_v = float(obj.get("Declination2000"))
-                except (TypeError, ValueError):
-                    continue
-                sep = angular_sep_deg(ra_deg, dec_deg, ra_v, dec_v) * 3600.0
-                if sep <= radius_arcsec and sep < best_sep:
-                    best_sep = sep
-                    best = obj
-            if best is None:
+                # A malformed row could be the nearest source. Keep this lookup
+                # retryable instead of silently declaring the cone empty.
+                if not isinstance(obj, dict) or not isinstance(obj.get("Name"), str) or not obj["Name"].strip():
+                    raise ValueError("Invalid VSX object")
+                pos = _position(obj["RA2000"], obj["Declination2000"])
+                sep = angular_sep_deg(ra_deg, dec_deg, *pos) * 3600.0
+                if sep <= radius_arcsec + 1e-9:
+                    candidates.append((sep, obj))
+            if not candidates:
                 return {"catalog": "VSX", "matched": False, "status": "ok", "raw": {"count": 0}}
 
+            best_sep, best = min(candidates, key=lambda item: item[0])
             period = None
             if best.get("Period") not in (None, ""):
                 try:
-                    period = float(best["Period"])
-                except ValueError:
-                    period = None
+                    value = _finite(best["Period"])
+                    period = value if value > 0 else None
+                except (TypeError, ValueError, OverflowError):
+                    pass  # An optional period may be missing or annotated.
+            for key in ("OID", "MaxMag", "MinMag", "VariabilityType"):
+                value = best.get(key)
+                if value is not None and not isinstance(value, str):
+                    _finite(value)
             return {
                 "catalog": "VSX",
                 "matched": True,
-                "match_name": str(best.get("Name", "")).strip() or None,
-                "otype": str(best.get("VariabilityType", "")).strip() or None,
+                "match_name": best["Name"].strip(),
+                "otype": str(best.get("VariabilityType") or "").strip() or None,
                 "sep_arcsec": round(best_sep, 3),
                 "period_days": period,
                 "status": "ok",
@@ -241,7 +326,7 @@ class CatalogMatcher:
                     "oid": best.get("OID"),
                     "max_mag": best.get("MaxMag"),
                     "min_mag": best.get("MinMag"),
-                    "n_within_radius": len(objs),
+                    "n_within_radius": len(candidates),
                 },
             }
         except Exception as exc:
@@ -254,11 +339,10 @@ class CatalogMatcher:
         self._validate_coords(ra_deg, dec_deg, radius_arcsec)
         sr_deg = radius_arcsec / 3600.0
         adql = (
-            "SELECT TOP 3 source_id, ra, dec, phot_g_mean_mag, bp_rp, parallax, parallax_over_error, pm, pmra, pmdec, "
-            "ruwe, classprob_dsc_combmod_star, classprob_dsc_combmod_galaxy, classprob_dsc_combmod_quasar, phot_variable_flag, "
-            f"DISTANCE(POINT('ICRS', ra, dec), POINT('ICRS', {ra_deg:.7f}, {dec_deg:.7f})) AS dist_deg "
+            f"SELECT TOP 3 {', '.join(_GAIA_COLUMNS)}, "
+            f"DISTANCE(POINT('ICRS', ra, dec), POINT('ICRS', {ra_deg:.12f}, {dec_deg:.12f})) AS dist_deg "
             "FROM gaiadr3.gaia_source "
-            f"WHERE 1 = CONTAINS(POINT('ICRS', ra, dec), CIRCLE('ICRS', {ra_deg:.7f}, {dec_deg:.7f}, {sr_deg:.7f})) "
+            f"WHERE 1 = CONTAINS(POINT('ICRS', ra, dec), CIRCLE('ICRS', {ra_deg:.12f}, {dec_deg:.12f}, {sr_deg:.12f})) "
             "ORDER BY dist_deg ASC"
         )
         try:
@@ -275,18 +359,11 @@ class CatalogMatcher:
                     data={"REQUEST": "doQuery", "LANG": "ADQL", "FORMAT": "json", "QUERY": adql},
                     timeout=self.timeout_s,
                 )
-            resp.raise_for_status()
-            payload = resp.json()
-            rows = payload["data"]
-            if not isinstance(rows, list):
-                raise ValueError("Invalid Gaia TAP rows")
+            rows = _tap_candidates(resp, _GAIA_COLUMNS, ra_deg, dec_deg, radius_arcsec)
             if not rows:
                 return {"catalog": "GAIA_DR3", "matched": False, "status": "ok", "raw": {"count": 0}}
-            ra_g, dec_g, dist_deg = rows[0][1], rows[0][2], rows[0][-1]
-            sep = float(dist_deg) * 3600.0 if dist_deg is not None else (
-                angular_sep_deg(ra_deg, dec_deg, float(ra_g), float(dec_g)) * 3600.0
-            )
-            return gaia_match(rows[0], sep, len(rows))
+            sep, row = rows[0]
+            return gaia_match(row, sep, len(rows))
         except Exception as exc:
             return {"catalog": "GAIA_DR3", "matched": False, "status": "error", "raw": {"error": str(exc)}}
 

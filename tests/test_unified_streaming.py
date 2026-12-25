@@ -846,3 +846,143 @@ def test_simbad_recovery_rejects_stale_coordinates(retry_store, monkeypatch):
     _, stats = asyncio.run(bulk._simbad(db, None, [], 45))
     assert stats["repaired"] == 0 and db.get_enrich_payload("1")["matches"][0]["status"] == "error"
     assert db.get_state(bulk._SIM_JOB) == {}
+
+
+def test_concurrent_catalog_repairs_merge_without_rescoring(retry_store):
+    from broker import lsst_bulk as bulk
+
+    db = retry_store
+    _queue_test_object(db, sources=("GAIA_DR3", "VSX", "SIMBAD"))
+    original = db.get_alert("1")
+    db._exec_write(lambda c: c.execute("UPDATE lsst_catalog_retry SET archive_due=0"))
+    requests = [bulk._due(db, cat, 1, archive=(cat == "VSX")) for cat in ("GAIA_DR3", "VSX", "SIMBAD")]
+    for jobs in requests:
+        name = jobs[0]["catalog"]
+        assert bulk._apply(db, jobs, [dict(catalog=name, status="ok", matched=True,
+                                           otype="EA", match_name="Counterpart")]) == 1
+    assert not db._exec_read(lambda c: c.execute("SELECT * FROM lsst_catalog_retry").fetchall())
+    assert all(m["matched"] and m["post_score"] for m in db.get_enrich_payload("1")["matches"])
+    assert db.get_alert("1")["probabilities"] == original["probabilities"]
+    # Late duplicate results are ignored.
+    assert bulk._apply(db, requests[0], [dict(catalog="GAIA_DR3", status="ok", matched=False)]) == 0
+
+
+def test_bulk_results_yield_to_manual_refresh(retry_store):
+    from broker import lsst_bulk as bulk
+    db = retry_store
+    _queue_test_object(db, sources=("SIMBAD",))
+    jobs = bulk._due(db, "SIMBAD", 1)
+    refreshed = db.get_enrich_payload("1")
+    refreshed["v91_physics_refined"]["top_class"] = "EB"
+    db.update_enrichment("1", score=_make_v2_score("EB"), model_stage="v9.1",
+                         enriched_mjd=61000, enrich_payload=refreshed)
+    assert bulk._apply(db, jobs, [dict(catalog="SIMBAD", status="ok", matched=False)]) == 0
+    assert db.get_enrich_payload("1")["matches"][0]["status"] == "error"
+
+
+def test_simbad_rotates_failed_jobs_and_keeps_other_providers(retry_store, monkeypatch):
+    import asyncio
+    import time
+    from broker import lsst_bulk as bulk
+
+    db = retry_store
+    for i in range(15):
+        _queue_test_object(db, oid=str(i), coords=(11 + i, 22), sources=("SIMBAD", "GAIA_DR3"))
+    db.set_state(bulk._SIM_JOB, {"size": 10})
+    seen = []
+    async def fail(client, coords):
+        seen.append(coords)
+        return None
+    monkeypatch.setattr(bulk, "submit_simbad", fail)
+    now = int(time.time())
+    _, stats = asyncio.run(bulk._simbad(db, None, [], now))
+    assert stats["rotated"] == 10
+    assert asyncio.run(bulk._simbad(db, None, [], now+1))[1]["state"] == "cooldown"
+    _, stats = asyncio.run(bulk._simbad(db, None, [], now+301))
+    assert stats["rotated"] == 5 and not set(seen[0]).intersection(seen[1])
+    assert len(bulk._due(db, "GAIA_DR3", 20)) == 15
+    assert not bulk._due(db, "SIMBAD", 20)
+    assert db.get_enrich_payload("1")["matches"][0]["status"] == "error"
+
+
+@pytest.mark.parametrize("expired", [True, False])
+def test_simbad_terminal_failure_requeues_only_unchanged_targets(retry_store, monkeypatch, expired):
+    import asyncio
+    import time
+    from broker import lsst_bulk as bulk
+    db = retry_store
+    _queue_test_object(db, sources=("SIMBAD",))
+    _queue_test_object(db, oid="2", sources=("SIMBAD",))
+    now = int(time.time())
+    db.set_state(bulk._SIM_JOB, {"id": "job", "created": now - (1801 if expired else 10),
+                               "targets": [["1", 11, 22, 61000], ["2", 11, 23, 61000]]})
+    removed = []
+    async def fail(*args):
+        assert not expired
+        return "failed", []
+    async def delete(client, name):
+        removed.append(name)
+    monkeypatch.setattr(bulk, "poll_simbad", fail)
+    monkeypatch.setattr(bulk, "delete_simbad", delete)
+    _, stats = asyncio.run(bulk._simbad(db, None, [], now))
+    assert stats["rotated"] == 1 and removed == ["job"]
+    assert db.get_state(bulk._SIM_JOB) == {"until": now+300, "size": 40}
+    assert [j["oid"] for j in bulk._due(db, "SIMBAD", 80)] == ["2"]
+
+
+def test_vsx_archive_never_blocks_direct_probe_on_idle_cycle(retry_store, monkeypatch):
+    import asyncio
+    import time
+    from broker import lsst_bulk as bulk, lsst_retries as retry
+    db = retry_store
+    _queue_test_object(db, sources=("VSX",))
+    db._exec_write(lambda c: c.execute("UPDATE lsst_catalog_retry SET archive_due=0"))
+    async def empty(*args):
+        return dict(version="2026-10-18", rows=[])
+    monkeypatch.setattr(bulk, "fetch_tile", empty)
+    now = int(time.time())
+    _, stats = asyncio.run(bulk._vsx(db, None, None, [], now))
+    assert not stats["direct_ok"] and stats["direct_ready"]
+    assert not bulk._due(db, "VSX", 1, archive=True)
+    assert db.get_enrich_payload("1")["matches"][0]["status"] == "error"
+    stage = {"catalog_jobs": {"VSX": stats}}
+    assert len(db._exec_read(lambda c: retry._select(c, {}, stage, now))) == 1
+    db.set_state("vsx_direct_after", now + 900)
+    _, stats = asyncio.run(bulk._vsx(db, None, None, [], now))
+    assert not stats["direct_ready"]
+    assert not db._exec_read(lambda c: retry._select(c, {}, {"catalog_jobs": {"VSX": stats}}, now))
+
+
+def test_archive_retry_migration_is_idempotent_and_preserves_backoff(tmp_path):
+    from contextlib import closing
+    import sqlite3
+    import time
+    path = tmp_path / "legacy.db"
+    now = int(time.time())
+    with sqlite3.connect(path) as c:
+        c.execute("""CREATE TABLE lsst_catalog_retry(oid TEXT NOT NULL, catalog TEXT NOT NULL,
+                      via_antares INTEGER NOT NULL, due INTEGER NOT NULL, failures INTEGER NOT NULL,
+                      PRIMARY KEY(oid, catalog))""")
+        c.executemany("INSERT INTO lsst_catalog_retry VALUES(?,?,?,?,?)",
+                      [("1", "VSX", 0, now+86400, 0), ("2", "VSX", 0, now+3600, 3),
+                       ("3", "SIMBAD", 0, now+60, 2)])
+    for _ in range(2):
+        with closing(LSSTAlertStore(path)) as db:
+            rows = db._exec_read(lambda c: c.execute(
+                "SELECT due,archive_due,failures FROM lsst_catalog_retry ORDER BY oid").fetchall())
+            assert now+300 <= rows[0][0] <= int(time.time())+300
+            assert rows[0][1] == now+86400
+            assert tuple(rows[1]) == (now+3600, now+3600, 3)
+            assert tuple(rows[2]) == (now+60, 0, 2)
+
+
+def test_stale_legacy_jobs_cannot_block_valid_targets(retry_store):
+    from broker import lsst_bulk as bulk
+    db = retry_store
+    for oid in ("1", "2"):
+        _queue_test_object(db, oid=oid, sources=("SIMBAD",))
+    db._exec_write(lambda c: c.execute("UPDATE lsst_alerts SET enrich_json='{}' WHERE dia_object_id='1'"))
+    db._exec_write(lambda c: c.execute("UPDATE lsst_catalog_retry SET due=1 WHERE oid='2'"))
+    assert bulk._due(db, "SIMBAD", -1) == []
+    assert bulk._due(db, "SIMBAD", 1) == []
+    assert [j["oid"] for j in bulk._due(db, "SIMBAD", 1)] == ["2"]

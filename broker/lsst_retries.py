@@ -29,6 +29,7 @@ def init_retries(con):
         CREATE TABLE IF NOT EXISTS lsst_catalog_retry (
             oid TEXT NOT NULL, catalog TEXT NOT NULL,
             via_antares INTEGER NOT NULL, due INTEGER NOT NULL, failures INTEGER NOT NULL DEFAULT 0,
+            archive_due INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (oid, catalog)
         );
         CREATE INDEX IF NOT EXISTS idx_catalog_due
@@ -43,6 +44,16 @@ def init_retries(con):
         AFTER DELETE ON lsst_alerts
         BEGIN DELETE FROM lsst_catalog_retry WHERE oid=OLD.dia_object_id; END;
     """)
+    # Before v2.38 a completed archive search could also block direct VSX
+    # checks for a day. Preserve its archive deadline and real error backoff.
+    con.execute("BEGIN IMMEDIATE")
+    if "archive_due" not in {r[1] for r in con.execute("PRAGMA table_info(lsst_catalog_retry)")}:
+        con.execute("ALTER TABLE lsst_catalog_retry ADD COLUMN archive_due INTEGER NOT NULL DEFAULT 0")
+        con.execute("""UPDATE lsst_catalog_retry SET archive_due=due,
+                      due=CASE WHEN failures=0 THEN MIN(due, ?) ELSE due END
+                      WHERE catalog='VSX' AND via_antares=0""", (int(time.time()) + 300,))
+    con.execute("""CREATE INDEX IF NOT EXISTS idx_catalog_archive_due
+                   ON lsst_catalog_retry(via_antares, catalog, archive_due)""")
 
 
 def queue_missing(con, oid, payload, *, legacy=False):
@@ -60,8 +71,9 @@ def queue_missing(con, oid, payload, *, legacy=False):
     for name in SOURCES:
         if name in missing:
             via = name in ALTERNATIVES and ALTERNATIVES[name] in candidates
-            con.execute("INSERT OR IGNORE INTO lsst_catalog_retry(oid,catalog,via_antares,due) VALUES(?,?,?,?)",
-                        (oid, name, int(via), due))
+            con.execute("""INSERT OR IGNORE INTO lsst_catalog_retry
+                           (oid,catalog,via_antares,due,archive_due) VALUES(?,?,?,?,?)""",
+                        (oid, name, int(via), due, due))
 
 
 def _current(row):
@@ -118,9 +130,11 @@ def _select(con, state, stage, now):
         jobs.extend(rows[i] for rows in alternates if len(rows) > i)
     jobs = jobs[:2]
     if stage.get("catalog_jobs"):
-        # Gaia and SIMBAD already have dedicated batch schedules. VSX
-        # direct retries run only when the service actually answered.
-        if stage["catalog_jobs"].get("VSX", {}).get("direct_ok") and now >= state.get("resume_at", {}).get("VSX", 0):
+        # With no new live alerts the queued lookup itself probes the direct
+        # service. An archived field does not determine direct availability.
+        vsx = stage["catalog_jobs"].get("VSX", {})
+        if (vsx.get("direct_ready", vsx.get("direct_ok"))
+                and now >= state.get("resume_at", {}).get("VSX", 0)):
             jobs.extend(due("VSX", 0, 1))
         return jobs
     offset = state.get("next_provider", 0)
@@ -193,7 +207,30 @@ async def _lookup(matcher, jobs, budget_s):
     return done
 
 
-def _save(con, jobs, results, now):
+def _independent_update(before, after, pending):
+    """Permit only another successful post-score lookup on this exact alert."""
+    if not before or not after:
+        return False
+    def prediction(p):
+        return {k: v for k, v in p.items() if k not in ("summary", "matches")}
+    a, b = before.get("matches"), after.get("matches")
+    if (prediction(before) != prediction(after) or not isinstance(a, list)
+            or not isinstance(b, list) or len(a) != len(b)):
+        return False
+    repaired = False
+    for old, new in zip(a, b):
+        if old == new:
+            continue
+        if (not isinstance(old, dict) or not isinstance(new, dict)
+                or old.get("catalog") != new.get("catalog") or old.get("catalog") in pending
+                or old.get("status") != "error" or new.get("status") != "ok"
+                or new.get("post_score") is not True):
+            return False
+        repaired = True
+    return repaired
+
+
+def _save(con, jobs, results, now, *, bulk=False):
     # A single worker owns scheduling. The web service may replace an alert
     # during I/O. Verify the complete original snapshot under the write lock.
     from .lsst_enrichment import _extract_catalog_meta
@@ -206,21 +243,30 @@ def _save(con, jobs, results, now):
         con.execute("BEGIN IMMEDIATE")
     for oid, group in groups.items():
         first = group[0]
+        # Other providers can finish while this bulk request is in flight.
+        # Re-read under the same transaction and merge only independent edits
+        # to the other catalog rows. An idle retry still requires an exact CAS.
         exists = con.execute("""
-            SELECT 1 FROM lsst_alerts WHERE dia_object_id=? AND enrich_json IS ?
+            SELECT enrich_json FROM lsst_alerts WHERE dia_object_id=?
             AND ra_deg IS ? AND dec_deg IS ? AND latest_mjd IS ? AND enriched_mjd IS ?
             AND fink_main_label IS ?
-        """, (oid, first["enrich_json"], first["ra_deg"], first["dec_deg"],
+        """, (oid, first["ra_deg"], first["dec_deg"],
               first["latest_mjd"], first["enriched_mjd"], first["fink_main_label"])).fetchone()
         if not exists:
             counts["stale"] += len(group)
             continue
         payload = _current(first)
+        if exists[0] != first["enrich_json"]:
+            other = _current(dict(first, enrich_json=exists[0])) if bulk else None
+            if not _independent_update(payload, other, {j["catalog"] for j in group}):
+                counts["stale"] += len(group)
+                continue
+            payload = other
         changed = []
         for j in group:
             name = j["catalog"]
             target = next((m for m in (payload or {}).get("matches") or []
-                           if m.get("catalog") == name and m.get("status") == "error"), None)
+                           if isinstance(m, dict) and m.get("catalog") == name and m.get("status") == "error"), None)
             value = results.get((oid, name))
             if target is None:
                 counts["stale"] += 1
@@ -275,6 +321,8 @@ def retry_during_idle(store, matcher, stage, stop, budget_s=12):
         name = direct[0][1]
         success = any(key in results for key in direct)
         state.setdefault("resume_at", {})[name] = now + (0 if success else 300)
+        if name == "VSX" and not success and stage.get("catalog_jobs"):
+            store.set_state("vsx_direct_after", max(store.get_state("vsx_direct_after", 0), now + 900))
         if name == "GAIA_DR3":
             state["single_gaia"] = not success and len(direct) > 1
     store.set_state("catalog_retry_scheduler", state)

@@ -6,12 +6,19 @@ The public [Rubin status endpoint](https://www.bramhaand.com/api/v1/lsst/status)
 
 | Component | Live behavior |
 | --- | --- |
-| Web | `roman-binml:v2.37.1`, container `roman-binml`, loopback port 8080 behind nginx. Background polling disabled. Roman serves 120 replay events. Interactive cross-match reads shared storage on every request and checks the observation date. |
-| Worker | Worker image `roman-binml:v2.37.1`, container `roman-binml-ingestor`. Launches `binml-broker ingest-daemon --poll-seconds 25`. Up to half a CPU and 700 MiB. The delay starts after a cycle finishes. |
+| Web | `roman-binml:v2.38`, container `roman-binml`, loopback port 8080 behind nginx. Background polling disabled. Roman serves 120 replay events. Interactive cross-match reads shared storage on every request and checks the observation date. |
+| Worker | Worker image `roman-binml:v2.38`, container `roman-binml-ingestor`. Launches `binml-broker ingest-daemon --poll-seconds 25`. Up to half a CPU and 700 MiB. The delay starts after a cycle finishes. |
 | Rubin | ANTARES and Fink HTTP polling, adaptive time slices, and Stage B in batches of 20. Identified solar-system-only tracklets filtered. Known ANTARES loci skipped when unchanged. New observations invalidate stale enrichments. |
 | Optional streams | Kafka requires a configured source, credentials where applicable, and the Kafka-capable worker image. The ten-class Roman v2.2 sidecar needs its own validated ONNX bundle and calibration metadata. Neither is active here. |
 
-## Reading Rubin images in v2.37.1
+## Catalog and stream recovery in v2.38
+
+- **Fink tag requests** share a retry timer across worker restarts. When the service times out or returns a gateway error, the worker leaves the remaining tags for later and continues other work. It resumes at the next tag after a one-minute delay, doubling to a maximum of 15 minutes for repeated failures. A longer server-specified delay takes precedence up to one day. Stream health and `last_sync_cycle.fink_tags` distinguish empty results, failures and deferred requests and show the last success and next retry time.
+- **SIMBAD** moves a failed batch behind other due objects. After a five-minute pause the worker tries a smaller batch, down to ten targets, and increases the limit again after success. Unresolved objects stay in the queue.
+- **VSX** tracks the archive and direct service separately. An archive miss leaves a direct search eligible even when no new alerts arrive. A failed direct probe pauses direct requests for 15 minutes.
+- **Saved predictions** keep their scores when two independent catalog repairs finish together. The worker merges only results for the same alert, observation and coordinates with unchanged prediction data. Malformed catalog responses remain unresolved. The upgrade adds an archive deadline to the retry table and leaves the alert table and model files intact.
+
+## Reading Rubin images
 
 Click a detection on the light curve to open **Science**, **Template** and **Difference** for one observation. Science shows the exposure and Template shows the reference. The Difference image is the signed residual after image matching and subtraction. The images use separate display stretches. Compare the signed flux rather than the apparent brightness of individual PNGs. A bright source in the template can be consistent with a negative detection. See [Rubin’s explanation of subtraction](https://www.rubin.community/t/cutout-types-in-alerts/10619) and [Fink photometry](https://doc.lsst.fink-broker.org/data/photometry/).
 
@@ -87,7 +94,7 @@ The old ANTARES cursor could move beyond the part of a page actually consumed. T
 The running host uses Docker directly. [Lightsail Compose settings](deploy/lightsail-streaming.yml) record the equivalent split layout for recreation with the existing image and bind mount. The generic Compose file uses a different volume. Only one scheduled ingestion process should write to the live feed. The web process needs its existing admin env file. The polling worker does not need that token.
 
 - Inspect `alerts.last_sync_cycle` for finished time, source results, errors and Stage B counts. A process heartbeat means a loop completed, even if a source had errors. Check `alerts.enrichment` for score coverage. The worker health check allows 10 minutes for startup and checks for a completed cycle within 15 minutes.
-- Image v2.37.1 retains the deployed ONNX bundles and the split worker configuration. To roll back, stop both containers and preserve their data mount. Restore the previous web and worker containers with their original environment and cursor. Start the web container before the worker. Only one ingestion worker should run at a time.
+- Image v2.38 retains the deployed ONNX bundles and the split worker configuration. To roll back, stop both containers and preserve their data mount. Restore the previous web and worker containers with their original environment and cursor. Start the web container before the worker. Only one ingestion worker should run at a time.
 
 ## Next engineering priorities
 

@@ -12,8 +12,12 @@ Streams REAL post-exposure Rubin Observatory (`lsst.v11_2`) alerts from
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import logging
+import math
 import threading
+import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import httpx
@@ -39,7 +43,7 @@ DEFAULT_FINK_LSST_TAGS: Tuple[str, ...] = (
 )
 
 
-def _safe_json_list(resp: httpx.Response) -> List[Dict[str, Any]]:
+def _safe_json_list(resp: httpx.Response, *, strict: bool = False) -> List[Dict[str, Any]]:
     """Decode a Fink JSON array once with response-size & non-dict entry guards."""
     if len(resp.content) > MAX_FINK_RESPONSE_BYTES:
         raise ValueError(f"Upstream Fink response exceeds {MAX_FINK_RESPONSE_BYTES} byte safety cap")
@@ -47,6 +51,8 @@ def _safe_json_list(resp: httpx.Response) -> List[Dict[str, Any]]:
         parsed = resp.json()
     except ValueError as exc:
         raise ValueError(f"Invalid JSON from Fink LSST API: {exc}") from exc
+    if strict and (not isinstance(parsed, list) or any(not isinstance(x, dict) for x in parsed)):
+        raise ValueError("Malformed Fink tag response")
     if not isinstance(parsed, list):
         return []
     return [row for row in parsed if isinstance(row, dict)]
@@ -68,7 +74,7 @@ def fetch_fink_tag_oids(
             json={"tag": tag, "n": int(n), "output-format": "json"},
         )
         r.raise_for_status()
-        rows = _safe_json_list(r)
+        rows = _safe_json_list(r, strict=True)
         seen = set()
         oids: List[str] = []
         for row in rows:
@@ -79,6 +85,8 @@ def fetch_fink_tag_oids(
             if s and s not in seen:
                 seen.add(s)
                 oids.append(s)
+        if rows and not oids:
+            raise ValueError("No object IDs in nonempty Fink tag response")
         return oids
     finally:
         if own:
@@ -216,6 +224,48 @@ def fetch_and_score_live_fink_object(
     )
 
 
+_TAG_STATE = "fink_tag_poll_v1"
+_MAX_BACKOFF = 900
+_MAX_RETRY_AFTER = 86400
+
+
+def _retry_after(value: str, now: float) -> int:
+    """Parse HTTP delta-seconds or date and bound implausible server clocks."""
+    value = value.strip()
+    if not value:
+        return 0
+    try:
+        if value.isascii() and value.isdecimal():
+            delay = int(value)
+        else:
+            timestamp = parsedate_to_datetime(value)
+            if timestamp.tzinfo is None:
+                timestamp = timestamp.replace(tzinfo=timezone.utc)
+            delay = math.ceil(timestamp.timestamp() - now)
+    except (ValueError, TypeError, OverflowError, OSError):
+        return 0
+    return min(_MAX_RETRY_AFTER, max(0, delay))
+
+
+def _tag_error(exc: Exception, now: float) -> Tuple[str, Optional[int], int]:
+    """Only tag-specific rejections should advance through the rest of the list."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+        after = _retry_after(exc.response.headers.get("Retry-After", ""), now)
+        if status == 429:
+            return "rate_limited", status, after
+        if status in (502, 503, 504):
+            return "gateway", status, after
+        if status in (400, 404, 422) and not after:
+            return "tag_rejected", status, 0
+        return "upstream", status, after
+    if isinstance(exc, (httpx.TimeoutException, TimeoutError)):
+        return "timeout", None, 0
+    if isinstance(exc, ValueError):
+        return "invalid_response", 200, 0
+    return "network", None, 0
+
+
 def poll_live_fink_lsst(
     store: LSSTAlertStore,
     scorer: OnnxLSSTEnsembleScorer,
@@ -230,26 +280,87 @@ def poll_live_fink_lsst(
     max_workers: int = 4,
 ) -> Dict[str, Any]:
     """Poll live public Rubin Observatory alerts from Fink LSST concurrently, skipping unchanged stored objects."""
-    scored = 0
-    errors = 0
+    # All tags share /tags. A service outage gets one request per retry
+    # window, even across restarts. No sleep here: other sources can proceed.
+    tags = tuple(tags)
+    saved = store.get_state(_TAG_STATE)
+    if not isinstance(saved, dict):
+        saved = {}
+    start = saved.get("next_index", 0) % max(1, len(tags))
+    retry_at = saved.get("retry_at", 0)
+    failures = saved.get("failures", 0)
+    success = saved.get("last_success_utc")
+    status, reason = saved.get("status"), saved.get("reason")
+    scored = errors = attempted = succeeded = empty = 0
     seen_oids = set()
     by_tag: Dict[str, int] = {}
+
+    def result() -> Dict[str, Any]:
+        failed = attempted - succeeded
+        stopped = stop_event is not None and stop_event.is_set()
+        remaining = max(0, math.ceil(retry_at - time.time()))
+        stamp = utc_now_iso() if attempted else saved.get("polled_at")
+        state = "partial" if errors else "ok"
+        if stopped:
+            state = "stopped"
+        elif remaining:
+            state = "cooldown"
+        summary = dict(
+            state=state,
+            attempted=attempted, succeeded=succeeded, empty=empty, failed=failed,
+            deferred=len(tags) - attempted, object_errors=errors - failed,
+            consecutive_failures=failures, last_http_status=status, reason=reason,
+            retry_at_utc=datetime.fromtimestamp(math.ceil(retry_at), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            if remaining else None,
+            retry_after_seconds=remaining, last_success_utc=success,
+        )
+        outcome = dict(scored=scored, errors=errors, by_tag=by_tag, tag_poll=summary)
+        if attempted and (not stopped or remaining):
+            store.set_state(_TAG_STATE, dict(
+                next_index=(start + attempted) % len(tags), retry_at=retry_at, failures=failures,
+                status=status, reason=reason, last_success_utc=success, polled_at=stamp,
+            ))
+        if attempted and not stopped:
+            store.set_state("last_fink_poll_utc", stamp)
+            store.set_state("last_poll_utc", stamp)
+            store.set_state("last_fink_poll_summary", outcome)
+        return dict(source="fink_lsst", polled_at=stamp, **outcome)
+
+    if retry_at > time.time() or not tags or max_total <= 0 or (stop_event is not None and stop_event.is_set()):
+        return result()
+
     known_oids = store.get_known_fink_objects() if skip_existing else set()
     n_workers = max(1, min(int(max_workers), 6))
 
     limits = httpx.Limits(max_connections=n_workers * 2, max_keepalive_connections=n_workers * 2)
     with httpx.Client(timeout=25.0, follow_redirects=True, limits=limits) as cli:
-        for tag in tags:
+        for tag in tags[start:] + tags[:start]:
             if scored >= max_total or (stop_event is not None and stop_event.is_set()):
                 break
+            attempted += 1
             try:
                 # Over-fetch tag list slightly so skipping already-stored objects still yields fresh alerts
                 fetch_n = min(1000, max(int(per_tag), int(per_tag) * 3 if known_oids else int(per_tag)))
                 oids = fetch_fink_tag_oids(tag, n=fetch_n, api_base=api_base, client=cli)
             except Exception as exc:
-                log.warning("Fink LSST tag poll failed for %s: %s", tag, exc)
                 errors += 1
-                continue
+                now = time.time()
+                reason, status, after = _tag_error(exc, now)
+                if reason == "tag_rejected":
+                    failures = retry_at = 0
+                    continue
+                delay = max(after, min(_MAX_BACKOFF, 60 * 2 ** min(failures, 4)))
+                failures += 1
+                retry_at = now + delay
+                log.warning("Fink /tags unavailable (%s, HTTP %s), retry in %ds", reason, status, delay)
+                break
+            succeeded += 1
+            empty += int(not oids)
+            failures = retry_at = 0
+            status, reason, success = 200, None, utc_now_iso()
+            by_tag[tag] = 0
+            if stop_event is not None and stop_event.is_set():
+                break
             rem = max_total - scored
             todo: List[str] = []
             for oid in oids:
@@ -260,7 +371,8 @@ def poll_live_fink_lsst(
                 if len(todo) >= min(int(per_tag), rem):
                     break
 
-            tag_cnt = 0
+            if not todo:
+                continue
 
             def _fetch_fink(oid_i: str):
                 return oid_i, fetch_fink_object_lightcurve(
@@ -287,15 +399,9 @@ def poll_live_fink_lsst(
                             source_broker="fink",
                         )
                         scored += 1
-                        tag_cnt += 1
+                        by_tag[tag] += 1
                     except Exception as exc:
                         log.warning("Fink LSST object score failed for %s (%s): %s", oid_cur, tag, exc)
                         errors += 1
-            by_tag[tag] = tag_cnt
 
-    now = utc_now_iso()
-    if stop_event is None or not stop_event.is_set():
-        store.set_state("last_fink_poll_utc", now)
-        store.set_state("last_poll_utc", now)
-        store.set_state("last_fink_poll_summary", {"scored": scored, "errors": errors, "by_tag": by_tag})
-    return {"source": "fink_lsst", "scored": scored, "errors": errors, "by_tag": by_tag, "polled_at": now}
+    return result()

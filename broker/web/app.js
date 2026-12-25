@@ -2611,6 +2611,22 @@ function renderLsstStreamHealth(alerts) {
       `${count(cycle.stage_b?.upgraded)} upgraded · ${count(cycle.stage_b?.cutouts_used)} used images · ${count(cycle.pending_after ?? alerts.enrichment?.pending)} pending`
     : 'Waiting for a cycle');
 
+  const tags = cycle?.fink_tags;
+  const poll = [];
+  if (tags) {
+    if (tags.state === 'cooldown') poll.push('Paused');
+    if (tags.attempted) poll.push(`${count(tags.succeeded)} of ${count(tags.attempted)} requests succeeded`);
+    if (tags.failed) poll.push(`${count(tags.failed)} failed`);
+    if (tags.deferred) poll.push(`${count(tags.deferred)} deferred`);
+    if (tags.empty) poll.push(`${count(tags.empty)} empty`);
+    if (tags.object_errors) poll.push(`${count(tags.object_errors)} object errors`);
+    if (tags.reason) poll.push(tags.last_http_status >= 400
+      ? `HTTP ${tags.last_http_status}` : tags.reason.replaceAll('_', ' '));
+    if (tags.retry_at_utc) poll.push(`Retry after ${stamp(tags.retry_at_utc)}`);
+    if (tags.last_success_utc) poll.push(`Last success ${stamp(tags.last_success_utc)}`);
+  }
+  setText('lsstHealthFink', poll.join(' · ') || 'Waiting for a tag request');
+
   const audit = alerts.backfill_audit;
   const totals = audit?.totals;
   setText('lsstHealthAudit', audit?.pages && totals
@@ -2624,7 +2640,7 @@ function renderLsstStreamHealth(alerts) {
   const descriptions = {
     completed: 'completed', timeout: 'timed out', overloaded: 'service busy', unavailable: 'unavailable',
     cooldown: 'waiting to retry', invalid_response: 'invalid response', submitted: 'request sent',
-    pending: 'awaiting results', failed: 'request failed', idle: 'idle',
+    pending: 'awaiting results', failed: 'request failed', expired: 'job expired', idle: 'idle',
     cached: 'using saved archive', updated: 'archive updated',
   };
   const lines = [];
@@ -2634,6 +2650,8 @@ function renderLsstStreamHealth(alerts) {
     const parts = [label, descriptions[job.state] || 'status unknown'];
     if (Number.isFinite(job.live)) parts.push(`${count(job.live)} live`);
     if (Number.isFinite(job.repaired)) parts.push(`${count(job.repaired)} repaired`);
+    if (job.rotated) parts.push(`${count(job.rotated)} rescheduled`);
+    if (label === 'VSX' && job.direct_ready === false) parts.push('direct lookup paused');
     lines.push(parts.join(' · '));
   }
   setText('lsstHealthCatalogJobs', lines.join('\n') || 'Waiting for catalog results');
