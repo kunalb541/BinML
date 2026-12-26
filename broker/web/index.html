@@ -17,9 +17,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" defer></script>
-  <script src="https://aladin.cds.unistra.fr/AladinLite/api/v3/latest/aladin.js" defer></script>
-  <link rel="stylesheet" href="/static/styles.css?v=4.12" />
+  <link rel="stylesheet" href="/static/styles.css?v=4.13" />
 </head>
 <body>
   <div class="sky-backdrop" aria-hidden="true"></div>
@@ -812,36 +810,54 @@
   </section>
 
   <!-- ======================================================================
-       VIEW 3: Classified Rubin & Roman Sky Map
+       VIEW 3: Rubin sky map
        ====================================================================== -->
-  <section class="page-shell hidden" id="view-skymap">
+  <section class="page-shell hidden" id="view-skymap" aria-labelledby="skyTitle">
     <div class="panel">
-      <div class="panel-header">
-        <div class="panel-title-group">
-          <h2>Classified Rubin &amp; Roman Sky Map</h2>
-          <span class="muted" id="skymapSummary">Click any classified object to inspect its light curve</span>
+      <div class="panel-header sky-head">
+        <div>
+          <h2 id="skyTitle">Rubin sky map</h2>
+          <span id="skymapSummary" role="status">Loading Rubin positions…</span>
         </div>
-        <div class="skymap-controls">
-          <div class="survey-toggles" role="group" aria-label="Toggle sky map streams">
-            <button class="survey-toggle active" id="btnSkymapLsst" aria-pressed="true" title="Toggle classified Rubin / LSST stream">
-              <span class="survey-dot" style="background:var(--c-eruptive)"></span>
-              <span>Rubin / LSST</span>
-              <span class="q-count mono" id="skymapLsstCount">—</span>
-            </button>
-            <button class="survey-toggle survey-toggle-disabled" id="btnSkymapRoman" aria-pressed="false" disabled title="Roman Space Telescope live stream coming soon (Feb 2027)">
-              <span class="survey-dot" style="background:var(--text-muted)"></span>
-              <span>Roman</span>
-              <span class="q-count mono" id="skymapRomanCount">Soon</span>
-            </button>
+        <div class="sky-tools">
+          <div class="seg-group" role="group" aria-label="Color objects by">
+            <button class="seg-btn active" data-sky-mode="class" aria-pressed="true">Class</button>
+            <button class="seg-btn" data-sky-mode="score" aria-pressed="false">Score</button>
           </div>
-          <select id="skymapColorBy" aria-label="Color sky map by">
-            <option value="label">Color by: Classified Type</option>
-            <option value="confidence">Color by: Confidence</option>
-          </select>
+          <button class="btn btn-ghost btn-sm" id="skyReload">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-1.6 6M20 4v7h-7"/></svg>Refresh
+          </button>
         </div>
       </div>
-      <div id="skymapPlot" class="skymap-box"></div>
-      <div class="skymap-legend-strip" id="skymapClassLegend" aria-label="Sky map transient class color legend"></div>
+      <div class="sky-body">
+        <div class="sky-main">
+          <div class="sky-nav">
+            <div><strong id="skyInView">—</strong><span>RA ← &nbsp; Dec ↑</span></div>
+            <div class="sky-zoom">
+              <button id="skyMinus" aria-label="Zoom out">−</button>
+              <button id="skyPlus" aria-label="Zoom in">+</button>
+              <button id="skyFit" title="Fit the selected objects">Fit</button>
+            </div>
+          </div>
+          <div class="sky-field">
+            <canvas id="skymapPlot" tabindex="0" aria-label="Rubin objects by right ascension and declination in degrees. Use left and right arrows to browse, Enter to open, plus or minus to zoom and Home to fit."></canvas>
+            <i id="skyRing" hidden></i>
+            <div id="skyHover" role="status" hidden>
+              <strong id="skyHoverClass"></strong>
+              <span id="skyHoverName"></span>
+              <span id="skyHoverCoord"></span>
+            </div>
+          </div>
+          <div class="sky-foot">
+            <span>Drag to pan · Select a point to open its light curve</span>
+            <span id="skyScale" hidden>Score &nbsp; 0% <i></i> 100%</span>
+          </div>
+        </div>
+        <aside class="sky-rail">
+          <h3>Filter objects</h3>
+          <div id="skymapClassLegend" role="group" aria-label="Filter by displayed class"></div>
+        </aside>
+      </div>
     </div>
   </section>
 
@@ -1077,6 +1093,6 @@
   </div>
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=5.17.0" defer></script>
+  <script src="/static/app.js?v=5.18.0" defer></script>
 </body>
 </html>

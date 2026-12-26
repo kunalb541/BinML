@@ -1,5 +1,11 @@
 # Changelog
 
+## Bramhaand v2.46.0 · 27 December 2026
+
+- Draw the latest 5,000 Rubin positions from one compact response. Filter by class or current score, switch colors, pan, zoom and open an object with its exact Rubin ID.
+- Start the object list and direct links while status checks run. Load chart and image libraries only in views that use them. Cancel superseded queue requests and pause replay away from Rubin.
+- Trim dashboard requests while preserving stored photometry, the full API defaults, model inputs and class rules.
+
 ## Bramhaand v2.45.0 · 26 December 2026
 
 - Show loading progress separately from gaps of 60 days or longer in stored Rubin photometry. Break the calendar trace across these gaps.

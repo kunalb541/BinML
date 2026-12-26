@@ -207,7 +207,9 @@ out of the public tree; the `pipeline` modules underneath them are what run. See
 
 ## Bramhaand and the research pipelines
 
-### 1. [Bramhaand](https://www.bramhaand.com/) · Broker v2.45.0 · Dashboard v5.17.0
+### 1. [Bramhaand](https://www.bramhaand.com/) · Broker v2.46.0 · Dashboard v5.18.0
+
+[**Rubin sky map**](https://www.bramhaand.com/?view=skymap) shows the latest 5,000 objects with valid coordinates. Choose **Scored only** to hide Flat and earlier predictions, or select a class to fit its positions. Switch between class and score colors. Select a point to open its light curve.
 
 **Classification replay** follows each distinct stored Rubin observation time. In **Calendar**, blue shading marks scores still loading. Gray bands mark gaps of at least 60 days between stored measurements. Use **Observation #** to inspect crowded intervals or **First 20 epochs** to separate early visits. Dates appear with MJD (TAI). Calendar time uses UTC when available. Gray ticks mark deferred scores. Simultaneous measurements share a score. All valid measurements enter the filter summaries, and the base model reads up to 384 individually.
 
