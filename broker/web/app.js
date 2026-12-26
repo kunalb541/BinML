@@ -252,16 +252,6 @@ function presetAccentFor(key, category) {
   return '#9AA1AE';
 }
 
-/* Approximate 6 Roman WFI Galactic Bulge Field centers (matching broker/ingest/rmdc26_replay.py) */
-const ROMAN_WFI_FIELDS = [
-  { name: 'F1', ra: 267.25, dec: -29.65, w: 0.72, h: 0.44 },
-  { name: 'F2', ra: 268.05, dec: -29.55, w: 0.72, h: 0.44 },
-  { name: 'F3', ra: 267.45, dec: -29.15, w: 0.72, h: 0.44 },
-  { name: 'F4', ra: 268.25, dec: -29.05, w: 0.72, h: 0.44 },
-  { name: 'F5', ra: 267.65, dec: -28.65, w: 0.72, h: 0.44 },
-  { name: 'F6', ra: 268.45, dec: -28.55, w: 0.72, h: 0.44 },
-];
-
 const state = {
   activeView: 'lsst',
   status: null,
@@ -281,7 +271,6 @@ const state = {
   aladinInitializing: false,
   aladinTarget: null,
   aladinFov: 0.025,
-  aladinRetryCount: 0,
   currentDetail: null,
   currentLc: null,
   inspLcMode: 'time',
@@ -309,10 +298,6 @@ const state = {
   simPeriodogram: null,
   simOriginMjd: LSST_START_MJD,
   uploadFilename: 'uploaded.csv',
-  skymapShowLsst: true,
-  skymapShowRoman: false,
-  skymapLsstCache: null,
-  skymapRomanCache: null,
   lsst: {
     loaded: false,
     status: null,
@@ -579,7 +564,7 @@ async function refreshStatus() {
   if (navTag) navTag.textContent = s.mode === 'live' ? 'Live' : 'Soon';
 
   const lsstDot = document.getElementById('lsstOnlineDot');
-  if (lsstDot) lsstDot.classList.toggle('hidden', !s.lsst_online);
+  if (lsstDot) lsstDot.classList.toggle('hidden', !(state.lsst.status?.online ?? s.lsst_online));
 
   const replayCluster = document.getElementById('replayControls');
   if (replayCluster) replayCluster.classList.toggle('hidden', true);
@@ -1309,21 +1294,10 @@ function renderXmatchCards(matches) {
   }).join('');
 }
 
-function renderAladinCutout(raDeg, decDeg) {
+async function renderAladinCutout(raDeg, decDeg) {
   const box = document.getElementById('aladinContainer');
   const survey = document.getElementById('aladinSurvey').value;
   state.aladinTarget = { raDeg, decDeg, survey, fov: state.aladinFov };
-  if (!window.A) {
-    if (state.aladinRetryCount < 10) {
-      state.aladinRetryCount += 1;
-      setTimeout(() => {
-        if (state.aladinTarget) renderAladinCutout(state.aladinTarget.raDeg, state.aladinTarget.decDeg);
-      }, 450);
-    } else {
-      box.innerHTML = `<div class="muted" style="padding:18px">Aladin Lite unavailable offline.<br>${Number(raDeg).toFixed(5)}°, ${Number(decDeg).toFixed(5)}°</div>`;
-    }
-    return;
-  }
   if (state.aladinInstance) {
     state.aladinInstance.setImageSurvey(survey);
     state.aladinInstance.setFoV(state.aladinFov);
@@ -1332,8 +1306,20 @@ function renderAladinCutout(raDeg, decDeg) {
   }
   if (state.aladinInitializing) return;
   state.aladinInitializing = true;
-  window.A.init.then(() => {
-    const tgt = state.aladinTarget || { raDeg, decDeg, survey, fov: state.aladinFov };
+  try {
+    // Only the expanded Roman sky drawer needs this viewer.
+    if (!window.A) {
+      await new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = 'https://aladin.cds.unistra.fr/AladinLite/api/v3/latest/aladin.js';
+        script.onload = resolve;
+        script.onerror = reject;
+        document.head.appendChild(script);
+      });
+    }
+    await window.A.init;
+    const tgt = state.aladinTarget;
+    box.textContent = '';
     state.aladinInstance = window.A.aladin('#aladinContainer', {
       survey: tgt.survey,
       fov: tgt.fov,
@@ -1344,17 +1330,21 @@ function renderAladinCutout(raDeg, decDeg) {
       showLayersControl: false,
       showGotoControl: false,
     });
+  } catch {
+    const tgt = state.aladinTarget;
+    box.textContent = `Aladin Lite unavailable. ${Number(tgt.raDeg).toFixed(5)}°, ${Number(tgt.decDeg).toFixed(5)}°`;
+  } finally {
     state.aladinInitializing = false;
-  }).catch(() => { state.aladinInitializing = false; });
+  }
 }
 
-/* ---------------------------------------------------------------------- Classified Rubin & Roman Sky Map */
-async function fetchLsstAlertsPaginated(qpBase, maxWanted = 5000) {
+/* ---------------------------------------------------------------------- Rubin queue pagination */
+async function fetchLsstAlertsPaginated(qpBase, maxWanted = 5000, signal) {
   const pageSize = 500;
   const qp0 = new URLSearchParams(qpBase);
   qp0.set('limit', String(Math.min(pageSize, maxWanted)));
   qp0.set('offset', '0');
-  const first = await apiJson(`/api/v1/lsst/alerts?${qp0.toString()}`);
+  const first = await apiJson(`/api/v1/lsst/alerts?${qp0.toString()}`, { signal });
   const total = Number(first.total ?? (first.alerts || []).length);
   let all = [...(first.alerts || [])];
   const target = Math.min(total, maxWanted);
@@ -1365,12 +1355,13 @@ async function fetchLsstAlertsPaginated(qpBase, maxWanted = 5000) {
   // Fetch pages in polite batches of 4 so Lightsail never gets burst-throttled
   const seen = new Set(all.map((a) => a.dia_object_id));
   for (let i = 0; i < offsets.length; i += 4) {
+    if (signal?.aborted) break;
     const chunk = offsets.slice(i, i + 4);
     const pages = await Promise.all(chunk.map((off) => {
       const qp = new URLSearchParams(qpBase);
       qp.set('limit', String(Math.min(pageSize, target - off)));
       qp.set('offset', String(off));
-      return apiJson(`/api/v1/lsst/alerts?${qp.toString()}`).catch(() => ({ alerts: [] }));
+      return apiJson(`/api/v1/lsst/alerts?${qp.toString()}`, { signal });
     }));
     for (const p of pages) {
       for (const a of (p.alerts || [])) {
@@ -1381,305 +1372,304 @@ async function fetchLsstAlertsPaginated(qpBase, maxWanted = 5000) {
   return { alerts: all, total };
 }
 
+/* Rubin map. The viewport uses linear RA and declination axes, east left.
+   Keep original coordinates and string IDs for inspection and navigation. */
+const skyMap = {
+  points: [], visible: [], hits: [], prior: null, expires: 0, request: null,
+  filter: '*', mode: 'class', frame: null, focus: null, view: null,
+};
+
+function skyValid(p) {
+  return typeof p?.id === 'string' && /^\d+$/.test(p.id) && typeof p.label === 'string'
+    && Number.isFinite(p.ra) && p.ra >= 0 && p.ra < 360
+    && Number.isFinite(p.dec) && Math.abs(p.dec) <= 90;
+}
+
+function skyScored(p) {
+  return p.label !== 'Flat' && p.label !== 'Earlier score'
+    && Number.isFinite(p.score) && p.score >= 0 && p.score <= 1;
+}
+
+function skyColor(p) {
+  if (!skyScored(p)) return '#8c9fb9';
+  if (skyMap.mode === 'class') return LSST_CLASS_COLORS[p.label] || '#38bdf8';
+  return `hsl(${260 - 95 * p.score} 85% 66%)`;
+}
+
+function skyFit(points) {
+  if (!points.length) return { ra: 180, dec: 0, width: 360, height: 180 };
+  // Put the RA seam in the largest empty interval, including across zero.
+  const ra = points.map(p => p.ra).sort((a, b) => a - b);
+  let gap = 0, start = 0;
+  for (let i = 0; i < ra.length; i++) {
+    const next = ra[i + 1] ?? (ra[0] + 360);
+    if (next - ra[i] > gap) { gap = next - ra[i]; start = next; }
+  }
+  const dec = points.map(p => p.dec);
+  const low = Math.min(...dec), high = Math.max(...dec);
+  return {
+    ra: (start + (360 - gap) / 2) % 360, dec: (low + high) / 2,
+    width: Math.min(360, Math.max(0.1, (360 - gap) * 1.12)),
+    height: Math.min(190, Math.max(0.1, (high - low) * 1.14)),
+  };
+}
+
+function skyTicks(center, span, count) {
+  const step = span / count, unit = 10 ** Math.floor(Math.log10(step));
+  const size = unit * [1, 2, 5, 10].find(x => x * unit >= step);
+  const marks = [];
+  for (let i = Math.ceil((center - span / 2) / size); i <= (center + span / 2) / size; i++) {
+    marks.push(Number((i * size).toFixed(6)));
+  }
+  return marks;
+}
+
+function skyDraw() {
+  const canvas = document.getElementById('skymapPlot');
+  if (!canvas?.clientWidth || !skyMap.view || state.activeView !== 'skymap') return;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  const ratio = Math.min(window.devicePixelRatio || 1, 2);
+  const ctx = canvas.getContext('2d');
+  if (canvas.width !== Math.round(w * ratio)) canvas.width = Math.round(w * ratio);
+  if (canvas.height !== Math.round(h * ratio)) canvas.height = Math.round(h * ratio);
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const { ra, dec, width, height } = skyMap.view;
+  const left = height < 1 ? 72 : 52, top = 18, pw = w - left - 22, ph = h - top - 36;
+  if (pw < 1 || ph < 1) return;
+  skyMap.box = { left, top, pw, ph };
+  const x = a => left + pw * (.5 - (a - ra) / width);
+  const y = d => top + ph * (.5 - (d - dec) / height);
+  ctx.lineWidth = 1;
+  ctx.font = '11px "JetBrains Mono", monospace';
+  ctx.fillStyle = '#9aa9bd';
+  ctx.strokeStyle = 'rgba(157,187,226,.12)';
+  ctx.beginPath();
+  ctx.textAlign = 'center';
+  for (const a of skyTicks(ra, width, Math.max(2, pw / 68))) {
+    const px = Math.round(x(a)) + .5;
+    ctx.moveTo(px, top); ctx.lineTo(px, top + ph);
+    ctx.fillText(Number(((a + 360) % 360).toFixed(6)) + '°', px, top + ph + 21);
+  }
+  ctx.textAlign = 'right';
+  for (const d of skyTicks(dec, height, Math.max(2, ph / 48))) {
+    if (Math.abs(d) > 90) continue;
+    const py = Math.round(y(d)) + .5;
+    ctx.moveTo(left, py); ctx.lineTo(left + pw, py);
+    ctx.fillText(d + '°', left - 9, py + 4);
+  }
+  ctx.stroke();
+  ctx.strokeRect(left + .5, top + .5, pw, ph);
+  const hits = [];
+  // Paint dense unscored fields underneath the larger class markers.
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(left - 4, top - 4, pw + 8, ph + 8);
+  ctx.clip();
+  for (const p of skyMap.visible) {
+    const px = x(ra + ((p.ra - ra + 540) % 360) - 180), py = y(p.dec);
+    if (px < left || px > left + pw || py < top || py > top + ph) continue;
+    hits.push({ p, x: px, y: py });
+    const scored = skyScored(p);
+    ctx.fillStyle = skyColor(p);
+    if (scored) {
+      ctx.beginPath(); ctx.arc(px, py, 7, 0, Math.PI * 2);
+      ctx.globalAlpha = .14; ctx.fill();
+    }
+    ctx.beginPath(); ctx.arc(px, py, scored ? 3.5 : 1.65, 0, Math.PI * 2);
+    ctx.globalAlpha = scored ? 1 : .56;
+    ctx.fill();
+    if (scored) { ctx.strokeStyle = '#0a101a'; ctx.stroke(); }
+  }
+  ctx.restore();
+  skyMap.hits = hits;
+  setText('skyInView', `${hits.length.toLocaleString()} in view`);
+  skyFocus(null);
+}
+
+function skySchedule() {
+  if (skyMap.frame !== null) return;
+  skyMap.frame = requestAnimationFrame(() => { skyMap.frame = null; skyDraw(); });
+}
+
+function skyFocus(hit) {
+  if (skyMap.focus === hit) return;
+  skyMap.focus = hit;
+  const card = document.getElementById('skyHover');
+  const ring = document.getElementById('skyRing');
+  const canvas = document.getElementById('skymapPlot');
+  card.hidden = ring.hidden = !hit;
+  canvas.style.cursor = hit ? 'pointer' : 'grab';
+  if (!hit) return;
+  const { p, x, y } = hit;
+  ring.style.left = x + 'px'; ring.style.top = y + 'px';
+  const pct = skyScored(p) ? ' · ' + rubinScoreLabel(p.score) : '';
+  setText('skyHoverName', (p.tns || p.id) + (p.tns ? ' · ' + p.id : ''));
+  setText('skyHoverClass', p.label + pct);
+  setText('skyHoverCoord', `RA ${p.ra.toFixed(5)}°  Dec ${p.dec.toFixed(5)}°`);
+  card.style.left = Math.max(4, Math.min(x + 14, canvas.clientWidth - card.offsetWidth - 4)) + 'px';
+  card.style.top = (y < card.offsetHeight + 18 ? y + 14 : y - card.offsetHeight - 14) + 'px';
+}
+
+function skyNearest(x, y, radius = 9) {
+  let best = null, dist = radius ** 2;
+  for (const hit of skyMap.hits) {
+    const d = (hit.x - x) ** 2 + (hit.y - y) ** 2;
+    if (d <= dist) { best = hit; dist = d; }
+  }
+  return best;
+}
+
+function skySelect(filter, fit = true) {
+  skyMap.filter = filter;
+  skyMap.visible = skyMap.points.filter(p => filter === '*' || (filter === '+' ? skyScored(p) : p.label === filter));
+  if (fit || !skyMap.view) { skyMap.view = skyFit(skyMap.visible); skyMap.moved = false; }
+  document.querySelectorAll('[data-sky-filter]').forEach(btn =>
+    btn.setAttribute('aria-pressed', String(btn.dataset.skyFilter === filter)));
+  skyDraw();
+}
+
+function skyLegend() {
+  const counts = new Map();
+  let scored = 0;
+  for (const p of skyMap.points) {
+    counts.set(p.label, (counts.get(p.label) || 0) + 1);
+    if (skyScored(p)) scored++;
+  }
+  const names = new Map(LSST_CLASS_LEGEND_GROUPS.flatMap(g => g.items).map(it => [it.code, it.name]));
+  const ordered = [...counts].sort((a, b) => b[1] - a[1]);
+  const button = (filter, text, n, color) => `<button type="button" data-sky-filter="${esc(filter)}"
+    title="${esc(names.get(filter) || text)}" ${n ? '' : 'disabled'}>
+    ${color ? `<i style="background:${color}"></i>` : ''}${esc(text)}<span>${n.toLocaleString()}</span></button>`;
+  document.getElementById('skymapClassLegend').innerHTML =
+    button('*', 'All objects', skyMap.points.length) + button('+', 'Scored only', scored)
+    + ordered.map(([label, n]) => button(label, label, n, label === 'Flat' ? '#8c9fb9' : LSST_CLASS_COLORS[label] || '#8c9fb9')).join('');
+  if (skyMap.filter === '+' ? !scored : !counts.has(skyMap.filter)) skyMap.filter = '*';
+}
+
 async function renderSkymap({ forceReload = false } = {}) {
-  const el = document.getElementById('skymapPlot');
-  if (!window.Plotly || !el) return;
-
-  const needLsst = !state.skymapLsstCache || forceReload;
-  const needRoman = !state.skymapRomanCache || forceReload;
-  if (needLsst || needRoman) setText('skymapSummary', 'Loading classified Rubin & Roman streams…');
-
-  const [romanData, lsstData] = await Promise.all([
-    needRoman ? apiJson('/api/v1/skymap').catch(() => ({ stars: [], total: 0 })) : Promise.resolve(state.skymapRomanCache),
-    needLsst ? fetchLsstAlertsPaginated(new URLSearchParams({ prior_mode: state.lsst.priorMode || 'sky', sort: 'latest_mjd' }), 5000).catch(() => ({ alerts: [], total: 0 })) : Promise.resolve(state.skymapLsstCache),
-  ]);
-  state.skymapRomanCache = romanData;
-  state.skymapLsstCache = lsstData;
-
-  const allRoman = [];
-  const allLsst = (lsstData?.alerts || []).filter((a) => Number.isFinite(Number(a.ra_deg)) && Number.isFinite(Number(a.dec_deg)));
-
-  setText('skymapLsstCount', allLsst.length.toLocaleString());
-  setText('skymapRomanCount', 'Soon');
-
-  const showLsst = Boolean(state.skymapShowLsst);
-  const showRoman = Boolean(state.skymapShowRoman);
-  const visLsst = showLsst ? allLsst : [];
-  const visRoman = showRoman ? allRoman : [];
-
-  const summaryParts = [];
-  if (showLsst) summaryParts.push(`${visLsst.length.toLocaleString()} Rubin`);
-  if (showRoman) summaryParts.push(`${visRoman.length.toLocaleString()} Roman`);
-  setText('skymapSummary', summaryParts.length
-    ? `${summaryParts.join(' + ')} classified objects · Click any point to inspect`
-    : 'Toggle Rubin / LSST or Roman to display classified objects');
-
-  if (!visLsst.length && !visRoman.length) {
-    await Plotly.react(el, [], {
-      paper_bgcolor: 'rgba(0,0,0,0)',
-      plot_bgcolor: 'rgba(0,0,0,0)',
-      font: PLOTLY_FONT,
-      annotations: [{
-        text: 'Enable Rubin / LSST or Roman above to view classified sky coordinates',
-        showarrow: false,
-        font: { size: 13, color: '#9CA3B2', family: 'Plus Jakarta Sans, sans-serif' },
-      }],
-    }, { responsive: true, displayModeBar: false });
+  const prior = state.lsst.priorMode || 'sky';
+  if (skyMap.request?.prior === prior) return skyMap.request.promise;
+  if (!forceReload && prior === skyMap.prior && Date.now() < skyMap.expires) {
+    skyDraw();
     return;
   }
-
-  const usePl = state.lsst.priorMode === 'plasticc';
-  const colorBy = document.getElementById('skymapColorBy')?.value || 'label';
-  const traces = [];
-  const totalPts = visLsst.length + visRoman.length;
-  const traceType = totalPts > 6000 ? 'scattergl' : 'scatter';
-
-  const lsstHover = (a) => {
-    const cls = usePl ? a.top_class_plasticc : a.top_class;
-    const prob = Number(usePl ? a.top_prob_plasticc : a.top_prob);
-    const tns = a.tns_name ? ` · ${esc(a.tns_name)}` : '';
-    const label = rubinDisplay(a, cls).label || `${cls} ${rubinScoreLabel(prob)}`;
-    return `<b>Rubin · ${esc(a.dia_object_id)}</b>${tns}<br>${esc(label)}<br>RA ${Number(a.ra_deg).toFixed(4)}° · Dec ${Number(a.dec_deg).toFixed(4)}°`;
-  };
-  const romanHover = (s) =>
-    `<b>Roman · ${esc(s.oid)}</b>${s.field ? ` (${esc(formatRomanField(s.field))})` : ''}<br>Class: <b>${esc(s.latest_label)}</b> · ${esc(s.alert_tier)}<br>P(Anom): ${fmtProb(s.p_nonpspl)} · P(Micro): ${fmtProb(s.p_micro)}`;
-
-  if (colorBy === 'survey') {
-    if (visLsst.length) {
-      traces.push({
-        x: visLsst.map((a) => Number(a.ra_deg)),
-        y: visLsst.map((a) => Number(a.dec_deg)),
-        text: visLsst.map(lsstHover),
-        customdata: visLsst.map((a) => ({ survey: 'lsst', oid: a.dia_object_id })),
-        mode: 'markers', type: traceType,
-        name: `Rubin / LSST (${visLsst.length.toLocaleString()})`,
-        marker: { color: '#34D399', size: 4.8, opacity: 0.72, line: { width: 0 } },
-        hovertemplate: '%{text}<extra></extra>',
-      });
-    }
-    if (visRoman.length) {
-      traces.push({
-        x: visRoman.map((s) => Number(s.ra_deg)),
-        y: visRoman.map((s) => Number(s.dec_deg)),
-        text: visRoman.map(romanHover),
-        customdata: visRoman.map((s) => ({ survey: 'roman', oid: s.oid })),
-        mode: 'markers', type: traceType,
-        name: `Roman (${visRoman.length.toLocaleString()})`,
-        marker: { color: '#FF6B4A', symbol: 'diamond', size: 7.5, opacity: 0.94, line: { width: 0.7, color: '#07080A' } },
-        hovertemplate: '%{text}<extra></extra>',
-      });
-    }
-  } else if (colorBy === 'label') {
-    // Rubin classes (circles)
-    if (visLsst.length) {
-      const lGroups = new Map();
-      for (const a of visLsst) {
-        const cls = usePl ? a.top_class_plasticc : a.top_class;
-        const k = rubinDisplay(a, cls).label || cls || 'Other';
-        if (!lGroups.has(k)) lGroups.set(k, []);
-        lGroups.get(k).push(a);
-      }
-      const sortedL = [...lGroups.entries()].sort((a, b) => b[1].length - a[1].length);
-      for (const [k, arr] of sortedL) {
-        traces.push({
-          x: arr.map((a) => Number(a.ra_deg)),
-          y: arr.map((a) => Number(a.dec_deg)),
-          text: arr.map(lsstHover),
-          customdata: arr.map((a) => ({ survey: 'lsst', oid: a.dia_object_id })),
-          mode: 'markers', type: traceType,
-          name: `${k} (${arr.length})`,
-          marker: { color: LSST_CLASS_COLORS[k] || LSST_CLASS_COLORS.Flat, size: 4.8, opacity: 0.76, line: { width: 0 } },
-          hovertemplate: '%{text}<extra></extra>',
-        });
-      }
-    }
-    // Roman classes (diamonds so Roman stands out crisply when combined with Rubin)
-    if (visRoman.length) {
-      const rGroups = new Map();
-      for (const k of ['Flat', 'LongPeriodVar', 'PeriodicVar', 'Eruptive', 'PSPL', 'NonPSPL']) rGroups.set(k, []);
-      for (const s of visRoman) {
-        const k = s.latest_label || 'Flat';
-        if (!rGroups.has(k)) rGroups.set(k, []);
-        rGroups.get(k).push(s);
-      }
-      for (const [k, arr] of rGroups.entries()) {
-        if (!arr.length) continue;
-        traces.push({
-          x: arr.map((s) => Number(s.ra_deg)),
-          y: arr.map((s) => Number(s.dec_deg)),
-          text: arr.map(romanHover),
-          customdata: arr.map((s) => ({ survey: 'roman', oid: s.oid })),
-          mode: 'markers', type: traceType,
-          name: visLsst.length ? `Roman · ${k} (${arr.length})` : `${k} (${arr.length})`,
-          marker: {
-            color: CLASS_COLORS[k] || '#9CA3B2',
-            symbol: visLsst.length ? 'diamond' : 'circle',
-            size: arr.map((s) => (k === 'Flat') ? 5.5 : (7.5 + Number(s.tier_rank || 0) * 1.1)),
-            opacity: k === 'Flat' ? 0.55 : 0.94,
-            line: { width: 0.65, color: 'rgba(7, 8, 10, 0.8)' },
-          },
-          hovertemplate: '%{text}<extra></extra>',
-        });
-      }
-    }
-  } else if (colorBy === 'ood') {
-    const normal = [];
-    const flagged = [];
-    for (const a of visLsst) {
-      const pt = { ra: Number(a.ra_deg), dec: Number(a.dec_deg), text: lsstHover(a), cd: { survey: 'lsst', oid: a.dia_object_id }, sym: 'circle', sz: 4.8 };
-      if (!rubinDisplay(a).label && (a.is_class99_anomaly_candidate || a.is_ood_99)) flagged.push(pt);
-      else normal.push(pt);
-    }
-    for (const s of visRoman) {
-      const isAnom = Boolean(s.ood_flag || String(s.alert_tier || '').includes('ANOMALY') || s.alert_tier === 'OOD_NOVELTY');
-      const pt = { ra: Number(s.ra_deg), dec: Number(s.dec_deg), text: romanHover(s), cd: { survey: 'roman', oid: s.oid }, sym: 'diamond', sz: 7.5 };
-      if (isAnom) flagged.push(pt);
-      else normal.push(pt);
-    }
-    if (normal.length) {
-      traces.push({
-        x: normal.map((p) => p.ra), y: normal.map((p) => p.dec),
-        text: normal.map((p) => p.text), customdata: normal.map((p) => p.cd),
-        mode: 'markers', type: traceType, name: `Unflagged (${normal.length.toLocaleString()})`,
-        marker: { color: '#38BDF8', symbol: normal.map((p) => p.sym), size: normal.map((p) => p.sz), opacity: 0.68 },
-        hovertemplate: '%{text}<extra></extra>',
-      });
-    }
-    if (flagged.length) {
-      traces.push({
-        x: flagged.map((p) => p.ra), y: flagged.map((p) => p.dec),
-        text: flagged.map((p) => p.text), customdata: flagged.map((p) => p.cd),
-        mode: 'markers', type: traceType, name: `Anomaly / Unusual (${flagged.length.toLocaleString()})`,
-        marker: { color: '#F472B6', symbol: flagged.map((p) => p.sym), size: flagged.map((p) => p.sz), opacity: 0.82 },
-        hovertemplate: '%{text}<extra></extra>',
-      });
-    }
-  } else {
-    // Continuous Confidence (top_prob for Rubin, max class prob / p_nonpspl for Roman)
-    const pts = [], pending = [];
-    for (const a of visLsst) {
-      if (rubinDisplay(a, usePl ? a.top_class_plasticc : a.top_class).label) {
-        pending.push(a);
-        continue;
-      }
-      const p = Number(usePl ? a.top_prob_plasticc : a.top_prob) || 0;
-      pts.push({ ra: Number(a.ra_deg), dec: Number(a.dec_deg), val: p, text: lsstHover(a), cd: { survey: 'lsst', oid: a.dia_object_id }, sym: 'circle', sz: 4.5 + p * 3.5 });
-    }
-    if (pending.length) traces.push({
-      x: pending.map(a => Number(a.ra_deg)), y: pending.map(a => Number(a.dec_deg)),
-      text: pending.map(lsstHover), customdata: pending.map(a => ({ survey: 'lsst', oid: a.dia_object_id })),
-      mode: 'markers', type: traceType, name: 'Awaiting evidence',
-      marker: { color: LSST_CLASS_COLORS.Flat, size: 4.8, opacity: 0.76 },
-      hovertemplate: '%{text}<extra></extra>',
-    });
-    for (const s of visRoman) {
-      const p = Math.max(Number(s.p_nonpspl || 0), Number(s.p_micro || 0));
-      pts.push({ ra: Number(s.ra_deg), dec: Number(s.dec_deg), val: p, text: romanHover(s), cd: { survey: 'roman', oid: s.oid }, sym: 'diamond', sz: 6.5 + p * 5.0 });
-    }
-    traces.push({
-      x: pts.map((p) => p.ra), y: pts.map((p) => p.dec),
-      text: pts.map((p) => p.text), customdata: pts.map((p) => p.cd),
-      mode: 'markers', type: traceType, name: 'Classified Objects',
-      marker: {
-        color: pts.map((p) => p.val),
-        colorscale: [[0, '#2B313E'], [0.45, '#38BDF8'], [0.85, '#F59E0B'], [1, '#FF6B4A']],
-        cmin: 0, cmax: 1,
-        colorbar: { title: { text: 'Confidence', font: PLOTLY_TITLE_FONT }, tickfont: PLOTLY_TICK_FONT, thickness: 10, outlinewidth: 0 },
-        symbol: pts.map((p) => p.sym),
-        size: pts.map((p) => p.sz),
-        opacity: 0.82,
-      },
-      hovertemplate: '%{text}<extra></extra>',
-    });
+  const different = skyMap.prior !== prior;
+  if (different && skyMap.prior) {
+    skyMap.prior = null; skyMap.points = []; skyMap.filter = '*'; skyMap.view = null;
+    skyLegend(); skySelect('*');
   }
+  setText('skymapSummary', different ? 'Loading Rubin positions…' : 'Updating positions…');
+  const request = { prior };
+  skyMap.request = request;
+  request.promise = apiJson('/api/v1/lsst/skymap?prior_mode=' + encodeURIComponent(prior),
+    { cache: forceReload ? 'reload' : 'default' }).then(data => {
+    if (skyMap.request !== request) return;
+    const points = data.points.filter(skyValid);
+    const previousFilter = skyMap.filter;
+    skyMap.points = [...points.filter(p => !skyScored(p)), ...points.filter(skyScored)];
+    skyMap.prior = prior;
+    skyMap.expires = Date.now() + 20000;
+    skyLegend();
+    skySelect(skyMap.filter, different || previousFilter !== skyMap.filter || !skyMap.moved);
+    setText('skymapSummary', points.length
+      ? `Latest ${points.length.toLocaleString()} objects with coordinates` : 'No Rubin positions available');
+  }).catch(() => {
+    if (skyMap.request === request) setText('skymapSummary', skyMap.points.length
+      ? 'Update failed · Showing previous positions' : 'Map unavailable · Try refresh');
+  }).finally(() => { if (skyMap.request === request) skyMap.request = null; });
+  return request.promise;
+}
 
-  // Dynamic, survey-general sky framing (works for ANY Rubin or Roman sky coordinates, not restricted to any one field)
-  const allRas = [...visLsst.map((a) => Number(a.ra_deg)), ...visRoman.map((s) => Number(s.ra_deg))];
-  const allDecs = [...visLsst.map((a) => Number(a.dec_deg)), ...visRoman.map((s) => Number(s.dec_deg))];
-  const minRa = Math.min(...allRas), maxRa = Math.max(...allRas);
-  const minDec = Math.min(...allDecs), maxDec = Math.max(...allDecs);
-  const raSpan = maxRa - minRa;
-  const isWideSky = raSpan > 35;
+function skyZoom(factor, x, y) {
+  const v = skyMap.view, b = skyMap.box;
+  if (!v || !b) return;
+  const width = Math.min(360, Math.max(.002, v.width * factor));
+  const height = Math.min(190, Math.max(.002, v.height * factor));
+  const dx = x == null ? 0 : .5 - (x - b.left) / b.pw;
+  const dy = y == null ? 0 : .5 - (y - b.top) / b.ph;
+  skyMap.moved = true;
+  skyMap.view = { width, height, ra: (v.ra + dx * (v.width - width) + 360) % 360,
+    dec: Math.max(-90, Math.min(90, v.dec + dy * (v.height - height))) };
+  skySchedule();
+}
 
-  // Only draw WFI reference outlines when localized on those coordinates (never hardcode if Roman points are elsewhere)
-  const shapes = [];
-  const annotations = [];
-  const romanInRefFields = visRoman.length > 0 && visRoman.some((s) => s.ra_deg >= 265 && s.ra_deg <= 270 && s.dec_deg >= -31 && s.dec_deg <= -27);
-  if (!isWideSky && showRoman && romanInRefFields) {
-    for (const f of ROMAN_WFI_FIELDS) {
-      shapes.push({
-        type: 'rect',
-        x0: f.ra - f.w / 2, x1: f.ra + f.w / 2,
-        y0: f.dec - f.h / 2, y1: f.dec + f.h / 2,
-        line: { color: 'rgba(243, 244, 246, 0.2)', width: 1.0, dash: 'dot' },
-        fillcolor: 'rgba(255, 255, 255, 0.015)',
-        layer: 'below',
-      });
-      annotations.push({
-        x: f.ra + f.w / 2 - 0.04, y: f.dec + f.h / 2 - 0.03,
-        text: f.name, showarrow: false, xanchor: 'left', yanchor: 'top',
-        font: { size: 10, color: 'rgba(243, 244, 246, 0.5)', family: 'JetBrains Mono, monospace' },
-      });
-    }
-  } else if (isWideSky && showRoman && visRoman.length) {
-    // Subtle label pointing to the Roman cluster in full-sky view
-    const rRa = visRoman.reduce((a, s) => a + Number(s.ra_deg), 0) / visRoman.length;
-    const rDec = visRoman.reduce((a, s) => a + Number(s.dec_deg), 0) / visRoman.length;
-    annotations.push({
-      x: rRa, y: rDec,
-      text: `Roman (${visRoman.length})`,
-      showarrow: true, arrowhead: 0, ax: 0, ay: -28,
-      arrowcolor: 'rgba(255, 107, 74, 0.6)',
-      font: { size: 10.5, color: '#FF8C73', family: 'JetBrains Mono, monospace' },
-      bgcolor: 'rgba(13, 15, 19, 0.85)',
-      bordercolor: 'rgba(255, 107, 74, 0.35)',
-      borderpad: 4,
+function skyOpen(hit) {
+  if (!hit) return;
+  skyFocus(null);
+  switchView('lsst', { skipLsstAutoSelect: true });
+  selectLsstObject(hit.p.id);
+}
+
+function wireSkyMap() {
+  const canvas = document.getElementById('skymapPlot');
+  if (!canvas?.getContext) return;
+  document.getElementById('skymapClassLegend').addEventListener('click', e => {
+    const btn = e.target.closest('[data-sky-filter]');
+    if (btn) skySelect(btn.dataset.skyFilter);
+  });
+  document.querySelectorAll('[data-sky-mode]').forEach(btn => btn.addEventListener('click', () => {
+    skyMap.mode = btn.dataset.skyMode;
+    document.querySelectorAll('[data-sky-mode]').forEach(b => {
+      b.classList.toggle('active', b === btn);
+      b.setAttribute('aria-pressed', String(b === btn));
     });
-  }
-
-  const midDec = 0.5 * (minDec + maxDec);
-  const cosDec = Math.max(0.2, Math.cos((midDec * Math.PI) / 180));
-  const xaxisCfg = isWideSky
-    ? makeObsidianAxis('Right Ascension — ICRS (deg, East ←)', { range: [Math.min(365, maxRa + 8), Math.max(-5, minRa - 8)] })
-    : makeObsidianAxis('Right Ascension — ICRS (deg, East ←)', { autorange: 'reversed', scaleanchor: 'y', scaleratio: 1 / cosDec });
-  const yaxisCfg = isWideSky
-    ? makeObsidianAxis('Declination — ICRS (deg)', { range: [Math.max(-90, minDec - 6), Math.min(90, maxDec + 6)] })
-    : makeObsidianAxis('Declination — ICRS (deg)');
-
-  await Plotly.react(el, traces, {
-    paper_bgcolor: 'rgba(0,0,0,0)',
-    plot_bgcolor: 'rgba(0,0,0,0)',
-    font: PLOTLY_FONT,
-    hoverlabel: PLOTLY_HOVERLABEL,
-    margin: { l: 58, r: 22, t: 30, b: 48 },
-    legend: {
-      orientation: 'h',
-      y: 1.08,
-      x: 0,
-      bgcolor: 'rgba(0,0,0,0)',
-      font: { size: 10.5, color: '#9CA3B2', family: 'JetBrains Mono, monospace' },
-      itemsizing: 'constant',
-    },
-    xaxis: xaxisCfg,
-    yaxis: yaxisCfg,
-    shapes,
-    annotations,
-    hovermode: 'closest',
-  }, { responsive: true, displayModeBar: false });
-
-  el.removeAllListeners?.('plotly_click');
-  el.on('plotly_click', (evt) => {
-    const cd = evt.points?.[0]?.customdata;
-    if (!cd || !cd.oid) return;
-    if (cd.survey === 'lsst') {
-      switchView('lsst', { skipLsstAutoSelect: true });
-      selectLsstObject(cd.oid);
-    } else if (cd.survey === 'roman') {
-      switchView('stream');
-      selectStar(cd.oid);
-    }
+    document.getElementById('skyScale').hidden = skyMap.mode !== 'score';
+    document.getElementById('skymapClassLegend').classList.toggle('sky-score', skyMap.mode === 'score');
+    skyDraw();
+  }));
+  document.getElementById('skyReload').onclick = () => renderSkymap({ forceReload: true });
+  document.getElementById('skyFit').onclick = () => skySelect(skyMap.filter);
+  document.getElementById('skyPlus').onclick = () => skyZoom(.6);
+  document.getElementById('skyMinus').onclick = () => skyZoom(1/.6);
+  if (window.ResizeObserver) new ResizeObserver(skySchedule).observe(canvas);
+  else window.addEventListener('resize', skySchedule);
+  canvas.addEventListener('wheel', e => {
+    if (!skyMap.box || e.ctrlKey || e.metaKey) return;
+    e.preventDefault();
+    skyZoom(Math.exp(Math.max(-.5, Math.min(.5, e.deltaY * .003))), e.offsetX, e.offsetY);
+  }, { passive: false });
+  let drag;
+  canvas.addEventListener('pointerdown', e => {
+    if (!e.isPrimary || e.button || !skyMap.box) return;
+    canvas.setPointerCapture(e.pointerId);
+    drag = { x: e.offsetX, y: e.offsetY, view: skyMap.view };
+  });
+  canvas.addEventListener('pointermove', e => {
+    if (!e.isPrimary) return;
+    if (!drag) { skyFocus(skyNearest(e.offsetX, e.offsetY)); return; }
+    const dx = e.offsetX - drag.x, dy = e.offsetY - drag.y;
+    if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+    drag.moved = skyMap.moved = true;
+    const v = drag.view;
+    skyMap.view = { ...v, ra: ((v.ra + dx * v.width / skyMap.box.pw) % 360 + 360) % 360,
+      dec: Math.max(-90, Math.min(90, v.dec + dy * v.height / skyMap.box.ph)) };
+    skySchedule();
+  });
+  canvas.addEventListener('pointerup', e => {
+    if (!e.isPrimary || !drag) return;
+    if (!drag.moved) skyOpen(skyNearest(e.offsetX, e.offsetY, e.pointerType === 'touch' ? 16 : 9));
+    drag = null;
+  });
+  canvas.addEventListener('lostpointercapture', () => { drag = null; });
+  canvas.addEventListener('pointerleave', () => skyFocus(null));
+  canvas.addEventListener('blur', () => skyFocus(null));
+  canvas.addEventListener('keydown', e => {
+    const hits = skyMap.hits;
+    if (e.key === 'Enter') skyOpen(skyMap.focus);
+    else if (e.key === 'Escape') skyFocus(null);
+    else if (e.key === 'Home') skySelect(skyMap.filter);
+    else if (e.key === '+' || e.key === '=') skyZoom(.6);
+    else if (e.key === '-') skyZoom(1/.6);
+    else if (hits.length && ['ArrowLeft', 'ArrowRight'].includes(e.key)) {
+      const i = hits.indexOf(skyMap.focus);
+      const next = i === -1 ? hits.length - 1 : i + (e.key === 'ArrowLeft' ? -1 : 1);
+      skyFocus(hits[(next + hits.length) % hits.length]);
+    } else return;
+    e.preventDefault();
   });
 }
+
 
 /* ---------------------------------------------------------------------- Simulator Lab & CSV Upload (Dual Survey: Rubin/LSST + Roman) */
 async function initSimulatorLab() {
@@ -2566,7 +2556,6 @@ async function injectSimulatedStar() {
       body: JSON.stringify({ event_type: state.simType, params: collectSimParams(), seed: state.simSeed }),
     });
     showToast(`Injected ${res.oid} into classified Roman stream at Day ${Number(res.current_day).toFixed(1)}!`);
-    state.skymapRomanCache = null;
     setActiveTier('ALL');
     switchView('stream');
     await refreshStatus();
@@ -2816,6 +2805,7 @@ function renderRubinCounts(alerts) {
 
 async function refreshLsstStatus() {
   const st = await apiJson('/api/v1/lsst/status');
+  const initial = !state.lsst.status;
   state.lsst.status = st;
   const a = st.alerts || {};
   const total = Number(a.total_objects ?? 0);
@@ -2837,6 +2827,11 @@ async function refreshLsstStatus() {
       clsList.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join('') +
       '<option value="Flat">Flat</option><optgroup label="Review"><option value="__PRIOR_FLIP__">Domain changes with prior</option></optgroup>';
     clsSel.value = curVal;
+  }
+  // Details can arrive first. Fill in the model cutoffs and local catalog state
+  // without issuing new image, catalog or chart requests.
+  if (initial && state.lsst.currentItem) {
+    renderLsstInspector(state.lsst.currentItem, state.lsst.currentPhot, { metadataOnly: true });
   }
 }
 
@@ -2860,11 +2855,22 @@ async function refreshLsstAlerts({ skipAutoSelect = false, forceSelectFirst = fa
     atomBtn.href = `/api/v1/lsst/feeds/alerts.atom?${atomQp.toString()}`;
   }
   const wanted = Number(state.lsst.limit || 200);
-  const res = wanted > 500
-    ? await fetchLsstAlertsPaginated(qp, wanted)
-    : await apiJson(`/api/v1/lsst/alerts?${qp.toString()}`);
-  // A slower, earlier sort or filter request must not replace the current list.
-  if (qp.toString() !== buildLsstQueryParams().toString()) return;
+  state.lsst.queueAbort?.abort();
+  const ctrl = new AbortController();
+  state.lsst.queueAbort = ctrl;
+  let res;
+  try {
+    const listQuery = new URLSearchParams(qp);
+    listQuery.set('compact', 'true');
+    res = wanted > 500
+      ? await fetchLsstAlertsPaginated(listQuery, wanted, ctrl.signal)
+      : await apiJson(`/api/v1/lsst/alerts?${listQuery.toString()}`, { signal: ctrl.signal });
+  } catch (err) {
+    if (ctrl.signal.aborted) return;
+    throw err;
+  }
+  // The filters can change and then change back before an old request resolves.
+  if (ctrl.signal.aborted || qp.toString() !== buildLsstQueryParams().toString()) return;
   state.lsst.alerts = res.alerts || [];
   state.lsst.total = Number(res.total ?? state.lsst.alerts.length);
   setText('lsstTableCount', `${state.lsst.alerts.length.toLocaleString()} / ${state.lsst.total.toLocaleString()}`);
@@ -2873,7 +2879,7 @@ async function refreshLsstAlerts({ skipAutoSelect = false, forceSelectFirst = fa
     listEl.scrollTop = prevScroll;
   }
   // Keep any selection made while the filtered list was loading.
-  if (state.lsst.selectAbort !== selectionAtRequest) return;
+  if (state.activeView !== 'lsst' || state.lsst.selectAbort !== selectionAtRequest) return;
   if (forceSelectFirst && state.lsst.alerts.length) {
     selectLsstObject(state.lsst.alerts[0].dia_object_id);
   } else if (!skipAutoSelect && !state.lsst.currentItem && state.lsst.alerts.length) {
@@ -3074,12 +3080,13 @@ function renderLsstTable() {
   }).join('');
 
   const remaining = Math.max(0, Number(state.lsst.total || 0) - rows.length);
-  const footerHtml = remaining > 0
+  const limit = Math.min(state.lsst.total, 5000);
+  const footerHtml = remaining > 0 && rows.length < limit
     ? `<div class="queue-footer">
          <span class="muted">Showing 1–${rows.length.toLocaleString()} of ${state.lsst.total.toLocaleString()} alerts</span>
          <div class="queue-footer-actions">
            <button class="btn btn-ghost btn-sm" id="btnLsstLoadMore">Load next 200</button>
-           <button class="btn btn-ghost btn-sm" id="btnLsstLoadAll">Show all ${state.lsst.total.toLocaleString()}</button>
+           <button class="btn btn-ghost btn-sm" id="btnLsstLoadAll">Show ${limit.toLocaleString()}</button>
          </div>
        </div>`
     : '';
@@ -3104,13 +3111,13 @@ function renderLsstTable() {
   document.getElementById('btnLsstLoadAll')?.addEventListener('click', async (e) => {
     const btn = e.currentTarget;
     btn.disabled = true;
-    btn.textContent = 'Loading all…';
+    btn.textContent = 'Loading…';
     try {
       state.lsst.limit = Math.min(5000, Math.max(state.lsst.total || 5000, 200));
       await refreshLsstAlerts({ skipAutoSelect: true, preserveScroll: true });
     } catch (err) {
       btn.disabled = false;
-      btn.textContent = `Show all ${state.lsst.total.toLocaleString()}`;
+      btn.textContent = `Show ${limit.toLocaleString()}`;
       showToast(`Load all failed: ${err.message}`);
     }
   });
@@ -3118,7 +3125,8 @@ function renderLsstTable() {
 
 function markLsstSelection(oid) {
   state.lsst.selectedOid = oid;
-  document.querySelectorAll('#lsstTableBody [data-loid]').forEach((row) => {
+  const affected = `#lsstTableBody .selected[data-loid], #lsstTableBody [data-loid="${lsstSourceId(oid)}"]`;
+  document.querySelectorAll(affected).forEach((row) => {
     const isSel = row.dataset.loid === oid;
     row.classList.toggle('selected', isSel);
     row.setAttribute('aria-selected', isSel ? 'true' : 'false');
@@ -3134,7 +3142,7 @@ async function selectLsstObject(oid, { throwOnError = false } = {}) {
   try {
     const [detail, lcRes] = await Promise.all([
       apiJson(`/api/v1/lsst/alerts/${encodeURIComponent(oid)}`, { signal: ctrl.signal }),
-      apiJson(`/api/v1/lsst/alerts/${encodeURIComponent(oid)}/lightcurve`, { signal: ctrl.signal }),
+      apiJson(`/api/v1/lsst/alerts/${encodeURIComponent(oid)}/lightcurve?summary=true`, { signal: ctrl.signal }),
     ]);
     if (ctrl.signal.aborted) return;
     if (detail?.dia_object_id !== oid || lcRes?.dia_object_id !== oid) {
@@ -3166,9 +3174,11 @@ function renderLsstCoordinates(ra, dec) {
   document.getElementById('btnLsstCopyCoords').hidden = !available;
 }
 
-function renderLsstInspector(item, phot) {
-  document.getElementById('lsstInspectorEmpty')?.classList.add('hidden');
-  document.getElementById('lsstInspectorContent')?.classList.remove('hidden');
+function renderLsstInspector(item, phot, { metadataOnly = false } = {}) {
+  if (!metadataOnly) {
+    document.getElementById('lsstInspectorEmpty')?.classList.add('hidden');
+    document.getElementById('lsstInspectorContent')?.classList.remove('hidden');
+  }
 
   const { cls: rawTopCls, prob: topProb, probs, cset, isV2, prior } = rubinPrediction(item);
   const { flat: isFlat, sparse, stale, label } = rubinDisplay(item, rawTopCls);
@@ -3281,7 +3291,7 @@ function renderLsstInspector(item, phot) {
   const metaEl = document.getElementById('lsstInspMetaChips');
   if (metaEl) metaEl.innerHTML = chips.join('');
 
-  renderLsstKnownCatalogs(item);
+  if (!metadataOnly) renderLsstKnownCatalogs(item);
   renderLsstLocalTns(item);
 
   const finkBtn = document.getElementById('lsstBtnFinkPortal');
@@ -3289,7 +3299,7 @@ function renderLsstInspector(item, phot) {
   const antMatch = String(item.fink_main_label || '').startsWith('ANTARES:')
     ? String(item.fink_main_label).slice(8)
     : (item.antares_locus_id || '');
-  if (finkBtn) {
+  if (finkBtn && !metadataOnly) {
     if (antMatch) {
       finkBtn.href = `https://antares.noirlab.edu/loci/${encodeURIComponent(antMatch)}`;
     } else if (ra != null && dec != null) {
@@ -3353,8 +3363,16 @@ function renderLsstInspector(item, phot) {
     `;
   }
 
+  if (metadataOnly) return;
   renderLsstCutout(item);
+  renderLsstCharts();
+}
+
+// A light-curve unit, range or error-bar change does not affect the replay.
+function renderLsstCharts() {
+  if (plotsLoading || state.activeView !== 'lsst' || !state.lsst.currentItem) return;
   renderLsstActiveGraph();
+  renderLsstProbCurve(state.lsst.currentItem);
 }
 
 const LSST_STAMPS = { science: 'Science', template: 'Template', difference: 'Difference' };
@@ -4489,7 +4507,6 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
   document.getElementById('lsstNegativeFluxNote')?.classList.add('hidden');
   setText('lsstGraphSourceNote', '');
   setText('lsstObsCountBadge', '');
-  renderLsstProbCurve(item);
 
   if (state.lsst.antaresAbort) state.lsst.antaresAbort.abort();
   const ctrl = new AbortController();
@@ -5034,7 +5051,7 @@ async function pollLsstFink() {
   if (btn) { btn.disabled = true; btn.textContent = 'Syncing…'; }
   try {
     const res = await apiJson('/api/v1/lsst/refresh', { method: 'POST' });
-    state.skymapLsstCache = null;
+    skyMap.expires = 0;
     await refreshLsstStatus();
     await refreshLsstAlerts({ skipAutoSelect: true });
     const tot = Number(res.total_objects ?? state.lsst.total ?? 0).toLocaleString();
@@ -5066,16 +5083,46 @@ function startLsstStatusHeartbeat() {
 
 async function initLsstView({ skipAutoSelect = false } = {}) {
   try {
-    await refreshLsstStatus();
+    refreshLsstStatus().catch(() => setText('lsstHeaderSync', 'Status unavailable'));
+    startLsstStatusHeartbeat();
     await refreshLsstAlerts({ skipAutoSelect });
     state.lsst.loaded = true;
-    startLsstStatusHeartbeat();
   } catch (err) {
     showToast(`LSST load error: ${err.message}`);
   }
 }
 
+// Start the chart library alongside the first view that can actually plot.
+// The map, API and object list are usable without waiting for a third party.
+let plotsLoading = false;
+function loadCharts() {
+  if (window.Plotly || plotsLoading || !document.head) return;
+  plotsLoading = true;
+  const script = document.createElement('script');
+  script.src = 'https://cdn.plot.ly/plotly-2.35.2.min.js';
+  script.onerror = () => {
+    plotsLoading = false;
+    showToast('Charts unavailable. Reopen the view to retry.');
+  };
+  script.onload = () => {
+    plotsLoading = false;
+    if (state.activeView === 'lsst' && !state.lsst.pendingOid) renderLsstCharts();
+    if (state.activeView === 'stream' && state.currentDetail && state.currentLc) renderInspectorLightcurveView();
+    if (state.activeView === 'simulator' && state.lastSimResult) {
+      if (state.lastSimSurvey === 'lsst') renderSimLsstResults(state.lastSimResult);
+      else renderSimLightcurveView();
+    }
+  };
+  document.head.appendChild(script);
+}
+
 function switchView(name, { skipLsstAutoSelect = false } = {}) {
+  if (['lsst', 'stream', 'simulator'].includes(name)) loadCharts();
+  const previous = state.activeView;
+  if (name !== 'lsst') {
+    state.lsst.probCurveAbort?.abort();
+    state.lsst.antaresAbort?.abort();
+  }
   state.activeView = name;
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.view === name));
   document.getElementById('view-stream')?.classList.toggle('hidden', name !== 'stream');
@@ -5089,8 +5136,20 @@ function switchView(name, { skipLsstAutoSelect = false } = {}) {
   document.getElementById('replayControls')?.classList.add('hidden');
 
   if (name === 'lsst') {
+    if (skipLsstAutoSelect && previous === 'skymap') {
+      // Never present the last object's plots as the result of a map click.
+      document.getElementById('lsstInspectorContent')?.classList.add('hidden');
+      document.getElementById('lsstInspectorEmpty')?.classList.remove('hidden');
+    }
+    if (!skipLsstAutoSelect && previous !== 'lsst' && state.lsst.currentItem) {
+      document.getElementById('lsstInspectorEmpty')?.classList.add('hidden');
+      document.getElementById('lsstInspectorContent')?.classList.remove('hidden');
+      renderLsstCharts();
+    }
     if (!state.lsst.loaded) return initLsstView({ skipAutoSelect: skipLsstAutoSelect });
-    if (state.lsst.currentItem) renderLsstActiveGraph();
+    if (!skipLsstAutoSelect && !state.lsst.currentItem && !state.lsst.pendingOid && state.lsst.alerts.length) {
+      selectLsstObject(state.lsst.alerts[0].dia_object_id);
+    }
     return;
   }
   if (name === 'stream') {
@@ -5114,10 +5173,8 @@ async function stepReplay() {
   btn.disabled = true;
   try {
     const res = await apiJson('/api/v1/replay/step', { method: 'POST', headers: getAuthHeaders() });
-    state.skymapRomanCache = null;
     await refreshStatus();
     await refreshAlerts();
-    if (state.activeView === 'skymap') renderSkymap({ forceReload: true }).catch(() => {});
     if (res.season_complete) {
       stopAutoPlay();
       showToast('72-day Roman season complete!');
@@ -5422,7 +5479,6 @@ function wireEvents() {
     try {
       showToast('Resetting 72-day season to Day 16…');
       await apiJson('/api/v1/replay/reset?bootstrap_days=16', { method: 'POST', headers: getAuthHeaders() });
-      state.skymapRomanCache = null;
       state.selectedOid = null;
       const u = new URL(window.location.href);
       u.searchParams.delete('oid');
@@ -5437,20 +5493,7 @@ function wireEvents() {
   });
 
   document.getElementById('btnRunXmatch').addEventListener('click', runLiveXmatch);
-  document.getElementById('skymapColorBy').addEventListener('change', () => renderSkymap());
-  document.getElementById('btnSkymapLsst').addEventListener('click', (e) => {
-    state.skymapShowLsst = !state.skymapShowLsst;
-    e.currentTarget.classList.toggle('active', state.skymapShowLsst);
-    e.currentTarget.setAttribute('aria-pressed', state.skymapShowLsst ? 'true' : 'false');
-    renderSkymap();
-  });
-  document.getElementById('btnSkymapRoman')?.addEventListener('click', (e) => {
-    if (e.currentTarget.disabled) return;
-    state.skymapShowRoman = !state.skymapShowRoman;
-    e.currentTarget.classList.toggle('active', state.skymapShowRoman);
-    e.currentTarget.setAttribute('aria-pressed', state.skymapShowRoman ? 'true' : 'false');
-    renderSkymap();
-  });
+  wireSkyMap();
 
   document.getElementById('btnShareLink').addEventListener('click', async () => {
     try { await navigator.clipboard.writeText(window.location.href); showToast('Shareable star link copied!'); }
@@ -5886,14 +5929,6 @@ function renderLsstClassLegend() {
     syncLsstLegendHighlight();
   }
 
-  const skyStrip = document.getElementById('skymapClassLegend');
-  if (skyStrip) {
-    const allItems = LSST_CLASS_LEGEND_GROUPS.flatMap((g) => g.items).filter((it) => it.code !== '__OOD__');
-    skyStrip.innerHTML = allItems.map((it) => {
-      const swatch = LSST_CLASS_COLORS[it.code] || '#38BDF8';
-      return `<span class="skymap-legend-chip" title="${esc(it.name)}: ${esc(it.desc)}"><span class="legend-swatch" style="background:${swatch}"></span><span class="legend-code mono">${esc(it.code)}</span><span class="skymap-legend-sub">${esc(it.name)}</span></span>`;
-    }).join('');
-  }
 }
 
 async function boot() {
@@ -5929,21 +5964,22 @@ async function boot() {
   document.getElementById('lsstHeaderStatus')?.classList.toggle('hidden', targetView !== 'lsst');
 
   try {
-    await refreshStatus();
+    const status = refreshStatus().catch(err => showToast(`Status unavailable: ${err.message}`));
     if (targetView === 'lsst') {
-      await switchView('lsst', { skipLsstAutoSelect: Boolean(initialOid) });
+      const queue = switchView('lsst', { skipLsstAutoSelect: Boolean(initialOid) });
       if (initialOid) {
         selectLsstObject(initialOid, { throwOnError: true }).catch(() => runLsstLiveLookup(initialOid));
       }
-      refreshAlerts().catch(() => {});
+      await queue;
     } else if (targetView === 'stream') {
+      await status;
+      if (state.activeView !== 'stream') return;
       await switchView('stream');
       if (initialOid) {
         selectStar(initialOid, { silentMissing: true }).catch(() => {});
       }
     } else {
       await switchView(targetView);
-      refreshAlerts().catch(() => {});
     }
   } catch (err) {
     showToast(`Startup error: ${err.message}`);

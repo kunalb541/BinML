@@ -1885,65 +1885,83 @@ input[type="range"]::-webkit-slider-thumb {
 /* ==========================================================================
    Secondary Views: Sky Map, Test & Upload, API, Modals, Toast
    ========================================================================== */
-.skymap-controls {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
+#view-skymap [hidden] { display: none; }
+.sky-head { padding: 15px 20px; }
+.sky-head h2 { font-size: 18px; letter-spacing: -.025em; }
+#skymapSummary, .sky-foot, .sky-nav { color: var(--text-dim); font-size: 12px; }
+.sky-tools, .sky-zoom, .sky-nav, .sky-nav > div, .sky-foot, #skyScale {
+  display: flex; align-items: center; gap: 12px;
 }
-.survey-toggles {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+.sky-body { display: grid; grid-template-columns: minmax(0, 1fr) 222px; }
+.sky-main {
+  min-width: 0; display: flex; flex-direction: column;
+  background: radial-gradient(100% 120% at 50% 50%, #101925, #080b10 76%);
 }
-.survey-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-height: 34px;
-  padding: 0 12px;
-  border-radius: 7px;
-  border: 1px solid var(--border);
-  background: var(--surface-inset);
-  color: var(--text-muted);
-  font-family: inherit;
-  font-size: 12.5px;
-  font-weight: 500;
-  cursor: pointer;
-  opacity: 0.55;
-  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease), color var(--dur) var(--ease), opacity var(--dur) var(--ease);
+.sky-nav, .sky-foot { justify-content: space-between; flex-wrap: wrap; padding: 12px 20px; }
+.sky-nav { padding-bottom: 0; }
+.sky-nav strong { color: var(--text); font-weight: 600; }
+.sky-nav span { padding-left: 12px; border-left: 1px solid var(--border-hi); }
+.sky-nav .sky-zoom { gap: 0; border: 1px solid var(--border-hi); border-radius: 7px; overflow: hidden; }
+.sky-zoom button {
+  width: 34px; height: 30px; padding: 0; background: var(--surface-2); color: var(--text);
+  border: 0; font-size: 17px; font-weight: 500; cursor: pointer;
 }
-.survey-toggle:hover {
-  opacity: 0.9;
-  border-color: var(--border-hi);
-  color: var(--text-bright);
+.sky-zoom button + button { border-left: 1px solid var(--border-hi); }
+.sky-zoom button:last-child { width: 44px; font-size: 12px; }
+.sky-zoom button:hover, #skymapClassLegend button:hover { background: var(--surface-3); }
+.sky-field { position: relative; height: clamp(395px, calc(100dvh - 303px), 890px); flex: 1 0 auto; }
+#skymapPlot { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+#skymapPlot:focus-visible { outline: 1px solid var(--c-pspl); outline-offset: -1px; }
+#skyRing, #skyHover { pointer-events: none; position: absolute; }
+#skyRing { width: 19px; height: 19px; transform: translate(-50%,-50%); border: 1.5px solid white; border-radius: 50%; }
+#skyHover {
+  width: max-content; max-width: calc(100% - 8px); padding: 10px 13px; font-size: 12px;
+  border-radius: 8px; border: 1px solid var(--border-hi); background: #131920f7;
+  box-shadow: 0 6px 20px #0007; overflow-wrap: anywhere;
 }
-.survey-toggle.active {
-  opacity: 1;
-  background: rgba(255, 255, 255, 0.075);
-  border-color: var(--border-hi);
-  color: var(--text-bright);
-  font-weight: 600;
+#skyHover strong { color: var(--text-bright); }
+#skyHover span { display: block; font: 11px/1.7 'JetBrains Mono', monospace; }
+#skyHoverCoord { color: var(--text-dim); }
+.sky-foot { border-top: 1px solid var(--border); min-height: 46px; }
+#skyScale { gap: 6px; }
+#skyScale i { width: 94px; height: 7px; border-radius: 4px; background: linear-gradient(90deg,hsl(260 85% 66%),hsl(213 85% 66%),hsl(165 85% 66%)); }
+.sky-rail { min-height: 0; position: relative; border-left: 1px solid var(--border); }
+.sky-rail h3 {
+  margin: 0; padding: 20px 20px 10px; text-transform: uppercase;
+  letter-spacing: .07em; font-size: 11px; font-weight: 600; color: var(--text-dim);
 }
-.survey-toggle-disabled,
-.survey-toggle:disabled {
-  opacity: 0.38;
-  cursor: not-allowed;
-  pointer-events: none;
+#skymapClassLegend {
+  position: absolute; inset: 50px 0 0; overflow-y: auto; padding: 0 11px 14px;
+  display: flex; gap: 3px; flex-direction: column;
 }
-.survey-toggle .q-count {
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--text-dim);
+#skymapClassLegend button {
+  display: flex; align-items: center; gap: 9px; flex-shrink: 0; cursor: pointer;
+  text-align: left; font-size: 13px; font-weight: 500; color: var(--text);
+  padding: 9px 10px; background: transparent; border: 1px solid transparent; border-radius: 6px;
 }
-.survey-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex-shrink: 0;
+#skymapClassLegend button:nth-child(2) { margin-bottom: 9px; }
+#skymapClassLegend button[aria-pressed=true] { border-color: #38bdf855; background: #38bdf815; color: #7dd3fc; }
+#skymapClassLegend button:disabled { opacity: .5; cursor: default; }
+#skymapClassLegend button span { margin-left: auto; font: 12px 'JetBrains Mono',monospace; opacity: .82; }
+#skymapClassLegend i { width: 8px; height: 8px; border-radius: 50%; }
+#skymapClassLegend.sky-score i { display: none; }
+@media (max-width: 800px) {
+  #view-skymap { padding: 12px 10px 24px; }
+  .sky-body { display: flex; flex-direction: column; }
+  .sky-rail { order: -1; border: 0; border-bottom: 1px solid var(--border); }
+  .sky-rail h3 { display: none; }
+  #skymapClassLegend { position: static; padding: 10px 12px; flex-direction: row; overflow-x: auto; gap: 7px; }
+  #skymapClassLegend button { border-color: var(--border-hi); padding: 7px 9px; font-size: 12px; }
+  #skymapClassLegend button:nth-child(2) { margin: 0; }
+  .sky-head, .sky-foot { padding: 12px; gap: 8px; }
+  .sky-nav { padding: 10px 12px 0; }
+  .sky-nav, .sky-foot { font-size: 11px; gap: 6px; }
+  .sky-nav > div { gap: 6px; }
+  .sky-nav span { padding-left: 6px; }
+  .sky-field { height: clamp(330px, 54dvh, 650px); }
+  .sky-tools { justify-content: space-between; }
 }
-
-.skymap-box { width: 100%; height: 74dvh; min-height: 520px; background: var(--surface-inset); }
+@media (max-width: 500px) { .sky-tools { width: 100%; } }
 
 .sim-grid {
   display: grid;
@@ -2537,31 +2555,6 @@ a.epoch-stamp-frame[href]:hover {
   padding: 1px 4px;
   border-radius: 4px;
 }
-.skymap-legend-strip {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 12px;
-  padding: 12px 18px 14px;
-  border-top: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.015);
-}
-.skymap-legend-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  color: var(--text-muted);
-}
-.skymap-legend-chip .legend-code {
-  font-size: 11px;
-  font-weight: 600;
-}
-.skymap-legend-chip .skymap-legend-sub {
-  color: var(--text-dim);
-  font-size: 10.5px;
-}
-
 /* ==========================================================================
    Responsive Breakpoints
    ========================================================================== */
@@ -2590,6 +2583,24 @@ a.epoch-stamp-frame[href]:hover {
   .xm-card:last-child { border-bottom: none; }
   .meta-chip { border-right: none; border-bottom: 1px solid var(--border); flex: 1 1 50%; padding-left: 14px; }
   .search-wrap input[type="text"] { width: 200px; }
+}
+
+/* Give the primary tabs their own scrollable row on narrow screens. */
+@media (max-width: 740px) {
+  .topbar-inner { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; }
+  .topbar-left, .topbar-right { display: contents; }
+  .topbar-sep { display: none; }
+  .brand-wordmark { font-size: 15px; }
+  .topbar-lookup { grid-column: 2; grid-row: 1; min-width: 0; justify-self: end; width: min(100%, 218px); }
+  .topbar-lookup input[type="text"], .topbar-lookup input[type="text"]:focus { width: 100%; }
+  .nav-tabs, .ctx-cluster { grid-column: 1 / -1; justify-content: space-between; }
+  .nav-tabs { gap: 2px; }
+  .tab, .stream-switch .tab { font-size: 11.5px; padding-inline: 6px; gap: 4px; }
+  .nav-sep { display: none; }
+}
+@media (max-width: 440px) {
+  .nav-tabs .tab { font-size: 11px; padding-inline: 4px; }
+  .nav-tabs .nav-tag { display: none; }
 }
 
 /* Side-by-side Rubin difference images, requested only when opened. */

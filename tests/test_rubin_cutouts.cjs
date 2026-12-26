@@ -478,7 +478,7 @@ test('the highlighted Rubin row stays paired with its inspector until both repla
   assert.match(notices.pop(), /offline/);
 
   const stale = ctx.selectLsstObject(sibling);
-  ctx.apiJson = async url => ({ dia_object_id: url.endsWith('/lightcurve') ? oid : sibling });
+  ctx.apiJson = async url => ({ dia_object_id: url.endsWith('/lightcurve?summary=true') ? oid : sibling });
   await ctx.selectLsstObject(sibling);
   assert.deepEqual(current(), original);
   assert.match(notices.pop(), /does not match/);
@@ -1387,4 +1387,232 @@ test('expired entries, malformed points and inconsistent previews cannot replace
     };
     assert.equal(await openReplay(storage), 2);
   }
+});
+
+test('Rubin deep links and the sky map start before either status request finishes', async () => {
+  for (const view of ['lsst', 'skymap']) {
+    const { ctx } = fixture();
+    const calls = [];
+    ctx.window.location = { search: '?view=' + view + (view === 'lsst' ? '&oid=' + oid : '') };
+    ctx.URLSearchParams = URLSearchParams;
+    ctx.document.getElementById = () => null;
+    ctx.wireEvents = ctx.renderLsstClassLegend = ctx.setActiveTier = ctx.startLsstStatusHeartbeat = () => {};
+    ctx.showToast = msg => assert.fail(msg);
+    ctx.refreshStatus = ctx.refreshLsstStatus = () => new Promise(() => calls.push('status'));
+    ctx.refreshAlerts = async () => calls.push('Roman');
+    ctx.renderSkymap = async () => calls.push('map');
+    let finish;
+    ctx.refreshLsstAlerts = ({ skipAutoSelect }) => new Promise(resolve => {
+      calls.push(skipAutoSelect ? 'queue' : 'auto');
+      finish = resolve;
+    });
+    ctx.selectLsstObject = async id => calls.push(id);
+    const boot = ctx.boot();
+    await new Promise(resolve => setImmediate(resolve));
+    if (view === 'lsst') {
+      assert.deepEqual(calls, ['status', 'status', 'queue', oid]);
+      finish();
+    } else assert.deepEqual(calls, ['status', 'map']);
+    await boot;
+    assert.ok(!calls.includes('Roman'));
+  }
+});
+
+test('a late Rubin status fills in calibration information without repeating object requests', async () => {
+  const { ctx, fields, lsst, item } = predictionFixture();
+  const status = lsst.status;
+  lsst.status = null;
+  lsst.currentItem = item;
+  ctx.renderLsstInspector(item, {});
+  assert.doesNotMatch(fields.lsstInspDiagnostics.innerHTML, /cutoffs/);
+  ctx.apiJson = async () => status;
+  ctx.renderLsstKnownCatalogs = ctx.renderLsstCutout = ctx.renderLsstCharts = () => assert.fail('duplicate request');
+  await ctx.refreshLsstStatus();
+  assert.match(fields.lsstInspDiagnostics.innerHTML, /cutoffs 0.967 \/ 1.242/);
+});
+
+test('the Roman sky drawer shares a lazy viewer load and points to the latest coordinates', async () => {
+  const { ctx } = fixture();
+  const scripts = [], targets = [];
+  ctx.document.getElementById = () => ({ value: 'survey' });
+  ctx.document.createElement = tag => ({ tag });
+  ctx.document.head = { appendChild(el) { scripts.push(el); } };
+  const first = ctx.renderAladinCutout(1, 2);
+  await ctx.renderAladinCutout(3, 4);
+  assert.equal(scripts.length, 1);
+  assert.match(scripts[0].src, /AladinLite.*aladin\.js$/);
+  ctx.window.A = { init: Promise.resolve(), aladin(el, options) { targets.push(options.target); } };
+  scripts[0].onload();
+  await first;
+  assert.deepEqual(targets, ['3 4']);
+});
+
+test('new queue requests cancel outstanding pages even if the same filter is requested twice', async () => {
+  const { ctx } = fixture();
+  const lsst = vm.runInNewContext('state.lsst', ctx);
+  ctx.document.getElementById = () => null;
+  ctx.URLSearchParams = URLSearchParams;
+  lsst.limit = 5000;
+  const pending = [];
+  ctx.apiJson = (url, { signal }) => new Promise(resolve => pending.push({ resolve, signal }));
+  const old = ctx.refreshLsstAlerts({ skipAutoSelect: true });
+  pending[0].resolve({ alerts: [{ dia_object_id: oid }], total: 5000 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(pending.length > 1);
+  const previous = pending.splice(0);
+  const current = ctx.refreshLsstAlerts({ skipAutoSelect: true });
+  for (const request of previous) {
+    assert.equal(request.signal.aborted, true);
+    request.resolve({ alerts: [] });
+  }
+  pending[0].resolve({ alerts: [{ dia_object_id: sibling }], total: 1 });
+  await Promise.all([old, current]);
+  assert.equal(pending.length, 1);
+  assert.equal(lsst.alerts[0].dia_object_id, sibling);
+});
+
+test('light-curve redraws and map selections do not start another replay for the old object', async () => {
+  const { ctx, lsst, item, curve, fields } = curveFixture();
+  let replays = 0;
+  lsst.currentItem = item;
+  lsst.loaded = true;
+  ctx.apiJson = async () => curve;
+  ctx.renderLsstProbCurve = () => replays++;
+  await ctx.renderLsstAntaresGraph(item);
+  lsst.graphUnit = 'flux';
+  await ctx.renderLsstAntaresGraph(item);
+  assert.equal(replays, 0);
+  ctx.renderSkymap = () => {};
+  ctx.switchView('skymap');
+  let hidden = false;
+  ctx.document.getElementById('lsstInspectorContent');
+  fields.lsstInspectorContent.classList.add = () => { hidden = true; };
+  ctx.renderLsstActiveGraph = () => assert.fail('old graph');
+  ctx.switchView('lsst', { skipLsstAutoSelect: true });
+  assert.ok(hidden);
+  assert.equal(replays, 0);
+});
+
+test('leaving Rubin stops an active replay and returning resumes from the first missing page', async () => {
+  const { ctx, lsst, first, last } = replayFixture();
+  const get = ctx.document.getElementById;
+  ctx.document.getElementById = id => {
+    const el = get(id);
+    el.classList.toggle = () => {};
+    el.classList.remove = el.classList.delete;
+    return el;
+  };
+  lsst.loaded = true;
+  lsst.currentItem = { dia_object_id: oid, n_valid_obs: 26, updated_at: 'a' };
+  const paths = [];
+  ctx.apiJson = async (url, { signal }) => {
+    paths.push(url);
+    if (paths.length === 1) return first;
+    if (paths.length === 2) return new Promise(resolve => signal.addEventListener('abort', () => resolve(last)));
+    return last;
+  };
+  ctx.renderLsstActiveGraph = () => {};
+  const loading = ctx.renderLsstProbCurve(lsst.currentItem);
+  await new Promise(resolve => setImmediate(resolve));
+  ctx.switchView('api');
+  assert.ok(lsst.probCurveAbort.signal.aborted);
+  await loading;
+  assert.equal(lsst.probCurveCache[oid].next_page, 1);
+  ctx.switchView('lsst');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(paths.length, 3);
+  assert.equal(paths[2], paths[1]);
+  assert.match(paths[2], /page=1&revision=abc/);
+  assert.equal(lsst.probCurveCache[oid].next_page, null);
+});
+
+function skyFixture() {
+  const { ctx } = fixture();
+  const fields = {};
+  ctx.document.getElementById = id => fields[id] ||= {};
+  ctx.document.querySelectorAll = () => [];
+  const state = vm.runInNewContext('state', ctx);
+  state.activeView = 'skymap';
+  const map = vm.runInNewContext('skyMap', ctx);
+  return { ctx, fields, state, map };
+}
+
+test('concurrent Rubin map loads share one compact request and never plot missing coordinates', async () => {
+  const { ctx, fields, map } = skyFixture();
+  const calls = [];
+  let draws = 0;
+  ctx.skyDraw = () => draws++;
+  const p = { id: oid, ra: 0, dec: 0, label: 'AGN', score: .9 };
+  ctx.apiJson = async path => {
+    calls.push(path);
+    return { points: [p, { ...p, ra: null }, { ...p, dec: -91 }, { ...p, id: Number(oid) },
+      { ...p, id: sibling, label: 'Flat' }, { ...p, id: '101', label: 'Earlier score' }] };
+  };
+  await Promise.all([ctx.renderSkymap(), ctx.renderSkymap()]);
+  assert.equal(draws, 1);
+  assert.equal(map.visible.length, 3);
+  assert.deepEqual(calls, ['/api/v1/lsst/skymap?prior_mode=sky']);
+  assert.match(fields.skymapClassLegend.innerHTML, /Scored only<span>1/);
+  ctx.skySelect('+');
+  assert.equal(map.visible.length, 1);
+  assert.equal(map.visible[0].id, oid);
+  ctx.skySelect('Earlier score');
+  assert.equal(map.visible.length, 1);
+  assert.equal(ctx.skyScored(map.visible[0]), false);
+  await ctx.renderSkymap();
+  assert.equal(calls.length, 1);
+  ctx.apiJson = async () => { throw Error('offline'); };
+  await ctx.renderSkymap({forceReload: true});
+  assert.match(fields.skymapSummary.textContent, /previous positions/);
+  assert.equal(map.points.length, 3);
+});
+
+test('map uses the latest prior and opens the exact object under the pointer', async () => {
+  const { ctx, state, map } = skyFixture();
+  let finish;
+  const p = { id: oid, ra: 359, dec: 1, label: 'AGN', score: .9 };
+  ctx.apiJson = async () => new Promise(resolve => { finish = resolve; });
+  const old = ctx.renderSkymap();
+  state.lsst.priorMode = 'plasticc';
+  ctx.apiJson = async () => ({points: [p, { ...p, id: sibling, ra: 1, dec: -1 }]});
+  await ctx.renderSkymap();
+  finish({points: []});
+  await old;
+  assert.equal(map.prior, 'plasticc');
+  assert.equal(map.view.ra, 0);
+  assert.ok(map.view.width > 2 && map.view.width < 3);
+  assert.ok(ctx.skyFit([p]).width > 0);
+  map.hits = [{p, x: 6, y: 7}, {p: map.points[1], x: 12, y: 9}];
+  assert.equal(ctx.skyNearest(25, 36), null);
+  const calls = [];
+  ctx.switchView = (name, opts) => calls.push(name, opts.skipLsstAutoSelect);
+  ctx.selectLsstObject = id => calls.push(id);
+  ctx.skyOpen(ctx.skyNearest(5, 7));
+  assert.deepEqual(calls, ['lsst', true, oid]);
+});
+
+test('map and API never load the chart library, Rubin loads it once even during a tab switch', async () => {
+  const { ctx, state } = skyFixture();
+  const scripts = [];
+  ctx.document.getElementById = () => null;
+  ctx.document.head = { appendChild(script) { scripts.push(script); } };
+  ctx.document.createElement = () => ({});
+  ctx.renderSkymap = () => {};
+  state.lsst.loaded = true;
+  ctx.switchView('skymap');
+  ctx.switchView('api');
+  assert.equal(scripts.length, 0);
+  ctx.switchView('lsst');
+  ctx.switchView('skymap');
+  ctx.switchView('lsst');
+  assert.equal(scripts.length, 1);
+  assert.match(scripts[0].src, /plotly-/);
+  let draws = 0;
+  state.lsst.currentItem = {dia_object_id: oid};
+  ctx.renderLsstActiveGraph = ctx.renderLsstProbCurve = () => draws++;
+  ctx.renderLsstCharts();
+  assert.equal(draws, 0);
+  ctx.window.Plotly = {};
+  scripts[0].onload();
+  assert.equal(draws, 2);
 });
