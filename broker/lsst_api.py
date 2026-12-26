@@ -197,8 +197,13 @@ def _parse_lsst_csv(text: str) -> Dict[str, Any]:
 
     c_t = _pick("mjd", "time", "day", "t", "midpointmjdtai", "ant_mjd")
     c_b = _pick("band", "passband", "filter", "filtername", "fid")
-    c_f = _pick("flux", "fluxcal", "psfflux", "ant_flux")
-    c_e = _pick("flux_err", "fluxcalerr", "psffluxerr", "fluxerr", "err", "ant_flux_err")
+    # The LC CSV includes a derived magnitude only for positive detections.
+    # Reuse the signed measurements and their own uncertainties, including limits.
+    c_f = _pick("flux_fluxcal", "flux", "fluxcal", "psfflux", "ant_flux")
+    if c_f and c_f.strip().lower() == "flux_fluxcal":
+        c_e = _pick("flux_err_fluxcal")
+    else:
+        c_e = _pick("flux_err", "fluxcalerr", "psffluxerr", "fluxerr", "err", "ant_flux_err")
     c_m = _pick("mag", "magnitude", "mag_ab", "magpsf", "ant_mag")
     c_me = _pick("mag_err", "magerr", "sigmapsf", "ant_magerr", "err", "sigma")
     c_d = _pick("detected_bool", "detected", "det")
@@ -627,8 +632,8 @@ def build_lsst_router(
 
     @router.get("/alerts/{dia_object_id}/photometry.csv")
     def lsst_export_photometry_csv(dia_object_id: str):
-        """Download full Rubin/LSST multi-band photometry as CSV for follow-up & analysis."""
-        from datetime import datetime, timedelta, timezone
+        """Download stored Rubin photometry with UTC in the verified conversion range."""
+        from .tns_match import rubin_mjd_to_utc
 
         ev = store.get_alert(dia_object_id)
         if ev is None:
@@ -642,8 +647,14 @@ def build_lsst_router(
         fluxes = lc.get("flux_fluxcal") or lc.get("flux") or []
         errs = lc.get("flux_err_fluxcal") or lc.get("flux_err") or []
         dets = lc.get("detected") or []
-        mjd_ep = datetime(1858, 11, 17, 0, 0, 0, tzinfo=timezone.utc)
         safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(dia_object_id))[:64]
+        if ev["n_valid_obs"] <= 3 or ev["top_class"] == "Flat":
+            label = "Flat"
+        elif (ev.get("enriched_mjd") is not None and ev.get("latest_mjd") is not None
+              and ev["enriched_mjd"] < ev["latest_mjd"]):
+            label = "Earlier score"
+        else:
+            label = f"{ev['top_class']} ({ev['top_prob']})"
 
         def _mjd_sort_key(idx: int) -> float:
             try:
@@ -653,7 +664,7 @@ def build_lsst_router(
                 return 0.0
 
         def _gen() -> Iterator[str]:
-            yield f"# Bramhaand / BinML-LSST Photometry for diaObjectId={safe_id} RA={ev.get('ra_deg')} Dec={ev.get('dec_deg')} Class={ev.get('top_class')} ({ev.get('top_prob')})\n"
+            yield f"# Bramhaand / BinML-LSST Photometry for diaObjectId={safe_id} RA={ev.get('ra_deg')} Dec={ev.get('dec_deg')} Class={label}\n"
             yield "mjd,utc,band,flux_fluxcal,flux_err_fluxcal,ab_mag,ab_mag_err,detected\n"
             n_rows = min(len(mjds), len(bands), len(fluxes))
             order = sorted(range(n_rows), key=_mjd_sort_key)
@@ -666,7 +677,7 @@ def build_lsst_router(
                     continue
                 if not (math.isfinite(m) and math.isfinite(fl)):
                     continue
-                utc_s = (mjd_ep + timedelta(days=m)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                utc_s = rubin_mjd_to_utc(m) or ""
                 b = _sanitize_csv_cell(str(bands[k]).strip().lower())
                 det = bool(dets[k]) if k < len(dets) else (fe > 0 and fl >= 3.0 * fe)
                 if fl > 0.0 and det:
@@ -674,7 +685,7 @@ def build_lsst_router(
                     merr_s = f"{min(5.0, 1.0857362047581294 * fe / fl):.4f}" if fe > 0 else ""
                 else:
                     mag_s, merr_s = "", ""
-                yield f"{m:.5f},{utc_s},{b},{fl:.4f},{fe:.4f},{mag_s},{merr_s},{1 if det else 0}\n"
+                yield f"{m},{utc_s},{b},{fl},{fe},{mag_s},{merr_s},{1 if det else 0}\n"
 
         return StreamingResponse(
             _gen(),
@@ -1521,10 +1532,10 @@ def build_lsst_router(
                 score = sc.score_one(tok)
                 n_pts = min(len(parsed["mjd"]), 2000)
                 phot = {
-                    "mjd": [round(float(x), 5) for x in parsed["mjd"][:n_pts].tolist()],
+                    "mjd": parsed["mjd"][:n_pts].tolist(),
                     "band": [str(b).strip().lower() for b in parsed["bands"][:n_pts]],
-                    "flux_fluxcal": [round(float(x), 4) for x in parsed["flux"][:n_pts].tolist()],
-                    "flux_err_fluxcal": [round(float(x), 4) for x in parsed["flux_err"][:n_pts].tolist()],
+                    "flux_fluxcal": parsed["flux"][:n_pts].tolist(),
+                    "flux_err_fluxcal": parsed["flux_err"][:n_pts].tolist(),
                     "detected": [bool(x) for x in parsed["detected"][:n_pts].tolist()],
                 }
                 return {**score, "photometry": phot}

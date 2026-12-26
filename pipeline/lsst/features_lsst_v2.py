@@ -39,6 +39,8 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from pipeline.lsst.tns_metadata import fink_tns
+
 from pipeline.lsst.features_lsst import (
     MAX_SEQ_LEN_LSST,
     causal_mag_to_lsst_relative_flux,
@@ -650,6 +652,7 @@ def from_fink_lsst_api_v2(
         return tok
 
     dia_oid = str(_first(obj, "r:diaObjectId", "diaObjectId") or _first(latest, "r:diaObjectId", "diaObjectId") or "")
+    tns_name, tns_type = fink_tns(src_newest_first, obj, _clean_str)
     tok["live_meta"] = {
         "dia_object_id": dia_oid,
         "ra": ra_f,
@@ -663,8 +666,8 @@ def from_fink_lsst_api_v2(
         "hostgal_photoz": host_pz,
         "hostgal_photoz_err": host_pze,
         "is_confirmed_star": is_star,
-        "tns_name": _scan_valid("f:xm_tns_fullname", _clean_str),
-        "tns_type": _scan_valid("f:xm_tns_type", _clean_str),
+        "tns_name": tns_name,
+        "tns_type": tns_type,
         "simbad_otype": _scan_valid("f:xm_simbad_otype", _clean_str),
         "vsx_type": vsx_type or gcvs_type,
         "gaia_name": _scan_valid("f:xm_gaiadr3_DR3Name", _clean_str),

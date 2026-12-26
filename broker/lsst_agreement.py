@@ -2,7 +2,7 @@
 
 from collections import Counter
 import json
-import re
+from pipeline.lsst.tns_metadata import designation
 
 # Restrict the denominator to unambiguous mappings for this model vocabulary.
 # Group Ia subclasses explicitly. A generic CV is not a dwarf-nova label.
@@ -21,14 +21,9 @@ _FAMILIES = {
 _FAMILY_BY_TYPE = {t: k for k, (types, _) in _FAMILIES.items() for t in types}
 
 
-def _name(value):
-    # AT and SN prefixes can change while the same TNS designation is retained.
-    return re.sub(r"^(?:AT|SN)\s*(?=\d{4})", "", (value or "").strip().upper())
-
-
 def tns_agreement(rows):
     """Each typed record either contributes once or has one explicit exclusion."""
-    names = Counter(_name(r["tns_name"]) for r in rows)
+    names = Counter(designation(r["tns_name"]) for r in rows)
     excluded = Counter()
     unmatched_types = Counter()
     by_stage, by_family = {}, {}
@@ -43,7 +38,7 @@ def tns_agreement(rows):
     for r in rows:
         typ = " ".join(r["tns_type"].upper().split())
         family = _FAMILY_BY_TYPE.get(typ)
-        name = _name(r["tns_name"])
+        name = designation(r["tns_name"])
         if not name:
             excluded["missing_name"] += 1
         elif names[name] > 1:
@@ -63,7 +58,7 @@ def tns_agreement(rows):
                 add(bucket, r["display_class"], family, covered)
     return {
         "interpretation": "Retrospective family agreement with stored upstream TNS types. "
-                          "Development overlap and prediction timing are unknown.",
+                          "Historical name/type pairs are unverified. Development overlap and prediction timing are unknown.",
         "prior": "sky", "typed_rows": len(rows), "excluded": dict(excluded),
         "excluded_types": dict(unmatched_types),
         "overall": total or dict(evaluated=0, top_match=0, in_prediction_set=0, always_Ia_match=0),

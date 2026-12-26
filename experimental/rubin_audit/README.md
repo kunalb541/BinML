@@ -41,3 +41,7 @@ Each output contains a local experimental forest, per-object test scores and a J
 ## Next evaluation
 
 Freeze an object list and prediction timestamps before collecting subsequent labels. Exclude old object IDs and spatial aliases, retain difficult examples, and count deferred cases separately. Compare per-class recall and false positives at the same review volume. Require more secure dwarf-nova, eclipsing-binary and stripped-envelope labels across fields before promoting a replacement.
+
+### Which objects enter a high-score list?
+
+Among the 132 filtered test objects with four or more inputs, 74 frozen scores reached 90%. At the same list length, the frozen model made six errors and retained ten objects from TNS. The blend made two errors and retained none from TNS. RR Lyrae and AGN accounted for 71 of its 74 entries. This retrospective comparison shows why the class mix matters when reviewing fewer candidates. The TNS flag comes from the saved label source. Some of those objects could fail other dashboard cuts.

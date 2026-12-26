@@ -2171,13 +2171,13 @@ function validateAndPrepareRomanLsstCsv(text, filename = '') {
 
   if (hasHeader) {
     const lower = firstCols.map((c) => c.toLowerCase());
-    for (const c of ['day_since_season_start', 'day', 'time', 'mjd', 'bjd', 'hjd', 'jd', 't']) {
+    for (const c of ['day_since_season_start', 'day', 'time', 'mjd', 'midpointmjdtai', 'ant_mjd', 'bjd', 'hjd', 'jd', 't']) {
       if (lower.includes(c)) { idxT = lower.indexOf(c); break; }
     }
-    for (const c of ['mag', 'magnitude', 'mag_ab', 'magpsf', 'flux', 'fluxcal', 'psfflux', 'ant_flux', 'm']) {
+    for (const c of ['flux_fluxcal', 'mag', 'magnitude', 'mag_ab', 'magpsf', 'ant_mag', 'flux', 'fluxcal', 'psfflux', 'ant_flux', 'm']) {
       if (lower.includes(c)) { idxM = lower.indexOf(c); break; }
     }
-    for (const c of ['mag_err', 'flux_err', 'fluxcalerr', 'psffluxerr', 'fluxerr', 'err', 'magerr', 'sigma', 'sigmapsf', 'e']) {
+    for (const c of ['flux_err_fluxcal', 'mag_err', 'flux_err', 'fluxcalerr', 'psffluxerr', 'fluxerr', 'err', 'magerr', 'sigma', 'sigmapsf', 'e']) {
       if (lower.includes(c)) { idxE = lower.indexOf(c); break; }
     }
     for (const c of ['band', 'filter', 'filt', 'fid', 'passband']) {
@@ -2225,6 +2225,7 @@ function validateAndPrepareRomanLsstCsv(text, filename = '') {
       continue;
     }
 
+    if (!cols[idxT] || !cols[idxM]) continue;
     const t = Number(cols[idxT]);
     const m = Number(cols[idxM]);
     if (!Number.isFinite(t) || !Number.isFinite(m)) continue;
@@ -2237,7 +2238,7 @@ function validateAndPrepareRomanLsstCsv(text, filename = '') {
 
     seenSurveys.add(parsedBand.survey);
     seenBands.add(parsedBand.band);
-    rows.push({ ...parsedBand, t, m, e });
+    rows.push({ ...parsedBand, t, m, e, cols });
   }
 
   if (invalidSurveys.size) {
@@ -2252,13 +2253,20 @@ function validateAndPrepareRomanLsstCsv(text, filename = '') {
       error: `Unsupported band(s): ${[...invalidBands].slice(0, 5).join(', ')}. Only Roman (F146, F087, F213) and LSST (u, g, r, i, z, y) are supported.`,
     };
   }
-  if (rows.length < 5) {
-    return { ok: false, error: 'Need at least 5 finite Roman or LSST photometric observations.' };
+  const nativeRubin = seenSurveys.size === 1 && seenSurveys.has('LSST');
+  if (!nativeRubin && rows.length < 5) {
+    return { ok: false, error: rows.length ? 'Need at least 5 finite observations for Roman or mixed uploads.' : 'No finite observations found.' };
   }
 
   // Enforce LSST start date (2025-10-25 / MJD 60973.0) floor on graph data
-  const isAbsJd = rows.some((r) => r.t >= 2400000.5);
-  const isAbsMjd = !isAbsJd && rows.some((r) => r.t >= 50000);
+  const timeColumn = hasHeader ? firstCols[idxT].toLowerCase() : '';
+  const timeKeys = ['mjd', 'midpointmjdtai', 'ant_mjd', 'jd', 'day', 't', 'time'];
+  if (nativeRubin && (!timeKeys.includes(timeColumn) || firstCols.filter(c => timeKeys.includes(c.toLowerCase())).length !== 1)) {
+    return { ok: false, error: 'Use one explicit Rubin time column such as mjd, jd or day.' };
+  }
+  const isAbsJd = nativeRubin ? timeColumn === 'jd' : rows.some((r) => r.t >= 2400000.5);
+  const isAbsMjd = !isAbsJd && ((nativeRubin && ['mjd', 'midpointmjdtai', 'ant_mjd'].includes(timeColumn))
+    || rows.some((r) => r.t >= 50000));
   let filteredRows = rows;
   let droppedPreLsst = 0;
   let originMjd = LSST_START_MJD;
@@ -2267,7 +2275,7 @@ function validateAndPrepareRomanLsstCsv(text, filename = '') {
     const normalized = rows.map((r) => ({ ...r, t: isAbsJd ? (r.t - 2400000.5) : r.t }));
     filteredRows = normalized.filter((r) => r.t >= LSST_START_MJD);
     droppedPreLsst = normalized.length - filteredRows.length;
-    if (filteredRows.length < 5) {
+    if (!nativeRubin && filteredRows.length < 5) {
       return {
         ok: false,
         error: `Fewer than 5 observations on or after LSST start date (${LSST_START_DATE} / MJD ${LSST_START_MJD.toFixed(0)}).`,
@@ -2277,7 +2285,7 @@ function validateAndPrepareRomanLsstCsv(text, filename = '') {
   } else {
     filteredRows = rows.filter((r) => r.t >= 0);
     droppedPreLsst = rows.length - filteredRows.length;
-    if (filteredRows.length < 5) {
+    if (!nativeRubin && filteredRows.length < 5) {
       return { ok: false, error: 'Need at least 5 observations at day >= 0 (from LSST start date).' };
     }
     originMjd = LSST_START_MJD;
@@ -2285,6 +2293,24 @@ function validateAndPrepareRomanLsstCsv(text, filename = '') {
 
   const surveyTag = seenSurveys.size > 1 ? 'Roman + LSST' : [...seenSurveys][0];
   const bandList = [...seenBands];
+
+  if (nativeRubin) {
+    if (!filteredRows.length) return { ok: false, error: 'No Rubin measurements remain in the selected time range.' };
+    // Preserve signed flux, units, per-visit errors and detection flags. Only the
+    // mixed-survey path below maps the optical bands onto Roman channels.
+    const header = firstCols.slice();
+    if (isAbsJd) header[idxT] = 'mjd';
+    header[idxB] = 'band';
+    const sep = delim || '\t';
+    const body = filteredRows.map(r => {
+      const fields = r.cols.slice();
+      fields[idxB] = r.band;
+      if (isAbsJd) fields[idxT] = String(r.t);
+      return fields.join(sep);
+    });
+    return { ok: true, survey: surveyTag, bands: [...new Set(filteredRows.map(r => r.band))],
+      count: body.length, originMjd, droppedPreLsst, text: [header.join(sep), ...body].join('\n') };
+  }
 
   // Pure Roman input with no pre-LSST trimming or JD conversion passes verbatim to the server parser
   if (seenSurveys.size === 1 && seenSurveys.has('Roman') && droppedPreLsst === 0 && !isAbsJd) {
@@ -2381,7 +2407,7 @@ async function classifyUploadedCsv() {
       const res = await apiJson('/api/v1/lsst/classify/upload', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text }),
+        body: JSON.stringify({ text: check.text }),
       });
       renderSimLsstResults({
         survey: 'lsst',

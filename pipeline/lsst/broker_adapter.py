@@ -16,6 +16,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from pipeline.lsst.tns_metadata import fink_tns
+
 from pipeline.lsst.classes_lsst import (
     CLASS_NAMES_LSST,
     CLASS_TO_SUPERCLASS_LSST,
@@ -507,6 +509,7 @@ def from_fink_lsst_api(
         return tok
 
     dia_oid = str(_first_not_none(obj, "r:diaObjectId", "diaObjectId") or _first_not_none(latest, "r:diaObjectId", "diaObjectId") or "")
+    tns_name, tns_type = fink_tns(src_newest_first, obj, _clean_xm_str)
     tok["live_meta"] = {
         "dia_object_id": dia_oid,
         "ra": ra_f,
@@ -518,8 +521,8 @@ def from_fink_lsst_api(
         "hostgal_photoz": host_pz,
         "hostgal_photoz_err": host_pze,
         "is_confirmed_star": is_confirmed_star,
-        "tns_name": _clean_xm_str(_scan_src("f:xm_tns_fullname")),
-        "tns_type": _clean_xm_str(_scan_src("f:xm_tns_type")),
+        "tns_name": tns_name,
+        "tns_type": tns_type,
         "simbad_otype": _clean_xm_str(_scan_src("f:xm_simbad_otype")),
         "vsx_type": vsx_type or gcvs_type,
         "gaia_name": _clean_xm_str(_scan_src("f:xm_gaiadr3_DR3Name")),

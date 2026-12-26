@@ -514,6 +514,7 @@ def tokenize_antares_v2_lsst_locus(
     host_nm = 0
     tns_name: Optional[str] = None
     tns_type: Optional[str] = None
+    nearest_tns = None
     vsx_type: Optional[str] = None
     gaia_name: Optional[str] = None
     simbad_otype: Optional[str] = None
@@ -531,13 +532,15 @@ def tokenize_antares_v2_lsst_locus(
         if "tns" in cname:
             raw_n = str(cp.get("name") or cp.get("fullname") or cm.get("object_id") or "").strip()
             pref = str(cp.get("name_prefix") or "").strip()
-            if raw_n:
+            distance = sep_arcsec if sep_arcsec is not None else float("inf")
+            if raw_n and (nearest_tns is None or distance < nearest_tns):
+                nearest_tns = distance
                 tns_name = (
                     f"{pref} {raw_n}".strip()
                     if (pref and not raw_n.upper().startswith(pref.upper()))
                     else raw_n
                 )
-            tns_type = str(cp.get("type") or cp.get("objtype") or "").strip() or tns_type
+                tns_type = str(cp.get("type") or cp.get("objtype") or "").strip() or None
         elif "vsx" in cname:
             vsx_type = str(cp.get("Type") or cp.get("type") or "").strip() or vsx_type
         elif "gaia" in cname:

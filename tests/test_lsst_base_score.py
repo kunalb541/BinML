@@ -193,3 +193,28 @@ def test_shorter_antares_context_can_only_fill_missing_fields_on_the_same_source
     assert store.get_alert("1") == after
     assert store.get_lightcurve("1") == curve
     assert store.get_base_alert(after)["probabilities"] == base["probabilities"]
+
+
+@pytest.mark.parametrize("through_enrichment", [True, False])
+def test_new_tns_designation_drops_the_old_type(store, through_enrichment):
+    ingest(store, n=8, label="SNIa")
+
+    def update(name, typ):
+        meta = {"tns_name": name, "tns_type": typ}
+        sc = score("SNIa", 8, .82)
+        if through_enrichment:
+            assert store.update_enrichment("1", score=sc, model_stage="v9.1",
+                                           enriched_mjd=61000, catalog_meta=meta)
+        else:
+            store.upsert_alert("1", sc, dict(meta, latest_mjd=61000, n_dia_sources=8),
+                               store.get_lightcurve("1"))
+        row = store.get_alert("1")
+        return row["tns_name"], row["tns_type"]
+
+    assert update("SN 2025abc", "SN Ia") == ("SN 2025abc", "SN Ia")
+    assert update("AT2025abc", None) == ("AT2025abc", "SN Ia")
+    assert update("", "SN II") == ("AT2025abc", "SN Ia")
+    assert store.prospective_tns_summary()["named_agreement"]["overall"]["top_match"] == 1
+    assert update("AT 2026xyz", None) == ("AT 2026xyz", None)
+    assert store.prospective_tns_summary()["named_agreement"]["typed_rows"] == 0
+    assert update("SN 2026xyz", "SN II") == ("SN 2026xyz", "SN II")

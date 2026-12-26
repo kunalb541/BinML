@@ -2,6 +2,8 @@
 
 ## Bramhaand v2.43.3 · 26 December 2026
 
+- Keep upstream TNS names and types together across visits and catalog updates. Clarify which inputs use current information during replay.
+- Let visitors upload exported Rubin light curves with signed fluxes, native passbands, uncertainties and detection flags. Use the verified TAI to UTC conversion and hide deferred labels in the export.
 - Restore Gaia parallax inputs, require matching Fink object IDs where provided and keep missing context from a shorter, co-located ANTARES history at the same epoch.
 - Show a review warning when the leading label falls outside the nominal prediction set. Preserve empty sets, include full sets in Atom and keep sparse simulator steps unclassified.
 - Separate current TNS family agreement from the legacy summary. Break it down by stage, family and reason for exclusion.

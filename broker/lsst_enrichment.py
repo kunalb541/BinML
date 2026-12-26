@@ -410,6 +410,7 @@ def _extract_catalog_meta(matches: Sequence[Dict[str, Any]], antares_cats: Seque
         cat = m.get("catalog")
         if cat == "TNS" and m.get("match_name"):
             meta["tns_name"] = m["match_name"]
+            meta.pop("tns_type", None)
             if m.get("otype"):
                 meta["tns_type"] = m["otype"]
         elif cat == "VSX" and m.get("otype"):

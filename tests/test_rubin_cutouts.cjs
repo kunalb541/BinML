@@ -854,3 +854,34 @@ test('Flat and sparse prefixes leave gaps and cannot trigger a replay milestone'
   assert.match(fields.lsstProbTimeline.innerHTML, /Replay ≥50% and ≥85%.*4 Jan 2026/s);
   assert.match(fields.lsstProbCurveMeta.textContent, /2 of 5 samples scored/);
 });
+
+test('Rubin LC CSV submits signed native rows after trimming, including sparse histories', async () => {
+  const { ctx, fields } = curveFixture();
+  const head = 'mjd,utc,band,flux_fluxcal,flux_err_fluxcal,ab_mag,ab_mag_err,detected';
+  const rows = ['61000,2025-11-20T23:59:23Z,u,-8.2,0.4,,,1', '61001,,g,1.2,0.3,,,0'];
+  const csv = ['# Bramhaand / BinML-LSST', head, '60500,,r,17,1,22,0.1,1', ...rows].join('\n');
+  ctx.document.getElementById('csvTextarea').value = csv;
+  let sent, notice;
+  ctx.apiJson = async (url, params) => {
+    sent = [url, JSON.parse(params.body).text];
+    return { n_valid_obs: 2, top_class: 'RRL', top_prob: .99 };
+  };
+  ctx.renderSimLsstResults = () => {};
+  ctx.showToast = msg => { notice = msg; };
+  await ctx.classifyUploadedCsv();
+  assert.deepEqual(sent, ['/api/v1/lsst/classify/upload', [head, ...rows].join('\n')]);
+  assert.match(notice, /Flat/);
+  assert.doesNotMatch(notice, /RRL/);
+  assert.match(fields.uploadFileStatus.textContent, /2 epochs.*trimmed 1/);
+});
+
+test('Rubin CSV retains all six bands, native units and explicit day convention', () => {
+  const { ctx } = fixture();
+  const raw = ['mjd,band,psfFlux,psfFluxErr', ...Array.from('ugrizy', b => '61000,' + b + ',-5,2')].join('\n');
+  assert.equal(ctx.validateAndPrepareRomanLsstCsv(raw).text, raw);
+  const jd = ctx.validateAndPrepareRomanLsstCsv('jd,band,mag,mag_err\n2461000.5,r,20,.1');
+  assert.equal(jd.text, 'mjd,band,mag,mag_err\n61000,r,20,.1');
+  assert.equal(ctx.validateAndPrepareRomanLsstCsv('bjd,band,mag\n2461000.5,r,20').ok, false);
+  assert.equal(ctx.validateAndPrepareRomanLsstCsv('mjd,band,mag\n60800,g,20').ok, false);
+  assert.equal(ctx.validateAndPrepareRomanLsstCsv('day,band,mag\n1,F146,20').ok, false);
+});

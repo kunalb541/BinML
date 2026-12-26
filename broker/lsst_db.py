@@ -17,6 +17,8 @@ import threading
 from typing import Any, Dict, List, Optional, Tuple
 import zlib
 
+from pipeline.lsst.tns_metadata import merged_tns_type
+
 from .lsst_agreement import tns_agreement
 from .lsst_retries import init_retries, queue_missing
 from .lsst_recovery import init_recovery
@@ -222,6 +224,7 @@ class LSSTAlertStore:
         if self._is_memory:
             self._mem_con = sqlite3.connect(":memory:", check_same_thread=False)
             self._mem_con.row_factory = sqlite3.Row
+            self._mem_con.create_function("merged_tns_type", 4, merged_tns_type)
         self._init_schema()
 
     def _connect_rw(self) -> sqlite3.Connection:
@@ -229,6 +232,7 @@ class LSSTAlertStore:
             assert self._mem_con is not None
             return self._mem_con
         con = sqlite3.connect(self.db_path, timeout=30.0, check_same_thread=False)
+        con.create_function("merged_tns_type", 4, merged_tns_type)
         con.row_factory = sqlite3.Row
         con.execute("PRAGMA journal_mode=WAL;")
         con.execute("PRAGMA synchronous=NORMAL;")
@@ -477,7 +481,8 @@ class LSSTAlertStore:
                 hostgal_photoz=COALESCE(excluded.hostgal_photoz, lsst_alerts.hostgal_photoz),
                 hostgal_photoz_err=COALESCE(excluded.hostgal_photoz_err, lsst_alerts.hostgal_photoz_err),
                 tns_name=COALESCE(excluded.tns_name, lsst_alerts.tns_name),
-                tns_type=COALESCE(excluded.tns_type, lsst_alerts.tns_type),
+                tns_type=merged_tns_type(lsst_alerts.tns_name, lsst_alerts.tns_type,
+                                         excluded.tns_name, excluded.tns_type),
                 simbad_otype=COALESCE(excluded.simbad_otype, lsst_alerts.simbad_otype),
                 vsx_type=COALESCE(excluded.vsx_type, lsst_alerts.vsx_type),
                 gaia_name=COALESCE(excluded.gaia_name, lsst_alerts.gaia_name),
@@ -532,8 +537,8 @@ class LSSTAlertStore:
                 str(fink_tag or ""),
                 live_meta.get("hostgal_photoz"),
                 live_meta.get("hostgal_photoz_err"),
-                live_meta.get("tns_name"),
-                live_meta.get("tns_type"),
+                str(live_meta.get("tns_name") or "").strip() or None,
+                merged_tns_type(None, None, live_meta.get("tns_name"), live_meta.get("tns_type")),
                 live_meta.get("simbad_otype"),
                 live_meta.get("vsx_type"),
                 live_meta.get("gaia_name"),
@@ -709,7 +714,7 @@ class LSSTAlertStore:
                         enriched_mjd = COALESCE(?, latest_mjd),
                         enrich_json = COALESCE(?, enrich_json),
                         tns_name = COALESCE(?, tns_name),
-                        tns_type = COALESCE(?, tns_type),
+                        tns_type = merged_tns_type(tns_name, tns_type, ?, ?),
                         simbad_otype = COALESCE(?, simbad_otype),
                         vsx_type = COALESCE(?, vsx_type),
                         gaia_name = COALESCE(?, gaia_name),
@@ -742,6 +747,7 @@ class LSSTAlertStore:
                         str(model_stage),
                         enriched_mjd,
                         e_json,
+                        str(meta.get("tns_name") or "").strip() or None,
                         meta.get("tns_name"),
                         meta.get("tns_type"),
                         meta.get("simbad_otype"),
