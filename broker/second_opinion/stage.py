@@ -25,12 +25,12 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from . import MICROLENSING, SUPERNOVA
+
 LIVE = ("SNIa", "SNIa-91bg", "SNIax", "SNIbc", "SNII", "KN", "M-dwarf", "Dwarf-Nova", "uLens-Single", "uLens-Binary",
         "SLSN-I", "TDE", "ILOT", "CART", "PISN", "Cepheid", "RRL", "Delta-Scuti", "EB", "AGN")
 OUT = LIVE + ("Other star", "Residual")
 TRANSIENT = ("SNIa", "SNIa-91bg", "SNIax", "SNIbc", "SNII", "KN", "SLSN-I", "TDE", "ILOT", "CART", "PISN")
-SUPERNOVA = ("SNIa", "SNIa-91bg", "SNIax", "SNIbc", "SNII", "SLSN-I")
-MICROLENSING = ("uLens-Single", "uLens-Binary")
 CATEGORY = {c: "Supernova" if c in SUPERNOVA else "Microlensing" if c in MICROLENSING else c for c in OUT}
 CATEGORIES = tuple(dict.fromkeys(CATEGORY.values()))
 RANKED = ("AGN", "RRL", "EB", "Delta-Scuti", "Dwarf-Nova")

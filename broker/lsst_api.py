@@ -396,6 +396,13 @@ def build_lsst_router(
     """Create and return the `/api/v1/lsst` APIRouter, lazily loading the ONNX scorer if bundled."""
     router = APIRouter(prefix="/api/v1/lsst", tags=["Rubin/LSST Live Broker"])
     store = LSSTAlertStore(db_path)
+    # Enable publication separately from the writer so its shadow run stays private.
+    opinion_enabled = os.getenv("BINML_LSST_SECOND_OPINION") == "1"
+
+    def validate_agreement(requested: bool, prior: str) -> None:
+        if requested and (not opinion_enabled or prior != "sky"):
+            raise HTTPException(status_code=422, detail="Supernova agreement requires active second opinions and the sky prior")
+
     _fallback_poll_lock: Dict[str, Any] = {"loop": None, "lock": None}
 
     def _get_poll_lock() -> asyncio.Lock:
@@ -437,6 +444,7 @@ def build_lsst_router(
             "survey": "Vera C. Rubin Observatory / LSST (6-band ugrizy)",
             "broker_version": BROKER_VERSION,
             "online": scorer is not None,
+            "second_opinion_enabled": opinion_enabled,
             "load_error": load_error,
             "model": scorer.info() if scorer is not None else None,
             "classes": list(scorer.class_names) if scorer is not None else list(CLASS_NAMES_LSST),
@@ -480,6 +488,7 @@ def build_lsst_router(
         ood_only: bool = Query(False),
         tns_only: bool = Query(False),
         sn_only: bool = Query(False),
+        sn_agreement: bool = Query(False, description="Current v9.1 sky score and second opinion both indicate a supernova."),
         uncatalogued_only: bool = Query(False),
         min_prob: Optional[float] = Query(None, ge=0.0, le=1.0),
         tag: Optional[str] = Query(None),
@@ -493,14 +502,15 @@ def build_lsst_router(
     ):
         clean_search = search.strip(" \t\r\n()[].,;:") if isinstance(search, str) else None
         clean_search = clean_search or None
+        validate_agreement(sn_agreement, prior_mode)
         items = store.list_alerts(
-            prior_mode=prior_mode,
+            prior_mode=prior_mode, with_opinion=opinion_enabled,
             dashboard=dashboard, compact=compact,
             top_class=top_class,
             domain=domain, prior_flip=prior_flip,
             ood_only=ood_only,
             tns_only=tns_only,
-            sn_only=sn_only,
+            sn_only=sn_only, sn_agreement=sn_agreement,
             uncatalogued_only=uncatalogued_only,
             min_prob=min_prob,
             tag=tag,
@@ -519,7 +529,7 @@ def build_lsst_router(
             domain=domain, prior_flip=prior_flip,
             ood_only=ood_only,
             tns_only=tns_only,
-            sn_only=sn_only,
+            sn_only=sn_only, sn_agreement=sn_agreement,
             uncatalogued_only=uncatalogued_only,
             min_prob=min_prob,
             tag=tag,
@@ -540,6 +550,7 @@ def build_lsst_router(
         ood_only: bool = Query(False),
         tns_only: bool = Query(False),
         sn_only: bool = Query(False),
+        sn_agreement: bool = Query(False, description="Current v9.1 sky score and second opinion both indicate a supernova."),
         uncatalogued_only: bool = Query(False),
         min_prob: Optional[float] = Query(None, ge=0.0, le=1.0),
         tag: Optional[str] = Query(None),
@@ -553,14 +564,15 @@ def build_lsst_router(
     ):
         clean_search = search.strip(" \t\r\n()[].,;:") if isinstance(search, str) else None
         clean_search = clean_search or None
+        validate_agreement(sn_agreement, prior_mode)
         items = store.list_alerts(
-            prior_mode=prior_mode,
+            prior_mode=prior_mode, with_opinion=opinion_enabled,
             dashboard=dashboard,
             top_class=top_class,
             domain=domain, prior_flip=prior_flip,
             ood_only=ood_only,
             tns_only=tns_only,
-            sn_only=sn_only,
+            sn_only=sn_only, sn_agreement=sn_agreement,
             uncatalogued_only=uncatalogued_only,
             min_prob=min_prob,
             tag=tag,
@@ -580,7 +592,10 @@ def build_lsst_router(
         ]
         if dashboard:
             cols.extend(("n_valid_obs", "display_class", "prior_mode", "galactic_score",
-                         "extragalactic_score", "domain_split", "prior_flip"))
+                         "extragalactic_score", "domain_split", "prior_flip",
+                         "display_category_prob"))
+            if opinion_enabled and prior_mode == "sky":
+                cols.append("second_opinion_category")
 
         def _gen() -> Iterator[str]:
             yield "# BinML-LSST Live Rubin Observatory Alert Export (3-seed ONNX Ensemble)\n"
@@ -616,6 +631,7 @@ def build_lsst_router(
         ood_only: bool = Query(False),
         tns_only: bool = Query(False),
         sn_only: bool = Query(False),
+        sn_agreement: bool = Query(False, description="Current v9.1 sky score and second opinion both indicate a supernova."),
         uncatalogued_only: bool = Query(False),
         min_prob: Optional[float] = Query(None, ge=0.0, le=1.0),
         limit: int = Query(50, ge=1, le=100),
@@ -625,9 +641,10 @@ def build_lsst_router(
         from xml.sax.saxutils import escape as xml_esc
         from fastapi.responses import Response
 
+        validate_agreement(sn_agreement, prior_mode)
         items = store.list_alerts(
             prior_mode=prior_mode, top_class=top_class, domain=domain, dashboard=dashboard, prior_flip=prior_flip,
-            ood_only=ood_only, tns_only=tns_only, sn_only=sn_only,
+            ood_only=ood_only, tns_only=tns_only, sn_only=sn_only, sn_agreement=sn_agreement,
             uncatalogued_only=uncatalogued_only, min_prob=min_prob,
             sort="latest_mjd", limit=limit,
         )
@@ -635,6 +652,7 @@ def build_lsst_router(
         now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         flt_bits = []
         if sn_only: flt_bits.append("Supernovae")
+        if sn_agreement: flt_bits.append("Both indicate supernova")
         if uncatalogued_only: flt_bits.append("No upstream match")
         if top_class: flt_bits.append(top_class)
         if min_prob is not None: flt_bits.append(f"P≥{int(round(min_prob * 100))}%")
@@ -695,7 +713,12 @@ def build_lsst_router(
 
     @router.get("/alerts/{dia_object_id}")
     def lsst_get_alert(dia_object_id: str):
-        ev = store.get_alert(dia_object_id, with_domain=True)
+        """Stored class and, only for eligible v9.1 sky scores, a separate second_opinion.
+
+        States are waiting, not_possible (with reason), or ready with the grouped category,
+        score, optional best guess and newest Fink MJD. The advisory never replaces BinML.
+        """
+        ev = store.get_alert(dia_object_id, with_domain=True, with_opinion=opinion_enabled)
         if ev is None:
             raise HTTPException(status_code=404, detail=f"LSST diaObjectId {dia_object_id!r} not found")
         ev["tns_local"] = tns_catalog.local_match(store.db_path, ev)
