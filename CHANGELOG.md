@@ -1,5 +1,12 @@
 # Changelog
 
+## Bramhaand v2.44.0 · 26 December 2026
+
+- Replay every distinct stored Rubin observation time in batches. Show the first 64 together with a preview through the latest epoch. Keep brief changes in the leading class visible.
+- Add an evenly spaced view of the first 20 epochs, mark deferred scores and distinguish the stored history from the 384 individual measurements the model can read.
+- Keep concurrent replays within the existing compute and rate limits. Reject continuations after photometry changes. Preserve explicit sampled API requests.
+- Compare detection thresholds in paired simulations and fine-tune a periodic-star classifier offline. Keep the live model and the research archives unchanged.
+
 ## Bramhaand v2.43.6 · 26 December 2026
 
 - Pair calendar dates with MJD on Rubin and Roman probability curves. Show precise times on hover and adjust labels to the visible interval.

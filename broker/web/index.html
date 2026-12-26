@@ -19,7 +19,7 @@
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" defer></script>
   <script src="https://aladin.cds.unistra.fr/AladinLite/api/v3/latest/aladin.js" defer></script>
-  <link rel="stylesheet" href="/static/styles.css?v=4.10" />
+  <link rel="stylesheet" href="/static/styles.css?v=4.11" />
 </head>
 <body>
   <div class="sky-backdrop" aria-hidden="true"></div>
@@ -442,10 +442,20 @@
                 <h2>Classification replay</h2>
                 <span class="muted mono" id="lsstProbCurveMeta">Reconstructing probabilities from stored observations</span>
               </div>
+              <div class="section-title-group">
+                <button type="button" class="btn btn-ghost btn-sm" id="btnLsstReplayRetry" hidden>Retry replay</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="btnLsstReplayEarly" hidden>First 20 epochs</button>
+              </div>
             </div>
-            <p class="muted replay-note">Replay uses the base model with the Rubin sky prior, current position and host information, and photometry through each date. These dates do not show when a classification was issued.</p>
+            <p class="muted replay-note"><span id="lsstReplayInputs"></span>Gray ticks mark Flat observations. Class scores can start at measurement 4.</p>
             <div id="lsstProbCurvePlot" style="width:100%;height:225px;"></div>
             <div id="lsstProbTimeline"></div>
+            <details class="muted">
+              <summary>How replay works</summary>
+              The base model uses the Rubin sky prior, current position and host information, and stored photometry through each observation time.
+              Measurements taken together share a score. The model reads up to 384 measurements individually, favoring detections and strong signals across the full time span.
+              Replay dates do not show when a classification was issued. ANTARES can show a different set of measurements.
+            </details>
           </div>
 
           <!-- Step 4: Top Class Probabilities (Clean, Uncrowded) -->
@@ -1060,6 +1070,6 @@
   </div>
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=5.15.0" defer></script>
+  <script src="/static/app.js?v=5.16.0" defer></script>
 </body>
 </html>

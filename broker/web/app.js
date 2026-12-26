@@ -178,10 +178,10 @@ function probabilityCoordinate(x) {
   return Date.parse(iso.length === 10 || /(Z|[+-]\d\d:\d\d)$/i.test(iso) ? iso : iso + 'Z');
 }
 
-function probabilityTicks(xs, mjds, width, range) {
+function probabilityTicks(xs, mjds, width, range, dates) {
   // Use paired samples, never an inferred UTC offset or a fictitious visit
   // in a seasonal gap. The plot retains all points, even when labels thin out.
-  const points = xs.map((x, i) => ({ x, t: probabilityCoordinate(x), mjd: mjds[i] }))
+  const points = xs.map((x, i) => ({ x, t: probabilityCoordinate(x), date: dates?.[i] ?? x, mjd: mjds[i] }))
     .filter(p => Number.isFinite(p.t) && Number.isFinite(p.mjd));
   const [lo, hi] = (range || [points[0]?.t, points.at(-1)?.t]).map(probabilityCoordinate);
   const visible = points.filter(p => p.t >= lo && p.t <= hi);
@@ -195,26 +195,26 @@ function probabilityTicks(xs, mjds, width, range) {
   }
   const short = labels.length > 1 && last.mjd - visible[0].mjd < 2;
   const ticktext = labels.map(p => {
-    const date = typeof p.x === 'string' ? new Date(p.t) : new Date(mjdToIso(p.mjd));
+    const date = typeof p.date === 'string' ? new Date(probabilityCoordinate(p.date)) : new Date(mjdToIso(p.mjd));
     const day = date.toLocaleDateString('en-GB', {
       day: 'numeric', month: 'short', year: short ? undefined : 'numeric', timeZone: 'UTC',
     });
     const time = short ? ' ' + date.toISOString().slice(11, 16) : '';
-    return `${day}${time}<br>${p.mjd.toFixed(short ? 5 : 2)}`;
+    return `${day}${time}<br>${p.mjd.toFixed(short || dates ? 5 : 2)}`;
   });
   return { tickvals: labels.map(p => p.x), ticktext };
 }
 
-function renderProbabilityChart(el, traces, layout, mjds, timeHover, syncLc) {
+function renderProbabilityChart(el, traces, layout, mjds, timeHover, syncLc, dates) {
   const xs = traces[0]?.x || [];
-  const ticks = range => probabilityTicks(xs, mjds, el.clientWidth || 640, range);
+  const ticks = range => probabilityTicks(xs, mjds, el.clientWidth || 640, range, dates);
   Object.assign(layout.xaxis, { tickmode: 'array', tickangle: 0, automargin: true, ...ticks(layout.xaxis.range) });
   layout.margin.b = 58;
   // Show the shared time once, even after hiding the first class in the legend.
   const scores = traces.map(t => t.hovertemplate);
   const templates = data => {
-    const first = data.findIndex(t => t.visible !== false && t.visible !== 'legendonly');
-    return scores.map((score, i) => (i === first && timeHover ? timeHover + '<br>' : '') + score);
+    const first = data.findIndex(t => t.yaxis !== 'y2' && t.visible !== false && t.visible !== 'legendonly');
+    return scores.map((score, i) => i === first && timeHover ? timeHover + '<br>' + score : score);
   };
   templates(traces).forEach((text, i) => { traces[i].hovertemplate = text; });
   el._detachProbability?.();
@@ -3876,6 +3876,41 @@ function rubinTimeline(ms = {}, report) {
   </ol>`;
 }
 
+function mergeReplayPage(data, part) {
+  if (part.dia_object_id !== data.dia_object_id || part.revision !== data.revision ||
+      part.total_epochs !== data.total_epochs || part.page !== data.next_page ||
+      (part.next_page != null && part.next_page !== part.page + 1) || !part.points?.length) {
+    throw Error('Replay changed');
+  }
+  const points = data.points.concat(part.points).sort((a, b) => a.epoch - b.epoch);
+  if (points.some((p, i) => p.epoch >= data.total_epochs || !Number.isInteger(p.epoch) ||
+      (i && (p.epoch <= points[i - 1].epoch || p.mjd <= points[i - 1].mjd))) ||
+      (part.next_page == null && points.length !== data.total_epochs)) throw Error('Incomplete replay');
+  return { ...data, points, next_page: part.next_page };
+}
+
+// Only consume another batch while this chart is in or near the viewport.
+function replayInView(el, signal) {
+  if (!window.IntersectionObserver || signal.aborted) return Promise.resolve();
+  return new Promise(resolve => {
+    let near = false;
+    const observer = new window.IntersectionObserver(entries => {
+      near = entries.at(-1)?.isIntersecting;
+      check();
+    }, { rootMargin: '250px' });
+    function check() {
+      if (!signal.aborted && (!near || document.hidden)) return;
+      observer.disconnect();
+      document.removeEventListener('visibilitychange', check);
+      signal.removeEventListener('abort', check);
+      resolve();
+    }
+    signal.addEventListener('abort', check);
+    document.addEventListener('visibilitychange', check);
+    observer.observe(el);
+  });
+}
+
 async function renderLsstProbCurve(item) {
   if (item && rubinDisplay(item).label) return;
   const plotEl = document.getElementById('lsstProbCurvePlot');
@@ -3883,68 +3918,130 @@ async function renderLsstProbCurve(item) {
   if (!item || !plotEl || !window.Plotly) return;
   const oid = String(item.dia_object_id || '');
   if (!oid) return;
-
-  if (state.lsst.probCurveAbort) state.lsst.probCurveAbort.abort();
+  state.lsst.probCurveAbort?.abort();
   plotEl._detachProbability?.();
   const ctrl = new AbortController();
   state.lsst.probCurveAbort = ctrl;
-  state.lsst.probCurveCache = state.lsst.probCurveCache || {};
-
-  let data = state.lsst.probCurveCache[oid];
+  const current = () => !ctrl.signal.aborted && state.lsst.selectedOid === oid;
+  const cache = state.lsst.probCurveCache ||= {};
+  const retry = document.getElementById('btnLsstReplayRetry');
+  const zoom = document.getElementById('btnLsstReplayEarly');
+  if (retry) retry.hidden = true;
+  if (zoom) {
+    zoom.hidden = true;
+    zoom.textContent = 'First 20 epochs';
+  }
+  setText('lsstReplayInputs', '');
+  const timeline = document.getElementById('lsstProbTimeline');
+  if (timeline) timeline.innerHTML = '';
+  let data = cache[oid];
   if (data && data.itemUpdatedAt !== item.updated_at) data = null;
-  const tlResetEl = document.getElementById('lsstProbTimeline');
-  if (tlResetEl) tlResetEl.innerHTML = '';
   if (!data) {
-    if (metaEl) metaEl.textContent = 'Computing causal probability curve…';
+    setText('lsstProbCurveMeta', 'Loading stored observations…');
     Plotly.react(plotEl, [], {
       paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)', font: PLOTLY_FONT,
-      margin: { t: 12, r: 16, b: 28, l: 42 },
-      annotations: [{ text: 'Computing causal P(class | t ≤ tₖ)…', showarrow: false, font: { color: '#9CA3B2', size: 12 } }],
+      xaxis: { visible: false }, yaxis: { visible: false },
     }, { displayModeBar: false, responsive: true });
+  }
+  const endpoint = '/api/v1/lsst/alerts/' + encodeURIComponent(oid) + '/prob-curve';
+  let restarted = false;
+  let early = false;
+  if (zoom) zoom.onclick = () => {
+    if (!current() || !data) return;
+    early = !early;
+    zoom.textContent = early ? 'Full span' : 'First 20 epochs';
+    drawLsstReplay(data, plotEl, metaEl, early);
+  };
+  while (current()) {
+    if (data) {
+      drawLsstReplay(data, plotEl, metaEl, early);
+      if (zoom) zoom.hidden = data.points.length <= 20;
+      if (data.next_page == null) return;
+    }
+    await replayInView(plotEl, ctrl.signal);
+    if (!current()) return;
+    const query = data ? '?page=' + data.next_page + '&revision=' + encodeURIComponent(data.revision) : '';
     try {
-      data = await apiJson(`/api/v1/lsst/alerts/${encodeURIComponent(oid)}/prob-curve`, { signal: ctrl.signal });
-      if (ctrl.signal.aborted || state.lsst.selectedOid !== oid) return;
-      state.lsst.probCurveCache[oid] = { ...data, itemUpdatedAt: item.updated_at };
+      const part = await apiJson(endpoint + query, { signal: ctrl.signal });
+      if (!current()) return;
+      if (part.dia_object_id !== oid) throw Error('Wrong Rubin object');
+      data = data ? mergeReplayPage(data, part) : { ...part, itemUpdatedAt: item.updated_at };
+      // Bound retained histories, including partially loaded ones when changing objects.
+      delete cache[oid];
+      if (Object.keys(cache).length >= 8) delete cache[Object.keys(cache)[0]];
+      cache[oid] = data;
     } catch (err) {
-      if (err.name === 'AbortError') return;
-      if (metaEl) metaEl.textContent = 'Probability curve unavailable';
-      Plotly.react(plotEl, [], {
-        paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)', font: PLOTLY_FONT,
-        annotations: [{ text: 'Causal probability curve unavailable for this alert', showarrow: false, font: { color: '#9CA3B2', size: 11.5 } }],
-      }, { displayModeBar: false, responsive: true });
+      if (!current()) return;
+      if (/^HTTP 409/.test(err.message)) {
+        delete cache[oid];
+        data = null;
+        early = false;
+        if (zoom) {
+          zoom.hidden = true;
+          zoom.textContent = 'First 20 epochs';
+        }
+        Plotly.react(plotEl, [], { xaxis: { visible: false }, yaxis: { visible: false } });
+        if (timeline) timeline.innerHTML = '';
+        setText('lsstReplayInputs', '');
+        if (!restarted) {
+          restarted = true;
+          setText('lsstProbCurveMeta', 'Observations updated · restarting replay…');
+          continue;
+        }
+      }
+      setText('lsstProbCurveMeta', data ? 'Partial replay · ' + data.points.length + ' of ' + data.total_epochs + ' epochs' : 'Replay unavailable');
+      if (retry) {
+        retry.hidden = false;
+        retry.onclick = () => { if (current()) renderLsstProbCurve(item); };
+      }
       return;
     }
   }
+}
 
+function drawLsstReplay(data, plotEl, metaEl, early = false) {
   const pts = data.points || [];
-  const tracked = (data.tracked_classes || []).filter(c => c !== 'Flat' && c !== 'Active');
   const visible = p => !p.is_flat && p.top_class !== 'Flat' && (p.n_obs == null || p.n_obs > 3);
   const scored = pts.filter(visible);
+  const tracked = [...new Set(scored.map(p => p.top_class).filter(Boolean))];
+  // Include brief leaders even when their maximum is below three more confident classes.
+  const maxima = new Map();
+  for (const point of scored) {
+    for (const [cls, prob] of Object.entries(point.probs || {})) {
+      if (!['Flat', 'Active'].includes(cls)) maxima.set(cls, Math.max(maxima.get(cls) || 0, prob));
+    }
+  }
+  for (const [cls] of [...maxima].sort((a, b) => b[1] - a[1])) {
+    if (tracked.length >= 3) break;
+    if (!tracked.includes(cls)) tracked.push(cls);
+  }
+  const last = pts.at(-1);
+  const partial = data.next_page != null;
+  const progress = 'Replaying ' + pts.length.toLocaleString() + ' of ' + data.total_epochs?.toLocaleString() + ' epochs';
+  if (last?.n_model && last.n_obs > last.n_model) {
+    setText('lsstReplayInputs', 'At the latest epoch, all ' + last.n_obs.toLocaleString() +
+      ' stored measurements contribute to filter summaries. The model also reads ' + last.n_model + ' individually. ');
+  }
   const tnsRep = data.tns_report;
   const ms = { ...data.milestones };
-  // Raw replay milestones can precede the dashboard's four-input minimum.
-  if (pts.some(p => p.n_obs != null && p.n_obs <= 3)) {
+  // A preview across a gap cannot date the first crossing of a threshold.
+  if (data.revision || pts.some(p => p.n_obs != null && p.n_obs <= 3)) {
+    const prefix = pts.filter((p, i) => (p.epoch == null || p.epoch === i) && visible(p));
     for (const [key, threshold] of [['first_call', .50], ['high_conf', .85]]) {
-      const point = scored.find(p => p.top_prob >= threshold);
+      const point = prefix.find(p => p.top_prob >= threshold);
       ms[key + '_utc'] = point?.utc;
       ms[key + '_mjd'] = point?.mjd;
       ms[key + '_class'] = point?.top_class;
       ms[key + '_prob'] = point?.top_prob;
     }
   }
-  if (tlResetEl) tlResetEl.innerHTML = rubinTimeline(ms, tnsRep);
+  const timeline = document.getElementById('lsstProbTimeline');
+  if (timeline) timeline.innerHTML = rubinTimeline(ms, tnsRep);
   if (!scored.length || !tracked.length) {
-    if (metaEl) metaEl.textContent = 'Not enough epochs yet';
-    Plotly.react(plotEl, [], {
-      paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)', font: PLOTLY_FONT,
-      margin: { t: 12, r: 16, b: 28, l: 42 },
-      annotations: [{ text: 'Not enough epochs yet for probability curve', showarrow: false, font: { color: '#9CA3B2', size: 11.5 } }],
-    }, { displayModeBar: false, responsive: true });
+    if (metaEl) metaEl.textContent = partial ? progress : 'No class scores yet';
     return;
   }
 
-  const palette = ['#38BDF8', '#F59E0B', '#A78BFA'];
-  // A Rubin MJD is TAI. Use only server-converted UTC dates, or keep the full axis in TAI.
   const useUtc = pts.every(p => lsstUtcStamp(p.utc) !== '—');
   const fmtShortDate = (iso) => {
     if (!iso) return '—';
@@ -3952,25 +4049,41 @@ async function renderLsstProbCurve(item) {
     if (Number.isNaN(d.getTime())) return String(iso).slice(0, 10);
     return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
   };
-  const xs = pts.map(p => useUtc ? p.utc : p.mjd);
-  const times = pts.map(p => p.mjd);
-  const details = pts.map(p => [p.n_obs, p.dt_days, Number(p.mjd).toFixed(5),
+  // An isolated first visit can compress a whole later night into one pixel.
+  // In the early view retain the true dates but space observations by epoch.
+  const shown = early ? pts.slice(0, 20) : pts;
+  const dates = shown.map(p => useUtc ? p.utc : p.mjd);
+  const xs = early ? shown.map((_, i) => i + 1) : dates;
+  const times = shown.map(p => p.mjd);
+  const details = shown.map(p => [p.n_obs, p.dt_days, Number(p.mjd).toFixed(5),
     useUtc ? lsstUtcStamp(p.utc) : mjdToIso(p.mjd).slice(0, 19).replace('T', ' ') + ' TAI']);
   const lastObsMjd = Number(pts[pts.length - 1].mjd);
   const traces = tracked.map((cls, idx) => ({
     x: xs,
-    y: pts.map(p => visible(p) && Number.isFinite(p.probs?.[cls]) ? p.probs[cls] * 100 : null),
+    y: shown.map(p => visible(p) && Number.isFinite(p.probs?.[cls]) ? p.probs[cls] * 100 : null),
     connectgaps: false,
     customdata: details,
     name: cls,
-    type: 'scatter',
+    uid: cls, type: 'scatter',
     mode: 'lines+markers',
-    line: { color: palette[idx % palette.length], width: idx === 0 ? 2.4 : 1.5 },
-    marker: { size: idx === 0 ? 5.5 : 4, color: palette[idx % palette.length] },
+    line: { color: LSST_CLASS_COLORS[cls] || '#94A3B8', width: idx === 0 ? 2.4 : 1.5 },
+    marker: { size: shown.length > 120 ? 3 : 5, color: LSST_CLASS_COLORS[cls] || '#94A3B8' },
     hovertemplate: `<b>${esc(cls)}</b> · %{y:.1f}%<extra></extra>`,
   }));
 
-  const metaText = `${scored.length} of ${pts.length} samples scored`;
+  if (shown.some(p => !visible(p))) {
+    // Deferred epochs live on a separate strip outside the numeric score scale.
+    traces.push({
+      uid: 'Flat', name: 'Flat', showlegend: false, type: 'scatter', mode: 'markers', yaxis: 'y2',
+      x: xs, y: shown.map(p => visible(p) ? null : .012), customdata: details,
+      marker: { symbol: 'line-ns-open', size: 7, color: '#94A3B8' },
+      // Unified hover may otherwise pull in a *different* nearby time from the strip.
+      hoverinfo: 'skip',
+    });
+  }
+  const metaText = partial ? progress : data.total_epochs
+    ? pts.length.toLocaleString() + ' epochs · ' + scored.length.toLocaleString() + ' scored'
+    : `${scored.length} of ${pts.length} samples scored`;
   const shapes = [{
     type: 'line', xref: 'paper', x0: 0, x1: 1, y0: 85, y1: 85,
     line: { color: 'rgba(52, 211, 153, 0.45)', width: 1, dash: 'dot' },
@@ -3999,7 +4112,7 @@ async function renderLsstProbCurve(item) {
     });
   };
 
-  if (Number.isFinite(tnsRep?.added_mjd) && (!useUtc || lsstUtcStamp(tnsRep.added_utc) !== '—')) {
+  if (!early && Number.isFinite(tnsRep?.added_mjd) && (!useUtc || lsstUtcStamp(tnsRep.added_utc) !== '—')) {
     const tMjd = Number(tnsRep.added_mjd);
     const tX = useUtc ? tnsRep.added_utc : tMjd;
     const tDate = tnsRep.added_utc ? fmtShortDate(tnsRep.added_utc) : `MJD ${tMjd.toFixed(1)}`;
@@ -4070,6 +4183,8 @@ async function renderLsstProbCurve(item) {
   if (metaEl) metaEl.textContent = metaText;
 
   renderProbabilityChart(plotEl, traces, {
+    uirevision: (data.revision || data.dia_object_id) + (early ? '-early' : '-full'),
+    yaxis2: { overlaying: 'y', range: [0, 1], visible: false, fixedrange: true },
     paper_bgcolor: 'rgba(0,0,0,0)',
     plot_bgcolor: 'rgba(15,23,42,0.28)',
     font: PLOTLY_FONT,
@@ -4077,22 +4192,23 @@ async function renderLsstProbCurve(item) {
     hovermode: 'x unified',
     legend: { orientation: 'h', y: 1.18, x: 0, font: { size: 11 } },
     xaxis: {
-      type: useUtc ? 'date' : 'linear',
-      title: { text: useUtc ? 'Date (UTC) · MJD (TAI)' : 'Date (TAI) · MJD (TAI)', font: PLOTLY_TITLE_FONT, standoff: 8 },
-      hoverformat: useUtc ? '%b %d, %Y' : '.5f',
+      type: !early && useUtc ? 'date' : 'linear',
+      title: { text: early ? 'First 20 epochs · equal spacing' : useUtc ? 'Date (UTC) · MJD (TAI)' : 'Date (TAI) · MJD (TAI)', font: PLOTLY_TITLE_FONT, standoff: 8 },
+      hoverformat: early ? 'd' : useUtc ? '%b %d, %Y' : '.5f',
       gridcolor: 'rgba(148,163,184,0.10)',
       tickfont: { size: 10, color: '#9CA3B2' },
     },
     yaxis: {
       title: { text: 'Score (%)', font: { size: 10.5, color: '#9CA3B2' } },
-      range: [-3, 104],
+      range: [-8, 104],
       dtick: 25,
       gridcolor: 'rgba(148,163,184,0.12)',
       tickfont: { size: 10, color: '#9CA3B2' },
     },
     shapes,
     annotations,
-  }, times, '%{customdata[3]}<br>MJD %{customdata[2]} TAI<br>Δt = %{customdata[1]} d · n = %{customdata[0]}');
+  }, times, '%{customdata[3]}<br>MJD %{customdata[2]} TAI<br>Δt = %{customdata[1]} d · n = %{customdata[0]}',
+    null, early ? dates : null);
 
 }
 

@@ -680,7 +680,7 @@ def create_app(engine: BrokerEngine) -> FastAPI:
     )
     _EXPENSIVE_POST_SUFFIXES = ("/xmatch", "/vetting")
     _EXPENSIVE_GET_EXACT = {"/api/v1/alerts.csv", "/api/v1/vetting/export.csv", "/api/v1/lsst/alerts.csv"}
-    _EXPENSIVE_GET_SUFFIXES = ("/periodogram",)
+    _EXPENSIVE_GET_SUFFIXES = ("/periodogram", "/prob-curve")
     _CACHEABLE_READ_PATHS = {
         "/api/v1/skymap",
         "/api/v1/feeds/alerts.atom",

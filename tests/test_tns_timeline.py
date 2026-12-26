@@ -18,7 +18,7 @@ _PATH = f"/api/v1/lsst/alerts/{_OID}/prob-curve"
 def replay(tmp_path, monkeypatch):
     def scores(tokens):
         # Values just below the thresholds would pass if rounded first.
-        probabilities = (.49999, .84999, .95)
+        probabilities = (.49999, .84999, .95) + (.95,) * len(tokens)
         return [dict(top_class="SNIa", top_prob=p, probabilities={"SNIa": p})
                 for p in probabilities[:len(tokens)]]
 
@@ -104,3 +104,45 @@ def test_replay_uses_only_the_requested_rubin_object(replay):
     data = client.get(_PATH).json()
     assert [p["mjd"] for p in data["points"]] == [60000.0002, 60001]
     assert data["milestones"]["first_obs_mjd"] == 60000.0002
+
+
+@pytest.mark.parametrize("size", [1, 64, 72, 73, 120, 121, 384, 760, 1902])
+def test_replay_pages_cover_every_epoch_once(size):
+    page, seen = 0, []
+    while page is not None:
+        indices, following = lsst_api._replay_page(size, page)
+        assert indices.tolist() == sorted(indices)
+        if page == 0:
+            assert indices[:64].tolist() == list(range(min(64, size)))
+            assert indices[-1] == size - 1 and len(indices) <= 72
+        else:
+            assert 0 < len(indices) <= 48
+        seen.extend(indices)
+        page = following
+    assert sorted(seen) == list(range(size))
+
+
+def test_replay_uses_valid_rows_grouped_by_time_and_rejects_stale_pages(replay):
+    client, items, phot = replay
+    # Two invalid rows and one simultaneous pair. Reverse order tests causal sorting.
+    phot.update(mjd=list(range(60400, 60000, -1)) + [60001, 60000, 59999],
+                band=["r"] * 402 + ["unknown"], flux_fluxcal=[12] * 403,
+                flux_err_fluxcal=[1] * 401 + [1e-7, 1], detected=[True] * 403)
+    first = client.get(_PATH).json()
+    assert first["total_epochs"] == 400 and first["next_page"] == 1
+    assert first["points"][0]["mjd"] == 60001
+    assert first["points"][0]["n_obs"] == 2
+    assert first["points"][-1]["n_obs"] == 401 and first["points"][-1]["n_model"] == 384
+    assert first["tns_report"] is not None
+    assert client.get(_PATH, params={"max_points": 4}).json()["next_page"] is None
+    assert client.get(_PATH, params={"page": 1}).status_code == 422
+    params = {"page": 1, "revision": first["revision"]}
+    assert client.get(_PATH, params=dict(params, max_points=4)).status_code == 422
+    assert client.get(_PATH, params=dict(params, page=35)).status_code == 422
+    later = client.get(_PATH, params=params).json()
+    assert later["points"][0]["n_obs"] == 66
+    assert later["milestones"]["first_call_mjd"] is None
+    assert later["tns_report"] is None
+    phot["flux_fluxcal"][120] += 1
+    assert client.get(_PATH, params=params).status_code == 409
+    assert client.get(_PATH).json()["revision"] != first["revision"]

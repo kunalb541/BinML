@@ -1097,3 +1097,83 @@ test('a nearby visit cannot substitute for the requested difference image', asyn
   assert.equal(link.href, undefined);
   assert.equal(img.src, '');
 });
+
+function replayFixture() {
+  const { ctx, fields } = lookupFixture();
+  const lsst = vm.runInNewContext('state.lsst', ctx);
+  lsst.selectedOid = oid;
+  const point = (epoch, cls = 'AGN') => ({
+    epoch, mjd: 61000 + epoch, n_obs: epoch + 1, n_model: Math.min(384, epoch + 1),
+    top_class: cls, top_prob: epoch < 3 ? .96 : cls === 'AGN' ? .49 : .9,
+    probs: { AGN: cls === 'AGN' ? .49 : .02, EB: .3, RRL: .15, SNIa: cls === 'SNIa' ? .9 : .06 },
+  });
+  const first = { dia_object_id: oid, page: 0, total_epochs: 26, next_page: 1, revision: 'abc',
+    points: [...Array.from({length: 21}, (_, i) => point(i)), point(25, 'EB')],
+    milestones: { first_obs_mjd: 61000 }, tns_report: { name: '2026abc' } };
+  const last = { ...first, page: 1, next_page: null, tns_report: null,
+    points: [point(21), point(22, 'SNIa'), point(23, 'RRL'), point(24)] };
+  const renders = [];
+  ctx.Plotly = ctx.window.Plotly = {
+    react(el, series) { el.data = series; if (series.length) renders.push(series); },
+  };
+  return { ctx, fields, lsst, first, last, renders };
+}
+
+test('replay fills the preview once, keeps brief leaders, Flat ticks and first-page context', async () => {
+  const { ctx, fields, lsst, first, last, renders } = replayFixture();
+  const paths = [];
+  ctx.apiJson = async url => {
+    paths.push(url);
+    if (paths.length === 1) return first;
+    assert.match(fields.lsstProbCurveMeta.textContent, /22 of 26/);
+    assert.doesNotMatch(fields.lsstProbTimeline.innerHTML, /Replay ≥/);
+    return last;
+  };
+  const item = { dia_object_id: oid, n_valid_obs: 26, updated_at: 'a' };
+  await ctx.renderLsstProbCurve(item);
+  assert.match(paths[1], /prob-curve\?page=1&revision=abc$/);
+  assert.equal(renders.length, 2);
+  assert.deepEqual([...renders[1][0].x], Array.from({ length: 26 }, (_, i) => 61000 + i));
+  assert.equal(renders[1].find(t => t.name === 'SNIa').y[22], 90);
+  assert.deepEqual([...renders[1][0].y.slice(0, 4)], [null, null, null, 49]);
+  const deferred = renders[1].at(-1);
+  assert.equal(deferred.yaxis, 'y2');
+  assert.equal(deferred.y.filter(y => y != null).length, 3);
+  assert.equal(lsst.probCurveCache[oid].tns_report.name, '2026abc');
+  assert.match(fields.lsstProbCurveMeta.textContent, /26 epochs · 23 scored/);
+  fields.btnLsstReplayEarly.onclick();
+  assert.deepEqual([...renders.at(-1)[0].x], Array.from({ length: 20 }, (_, i) => i + 1));
+  assert.equal(renders.at(-1)[0].customdata[3][2], '61003.00000');
+  fields.btnLsstReplayEarly.onclick();
+  assert.equal(renders.at(-1)[0].x.length, 26);
+  await ctx.renderLsstProbCurve(item);
+  assert.equal(paths.length, 2);
+  assert.throws(() => ctx.mergeReplayPage(first, { ...last, revision: 'other' }));
+  assert.throws(() => ctx.mergeReplayPage(first, { ...last, points: last.points.slice(1) }));
+});
+
+test('an updated replay starts over and never appends an earlier revision', async () => {
+  const { ctx, lsst, first, last } = replayFixture();
+  let calls = 0;
+  ctx.apiJson = async () => {
+    if (++calls === 1) return first;
+    if (calls === 2) throw Error('HTTP 409: Restart the replay');
+    return { ...(calls === 3 ? first : last), revision: 'b' };
+  };
+  await ctx.renderLsstProbCurve({ dia_object_id: oid, n_valid_obs: 26 });
+  assert.equal(calls, 4);
+  assert.equal(lsst.probCurveCache[oid].revision, 'b');
+  assert.equal(lsst.probCurveCache[oid].points.length, 26);
+});
+
+test('a late replay page cannot repaint a different Rubin object', async () => {
+  const { ctx, lsst, first, last, renders } = replayFixture();
+  ctx.apiJson = async url => {
+    if (!url.includes('?')) return first;
+    lsst.selectedOid = 'another';
+    return last;
+  };
+  await ctx.renderLsstProbCurve({ dia_object_id: oid, n_valid_obs: 26 });
+  assert.equal(renders.length, 1);
+  assert.equal(lsst.probCurveCache[oid].next_page, 1);
+});

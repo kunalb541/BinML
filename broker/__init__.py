@@ -5,5 +5,5 @@ the version of the model that scored a particular observation.
 """
 from .config import BrokerConfig
 
-__version__ = "2.43.6"
+__version__ = "2.44.0"
 __all__ = ["BrokerConfig", "__version__"]

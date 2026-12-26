@@ -20,6 +20,7 @@ from __future__ import annotations
 from collections import OrderedDict
 import asyncio
 import csv
+import hashlib
 import io
 import json
 import logging
@@ -48,6 +49,7 @@ from pipeline.lsst.classes_lsst import CLASS_NAMES_LSST
 from pipeline.lsst.features_lsst import (
     causal_mag_to_lsst_relative_flux,
     encode_lsst_metadata,
+    parse_band_array,
     tokenize_lsst_lightcurve,
 )
 from pipeline.lsst.features_lsst_v2 import (
@@ -360,6 +362,23 @@ def _adapt_tok_meta_for_scorer(tok: Dict[str, Any], sc: OnnxLSSTEnsembleScorer) 
         out["meta"] = map_plasticc_v1_meta8_to_v2_meta15(mt[None, :])[0]
         return out
     return tok
+
+
+def _replay_page(count: int, page: int) -> Tuple[np.ndarray, Optional[int]]:
+    """Show the onset and a preview through the last epoch, then fill every gap once."""
+    epochs = np.arange(count)
+    if count <= 72:
+        first, rest = epochs, epochs[:0]
+    else:
+        preview = np.linspace(64, count - 1, 9, dtype=int)[1:]
+        first = np.r_[epochs[:64], preview]
+        rest = np.setdiff1d(epochs[64:], preview, assume_unique=True)
+    if page == 0:
+        return first, 1 if len(rest) else None
+    start = (page - 1) * 48
+    if start >= len(rest):
+        raise HTTPException(status_code=422, detail="Replay page outside history")
+    return rest[start:start + 48], page + 1 if start + 48 < len(rest) else None
 
 
 def build_lsst_router(
@@ -737,6 +756,7 @@ def build_lsst_router(
     _antares_lc_cache: "OrderedDict[str, Tuple[float, Dict[str, Any]]]" = OrderedDict()
     stamps = RubinStamps()
     _prob_curve_cache: "OrderedDict[tuple, Tuple[float, Dict[str, Any]]]" = OrderedDict()
+    _replay_jobs: Dict[tuple, asyncio.Task] = {}
     _AUX_CACHE_MAX = 96
     _AUX_CACHE_TTL_S = 1800.0
     _refresh_cooldown_state: Dict[str, float] = {"last_ts": 0.0}
@@ -744,9 +764,11 @@ def build_lsst_router(
     @router.get("/alerts/{dia_object_id}/prob-curve")
     async def lsst_get_prob_curve(
         dia_object_id: str,
-        max_points: int = Query(default=12, ge=3, le=20),
+        max_points: Optional[int] = Query(default=None, ge=3, le=20, description="Optional legacy sample size"),
+        page: int = Query(default=0, ge=0),
+        revision: Optional[str] = Query(default=None, max_length=64),
     ):
-        """Replay sampled observation prefixes. Thresholds are not live classification timestamps."""
+        """Replay stored epochs. Follow next_page with revision. Thresholds are retrospective."""
         from .db import angular_sep_deg
         from .ingest.antares_lsst import _exact_rubin_id
         from .tns_match import rubin_mjd_to_utc, tns_timestamp
@@ -755,14 +777,8 @@ def build_lsst_router(
         ev = store.get_alert(dia_object_id)
         if ev is None:
             raise HTTPException(status_code=404, detail="Alert not found")
-        cache_key = (dia_object_id, int(max_points), ev.get("updated_at"),
-                     ev.get("latest_mjd"), ev.get("n_dia_sources"), ev.get("fink_main_label"))
-        now_m = time.monotonic()
-        with _aux_cache_lock:
-            hit = _prob_curve_cache.get(cache_key)
-            if hit is not None and (now_m - hit[0]) < _AUX_CACHE_TTL_S:
-                _prob_curve_cache.move_to_end(cache_key)
-                return hit[1]
+        if page and (max_points is not None or not revision):
+            raise HTTPException(status_code=422, detail="Continuation requires revision and no max_points")
 
         try:
             lc = store.get_lightcurve(dia_object_id)
@@ -784,6 +800,7 @@ def build_lsst_router(
         # Sort strictly chronologically by MJD
         point_oids = lc.get("point_dia_object_id")
         rows_lc = []
+        band_ids = parse_band_array([str(b) for b in bands[:n_raw]])
         for i in range(n_raw):
             if point_oids is not None and dia_object_id.isdigit():
                 if (not isinstance(point_oids, list) or i >= len(point_oids)
@@ -795,28 +812,25 @@ def build_lsst_router(
                 e_f = float(errs[i])
             except (TypeError, ValueError):
                 continue
-            if not (math.isfinite(m_f) and math.isfinite(f_f) and math.isfinite(e_f) and e_f > 0.0):
+            if not (math.isfinite(m_f) and math.isfinite(f_f) and math.isfinite(e_f)
+                    and e_f > 1e-6 and band_ids[i] >= 0):
                 continue
             d_b = bool(dets[i]) if i < len(dets) else (abs(f_f) >= 3.0 * e_f)
-            rows_lc.append((m_f, str(bands[i]), f_f, e_f, d_b))
+            rows_lc.append((m_f, int(band_ids[i]), f_f, e_f, d_b))
         rows_lc.sort(key=lambda x: x[0])
         if not rows_lc:
             return {"dia_object_id": dia_object_id, "tracked_classes": [], "points": []}
 
         mjd_a = np.asarray([r[0] for r in rows_lc], dtype=np.float64)
-        band_a = [r[1] for r in rows_lc]
+        band_a = np.asarray([r[1] for r in rows_lc], dtype=np.int8)
         flux_a = np.asarray([r[2] for r in rows_lc], dtype=np.float64)
         err_a = np.asarray([r[3] for r in rows_lc], dtype=np.float64)
         det_a = np.asarray([r[4] for r in rows_lc], dtype=bool)
         t0 = float(mjd_a[0])
 
-        # Select up to max_points strictly increasing causal prefix cutoffs (always including first and last)
-        uniq_t = np.unique(mjd_a)
-        if len(uniq_t) <= max_points:
-            cut_ts = [float(x) for x in uniq_t]
-        else:
-            idxs = np.unique(np.linspace(0, len(uniq_t) - 1, max_points, dtype=int))
-            cut_ts = [float(uniq_t[k]) for k in idxs]
+        # A simultaneous group has one prediction. Splitting ties invents an arrival order.
+        uniq_t, counts = np.unique(mjd_a, return_counts=True)
+        ends = counts.cumsum()
 
         def _opt_finite(v: Any) -> Optional[float]:
             if v is None or isinstance(v, bool):
@@ -850,36 +864,37 @@ def build_lsst_router(
                 dec_deg=dec_f,
             )
 
+        # Counts and end dates can stay constant through an upstream photometry repair.
+        fingerprint = hashlib.sha256(meta_vec.tobytes())
+        for column in (mjd_a, band_a, flux_a, err_a, det_a):
+            fingerprint.update(column.tobytes())
+        stamp = fingerprint.hexdigest()
+        if revision is not None and revision != stamp:
+            raise HTTPException(status_code=409, detail="Photometry changed. Restart the replay.")
+        cache_key = (dia_object_id, stamp, max_points, page, ev.get("fink_main_label"))
+        with _aux_cache_lock:
+            hit = _prob_curve_cache.get(cache_key)
+            if hit is not None and time.monotonic() - hit[0] < _AUX_CACHE_TTL_S:
+                _prob_curve_cache.move_to_end(cache_key)
+                return hit[1]
+
+        if max_points is None:
+            indices, next_page = _replay_page(len(uniq_t), page)
+        else:
+            indices = np.linspace(0, len(uniq_t) - 1, min(len(uniq_t), max_points), dtype=int)
+            next_page = None
+
         def _compute_curve() -> Dict[str, Any]:
             toks = []
             meta_pts = []
-            for tc in cut_ts:
-                mask = mjd_a <= tc
-                if not np.any(mask):
-                    continue
-                if sc.is_v2:
-                    tok = tokenize_lsst_v2_lightcurve(
-                        mjd=mjd_a[mask],
-                        bands=[band_a[j] for j in range(len(band_a)) if mask[j]],
-                        flux=flux_a[mask],
-                        flux_err=err_a[mask],
-                        detected=det_a[mask],
-                        meta_vec=meta_vec,
-                    )
-                else:
-                    tok = tokenize_lsst_lightcurve(
-                        mjd=mjd_a[mask],
-                        bands=[band_a[j] for j in range(len(band_a)) if mask[j]],
-                        flux=flux_a[mask],
-                        flux_err=err_a[mask],
-                        detected=det_a[mask],
-                        meta_vec=meta_vec,
-                    )
-                if int(tok.get("n_valid", 0)) == 0:
-                    continue
+            tokenize = tokenize_lsst_v2_lightcurve if sc.is_v2 else tokenize_lsst_lightcurve
+            for idx in indices:
+                end = int(ends[idx])
+                tok = tokenize(mjd=mjd_a[:end], bands=band_a[:end], flux=flux_a[:end],
+                               flux_err=err_a[:end], detected=det_a[:end], meta_vec=meta_vec)
                 tok = _adapt_tok_meta_for_scorer(tok, sc)
                 toks.append(tok)
-                meta_pts.append((float(mjd_a[mask][-1]), int(np.sum(mask))))
+                meta_pts.append((int(idx), float(uniq_t[idx]), end, int(tok["n_valid"])))
 
             if not toks:
                 return {"dia_object_id": dia_object_id, "tracked_classes": [], "points": []}
@@ -909,11 +924,13 @@ def build_lsst_router(
                 tracked = ["Flat", "Active"]
 
             pts = []
-            for (m_end, n_o), s in zip(meta_pts, scored):
+            for (epoch, m_end, n_o, n_model), s in zip(meta_pts, scored):
                 pm = s.get("probs_sky_prior") or s.get("probabilities") or {}
                 top_c = str(s.get("top_class_sky") or s.get("top_class") or "")
                 top_p = float(s.get("top_prob_sky") if s.get("top_prob_sky") is not None else (s.get("top_prob") or 0.0))
                 pts.append({
+                    "epoch": epoch,
+                    "n_model": n_model,
                     "mjd": m_end,
                     "utc": rubin_mjd_to_utc(m_end),
                     "dt_days": round(m_end - t0, 2),
@@ -921,12 +938,18 @@ def build_lsst_router(
                     "top_class": top_c,
                     "top_prob": top_p,
                     "is_flat": bool(s.get("suppress_probabilities", False) or s.get("is_flat", False) or top_c == "Flat"),
-                    "probs": {c: round(float(pm.get(c, 0.0)), 4) for c in tracked},
+                    # Carry every class on paged replays. Later leaders need earlier scores too.
+                    "probs": {c: round(float(pm.get(c, 0.0)), 4)
+                              for c in (pm if max_points is None else tracked)},
                 })
             return {
                 "dia_object_id": dia_object_id,
                 "tracked_classes": tracked,
                 "points": pts,
+                "total_epochs": len(uniq_t),
+                "revision": stamp,
+                "page": page,
+                "next_page": next_page,
             }
 
         async def _fetch_tns_timeline() -> Optional[Dict[str, Any]]:
@@ -994,8 +1017,22 @@ def build_lsst_router(
             async with compute_sem_getter():
                 return await asyncio.to_thread(_compute_curve)
 
-        res, tns_report = await asyncio.gather(_run_curve_guarded(), _fetch_tns_timeline())
+        # Concurrent visitors share one batch. Stop at a page boundary if the client leaves.
+        job_key = (asyncio.get_running_loop(), cache_key)
+        job = _replay_jobs.get(job_key)
+        if job is None:
+            job = asyncio.create_task(_run_curve_guarded())
+            _replay_jobs[job_key] = job
+            job.add_done_callback(lambda _: _replay_jobs.pop(job_key, None))
+        if page:
+            res, tns_report = await asyncio.shield(job), None
+        else:
+            res, tns_report = await asyncio.gather(asyncio.shield(job), _fetch_tns_timeline())
+        res = dict(res)
         pts_list = res.get("points") or []
+        # Only claim first crossings in the contiguous prefix, never in the preview tail.
+        if max_points is None:
+            pts_list = [p for i, p in enumerate(pts_list) if p["epoch"] == i]
         first_call = next(
             (p for p in pts_list if (not p.get("is_flat")) and float(p.get("top_prob") or 0.0) >= 0.50),
             None,
