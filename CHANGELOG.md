@@ -1,5 +1,11 @@
 # Changelog
 
+## Bramhaand v2.46.1 · 27 December 2026
+
+- Give the Rubin list and selected object separate views on phones. Keep the selected row, filters and scroll position when returning from a light curve.
+- Load charts after an object is selected on phones. Keep domain counts and sort visible, with additional filters, the legend and exports in **Filters**.
+- Make chart and cutout controls easier to tap, move the six-band legend above the data and let the unzoomed map scroll with the page.
+
 ## Bramhaand v2.46.0 · 27 December 2026
 
 - Draw the latest 5,000 Rubin positions from one compact response. Filter by class or current score, switch colors, pan, zoom and open an object with its exact Rubin ID.

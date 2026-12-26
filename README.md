@@ -207,7 +207,9 @@ out of the public tree; the `pipeline` modules underneath them are what run. See
 
 ## Bramhaand and the research pipelines
 
-### 1. [Bramhaand](https://www.bramhaand.com/) · Broker v2.46.0 · Dashboard v5.18.0
+### 1. [Bramhaand](https://www.bramhaand.com/) · Broker v2.46.1 · Dashboard v5.18.1
+
+**On a phone**, choose a Rubin alert to open its detail view. **Light curve** jumps to the photometry. **Rubin alerts** returns to your place in the list. Open **Filters** for classes, unusual objects, supernova candidates, the legend and exports.
 
 [**Rubin sky map**](https://www.bramhaand.com/?view=skymap) shows the latest 5,000 objects with valid coordinates. Choose **Scored only** to hide Flat and earlier predictions, or select a class to fit its positions. Switch between class and score colors. Select a point to open its light curve.
 
