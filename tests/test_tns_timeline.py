@@ -146,3 +146,24 @@ def test_replay_uses_valid_rows_grouped_by_time_and_rejects_stale_pages(replay):
     phot["flux_fluxcal"][120] += 1
     assert client.get(_PATH, params=params).status_code == 409
     assert client.get(_PATH).json()["revision"] != first["revision"]
+
+
+def test_preview_reports_only_gaps_in_complete_valid_history(replay):
+    client, _, phot = replay
+    # The preview skips more than 60 days even in continuously sampled seasons.
+    # Neither point bracketing the actual break needs to appear in the preview.
+    dates = list(range(60000, 60177)) + list(range(60236, 60660))
+    phot.update(mjd=dates + [60200], band=["r"] * len(dates) + ["unknown"],
+                flux_fluxcal=[12] * 602, flux_err_fluxcal=[1] * 602, detected=[True] * 602)
+    first = client.get(_PATH).raise_for_status().json()
+    assert first["total_epochs"] == 601
+    assert not {176, 177}.intersection(p["epoch"] for p in first["points"])
+    gap, = first["time_gaps"]
+    assert gap == dict(after_epoch=176, start_mjd=60176, end_mjd=60236,
+                       start_utc="2023-08-19T23:59:23Z", end_utc="2023-10-18T23:59:23Z")
+    more = client.get(_PATH, params={"page": 1, "revision": first["revision"]}).json()
+    assert more["replay_scope"] == first["replay_scope"] and first["replay_scope"]
+    assert "time_gaps" not in more
+    phot["mjd"][177] -= .001
+    changed = client.get(_PATH).raise_for_status().json()
+    assert changed["revision"] != first["revision"] and changed["time_gaps"] == []

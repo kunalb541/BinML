@@ -758,6 +758,9 @@ def build_lsst_router(
     _prob_curve_cache: "OrderedDict[tuple, Tuple[float, Dict[str, Any]]]" = OrderedDict()
     _replay_jobs: Dict[tuple, asyncio.Task] = {}
     _AUX_CACHE_MAX = 96
+    # A replay revision describes inputs. Cache reuse must also require the same
+    # loaded scorer, even if a deployment replaces weights without changing inputs.
+    replay_scope = os.urandom(16).hex()
     _AUX_CACHE_TTL_S = 1800.0
     _refresh_cooldown_state: Dict[str, float] = {"last_ts": 0.0}
 
@@ -1058,6 +1061,21 @@ def build_lsst_router(
             "high_conf_prob": high_conf.get("top_prob") if high_conf else None,
         }
         res["tns_report"] = tns_report
+        if max_points is None:
+            res["replay_scope"] = replay_scope
+            if not page:
+                # Find real intervals before preview sampling. A missing page
+                # of scores says nothing about the timing of stored observations.
+                res["time_gaps"] = [
+                    {
+                        "after_epoch": int(i),
+                        "start_mjd": float(uniq_t[i]),
+                        "end_mjd": float(uniq_t[i + 1]),
+                        "start_utc": rubin_mjd_to_utc(float(uniq_t[i])),
+                        "end_utc": rubin_mjd_to_utc(float(uniq_t[i + 1])),
+                    }
+                    for i in np.flatnonzero(np.diff(uniq_t) >= 60.0)
+                ]
         with _aux_cache_lock:
             _prob_curve_cache[cache_key] = (time.monotonic(), res)
             _prob_curve_cache.move_to_end(cache_key)
