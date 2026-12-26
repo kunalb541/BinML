@@ -207,12 +207,14 @@ out of the public tree; the `pipeline` modules underneath them are what run. See
 
 ## Bramhaand and the research pipelines
 
-### 1. [Bramhaand](https://www.bramhaand.com/) · Broker v2.43.3 · Dashboard v5.13.5
+### 1. [Bramhaand](https://www.bramhaand.com/) · Broker v2.43.4 · Dashboard v5.13.6
 
 | Track | Data on the public site | Where to check |
 | --- | --- | --- |
 | Rubin/LSST | Live six-band alerts via ANTARES and Fink, plus historical retrieval. The v2.1 ONNX ensemble produces initial scores. Stage B v9.1 refines eligible objects. | [Rubin status](https://www.bramhaand.com/api/v1/lsst/status) shows worker progress, scoring stages, catalog retries and scan coverage. |
 | Roman | Synthetic replay of 120 events using the six-class BinML model. | [Roman status](https://www.bramhaand.com/api/v1/status) gives the current mode and model provenance. [Readiness](https://www.bramhaand.com/api/v1/ready) checks the web app, database and disk. |
+
+**Review Galactic and extragalactic predictions.** Choose **Domain changes with prior** in the class menu to find objects that switch groups. Open a result to compare class scores and nearby catalog evidence. Test & Upload also compares a v2 base score with and without supplied host information. [How to interpret the checks](docs/broker.md#rubin-domain-checks).
 
 **Sort the Rubin stream.** The default **Most alerts** ranks by reported detections, excluding forced measurements. **Most model inputs** ranks by the base sequence, capped at 384. Full history plots all usable points from the displayed source. [Check the alert order](https://www.bramhaand.com/api/v1/lsst/alerts?sort=n_alerts&limit=10). The CSV follows the same filters and sort.
 

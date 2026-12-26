@@ -146,3 +146,25 @@ def test_status_and_atom_use_complete_prediction_sets(dashboard):
     store._exec_write(lambda c: c.execute("""UPDATE lsst_alerts SET
         conformal_set_sky_json='["SNII"]' WHERE dia_object_id='103'"""))
     assert "Top class outside the set" in client.get(url, params={"dashboard": True}).text
+
+
+def test_prior_flip_filter_across_endpoints(dashboard):
+    client, store = dashboard
+    params = dict(prior_flip=True, dashboard=True)
+    for mode, ids in [("sky", ["103"]), ("balanced", ["104"])]:
+        out = client.get(URL, params=dict(params, prior_mode=mode, domain="galactic")).json()
+        assert [item["dia_object_id"] for item in out["alerts"]] == ids
+    page = client.get(URL, params=dict(params, limit=1, offset=1)).json()
+    assert page["total"] == 2 and page["alerts"][0]["dia_object_id"] == "103"
+    assert client.get(URL, params={"prior_flip": True}).json()["total"] == 2
+    assert client.get(URL, params=dict(params, search="105")).json()["count"] == 0
+    exported = client.get(URL + ".csv", params=params).text.splitlines()
+    csv_rows = list(csv.DictReader(exported[1:]))
+    assert len(csv_rows) == 2 and all(r["prior_flip"] == "True" for r in csv_rows)
+    assert all(not r["galactic_score"] for r in csv_rows)  # incomplete fixture vectors
+    atom = client.get("/api/v1/lsst/feeds/alerts.atom", params=params).text
+    assert atom.count("<entry>") == 2 and "Domain changes with prior" in atom
+    assert client.get(URL + "/103").json()["domain_evidence"]["prior_flip"]
+    store._exec_write(lambda c: c.execute("UPDATE lsst_alerts SET enriched_mjd=latest_mjd-1"))
+    assert client.get(URL, params=params).json()["total"] == 0
+    assert not client.get(URL + "/103").json()["domain_evidence"]["prior_flip"]

@@ -20,6 +20,7 @@ import zlib
 from pipeline.lsst.tns_metadata import merged_tns_type
 
 from .lsst_agreement import tns_agreement
+from .lsst_domain import LSST_GALACTIC_CLASSES, LSST_EXTRAGALACTIC_CLASSES, domain_evidence
 from .lsst_retries import init_retries, queue_missing
 from .lsst_recovery import init_recovery
 from .lsst_history import init_history
@@ -77,35 +78,6 @@ def parse_coordinate_query(text: Optional[str]) -> Optional[Tuple[float, float, 
 
 MAX_LC_BLOB_DECOMPRESSED = 1_048_576  # 1 MB zip-bomb cap
 MAX_STORED_PHOTOMETRY_POINTS = 2000   # guarantees compressed lc_blob << 1 MB on every write!
-
-# Canonical Galactic vs Extragalactic split (covers both BinML-LSST v2 20-class and v1 14-class)
-LSST_GALACTIC_CLASSES: tuple[str, ...] = (
-    "M-dwarf",
-    "Dwarf-Nova",
-    "uLens-Single",
-    "uLens-Binary",
-    "muLens-Single",
-    "Cepheid",
-    "RRL",
-    "Delta-Scuti",
-    "EB",
-    "Mira",
-)
-LSST_EXTRAGALACTIC_CLASSES: tuple[str, ...] = (
-    "SNIa",
-    "SNIa-91bg",
-    "SNIax",
-    "SNIbc",
-    "SNII",
-    "KN",
-    "SLSN-I",
-    "TDE",
-    "ILOT",
-    "CART",
-    "PISN",
-    "AGN",
-)
-
 
 def _cap_photometry(phot: Dict[str, Any], max_points: int = MAX_STORED_PHOTOMETRY_POINTS) -> Dict[str, Any]:
     """Bound raw_photometry to <= max_points (prioritizing detections) so lc_blob never exceeds 1 MB."""
@@ -903,6 +875,7 @@ class LSSTAlertStore:
         dashboard: bool = False,
         top_class: Optional[str] = None,
         domain: Optional[str] = None,
+        prior_flip: bool = False,
         ood_only: bool = False,
         tns_only: bool = False,
         sn_only: bool = False,
@@ -947,6 +920,16 @@ class LSSTAlertStore:
             ph = ",".join("?" for _ in LSST_EXTRAGALACTIC_CLASSES)
             clauses.append(f"{cls_col} IN ({ph})")
             params.extend(LSST_EXTRAGALACTIC_CLASSES)
+        if prior_flip:
+            # The two class assignments must be current and from opposite domains.
+            # Apply this before pagination, including for non-dashboard API calls.
+            gal = ",".join("?" for _ in LSST_GALACTIC_CLASSES)
+            extra = ",".join("?" for _ in LSST_EXTRAGALACTIC_CLASSES)
+            clauses.append(f"""n_valid_obs >= 4
+                AND (enriched_mjd IS NULL OR latest_mjd IS NULL OR enriched_mjd >= latest_mjd)
+                AND ((top_class_sky IN ({gal}) AND top_class_pl IN ({extra}))
+                  OR (top_class_pl IN ({gal}) AND top_class_sky IN ({extra})))""")
+            params.extend((LSST_GALACTIC_CLASSES + LSST_EXTRAGALACTIC_CLASSES) * 2)
         if dashboard and (ood_only or min_prob is not None):
             clauses.append(f"{cls_col} NOT IN ('Flat', 'Earlier score')")
         if ood_only:
@@ -996,6 +979,7 @@ class LSSTAlertStore:
         dashboard: bool = False,
         top_class: Optional[str] = None,
         domain: Optional[str] = None,
+        prior_flip: bool = False,
         ood_only: bool = False,
         tns_only: bool = False,
         sn_only: bool = False,
@@ -1012,7 +996,7 @@ class LSSTAlertStore:
     ) -> List[Dict[str, Any]]:
         prob_col = "top_prob_pl" if prior_mode in ("plasticc", "balanced") else "top_prob_sky"
         where_sql, params, cone, cls_col = self._build_filter_sql(
-            prior_mode=prior_mode, dashboard=dashboard, top_class=top_class, domain=domain,
+            prior_mode=prior_mode, dashboard=dashboard, top_class=top_class, domain=domain, prior_flip=prior_flip,
             ood_only=ood_only, tns_only=tns_only, sn_only=sn_only,
             uncatalogued_only=uncatalogued_only, min_prob=min_prob,
             tag=tag, search=search, ra=ra, dec=dec, radius=radius,
@@ -1063,6 +1047,7 @@ class LSSTAlertStore:
         dashboard: bool = False,
         top_class: Optional[str] = None,
         domain: Optional[str] = None,
+        prior_flip: bool = False,
         ood_only: bool = False,
         tns_only: bool = False,
         sn_only: bool = False,
@@ -1075,7 +1060,7 @@ class LSSTAlertStore:
         radius: Optional[float] = None,
     ) -> int:
         where_sql, params, cone, _ = self._build_filter_sql(
-            prior_mode=prior_mode, dashboard=dashboard, top_class=top_class, domain=domain,
+            prior_mode=prior_mode, dashboard=dashboard, top_class=top_class, domain=domain, prior_flip=prior_flip,
             ood_only=ood_only, tns_only=tns_only, sn_only=sn_only,
             uncatalogued_only=uncatalogued_only, min_prob=min_prob,
             tag=tag, search=search, ra=ra, dec=dec, radius=radius,
@@ -1091,13 +1076,23 @@ class LSSTAlertStore:
         sql = f"SELECT COUNT(*) FROM lsst_alerts WHERE {where_sql}"
         return int(self._exec_read(lambda con: con.execute(sql, params).fetchone()[0]))
 
-    def get_alert(self, dia_object_id: str) -> Optional[Dict[str, Any]]:
+    def get_alert(self, dia_object_id: str, *, with_domain: bool = False) -> Optional[Dict[str, Any]]:
+        cols = _ALERT_META_COLS + (", enrich_json" if with_domain else "")
         row = self._exec_read(
             lambda con: con.execute(
-                f"SELECT {_ALERT_META_COLS} FROM lsst_alerts WHERE dia_object_id = ?", (str(dia_object_id),)
+                f"SELECT {cols} FROM lsst_alerts WHERE dia_object_id = ?", (str(dia_object_id),)
             ).fetchone()
         )
-        return self._row_to_dict(row) if row is not None else None
+        if row is None:
+            return None
+        item = self._row_to_dict(row)
+        if with_domain:
+            try:
+                payload = json.loads(row["enrich_json"] or "null")
+            except (TypeError, ValueError):
+                payload = None
+            item["domain_evidence"] = domain_evidence(item, payload)
+        return item
 
     def get_lightcurve(self, dia_object_id: str) -> Optional[Dict[str, Any]]:
         row = self._exec_read(

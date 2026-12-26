@@ -2,7 +2,7 @@
 
 [Live dashboard](https://www.bramhaand.com) · [Rubin status](https://www.bramhaand.com/api/v1/lsst/status) · [Streaming plan and release history](../unified_streaming_plan.md)
 
-**Broker v2.43.3 · Dashboard v5.13.5 · 26 December 2026.** Rubin receives live observations from ANTARES and Fink over HTTPS. Roman runs a synthetic replay of 120 events. One Lightsail host runs the web app and a separate ingestion worker. The release number identifies the application. Each prediction has its own model version.
+**Broker v2.43.4 · Dashboard v5.13.6 · 26 December 2026.** Rubin receives live observations from ANTARES and Fink over HTTPS. Roman runs a synthetic replay of 120 events. One Lightsail host runs the web app and a separate ingestion worker. The release number identifies the application. Each prediction has its own model version.
 
 1. **Vera C. Rubin Observatory / LSST Live Track (`BinML-LSST v2`, `/api/v1/lsst/*`):**
    - Polls new six-band (`ugrizy`) objects, checks recent intervals for missed observations and works backward through older ANTARES data. Counts include historical objects. See [Rubin status](https://www.bramhaand.com/api/v1/lsst/status) for scan progress and outstanding retries.
@@ -89,7 +89,16 @@ Every run records exact scientific provenance in SQLite (`meta_state` + `ingest_
   - `WATCH`: elevated activity or faint low-SNR guard (`m_base_ref > 24.5`, tag `faint_source_caution`)
 - **100k-Star Storage & Streaming Scale:** Isolated SQLite WAL stores (`/data/roman_broker.db` and `/data/lsst_broker.db`) with dip+spike-preserving zlib columnar blobs (`lc_blobs`, `1 MB` zip-bomb cap), 256-star micro-batches (< 80 MB peak RAM), per-thread read-only WAL pools (`?mode=ro`, `cache_size = -2000`), and $O(1)$ causal baseline shifts (`IncrementalEventBins.shift_baseline()`).
 
-### Observatory dashboard v5.13.5 (`broker/web/`)
+### Rubin domain checks
+
+The Galactic and extragalactic filters follow the leading class under the selected prior. These groups describe model classes. They cannot establish a source distance. The v2 alternate prior is balanced across classes. Its historical API fields retain the suffix `_plasticc`.
+
+- Choose **Domain changes with prior** in the class selector or use [`prior_flip=true`](https://www.bramhaand.com/api/v1/lsst/alerts?dashboard=true&prior_flip=true&limit=10) on alerts, CSV and Atom. This compares the two leading classes before pagination. It excludes unknown, stale, Flat and sparse predictions. Either domain filter can further restrict the API query.
+- **Split scores** means the classes in the leading domain add up to half or less of the stored model weight, allowing for five-decimal rounding. The details response reports `domain_evidence.sky`, `balanced`, `prior_flip` and `nearby`. The dashboard CSV gives the prior, both group totals and the split and prior-change indicators. These scores have no independent domain calibration.
+- Catalog reviews require the current object, coordinates and epoch, a successful match and exactly one neighbor reported within the search radius. The displayed separation must be at most 1″ for selected VSX and SIMBAD types. The Gaia review looks for a star within 0.5″ with positive parallax at least ten times its uncertainty, total proper motion at least 5 mas/yr and RUWE in (0, 1.4]. These exploratory thresholds limit review volume. A foreground object could be unrelated. A catalog may already contribute features to the score or become available later.
+- A v2 simulation or uploaded light curve with host features also returns `without_host` for a visible class. This repeats the base classification with only host redshift, association and host photometry removed. Sky coordinates, extinction and visits are unchanged. The comparison cannot validate a host or reproduce live v9.1 refinement.
+
+### Observatory dashboard v5.13.6 (`broker/web/`)
 - **Unified Multi-Survey Shell:** Clean `<title>Bramhaand</title>`, charcoal `#14171F` topbar with bold **BRAMHAAND** wordmark (`Powered by BinML · See Paper ↗ · See GitHub ↗`), unified topbar search pill (`Lookup ID, TNS, or RA, Dec` with `/` shortcut & coordinate cone search), public **Sync** button, **Feed** modal, and single-click navigation across **Rubin / LSST**, **Roman**, **Sky Map**, **Test & Upload**, and **API**.
 - **Rubin / LSST Dossier:**
   - Streamlined triage bar: **`All Sky | Galactic | Extragalactic`** domain toggle (with live counts), **`Unusual`** OOD toggle, 20-class dropdown, and default **`sort=n_alerts` ("Most alerts")** keeping side-by-side equal-height queue and light curve synced (`Load next 200` / `Show all` paginated cleanly at `500`/page).
@@ -117,7 +126,7 @@ Every run records exact scientific provenance in SQLite (`meta_state` + `ingest_
 
 ## 4. Complete REST API Reference (Rubin/LSST, Roman & Universal)
 
-Most endpoints return JSON. Exports, feeds and cutouts return CSV, Atom XML or PNG. The [Swagger interface](https://www.bramhaand.com/docs) and [ReDoc reference](https://www.bramhaand.com/redoc) use the same [OpenAPI schema](https://www.bramhaand.com/openapi.json). In this release the schema’s `info.version` and the `broker_version` field on health, readiness and status responses report `2.43.3`.
+Most endpoints return JSON. Exports, feeds and cutouts return CSV, Atom XML or PNG. The [Swagger interface](https://www.bramhaand.com/docs) and [ReDoc reference](https://www.bramhaand.com/redoc) use the same [OpenAPI schema](https://www.bramhaand.com/openapi.json). In this release the schema’s `info.version` and the `broker_version` field on health, readiness and status responses report `2.43.4`.
 
 ### A. Core Health, Universal & Roman Endpoints (`/api/v1/*`)
 | Endpoint | Purpose |
@@ -181,7 +190,7 @@ See [`deploy/brahmaand-integration.md`](../deploy/brahmaand-integration.md) for 
 
 ## 5. Production Deployment on AWS Lightsail (`us-east-1`) — `www.bramhaand.com`
 
-The production host runs two containers from `roman-binml:v2.43.3`. Nginx forwards requests to the web app on `127.0.0.1:8080`. Only `roman-binml-ingestor` schedules polling. Both use `/srv/roman-binml/data:/data`, including the existing databases and model bundles.
+The production host runs two containers from `roman-binml:v2.43.4`. Nginx forwards requests to the web app on `127.0.0.1:8080`. Only `roman-binml-ingestor` schedules polling. Both use `/srv/roman-binml/data:/data`, including the existing databases and model bundles.
 
 The host uses Docker directly. [Lightsail Compose settings](../deploy/lightsail-streaming.yml) describe the equivalent layout for recovery. The generic [Compose example](../deploy/docker-compose.yml) uses a separate volume and a Kafka-capable worker. Preserve the production mount and run only one scheduled worker. See the [operations guide](operations_security_scaling.md) for checks and rollback.
 

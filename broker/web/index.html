@@ -132,7 +132,7 @@
         </div>
         <button class="queue-pill" id="btnLsstFreshSNe" data-lcls="__FRESH_SN__" title="Supernova candidates with P ≥ 80% and no stored upstream TNS, VSX or Gaia match. The local TNS catalog is checked separately." aria-pressed="false">SNe without an upstream match</button>
         <button class="queue-pill pill-ood" data-lcls="__OOD__" title="Toggle unusual (out-of-distribution) alerts">Unusual <span class="q-count mono" id="lsstKpiOod">—</span></button>
-        <select id="lsstClassSelect" class="queue-select" aria-label="Filter by transient class">
+        <select id="lsstClassSelect" class="queue-select" aria-label="Filter by Rubin class or review changes between priors">
           <option value="">All 20 classes</option>
           <option value="SNIa">SNIa</option>
           <option value="SNIa-91bg">SNIa-91bg</option>
@@ -155,6 +155,9 @@
           <option value="Delta-Scuti">Delta-Scuti</option>
           <option value="EB">Eclipsing Binary (EB)</option>
           <option value="Flat">Flat</option>
+          <optgroup label="Review">
+            <option value="__PRIOR_FLIP__">Domain changes with prior</option>
+          </optgroup>
         </select>
       </div>
 
@@ -1027,6 +1030,6 @@
   </div>
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=5.13.5" defer></script>
+  <script src="/static/app.js?v=5.13.6" defer></script>
 </body>
 </html>

@@ -41,3 +41,16 @@ def test_strict_subset_preserves_identity_and_split(tmp_path):
     assert strict_subset(path, ids, ["train", "test"], [1, 2]).tolist() == [True, False]
     with pytest.raises(ValueError, match="changed split"):
         strict_subset(path, ids, ["train", "train"], [1, 3])
+
+
+def test_domain_contamination_counts_selected_objects_not_reference_objects():
+    p = np.zeros((3, K))
+    p[0, [NAMES.index(k) for k in ("RRL", "AGN", "SNII")]] = [.4, .35, .25]
+    p[1:, NAMES.index("EB")] = 1.
+    y = np.array([NAMES.index(k) for k in ("SNII", "EB", "RRL")])
+    result = summarize(p, y)["domains"]
+    assert result["galactic_reference"] == 2 and result["split"] == 1
+    assert result["leading"]["galactic_list"] == 3
+    assert result["leading"]["galactic_contamination"] == 1 / 3
+    assert result["leading"]["extragalactic_contamination"] is None
+    assert result["summed"]["extragalactic_contamination"] == 0

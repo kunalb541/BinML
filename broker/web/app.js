@@ -121,11 +121,6 @@ const LSST_CLASS_LEGEND_GROUPS = [
   },
 ];
 
-const LSST_GALACTIC_CLASSES = new Set([
-  'M-dwarf', 'Dwarf-Nova', 'uLens-Single', 'uLens-Binary',
-  'muLens-Single', 'Cepheid', 'RRL', 'Delta-Scuti', 'EB', 'Mira',
-]);
-
 /* Rubin Observatory / LSST Operations Start Epoch (October 25, 2025 UTC = MJD 60973.0) */
 const LSST_START_DATE = '2025-10-25';
 const LSST_START_MJD = 60973.0;
@@ -1744,6 +1739,14 @@ function setSimPlotChromeForSurvey(survey) {
   if (isLsst) document.getElementById('simPhaseBar')?.classList.add('hidden');
 }
 
+function rubinHostNote(score) {
+  const other = score.without_host;
+  if (!other || rubinDisplay(score).label) return '';
+  if (other.deferred) return 'Without host data the model withholds a class.';
+  const note = 'Without host data the base model favors ' + other.top_class + ' (' + rubinScoreLabel(other.top_prob) + ').';
+  return other.domain_changed ? note + ' Check the host association.' : note;
+}
+
 function renderSimLsstResults(res) {
   state.lastSimResult = res;
   state.lastSimSurvey = 'lsst';
@@ -1774,16 +1777,7 @@ function renderSimLsstResults(res) {
       : `${hint} · ${rubinQueueCount(sc, 'n_obs')}${nSeas >= 2 ? ` · ${nSeas} seasons (${Math.round(spanD)} d)` : ''} · ${Number(sc.latency_ms ?? 0).toFixed(1)} ms`,
   );
 
-  const simDom = document.getElementById('simDomainBadge');
-  if (simDom) {
-    if (isFlat) {
-      simDom.classList.add('hidden');
-    } else {
-      const isGal = LSST_GALACTIC_CLASSES.has(topCls);
-      simDom.textContent = isGal ? 'Galactic' : 'Extragalactic';
-      simDom.className = `domain-pill ${isGal ? 'domain-galactic' : 'domain-extragalactic'}`;
-    }
-  }
+  renderRubinDomain('simDomainBadge', isFlat ? null : sc.domain_evidence?.sky);
   const simSeasEl = document.getElementById('simSeasonBadge');
   if (simSeasEl) {
     if (seasInfo) {
@@ -1834,7 +1828,7 @@ function renderSimLsstResults(res) {
     'simDiagMeta',
     isFlat
       ? (sparse ? 'At least four model inputs are needed to display a class.' : 'The base model withheld a class.')
-      : [rubinSetNote(sc.conformal_set_95, topCls), rubinUnusualNote(sc),
+      : [rubinHostNote(sc), rubinSetNote(sc.conformal_set_95, topCls), rubinUnusualNote(sc),
          Number.isFinite(sc.mahalanobis_norm_score) && `Mahalanobis ${sc.mahalanobis_norm_score.toFixed(3)}`,
          Number.isFinite(sc.epistemic_jsd) && `JSD ${sc.epistemic_jsd.toFixed(4)}`].filter(Boolean).join(' · '),
   );
@@ -2618,7 +2612,8 @@ function buildLsstQueryParams(overrideLimit = null) {
     sort: L.sort,
     limit: String(overrideLimit ?? L.limit ?? 200),
   });
-  if (L.classFilter) qp.set('top_class', L.classFilter);
+  if (L.classFilter === '__PRIOR_FLIP__') qp.set('prior_flip', 'true');
+  else if (L.classFilter) qp.set('top_class', L.classFilter);
   if (L.domain) qp.set('domain', L.domain);
   if (L.oodOnly) qp.set('ood_only', 'true');
   if (L.tnsOnly) qp.set('tns_only', 'true');
@@ -2758,11 +2753,11 @@ async function refreshLsstStatus() {
   if (altBtn) altBtn.textContent = isV2 ? 'Balanced' : 'PLAsTiCC';
   const clsSel = document.getElementById('lsstClassSelect');
   const clsList = Array.isArray(st.classes) && st.classes.length ? st.classes : null;
-  if (clsSel && clsList && (clsSel.options.length !== clsList.length + 2 || !clsSel.querySelector('option[value="Flat"]'))) {
+  if (clsSel && clsList && (clsSel.options.length !== clsList.length + 3 || !clsSel.querySelector('option[value="__PRIOR_FLIP__"]'))) {
     const curVal = clsSel.value;
     clsSel.innerHTML = `<option value="">All ${clsList.length} classes</option>` +
       clsList.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join('') +
-      '<option value="Flat">Flat</option>';
+      '<option value="Flat">Flat</option><optgroup label="Review"><option value="__PRIOR_FLIP__">Domain changes with prior</option></optgroup>';
     clsSel.value = curVal;
   }
 }
@@ -2877,6 +2872,52 @@ function rubinSetNote(cset, cls) {
   return cset.includes(cls) ? note : `${note} ${cls} is outside this set.`;
 }
 
+function rubinDomainText(scores) {
+  if (!Number.isFinite(scores?.galactic) || !Number.isFinite(scores?.extragalactic)) return '';
+  return 'Galactic ' + rubinScoreLabel(scores.galactic) + ' · Extragalactic ' + rubinScoreLabel(scores.extragalactic);
+}
+
+function renderRubinDomain(id, scores) {
+  const badge = document.getElementById(id);
+  if (!badge) return;
+  if (!scores) {
+    badge.classList.add('hidden');
+    badge.textContent = '';
+    badge.title = '';
+    return;
+  }
+  const gal = scores.leader === 'galactic';
+  badge.className = 'domain-pill' + (scores.split ? '' : gal ? ' domain-galactic' : ' domain-extragalactic');
+  badge.textContent = scores.split ? 'Split scores' : gal ? 'Galactic' : 'Extragalactic';
+  badge.title = rubinDomainText(scores) || 'Domain of the leading model class';
+}
+
+function rubinDomainReview(item) {
+  const { cls, isV2 } = rubinPrediction(item);
+  if (rubinDisplay(item, cls).label) return {};
+  const ev = item.domain_evidence;
+  const alt = state.lsst.priorMode === 'plasticc';
+  const scores = alt ? ev?.balanced : ev?.sky;
+  if (!scores) return {};
+  const notes = [];
+  const nearby = ev.nearby || [];
+  const cross = nearby.find(m => m.domain !== scores.leader);
+  const mismatch = cross || nearby.find(m => m.expected_class && m.expected_class !== cls);
+  if (mismatch) {
+    const d = Number(mismatch.sep_arcsec).toFixed(3) + '″';
+    const source = mismatch.catalog === 'GAIA_DR3'
+      ? 'Gaia shows a star ' + d + ' away with a ' + Number(mismatch.plx_snr).toFixed(1) + 'σ parallax.'
+      : mismatch.catalog + ' lists ' + mismatch.catalog_type + ' (' + mismatch.expected_class + ') ' + d + ' away.';
+    notes.push(source + ' Check the association.');
+  }
+  if (scores.split) notes.push('Combined class scores · ' + rubinDomainText(scores) + '.');
+  if (ev.prior_flip) {
+    const other = alt ? 'sky' : (isV2 ? 'balanced' : 'PLAsTiCC');
+    notes.push('The ' + other + ' prior favors ' + (alt ? item.top_class : item.top_class_plasticc) + ' in the other domain.');
+  }
+  return { scores, note: notes.join(' ') };
+}
+
 function rubinUnusualNote(item) {
   if (item.is_ood_99) return 'Base-model distance exceeds the 99th percentile cutoff.';
   if (item.is_class99_anomaly_candidate) return 'The base model flagged this input for review.';
@@ -2891,7 +2932,7 @@ function rubinReportScore(item) {
   if (stale) return 'New measurements received. Earlier score withheld.';
   const stage = item.model_stage || 'base model';
   return [`BinML-LSST ${stage} · ${prior} · ${cls} (${rubinScoreLabel(prob)})`,
-    rubinSetNote(cset, cls), rubinUnusualNote(item)].filter(Boolean).join(' ');
+    rubinDomainReview(item).note, rubinSetNote(cset, cls), rubinUnusualNote(item)].filter(Boolean).join(' ');
 }
 
 function renderLsstTable() {
@@ -3057,16 +3098,8 @@ function renderLsstInspector(item, phot) {
   const col = LSST_CLASS_COLORS[topCls] || '#38BDF8';
   const pctStr = rubinScoreLabel(topProb);
 
-  const domBadge = document.getElementById('lsstGraphDomainBadge');
-  if (domBadge) {
-    if (label) {
-      domBadge.classList.add('hidden');
-    } else {
-      const isGal = LSST_GALACTIC_CLASSES.has(topCls);
-      domBadge.textContent = isGal ? 'Galactic' : 'Extragalactic';
-      domBadge.className = `domain-pill ${isGal ? 'domain-galactic' : 'domain-extragalactic'}`;
-    }
-  }
+  const domainReview = rubinDomainReview(item);
+  renderRubinDomain('lsstGraphDomainBadge', domainReview.scores);
 
   setText('lsstInspOid', item.dia_object_id);
   const photCsvEl = document.getElementById('btnLsstPhotCsv');
@@ -3101,7 +3134,7 @@ function renderLsstInspector(item, phot) {
   const unusual = rubinUnusualNote(item);
   let verdictTone = 'verdict-neutral';
   let verdictTitle = `Top model score · ${topCls} (${pctStr})`;
-  let verdictDesc = [rubinSetNote(cset, topCls), unusual].filter(Boolean).join(' ');
+  let verdictDesc = [domainReview.note, rubinSetNote(cset, topCls), unusual].filter(Boolean).join(' ');
 
   if (isFlat) {
     verdictTone = 'verdict-neutral';
@@ -3113,7 +3146,7 @@ function renderLsstInspector(item, phot) {
     verdictTone = 'verdict-neutral';
     verdictTitle = 'New observations · earlier score withheld';
     verdictDesc = 'The latest measurements arrived after the last classification.';
-  } else if (unusual || (cset && !cset.includes(topCls))) {
+  } else if (domainReview.note || unusual || (cset && !cset.includes(topCls))) {
     verdictTone = unusual ? 'verdict-unusual' : 'verdict-ambiguous';
     verdictTitle = `Review · ${topCls} (${pctStr})`;
   } else if (cset) {
@@ -3225,6 +3258,7 @@ function renderLsstInspector(item, phot) {
   const maha = Number.isFinite(item.mahalanobis_norm_score) ? item.mahalanobis_norm_score.toFixed(3) : '—';
   const jsd = Number.isFinite(item.epistemic_jsd) ? item.epistemic_jsd.toFixed(4) : '—';
   const altLbl = isV2 ? 'Rubin-Sky vs Balanced' : 'Rubin-Sky vs PLAsTiCC';
+  const grouped = rubinDomainText(domainReview.scores);
   const diagEl = document.getElementById('lsstInspDiagnostics');
   if (diagEl) {
     diagEl.innerHTML = label ? '' : `
@@ -3232,6 +3266,7 @@ function renderLsstInspector(item, phot) {
         <div class="muted" style="margin-bottom:6px">Nominal 95% prediction set · 95% is a calibration target across examples. Each class has its own cutoff.</div>
         <div class="conformal-chips">${csetChips}</div>
       </div>
+      ${grouped ? '<div class="lsst-diag-row"><span class="muted">Combined class scores</span><span class="mono">' + esc(grouped) + '</span></div>' : ''}
       <div class="lsst-diag-row"><span class="muted">${isV2 ? '5-Way ELAsTiCC hierarchy' : 'Superclass breakdown'}</span><span class="mono" style="color:var(--text-bright)">${esc(scStr || '—')}</span></div>
       <div class="lsst-diag-row"><span class="muted">Base Mahalanobis distance${cutoffs}</span><strong class="mono" style="color:${item.is_ood_99 ? 'var(--c-ood)' : (item.is_ood_95 ? 'var(--c-warn)' : 'var(--text-bright)')}">${maha}${flag}</strong></div>
       <div class="lsst-diag-row"><span class="muted">Base ensemble disagreement (JSD)</span><strong class="mono" style="color:var(--text-bright)">${jsd}</strong></div>

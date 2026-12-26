@@ -16,6 +16,7 @@ from scipy.optimize import minimize
 from scipy.special import log_softmax, softmax
 from scipy.stats import binomtest
 
+from broker.lsst_domain import domain
 from pipeline.lsst.classes_lsst_v2 import CLASS_NAMES_LSST_V2 as NAMES, CLASS_TO_BROAD_V2
 
 SEED = 20261226
@@ -78,6 +79,28 @@ def apply_calibration(p, fit):
     return softmax(logp / fit["temperature"] + np.asarray(fit["offset"]), axis=1)
 
 
+def domain_audit(p, y):
+    """Separate errors given a reference class from contamination of a selected list."""
+    gal = np.asarray([domain(name) == "galactic" for name in NAMES])
+    ref = gal[y]
+    top = gal[p.argmax(axis=1)]
+    group = p[:, gal].sum(axis=1)
+    tied = np.abs(group - .5) <= .000055
+    summed = np.where(tied, top, group > .5)
+
+    def counts(selected):
+        incoming = int(np.sum(~ref & selected))
+        outgoing = int(np.sum(ref & ~selected))
+        return dict(galactic_to_extragalactic=outgoing, extragalactic_to_galactic=incoming,
+                    galactic_list=int(selected.sum()), extragalactic_list=int((~selected).sum()),
+                    galactic_contamination=incoming / int(selected.sum()) if selected.any() else None,
+                    extragalactic_contamination=outgoing / int((~selected).sum()) if (~selected).any() else None)
+
+    return dict(galactic_reference=int(ref.sum()), extragalactic_reference=int((~ref).sum()),
+                leading=counts(top), summed=counts(summed), tied=int(tied.sum()),
+                split=int(np.sum(tied | (top != summed))))
+
+
 def summarize(p, y):
     """Use all 20 scores, including classes with no examples in this subset."""
     p = check_scores(p)
@@ -105,6 +128,7 @@ def summarize(p, y):
                              mean_score=float(mx[mask].mean()), correct=int(correct[mask].sum())))
     wrong = Counter((NAMES[a], NAMES[b]) for a, b in zip(y, pred) if a != b)
     return dict(n=len(y), correct=int(correct.sum()), accuracy=float(correct.mean()),
+                domains=domain_audit(p, y),
                 broad_marginal_correct=int(np.sum(dist.argmax(1) == BROAD[y])),
                 macro_f1_supported=float(np.mean([d["f1"] for d in classes.values() if d["support"]])),
                 brier=float(np.mean(np.sum((p - np.eye(K)[y]) ** 2, axis=1))),

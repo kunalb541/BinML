@@ -1,5 +1,11 @@
 # Changelog
 
+## Bramhaand v2.43.4 · 26 December 2026
+
+- Show when the leading class and combined Galactic or extragalactic scores disagree. Flag close conflicting stellar or active nucleus evidence on current objects.
+- Filter by changes between priors in the dashboard, API, CSV and Atom. Include group scores in dashboard exports.
+- Compare interactive Rubin v2 classifications with host information withheld. Preserve the original prediction and all frozen weights.
+
 ## Bramhaand v2.43.3 · 26 December 2026
 
 - Keep upstream TNS names and types together across visits and catalog updates. Clarify which inputs use current information during replay.

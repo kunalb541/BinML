@@ -81,6 +81,7 @@ from .catalog_review import catalog_review, catalog_review_summary
 from .rubin_stamps import RubinStamps
 from .catalogs import CatalogMatcher
 from .lsst_db import LSSTAlertStore
+from .lsst_domain import domain_evidence
 from .lsst_enrichment import enrich_single_alert_async
 from .lsst_scorer import OnnxLSSTEnsembleScorer
 
@@ -160,6 +161,32 @@ def _sanitize_csv_cell(val: Any) -> Any:
     if s and s[0] in ("=", "+", "-", "@") and not _NUMERIC_STR_RE.match(s):
         return "'" + val
     return val
+
+
+def _preview_score(scorer, token):
+    """Compare an interactive v2 prediction to the same inputs without host context."""
+    score = scorer.score_one(token)
+    evidence = domain_evidence(score)
+    result = {**score, "domain_evidence": evidence}
+    if not scorer.is_v2 or not evidence["sky"]:
+        return result
+    # encode_lsst_metadata_v2 stores host z in 0..2 and association/photometry
+    # in 8..14. Preserve dust and position (3..7) and the entire light curve.
+    meta = token["meta"]
+    if meta.shape != (15,) or not (meta[:3].any() or meta[8:].any()):
+        return result
+    clean = np.zeros_like(meta)
+    clean[3:8] = meta[3:8]
+    other = scorer.score_one({**token, "meta": clean})
+    grouped = domain_evidence(other)["sky"]
+    if not grouped:
+        result["without_host"] = {"deferred": True}
+    else:
+        result["without_host"] = dict(
+            deferred=False, top_class=other["top_class"], top_prob=other["top_prob"],
+            domain=grouped["leader"], domain_changed=grouped["leader"] != evidence["sky"]["leader"],
+        )
+    return result
 
 
 def _parse_lsst_csv(text: str) -> Dict[str, Any]:
@@ -407,6 +434,7 @@ def build_lsst_router(
         dashboard: bool = Query(False, description=_DASHBOARD_DESCRIPTION),
         top_class: Optional[str] = Query(None),
         domain: Optional[str] = Query(None, pattern="^(galactic|extragalactic)$"),
+        prior_flip: bool = Query(False, description="Current leading class changes between Galactic and extragalactic when switching priors."),
         ood_only: bool = Query(False),
         tns_only: bool = Query(False),
         sn_only: bool = Query(False),
@@ -427,7 +455,7 @@ def build_lsst_router(
             prior_mode=prior_mode,
             dashboard=dashboard,
             top_class=top_class,
-            domain=domain,
+            domain=domain, prior_flip=prior_flip,
             ood_only=ood_only,
             tns_only=tns_only,
             sn_only=sn_only,
@@ -446,7 +474,7 @@ def build_lsst_router(
             prior_mode=prior_mode,
             dashboard=dashboard,
             top_class=top_class,
-            domain=domain,
+            domain=domain, prior_flip=prior_flip,
             ood_only=ood_only,
             tns_only=tns_only,
             sn_only=sn_only,
@@ -466,6 +494,7 @@ def build_lsst_router(
         dashboard: bool = Query(False, description=_DASHBOARD_DESCRIPTION),
         top_class: Optional[str] = Query(None),
         domain: Optional[str] = Query(None, pattern="^(galactic|extragalactic)$"),
+        prior_flip: bool = Query(False, description="Current leading class changes between Galactic and extragalactic when switching priors."),
         ood_only: bool = Query(False),
         tns_only: bool = Query(False),
         sn_only: bool = Query(False),
@@ -486,7 +515,7 @@ def build_lsst_router(
             prior_mode=prior_mode,
             dashboard=dashboard,
             top_class=top_class,
-            domain=domain,
+            domain=domain, prior_flip=prior_flip,
             ood_only=ood_only,
             tns_only=tns_only,
             sn_only=sn_only,
@@ -508,7 +537,8 @@ def build_lsst_router(
             "conformal_set_size", "mahalanobis_norm_score", "epistemic_jsd", "is_class99_anomaly_candidate",
         ]
         if dashboard:
-            cols.extend(("n_valid_obs", "display_class"))
+            cols.extend(("n_valid_obs", "display_class", "prior_mode", "galactic_score",
+                         "extragalactic_score", "domain_split", "prior_flip"))
 
         def _gen() -> Iterator[str]:
             yield "# BinML-LSST Live Rubin Observatory Alert Export (3-seed ONNX Ensemble)\n"
@@ -518,6 +548,13 @@ def build_lsst_router(
             yield buf.getvalue()
             for r in items:
                 buf.seek(0); buf.truncate(0)
+                if dashboard:
+                    evidence = domain_evidence(r)
+                    selected = evidence["sky" if prior_mode == "sky" else "balanced"]
+                    r["prior_mode"] = prior_mode
+                    if selected:
+                        r.update(galactic_score=selected["galactic"], extragalactic_score=selected["extragalactic"],
+                                 domain_split=selected["split"], prior_flip=evidence["prior_flip"])
                 w.writerow({k: _sanitize_csv_cell(r.get(k)) for k in cols})
                 yield buf.getvalue()
 
@@ -533,6 +570,7 @@ def build_lsst_router(
         dashboard: bool = Query(False, description=_DASHBOARD_DESCRIPTION),
         top_class: Optional[str] = Query(None),
         domain: Optional[str] = Query(None, pattern="^(galactic|extragalactic)$"),
+        prior_flip: bool = Query(False, description="Current leading class changes between Galactic and extragalactic when switching priors."),
         ood_only: bool = Query(False),
         tns_only: bool = Query(False),
         sn_only: bool = Query(False),
@@ -546,7 +584,7 @@ def build_lsst_router(
         from fastapi.responses import Response
 
         items = store.list_alerts(
-            prior_mode=prior_mode, top_class=top_class, domain=domain, dashboard=dashboard,
+            prior_mode=prior_mode, top_class=top_class, domain=domain, dashboard=dashboard, prior_flip=prior_flip,
             ood_only=ood_only, tns_only=tns_only, sn_only=sn_only,
             uncatalogued_only=uncatalogued_only, min_prob=min_prob,
             sort="latest_mjd", limit=limit,
@@ -559,6 +597,7 @@ def build_lsst_router(
         if top_class: flt_bits.append(top_class)
         if min_prob is not None: flt_bits.append(f"P≥{int(round(min_prob * 100))}%")
         if ood_only: flt_bits.append("Class-99 OOD")
+        if prior_flip: flt_bits.append("Domain changes with prior")
         feed_title = "Bramhaand Rubin/LSST Alerts" + (f" ({', '.join(flt_bits)})" if flt_bits else "")
         updated = (items[0].get("updated_at") or now_iso) if items else now_iso
         entries = []
@@ -614,7 +653,7 @@ def build_lsst_router(
 
     @router.get("/alerts/{dia_object_id}")
     def lsst_get_alert(dia_object_id: str):
-        ev = store.get_alert(dia_object_id)
+        ev = store.get_alert(dia_object_id, with_domain=True)
         if ev is None:
             raise HTTPException(status_code=404, detail=f"LSST diaObjectId {dia_object_id!r} not found")
         ev["tns_local"] = tns_catalog.local_match(store.db_path, ev)
@@ -1417,7 +1456,7 @@ def build_lsst_router(
                     detected=sim["detected"],
                     meta_vec=meta_vec,
                 )
-                score_full = sc.score_one(tok_full)
+                score_full = _preview_score(sc, tok_full)
 
                 # Causal probability evolution across observed post-trigger epochs (quantile-spaced so multi-season curves skip empty solar gaps)
                 top4 = [k for k, _ in sorted(score_full["probabilities"].items(), key=lambda kv: -kv[1])[:4]]
@@ -1529,7 +1568,7 @@ def build_lsst_router(
                         status_code=400,
                         detail="No valid ugrizy photometry rows remained after band/finite validation",
                     )
-                score = sc.score_one(tok)
+                score = _preview_score(sc, tok)
                 n_pts = min(len(parsed["mjd"]), 2000)
                 phot = {
                     "mjd": parsed["mjd"][:n_pts].tolist(),
@@ -1580,7 +1619,7 @@ def build_lsst_router(
                 phot = {k: v[:n_pts] for k, v in rp.items() if isinstance(v, list)}
                 return {
                     "dia_object_id": dia_object_id,
-                    "score": res["score"],
+                    "score": {**res["score"], "domain_evidence": domain_evidence(res["score"])},
                     "live_meta": res["live_meta"],
                     "n_photometry_points": len(rp.get("mjd", [])),
                     "photometry": phot,
@@ -1646,7 +1685,7 @@ def build_lsst_router(
                 return {
                     "dia_object_id": oid,
                     "antares_locus_id": locus_id,
-                    "score": score,
+                    "score": {**score, "domain_evidence": domain_evidence(score)},
                     "live_meta": tok["live_meta"],
                     "n_photometry_points": len(rp.get("mjd", [])),
                     "photometry": phot,

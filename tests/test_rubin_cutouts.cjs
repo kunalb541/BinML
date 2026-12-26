@@ -885,3 +885,60 @@ test('Rubin CSV retains all six bands, native units and explicit day convention'
   assert.equal(ctx.validateAndPrepareRomanLsstCsv('mjd,band,mag\n60800,g,20').ok, false);
   assert.equal(ctx.validateAndPrepareRomanLsstCsv('day,band,mag\n1,F146,20').ok, false);
 });
+
+test('Rubin domain review follows the prior and ignores withheld results', () => {
+  const { ctx, lsst, fields, text, item } = predictionFixture();
+  const badge = fields.lsstGraphDomainBadge = { classList: { add(value) { badge.className = value; } } };
+  const row = { ...item, top_class_plasticc: 'RRL', probabilities_plasticc: { RRL: 1 }, conformal_set_95_plasticc: ['RRL'],
+    domain_evidence: { sky: { leader: 'extragalactic', galactic: .06156, extragalactic: .93844, split: false },
+      balanced: { leader: 'galactic', galactic: 1, extragalactic: 0, split: false }, prior_flip: true,
+      nearby: [{ domain: 'galactic', catalog: 'GAIA_DR3', sep_arcsec: .138, plx_snr: 23.46 }] } };
+  ctx.renderLsstInspector(row);
+  assert.match(text.lsstVerdictDetail, /Gaia.*0.138″.*23.5σ.*balanced prior favors RRL/);
+  assert.match(ctx.rubinReportScore(row), /Check the association/);
+  assert.equal(badge.textContent, 'Extragalactic');
+  assert.match(badge.title, /Galactic 6.2%.*Extragalactic 93.8%/);
+  lsst.priorMode = 'plasticc';
+  ctx.renderLsstInspector(row);
+  assert.doesNotMatch(text.lsstVerdictDetail, /Gaia/);
+  assert.match(text.lsstVerdictDetail, /sky prior favors AGN/);
+  assert.equal(badge.textContent, 'Galactic');
+  ctx.renderLsstInspector({ ...row, n_valid_obs: 2 });
+  assert.equal(badge.textContent, '');
+  assert.doesNotMatch(text.lsstVerdictDetail, /prior|Gaia/);
+});
+
+test('a class can lead while the grouped scores favor the other domain', () => {
+  const { ctx, fields, text, item } = predictionFixture();
+  fields.lsstGraphDomainBadge = {};
+  const row = { ...item, top_prob: .4, probabilities: { AGN: .4, EB: .31, RRL: .29 }, conformal_set_95: ['AGN'],
+    domain_evidence: { sky: { leader: 'extragalactic', galactic: .6, extragalactic: .4, split: true }, nearby: [] } };
+  ctx.renderLsstInspector(row);
+  assert.equal(fields.lsstGraphDomainBadge.textContent, 'Split scores');
+  assert.match(text.lsstVerdictHeadline, /Review.*AGN.*40.0%/);
+  assert.match(text.lsstVerdictDetail, /Galactic 60.0%.*Extragalactic 40.0%/);
+  assert.equal(row.top_class, 'AGN');
+  row.domain_evidence.nearby.push({ catalog: 'VSX', catalog_type: 'UG', expected_class: 'Dwarf-Nova',
+    domain: 'galactic', sep_arcsec: .144 });
+  assert.match(ctx.rubinReportScore(row), /VSX lists UG \(Dwarf-Nova\) 0.144″ away/);
+});
+
+test('prior change review is a filter, never a class label', () => {
+  const { ctx } = fixture();
+  ctx.URLSearchParams = URLSearchParams;
+  const lsst = vm.runInNewContext('state.lsst', ctx);
+  lsst.classFilter = '__PRIOR_FLIP__';
+  const q = ctx.buildLsstQueryParams();
+  assert.equal(q.get('prior_flip'), 'true');
+  assert.equal(q.has('top_class'), false);
+  const html = readFileSync(require.resolve('../broker/web/index.html'), 'utf8');
+  assert.match(html, /value="__PRIOR_FLIP__">Domain changes with prior/);
+});
+
+test('host comparison never exposes sparse or deferred scores', () => {
+  const { ctx } = fixture();
+  const sc = { n_valid_obs: 9, top_class: 'AGN', without_host: { top_class: 'EB', top_prob: .675, domain_changed: true } };
+  assert.match(ctx.rubinHostNote(sc), /Without host data.*EB.*67.5%.*Check the host/);
+  assert.equal(ctx.rubinHostNote({ ...sc, n_valid_obs: 3 }), '');
+  assert.doesNotMatch(ctx.rubinHostNote({ ...sc, without_host: { deferred: true } }), /%/);
+});

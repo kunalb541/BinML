@@ -45,3 +45,9 @@ Freeze an object list and prediction timestamps before collecting subsequent lab
 ### Which objects enter a high-score list?
 
 Among the 132 filtered test objects with four or more inputs, 74 frozen scores reached 90%. At the same list length, the frozen model made six errors and retained ten objects from TNS. The blend made two errors and retained none from TNS. RR Lyrae and AGN accounted for 71 of its 74 entries. This retrospective comparison shows why the class mix matters when reviewing fewer candidates. The TNS flag comes from the saved label source. Some of those objects could fail other dashboard cuts.
+
+### Galactic and extragalactic contamination
+
+Each cohort now includes a `domains` table for the leading class and the sum of scores by domain. Each contaminant count is divided by the number of objects **selected** for that list. An empty list has no rate. Ties within rounding precision are flagged and retain the leading domain for the audit.
+
+Among the 132 filtered objects with at least four inputs, three of 58 selected extragalactic objects had Galactic references, and three of 74 selected Galactic objects had extragalactic references. All six had four to nine inputs. Using group sums reduced these counts to two in each list but left the exact label count unchanged when selecting the strongest class within the favored group. The archived class mix and metadata completeness affect these fractions. They cannot estimate survey-wide contamination.
