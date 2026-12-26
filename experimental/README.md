@@ -6,3 +6,4 @@ unless a file under `validation/` is cited.
 
 - [`deployment/`](deployment/README.md) — how a BinML-style classifier could run on real Roman Galactic Bulge Time
   Domain Survey data: data access, alert streams, a cheap AWS plan, a CPU benchmark and an RMDC26 replay prototype.
+- [Paired Roman and Rubin simulations](roman_rubin/README.md) compare individual models, score averaging and joint features on synthetic sources.
