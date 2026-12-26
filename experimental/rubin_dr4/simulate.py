@@ -3,8 +3,8 @@
 ELAsTiCC light curves describe a finished three-year survey, with 55 to 285 points each. The live stream is
 young: a median of 8 detections over 17 days, few bands, and templates taken about 300 days earlier. Here model
 light curves are observed at the times, in the bands and with the noise of real pointings, and go through the
-same rules as real alerts: subtract the flux that was in the template, create an object at the first 5 sigma
-difference, then add forced photometry for later visits.
+following approximation to alert selection. Subtract the template, apply a five-sigma threshold and a fitted
+acceptance curve, then add forced photometry from the first accepted alert onward.
 
 All fluxes are nJy (AB zero point 31.4). Supernovae need `sncosmo`, binary lenses need `VBBinaryLensing`.
 
@@ -22,7 +22,11 @@ BANDS = "ugrizy"
 WAVE = dict(u=367.0, g=482.7, r=622.3, i=754.6, z=869.1, y=971.0)  # effective wavelength, nm
 C_KMS = 299792.458  # speed of light
 EXTINCTION = dict(u=4.145, g=3.237, r=2.273, i=1.684, z=1.323, y=1.088)  # A_band / E(B-V)
-ELECTRONS_PER_NJY = 1.57  # one 30 s visit
+# Effective shot-noise coefficients from bright vs faint 2026 Rubin photometry.
+# These are estimates for the experimental simulator, not instrument calibrations.
+ELECTRONS_PER_NJY = dict(u=0.21, g=1.32, r=1.17, i=0.97, z=0.61, y=0.30)
+ALERT_CHANGE_MJD = 61095.5
+TEMPLATE_SAMPLES = 2
 HC_K = 1.43878e7  # nm K
 SATURATION = 16.0  # brighter visits saturate and give no usable difference
 SECOND_LENS = 100.0  # smallest chi-square excess over a single lens for the label uLens-Binary
@@ -47,7 +51,7 @@ class Pointing:
     err: np.ndarray
     template: dict  # band -> (first, last) template date
 
-    def template_epochs(self, band: str, rng, n: int = 8) -> np.ndarray:
+    def template_epochs(self, band: str, rng, n: int = TEMPLATE_SAMPLES) -> np.ndarray:
         lo, hi = self.template.get(band, (np.nan, np.nan))
         if not np.isfinite(lo) or not np.isfinite(hi) or hi >= self.t[0] + 400:
             hi = self.t[0] - rng.uniform(60, 340)
@@ -55,25 +59,47 @@ class Pointing:
         return np.sort(rng.uniform(lo, max(hi, lo + 1e-3), n))
 
 
-def observe(p: Pointing, flux, rng, *, threshold: float = 5.0, floor: float = 0.005, forced: bool = True):
+def alert_probability(change, err, reference, mjd):
+    """Empirical acceptance *conditional* on a significant difference.
+
+    The two regimes describe the archived sample. Do not interpret the breakpoint
+    as a measured hardware or pipeline transition. The sign of the difference
+    does not enter. Large changes on a blank template saturate the contrast term.
+    """
+    amplitude = np.abs(np.asarray(change, dtype=float))
+    contrast = amplitude / np.maximum(reference, 1e-9)
+    snr = amplitude / np.maximum(err, 1e-9)
+    early = 0.82 / (1 + (0.018 / np.maximum(contrast, 1e-9)) ** 3)
+    late = 0.94 / (1 + (0.046 / np.maximum(contrast, 1e-9)) ** 5)
+    late /= 1 + (4.7 / np.maximum(snr, 1e-9)) ** 3.7
+    return np.where(np.asarray(mjd) > ALERT_CHANGE_MJD, late, early)
+
+
+def observe(p: Pointing, flux, rng, *, threshold: float = 5.0, floor: float = 0.005,
+            forced: bool = True, empirical_alerts: bool = False):
     """Difference photometry of an object whose total flux is `flux(times, band)`.
 
     Returns times, bands, difference flux, reported error and detection flag, or None without a detection.
+    The low-level default isolates the photometric threshold. Shard generation enables empirical acceptance.
     `floor` is a flux-proportional error that the pipeline does not report, as in real light curves. It makes bright
     constant stars look variable, so at least half of the detections must come from a real change.
     """
     total = np.zeros(len(p.t))
     base = np.zeros(len(p.t))
+    gain = np.empty(len(p.t))
     for b in np.unique(p.band):
         k = p.band == b
+        gain[k] = ELECTRONS_PER_NJY[b]
         total[k] = flux(p.t[k], b)
         base[k] = np.mean(flux(p.template_epochs(b, rng), b))
     if not np.isfinite(total).all() or not np.isfinite(base).all():
         return None
     good = total < njy(SATURATION)
-    err = np.sqrt(p.err ** 2 + np.clip(total, 0, None) / ELECTRONS_PER_NJY)
+    err = np.sqrt(p.err ** 2 + np.clip(total, 0, None) / gain)
     d = total - base + err * rng.standard_normal(len(total)) + floor * total * rng.standard_normal(len(total))
     seen = good & (np.abs(d) >= threshold * err)
+    if empirical_alerts:
+        seen &= rng.random(len(d)) < alert_probability(d, err, base, p.t)
     changed = seen & (np.abs(total - base) >= 3 * err)
     if not seen.any() or changed.sum() < 0.5 * seen.sum():
         return None
@@ -475,7 +501,7 @@ def simulate(label: str, count: int, pointings, weight, rng, *, min_detections: 
         where = int(rng.choice(len(pointings), p=weight))
         p = pointings[where]
         name, flux, info = make(p, rng)
-        curve = observe(p, flux, rng)
+        curve = observe(p, flux, rng, empirical_alerts=True)
         if curve is None or curve[4].sum() < min_detections or len(curve[0]) < 4:
             continue
         if name == "uLens-Binary" and second_lens_excess(curve, flux, info) < SECOND_LENS:

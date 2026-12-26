@@ -372,3 +372,41 @@ def test_training_keeps_finished_networks_and_names_the_real_data(tmp_path, monk
 def test_no_account_details_in_the_code():
     for f in (ROOT / "experimental" / "rubin_dr4").glob("*.py"):
         assert not re.search(r"\b\d{12}\b|\bsg-[0-9a-f]{8,}|\bAKIA[0-9A-Z]{16}\b", f.read_text()), f.name
+
+
+def test_empirical_alerts_are_symmetric_and_depend_on_template_and_epoch():
+    t = S.ALERT_CHANGE_MJD
+    p = S.alert_probability(np.array([10., -10., 10., 10.]), 1., np.array([100., 100., 1000., 100.]), [t, t, t, t+1])
+    assert np.isfinite(p).all() and np.all((0 <= p) & (p <= 1))
+    assert p[0] == p[1] and p[2] < p[0] and p[0] != p[3]
+    assert S.alert_probability(5., 1., 0., t+1) < S.alert_probability(10., 1., 0., t+1)
+
+
+def test_empirical_detection_keeps_later_forced_points_and_band_noise():
+    t = 61100.0 + np.arange(200)
+    bands = np.tile(['g', 'y'], 100)
+    p = S.Pointing(t, bands, np.ones(200), {b: (60700., 60800.) for b in 'gy'})
+    draws = []
+    def step(times, b):
+        if times[0] < 61000:
+            draws.append(len(times))
+        return np.where(times < 61000, 2000., 5000.)
+    obs = S.observe(p, step, np.random.default_rng(90), empirical_alerts=True)
+    assert draws == [2, 2]
+    time, band, _, err, detected = obs
+    assert detected[0] and not detected.all() and time[-1] == t[-1]
+    assert err[band == 'y'].min() > err[band == 'g'].max()
+    subset = S.observe(p, step, np.random.default_rng(90), empirical_alerts=True, forced=False)
+    np.testing.assert_array_equal(time[detected], subset[0])
+
+
+def test_selected_classes_are_part_of_the_simulation_identity(tables):
+    f = Fake()
+    classes = ['uLens-Single', 'uLens-Binary', 'EB']
+    launch(f, tables, classes=classes)
+    assert all('--classes uLens-Single uLens-Binary EB --out' in x['UserData'] for x in f.started)
+    with pytest.raises(ValueError, match='other options'):
+        launch(f, tables, classes=['EB'])
+    for bad in ([], ['unknown'], ['EB', 'EB'], ['EB; false']):
+        with pytest.raises(ValueError, match='distinct'):
+            launch(Fake(), tables, classes=bad)

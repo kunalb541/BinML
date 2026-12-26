@@ -25,6 +25,7 @@ import io
 import json
 import os
 import re
+import shlex
 import sys
 import tarfile
 from pathlib import Path
@@ -70,16 +71,28 @@ def bundle(visits: str, patches: str) -> bytes:
     return out.getvalue()
 
 
-def settings(visits: str, patches: str, shards: int, scale: float, seed: int) -> dict:
+def selected_classes(classes) -> list[str] | None:
+    """Only known, unique class names can become shard arguments."""
+    if classes is None:
+        return None
+    from experimental.rubin_dr4.simulate import COUNTS
+    if not classes or isinstance(classes, str) or any(c not in COUNTS for c in classes) or len(set(classes)) != len(classes):
+        raise ValueError("Expected one or more distinct Rubin classes")
+    return list(classes)
+
+
+def settings(visits: str, patches: str, shards: int, scale: float, seed: int, classes=None) -> dict:
     """Everything that decides the content of the shards."""
     h = hashlib.sha256()
     for name, f in inputs(visits, patches).items():
         h.update(f"{name}:{hashlib.sha256(f.read_bytes()).hexdigest()};".encode())
-    return dict(shards=shards, scale=scale, seed=seed, inputs=h.hexdigest())
+    return dict(shards=shards, scale=scale, seed=seed, inputs=h.hexdigest(), classes=selected_classes(classes))
 
 
-def user_data(store: str, run: str, node: int, todo, shards: int, scale: float, seed: int, minutes: int) -> str:
+def user_data(store: str, run: str, node: int, todo, shards: int, scale: float, seed: int, minutes: int, classes=None) -> str:
     """Start-up script of one machine. It always ends with a shutdown, which also deletes the machine."""
+    chosen = selected_classes(classes)
+    subset = " --classes " + shlex.join(chosen) if chosen else ""
     base = f"s3://{store}/{prefix(run)}"
     return f"""#!/bin/bash
 exec > /var/log/{FOLDER}.log 2>&1
@@ -95,7 +108,7 @@ export PYTHONPATH=/opt/run OMP_NUM_THREADS=1
 for s in {' '.join(str(k) for k in todo)}; do
   f=$(printf 'shard_%04d.npz' $s)
   timeout {minutes * 60} python3.11 -m experimental.rubin_dr4.make_shard --visits visits.parquet --patches patches.parquet \\
-    --shard $s --shards {shards} --scale {scale} --seed {seed} --workers $(nproc) --out $f \\
+    --shard $s --shards {shards} --scale {scale} --seed {seed} --workers $(nproc){subset} --out $f \\
     && aws s3 cp $f {base}/shards/$f && aws s3 cp $f.json {base}/shards/$f.json
 done
 """
@@ -128,14 +141,15 @@ def machines(ec2, run: str) -> list:
 
 
 def launch(s3, ec2, ssm, store: str, run: str, visits: str, patches: str, *, nodes: int, shards: int, scale: float, seed: int,
-           minutes: int, role: str) -> dict:
+           minutes: int, role: str, classes=None) -> dict:
+    classes = selected_classes(classes)
     if not 1 <= nodes <= MAX_NODES:
         raise ValueError(f"nodes must be 1 to {MAX_NODES}")
     if not 5 <= minutes <= 120:
         raise ValueError("minutes must be 5 to 120")
     if machines(ec2, run):
         raise RuntimeError("This run already has machines")
-    have, want, before = finished(s3, store, run), settings(visits, patches, shards, scale, seed), saved_settings(s3, store, run)
+    have, want, before = finished(s3, store, run), settings(visits, patches, shards, scale, seed, classes), saved_settings(s3, store, run)
     if (have or before) and before != want:
         raise ValueError("This run was made with other options or other code. Choose a new run name")
     todo = [k for k in range(shards) if shard_name(k) not in have]
@@ -154,7 +168,7 @@ def launch(s3, ec2, ssm, store: str, run: str, visits: str, patches: str, *, nod
                 BlockDeviceMappings=[dict(DeviceName="/dev/xvda", Ebs=dict(VolumeSize=16, VolumeType="gp3", DeleteOnTermination=True))],
                 TagSpecifications=[dict(ResourceType="instance", Tags=[dict(Key="Name", Value=f"{FOLDER}-{run}-{node}"),
                                                                        dict(Key="Project", Value=FOLDER), dict(Key="Run", Value=run)])],
-                UserData=user_data(store, run, node, todo[node::nodes], shards, scale, seed, minutes))
+                UserData=user_data(store, run, node, todo[node::nodes], shards, scale, seed, minutes, classes))
         except Exception as e:  # no capacity or the spot limit. The machines that did start go on, so report them
             problem = f"{type(e).__name__}: {e}"
             break
@@ -187,6 +201,7 @@ def main(argv=None):
     a.add_argument("--nodes", type=int, default=4)
     a.add_argument("--shards", type=int, default=16)
     a.add_argument("--scale", type=float, default=2.0, help="1 is about 57,000 objects")
+    a.add_argument("--classes", nargs="+", help="simulate only these classes, in the given order")
     a.add_argument("--seed", type=int, default=11)
     a.add_argument("--minutes", type=int, default=45, help="each machine switches off after this long, finished or not")
     a.add_argument("--role", default=os.environ.get("BINML_V2_PROFILE", "roman-binml-v2-worker"))
@@ -199,7 +214,7 @@ def main(argv=None):
     store = bucket()
     if o.action == "launch":
         r = launch(s3, ec2, ssm, store, o.run, o.visits, o.patches, nodes=o.nodes, shards=o.shards, scale=o.scale, seed=o.seed,
-                   minutes=o.minutes, role=o.role)
+                   minutes=o.minutes, role=o.role, classes=o.classes)
         print(json.dumps(r))
         if r.get("problem"):
             raise SystemExit(1)
