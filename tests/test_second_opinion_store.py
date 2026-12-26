@@ -197,3 +197,28 @@ def test_web_opt_in_and_questionable_candidates(tmp_path, monkeypatch):
             assert client.get(BASE + route + "?sn_agreement=true&prior_mode=balanced").status_code == 422
         rows = client.get(BASE + "/alerts?dashboard=true&compact=true&prior_mode=plasticc").json()["alerts"]
         assert all(r["display_category_prob"] == pytest.approx(.85) and "second_opinion_category" not in r for r in rows)
+
+
+def test_opinion_yields_to_another_database_writer(tmp_path):
+    path = str(tmp_path / "busy.db")
+    with closing(LSSTAlertStore(path)) as store, closing(sqlite3.connect(path)) as writer:
+        seed(store)
+        row, = store.pending_second_opinions(1, 0)
+        writer.execute("BEGIN IMMEDIATE")
+        assert not store.save_second_opinion(row, READY)
+        writer.rollback()
+        assert store.pending_second_opinions(1, 0) == [row]
+        assert store.save_second_opinion(row, READY)
+        assert detail(store)["second_opinion"]["category"] == "Supernova"
+
+
+def test_opinion_skips_a_busy_local_writer_but_reports_sql_errors(db):
+    from concurrent.futures import ThreadPoolExecutor
+
+    seed(db)
+    row, = db.pending_second_opinions(1, 0)
+    with ThreadPoolExecutor(max_workers=1) as pool, db._write_lock:
+        assert pool.submit(db.save_second_opinion, row, READY).result(timeout=2) is False
+    db._exec_write(lambda c: c.execute("DROP TABLE lsst_second_opinion"))
+    with pytest.raises(sqlite3.OperationalError, match="no such table"):
+        db.save_second_opinion(row, READY)

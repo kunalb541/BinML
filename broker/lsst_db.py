@@ -261,17 +261,21 @@ class LSSTAlertStore:
             self._mem_con.create_function("merged_tns_type", 4, merged_tns_type)
         self._init_schema()
 
-    def _connect_rw(self) -> sqlite3.Connection:
+    def _connect_rw(self, *, timeout: float = 30.0) -> sqlite3.Connection:
         if self._is_memory:
             assert self._mem_con is not None
             return self._mem_con
-        con = sqlite3.connect(self.db_path, timeout=30.0, check_same_thread=False)
-        con.create_function("merged_tns_type", 4, merged_tns_type)
-        con.row_factory = sqlite3.Row
-        con.execute("PRAGMA journal_mode=WAL;")
-        con.execute("PRAGMA synchronous=NORMAL;")
-        con.execute("PRAGMA journal_size_limit=67108864;")
-        con.execute("PRAGMA cache_size=-4000;")
+        con = sqlite3.connect(self.db_path, timeout=timeout, check_same_thread=False)
+        try:
+            con.create_function("merged_tns_type", 4, merged_tns_type)
+            con.row_factory = sqlite3.Row
+            con.execute("PRAGMA journal_mode=WAL;")
+            con.execute("PRAGMA synchronous=NORMAL;")
+            con.execute("PRAGMA journal_size_limit=67108864;")
+            con.execute("PRAGMA cache_size=-4000;")
+        except Exception:
+            con.close()
+            raise
         return con
 
     def _ro(self) -> sqlite3.Connection:
@@ -287,16 +291,27 @@ class LSSTAlertStore:
                 return fn(self._ro())
         return fn(self._ro())
 
-    def _exec_write(self, fn):
-        """Run a short, serialized transaction. Never hold this during external I/O."""
-        with self._write_lock:
-            con = self._connect_rw()
+    def _exec_write(self, fn, *, opportunistic=False):
+        """Never let optional opinion saves queue behind the primary writer."""
+        if not self._write_lock.acquire(blocking=not opportunistic):
+            return False
+        try:
+            con = self._connect_rw(timeout=0.0) if opportunistic else self._connect_rw()
             try:
                 with con:
                     return fn(con)
             finally:
                 if not self._is_memory:
                     con.close()
+        except sqlite3.OperationalError as exc:
+            # Python 3.10 has no sqlite_errorcode. Only defer lock contention.
+            if opportunistic and str(exc).lower().startswith(
+                ("database is locked", "database table is locked", "database schema is locked")
+            ):
+                return False
+            raise
+        finally:
+            self._write_lock.release()
 
     def close(self) -> None:
         with self._write_lock:
@@ -864,7 +879,7 @@ class LSSTAlertStore:
                 model=excluded.model, answer=excluded.answer, category=excluded.category,
                 gaia=COALESCE(excluded.gaia, gaia), due=excluded.due, failures=excluded.failures
             WHERE model<>excluded.model OR answer IS NULL
-        """, params).rowcount == 1)
+        """, params).rowcount == 1, opportunistic=True)
 
     _PENDING = """lc_blob IS NOT NULL AND top_class_sky <> 'Flat'
                   AND ra_deg IS NOT NULL AND dec_deg IS NOT NULL
