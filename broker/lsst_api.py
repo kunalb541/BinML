@@ -88,6 +88,10 @@ log = logging.getLogger(__name__)
 LSST_BAND_TO_FID = {"u": 1, "g": 2, "r": 3, "i": 4, "z": 5, "y": 6}
 LSST_FID_TO_BAND = {v: k for k, v in LSST_BAND_TO_FID.items()}
 _ALERT_SORT_PATTERN = "^(latest_mjd|n_obs|n_alerts|top_prob|ood|jsd)$"
+_DASHBOARD_DESCRIPTION = (
+    "Use dashboard labels and filters. Flat includes up to three valid model inputs. "
+    "Stale refinements are marked Earlier score. The list and CSV add display_class and retain raw scores."
+)
 _ALERT_SORT_DESCRIPTION = (
     "n_alerts ranks by reported DIA detections in the available history, excluding forced photometry. "
     "n_obs ranks by valid observations in the base model sequence."
@@ -395,6 +399,7 @@ def build_lsst_router(
     @router.get("/alerts")
     def lsst_list_alerts(
         prior_mode: str = Query("sky", pattern="^(sky|plasticc|balanced)$"),
+        dashboard: bool = Query(False, description=_DASHBOARD_DESCRIPTION),
         top_class: Optional[str] = Query(None),
         domain: Optional[str] = Query(None, pattern="^(galactic|extragalactic)$"),
         ood_only: bool = Query(False),
@@ -415,6 +420,7 @@ def build_lsst_router(
         clean_search = clean_search or None
         items = store.list_alerts(
             prior_mode=prior_mode,
+            dashboard=dashboard,
             top_class=top_class,
             domain=domain,
             ood_only=ood_only,
@@ -433,6 +439,7 @@ def build_lsst_router(
         )
         total = store.count_alerts(
             prior_mode=prior_mode,
+            dashboard=dashboard,
             top_class=top_class,
             domain=domain,
             ood_only=ood_only,
@@ -451,6 +458,7 @@ def build_lsst_router(
     @router.get("/alerts.csv")
     def lsst_export_alerts_csv(
         prior_mode: str = Query("sky", pattern="^(sky|plasticc|balanced)$"),
+        dashboard: bool = Query(False, description=_DASHBOARD_DESCRIPTION),
         top_class: Optional[str] = Query(None),
         domain: Optional[str] = Query(None, pattern="^(galactic|extragalactic)$"),
         ood_only: bool = Query(False),
@@ -471,6 +479,7 @@ def build_lsst_router(
         clean_search = clean_search or None
         items = store.list_alerts(
             prior_mode=prior_mode,
+            dashboard=dashboard,
             top_class=top_class,
             domain=domain,
             ood_only=ood_only,
@@ -493,6 +502,8 @@ def build_lsst_router(
             "top_class", "top_prob", "top_class_plasticc", "top_prob_plasticc",
             "conformal_set_size", "mahalanobis_norm_score", "epistemic_jsd", "is_class99_anomaly_candidate",
         ]
+        if dashboard:
+            cols.extend(("n_valid_obs", "display_class"))
 
         def _gen() -> Iterator[str]:
             yield "# BinML-LSST Live Rubin Observatory Alert Export (3-seed ONNX Ensemble)\n"
@@ -514,6 +525,7 @@ def build_lsst_router(
     @router.get("/feeds/alerts.atom")
     def lsst_atom_feed(
         prior_mode: str = Query("sky", pattern="^(sky|plasticc|balanced)$"),
+        dashboard: bool = Query(False, description=_DASHBOARD_DESCRIPTION),
         top_class: Optional[str] = Query(None),
         domain: Optional[str] = Query(None, pattern="^(galactic|extragalactic)$"),
         ood_only: bool = Query(False),
@@ -529,7 +541,7 @@ def build_lsst_router(
         from fastapi.responses import Response
 
         items = store.list_alerts(
-            prior_mode=prior_mode, top_class=top_class, domain=domain,
+            prior_mode=prior_mode, top_class=top_class, domain=domain, dashboard=dashboard,
             ood_only=ood_only, tns_only=tns_only, sn_only=sn_only,
             uncatalogued_only=uncatalogued_only, min_prob=min_prob,
             sort="latest_mjd", limit=limit,
@@ -549,7 +561,7 @@ def build_lsst_router(
             oid = str(ev["dia_object_id"])
             cls_v = ev["top_class_plasticc"] if prior_mode in ("plasticc", "balanced") else ev["top_class"]
             prob_v = float(ev["top_prob_plasticc"] if prior_mode in ("plasticc", "balanced") else ev["top_prob"]) * 100.0
-            cset = ev.get("conformal_set_95") or []
+            cset = ev.get("conformal_set_95_plasticc" if prior_mode in ("plasticc", "balanced") else "conformal_set_95") or []
             ra_s = f"{float(ev['ra_deg']):.5f}" if ev.get("ra_deg") is not None else "—"
             dec_s = f"{float(ev['dec_deg']):+.5f}" if ev.get("dec_deg") is not None else "—"
             tns_tag = f" · TNS {ev['tns_name']}" + (f" ({ev['tns_type']})" if ev.get("tns_type") else "") if ev.get("tns_name") else " · Uncatalogued"
@@ -557,8 +569,14 @@ def build_lsst_router(
             title = f"[{cls_v} {prob_v:.1f}%] LSST {oid}{tns_tag}"
             summary = (
                 f"RA={ra_s}, Dec={dec_s} · MJD {float(ev.get('latest_mjd') or 0):.2f} · "
-                f"{int(ev.get('n_valid_obs') or 0)} obs · 95% Conformal Set: {{{', '.join(cset[:5])}}}"
+                f"{int(ev.get('n_valid_obs') or 0)} model inputs · 95% Conformal Set: {{{', '.join(cset[:5])}}}"
             )
+            if ev.get("display_class") == "Flat":
+                title = f"[Flat] LSST {oid}{tns_tag}"
+                summary = f"RA={ra_s}, Dec={dec_s} · {ev['n_valid_obs']} model inputs · Awaiting more data"
+            elif ev.get("display_class") == "Earlier score":
+                title = f"[Earlier score] LSST {oid}{tns_tag}"
+                summary = f"RA={ra_s}, Dec={dec_s} · New observations received since the last classification"
             ev_upd = str(ev.get("updated_at") or now_iso)
             entries.append(
                 f"  <entry>\n"
@@ -1179,15 +1197,23 @@ def build_lsst_router(
         if ra is None or dec is None:
             raise HTTPException(status_code=400, detail="Alert coordinates unavailable for cross-match")
 
-        phot = store.get_lightcurve(dia_object_id)
-        enriched = await enrich_single_alert_async(row, scorer, _cat_matcher, photometry=phot)
+        # The public row may still show a previous refinement. Only the
+        # original base distribution for this curve may be used as input.
+        base = store.get_base_alert(row)
+        catalog_only = base is None or base.get("top_class") == "Flat"
+        phot = None if catalog_only else store.get_lightcurve(dia_object_id)
+        enriched = await enrich_single_alert_async(
+            base or row, None if catalog_only else scorer, _cat_matcher, photometry=phot,
+        )
         payload = enriched["payload"]
         payload["enriched_mjd"] = row.get("latest_mjd")
-        if enriched.get("score_update") is not None:
+        if catalog_only:
+            payload["catalog_only"] = True
+        elif enriched.get("score_update") is not None:
             try:
-                store.update_enrichment(
+                saved = store.update_enrichment(
                     dia_object_id,
-                    expected_alert=row,
+                    expected_alert=base,
                     score=enriched["score_update"],
                     model_stage=enriched["best_stage"],
                     enriched_mjd=row.get("latest_mjd"),
@@ -1196,6 +1222,9 @@ def build_lsst_router(
                 )
             except Exception as exc:
                 log.debug("Persist Stage-B xmatch update skipped for %s: %s", dia_object_id, exc)
+            else:
+                if not saved:
+                    raise HTTPException(status_code=409, detail="The stored score changed. Reload this object.")
         payload["catalog_review"] = catalog_review(enriched.get("score_update") or row, payload["matches"])
         return payload
 

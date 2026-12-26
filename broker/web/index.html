@@ -19,7 +19,7 @@
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" defer></script>
   <script src="https://aladin.cds.unistra.fr/AladinLite/api/v3/latest/aladin.js" defer></script>
-  <link rel="stylesheet" href="/static/styles.css?v=4.8" />
+  <link rel="stylesheet" href="/static/styles.css?v=4.9" />
 </head>
 <body>
   <div class="sky-backdrop" aria-hidden="true"></div>
@@ -154,14 +154,14 @@
           <option value="RRL">RR Lyrae (RRL)</option>
           <option value="Delta-Scuti">Delta-Scuti</option>
           <option value="EB">Eclipsing Binary (EB)</option>
-          <option value="Flat">Flat (Stage-0)</option>
+          <option value="Flat">Flat</option>
         </select>
       </div>
 
       <div class="triage-tools">
         <select id="lsstSortSelect" aria-label="Sort Rubin alerts">
-          <option value="n_obs" selected>Most observations</option>
-          <option value="n_alerts">Most alerts</option>
+          <option value="n_alerts" selected>Most alerts</option>
+          <option value="n_obs">Most model inputs</option>
           <option value="latest_mjd">Newest first</option>
           <option value="top_prob">Highest confidence</option>
           <option value="ood">Most unusual (OOD)</option>
@@ -199,8 +199,8 @@
       </div>
       <div class="class-legend-grid" id="lsstClassLegendGrid"></div>
       <div class="class-legend-footnote">
-        <span><strong>Stage-0 Detectability Gate (<code>Flat</code> vs <code>Active</code>):</strong> Constant or sub-threshold curves with no ≥ 5σ variability show <code>Flat — Needs more data points</code> with only <code>P(Flat)</code> vs <code>P(Active)</code> until real variability arrives.</span>
-        <span><strong>Transits &amp; unmodeled objects:</strong> Deep periodic dips map to <code>EB</code>, while out-of-taxonomy physics (e.g., Miras, exoplanet transits, rare artifacts) are flagged <code>Unusual (OOD)</code>.</span>
+        <span>The <strong>Stage-0 Detectability Gate</strong> can defer a classification (<code>Flat</code>) when observations are sparse or ambiguous. A variable source can also be deferred.</span>
+        <span>With three or fewer model inputs the dashboard always shows <strong>Flat</strong>. Catalog labels remain visible. The CSV separates the display class from the raw model output.</span>
       </div>
     </section>
 
@@ -216,7 +216,7 @@
     <div class="master-detail">
       <section class="panel queue-panel" aria-label="Rubin alert queue">
         <div class="queue-header">
-          <span class="queue-title">Classified Rubin Stream</span>
+          <span class="queue-title">Rubin Stream</span>
           <span class="queue-meta mono" id="lsstTableCount">Loading…</span>
         </div>
         <div class="queue-list-wrap">
@@ -410,16 +410,16 @@
                 <span class="muted mono" id="lsstProbCurveMeta">Reconstructing probabilities from stored observations</span>
               </div>
             </div>
-            <p class="muted" style="margin:0 0 6px">Each point uses photometry through that date. The replay cannot establish when a classification was issued.</p>
+            <p class="muted replay-note">Each sample uses measurements available through that date. Replay dates do not show when a classification was issued.</p>
             <div id="lsstProbCurvePlot" style="width:100%;height:185px;"></div>
-            <div id="lsstProbTimeline" style="margin-top:10px;"></div>
+            <div id="lsstProbTimeline"></div>
           </div>
 
           <!-- Step 4: Top Class Probabilities (Clean, Uncrowded) -->
-          <div class="dossier-section">
+          <div class="dossier-section" id="lsstPredictionSection">
             <div class="section-head">
               <div class="section-title-group">
-                <h2>Top Predictions</h2>
+                <h2 id="lsstPredictionTitle">Model scores</h2>
                 <span class="muted" id="lsstInspPriorLabel">Rubin sky-rate prior</span>
               </div>
               <div class="section-actions-inline">
@@ -1027,6 +1027,6 @@
   </div>
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=5.13.3" defer></script>
+  <script src="/static/app.js?v=5.13.4" defer></script>
 </body>
 </html>

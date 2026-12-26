@@ -1,5 +1,13 @@
 # Changelog
 
+## Bramhaand v2.43.2 · 26 December 2026
+
+- Most alerts is now the default Rubin order. The replay timeline places observations, threshold crossings and TNS receipt in UTC order. Deferred samples are gaps in the replay chart.
+- Dashboard v5.13.4 shows Flat for Rubin objects with at most three valid model inputs. Keep catalog matches visible and suppress class scores, replay and prediction sets on deferred objects. Keep Flat in the class menu after every status refresh.
+- Apply the display rule before filtering and pagination when `dashboard=true`. Dashboard CSV includes `display_class` alongside the original research scores. Raw API results retain their previous meaning.
+- Keep the original base score with newly accepted photometry. Automatic and manual refinements use this score once per pass. A new model deferral immediately retires the previous physical class. For historical refined records lacking an original base score, a manual refresh checks catalogs only.
+- Preserve existing photometry and the frozen models. The additive SQLite change requires no historical rescore.
+
 ## Bramhaand v2.43.1 · 26 December 2026
 
 - Dashboard v5.13.3 adds Most alerts for Rubin. Rank the available detection count independently of the capped model sequence. The list API and CSV share `sort=n_alerts` and stable tie handling.

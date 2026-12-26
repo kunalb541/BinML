@@ -7,6 +7,7 @@ zip-bomb cap on `lc_blob` decompression.
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 import math
 from pathlib import Path
@@ -19,7 +20,7 @@ import zlib
 from .lsst_retries import init_retries, queue_missing
 from .lsst_recovery import init_recovery
 from .lsst_history import init_history
-from .db import _ThreadReaders, angular_sep_deg, utc_now_iso
+from .db import _ThreadReaders, angular_sep_deg
 
 
 _DEC_COORD_RE = re.compile(
@@ -138,6 +139,32 @@ _ALERT_META_COLS = (
     "mahalanobis_norm, is_ood_95, is_ood_99, epistemic_jsd, "
     "is_class99_anomaly, model_stage, enriched_mjd, source_broker, updated_at"
 )
+
+
+# The public prediction can remain visible while a later observation awaits
+# Stage B. Keep its independent input private, separate from the public columns.
+_BASE_FIELDS = (
+    "top_class", "top_prob", "top_class_plasticc", "top_prob_plasticc",
+    "probabilities", "probabilities_plasticc", "superclass_probabilities",
+    "conformal_set_95", "conformal_set_size", "conformal_set_95_plasticc",
+    "mahalanobis_norm_score", "is_ood_95", "is_ood_99", "epistemic_jsd",
+    "is_class99_anomaly_candidate",
+)
+
+
+def _dashboard_class_sql(column: str) -> str:
+    """Return the same label for the stream, class filters, counts and export."""
+    return (f"CASE WHEN n_valid_obs <= 3 OR {column} = 'Flat' THEN 'Flat' "
+            f"WHEN enriched_mjd < latest_mjd THEN 'Earlier score' ELSE {column} END")
+
+
+def _alert_timestamp() -> str:
+    # Two packets or a promotion can race within the same whole second.
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _base_json(score: Dict[str, Any]) -> str:
+    return json.dumps({key: score[key] for key in _BASE_FIELDS}, separators=(",", ":"))
 
 
 def _compress_json(obj: Any) -> bytes:
@@ -285,6 +312,7 @@ class LSSTAlertStore:
                         model_stage TEXT NOT NULL DEFAULT 'v2.1',
                         enriched_mjd REAL,
                         enrich_json TEXT,
+                        base_score_json TEXT,
                         source_broker TEXT NOT NULL DEFAULT '',
                         lc_blob BLOB,
                         updated_at TEXT NOT NULL
@@ -305,6 +333,7 @@ class LSSTAlertStore:
                     ("model_stage", "TEXT NOT NULL DEFAULT 'v2.1'"),
                     ("enriched_mjd", "REAL"),
                     ("enrich_json", "TEXT"),
+                    ("base_score_json", "TEXT"),
                     ("source_broker", "TEXT NOT NULL DEFAULT ''"),
                 ):
                     if col_name not in existing_cols:
@@ -363,7 +392,7 @@ class LSSTAlertStore:
     def _write_alert(con, dia_object_id, score, live_meta, raw_photometry, fink_tag,
                      *, model_stage=None, enriched_mjd=None, enrich_payload=None,
                      source_broker=None, only_if_newer=False):
-        now = utc_now_iso()
+        now = _alert_timestamp()
         blob = _compress_json(_cap_photometry(raw_photometry)) if raw_photometry is not None else None
         stage = str(model_stage or score.get("model_stage") or "v2.1")
         e_mjd = enriched_mjd
@@ -378,17 +407,31 @@ class LSSTAlertStore:
                 broker_src = "fink"
             elif fink_lbl.startswith("ANTARES:") or tag_s.startswith("antares:") or tag_s:
                 broker_src = "antares"
-        update_score_cond = (
-            "(excluded.model_stage LIKE 'v9%' "
-            # A completed base-only attempt must not permanently freeze a Flat alert.
-            "OR (lsst_alerts.model_stage = 'v9.1-base' AND excluded.top_class_sky <> 'Flat' "
-            "AND excluded.lc_blob IS NOT NULL AND (excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9) "
-            "OR (excluded.latest_mjd = lsst_alerts.latest_mjd AND excluded.n_valid_obs > lsst_alerts.n_valid_obs))) "
-            "OR (COALESCE(lsst_alerts.model_stage, 'v2.1') NOT LIKE 'v9%' AND ("
-            "excluded.n_valid_obs >= lsst_alerts.n_valid_obs "
-            "OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9)) "
-            "OR abs(length(excluded.probs_sky_json) - length(lsst_alerts.probs_sky_json)) > 60)))"
-        )
+        # Never pair a score with a different curve. At the model token cap,
+        # additional real visits can increase coverage without changing n_valid.
+        accept_input = """(
+            (excluded.lc_blob IS NOT NULL OR lsst_alerts.lc_blob IS NULL)
+            AND (excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9)
+              OR (excluded.latest_mjd IS lsst_alerts.latest_mjd AND (
+                (lsst_alerts.lc_blob IS NULL AND excluded.lc_blob IS NOT NULL)
+                OR excluded.n_valid_obs > lsst_alerts.n_valid_obs
+                OR (excluded.n_valid_obs = lsst_alerts.n_valid_obs AND (
+                    COALESCE(lsst_alerts.model_stage, 'v2.1') NOT LIKE 'v9%'
+                    OR excluded.n_dia_sources + excluded.n_forced_sources
+                       > lsst_alerts.n_dia_sources + lsst_alerts.n_forced_sources
+                ))
+              ))
+            )
+        )"""
+        # Only retain an earlier physics result while a new *active* epoch
+        # waits for fusion. Flat has no class vector. A richer history at
+        # the same MJD must invalidate the old epoch-keyed payload immediately.
+        update_score_cond = f"""({accept_input} AND (
+            lsst_alerts.model_stage IS NOT 'v9.1'
+            OR excluded.model_stage <> 'v2.1'
+            OR excluded.top_class_sky = 'Flat'
+            OR excluded.latest_mjd IS lsst_alerts.latest_mjd
+        ))"""
         if only_if_newer:
             # Recheck under a write lock in case a newer alert arrived
             # between fetching a missing locus and completing its score.
@@ -416,29 +459,18 @@ class LSSTAlertStore:
                 conformal_set_sky_json, conformal_set_size_sky, conformal_set_pl_json,
                 mahalanobis_norm, is_ood_95, is_ood_99, epistemic_jsd,
                 is_class99_anomaly, model_stage, enriched_mjd, enrich_json,
-                source_broker, lc_blob, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                source_broker, lc_blob, updated_at, base_score_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(dia_object_id) DO UPDATE SET
                 ra_deg=COALESCE(excluded.ra_deg, lsst_alerts.ra_deg),
                 dec_deg=COALESCE(excluded.dec_deg, lsst_alerts.dec_deg),
-                latest_mjd=CASE
-                    WHEN excluded.latest_mjd IS NOT NULL AND (lsst_alerts.latest_mjd IS NULL OR excluded.latest_mjd >= lsst_alerts.latest_mjd)
-                    THEN excluded.latest_mjd ELSE lsst_alerts.latest_mjd END,
+                latest_mjd=CASE WHEN {accept_input} THEN excluded.latest_mjd ELSE lsst_alerts.latest_mjd END,
                 first_mjd=CASE
-                    WHEN excluded.first_mjd IS NOT NULL AND (lsst_alerts.first_mjd IS NULL OR excluded.first_mjd <= lsst_alerts.first_mjd)
+                    WHEN {accept_input} AND excluded.first_mjd IS NOT NULL AND (lsst_alerts.first_mjd IS NULL OR excluded.first_mjd <= lsst_alerts.first_mjd)
                     THEN excluded.first_mjd ELSE lsst_alerts.first_mjd END,
-                n_dia_sources=CASE
-                    WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
-                          OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9)))
-                    THEN excluded.n_dia_sources ELSE lsst_alerts.n_dia_sources END,
-                n_forced_sources=CASE
-                    WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
-                          OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9)))
-                    THEN excluded.n_forced_sources ELSE lsst_alerts.n_forced_sources END,
-                n_valid_obs=CASE
-                    WHEN (excluded.n_valid_obs >= lsst_alerts.n_valid_obs
-                          OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9)))
-                    THEN excluded.n_valid_obs ELSE lsst_alerts.n_valid_obs END,
+                n_dia_sources=CASE WHEN {accept_input} THEN excluded.n_dia_sources ELSE lsst_alerts.n_dia_sources END,
+                n_forced_sources=CASE WHEN {accept_input} THEN excluded.n_forced_sources ELSE lsst_alerts.n_forced_sources END,
+                n_valid_obs=CASE WHEN {accept_input} THEN excluded.n_valid_obs ELSE lsst_alerts.n_valid_obs END,
                 fink_tag=CASE WHEN excluded.fink_tag != '' THEN excluded.fink_tag ELSE lsst_alerts.fink_tag END,
                 source_broker=CASE WHEN excluded.source_broker != '' THEN excluded.source_broker ELSE lsst_alerts.source_broker END,
                 hostgal_photoz=COALESCE(excluded.hostgal_photoz, lsst_alerts.hostgal_photoz),
@@ -469,17 +501,23 @@ class LSSTAlertStore:
                 epistemic_jsd=CASE WHEN {update_score_cond} THEN excluded.epistemic_jsd ELSE lsst_alerts.epistemic_jsd END,
                 is_class99_anomaly=CASE WHEN {update_score_cond} THEN excluded.is_class99_anomaly ELSE lsst_alerts.is_class99_anomaly END,
                 model_stage=CASE WHEN {update_score_cond} THEN excluded.model_stage ELSE COALESCE(lsst_alerts.model_stage, excluded.model_stage) END,
-                enriched_mjd=CASE WHEN {update_score_cond} THEN excluded.enriched_mjd
-                    ELSE COALESCE(excluded.enriched_mjd, lsst_alerts.enriched_mjd) END,
-                enrich_json=CASE WHEN {update_score_cond} THEN excluded.enrich_json
-                    ELSE COALESCE(excluded.enrich_json, lsst_alerts.enrich_json) END,
-                lc_blob=CASE
-                    WHEN excluded.lc_blob IS NOT NULL AND (
-                        lsst_alerts.lc_blob IS NULL
-                        OR excluded.n_valid_obs >= lsst_alerts.n_valid_obs
-                        OR (excluded.latest_mjd IS NOT NULL AND excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9))
-                    ) THEN excluded.lc_blob ELSE lsst_alerts.lc_blob END,
+                enriched_mjd=CASE WHEN {update_score_cond} THEN excluded.enriched_mjd ELSE lsst_alerts.enriched_mjd END,
+                enrich_json=CASE WHEN {update_score_cond} THEN excluded.enrich_json ELSE lsst_alerts.enrich_json END,
+                lc_blob=CASE WHEN {accept_input} THEN excluded.lc_blob ELSE lsst_alerts.lc_blob END,
+                base_score_json=CASE WHEN {accept_input} THEN excluded.base_score_json ELSE lsst_alerts.base_score_json END,
                 updated_at=excluded.updated_at
+            -- An older packet or a different same-coverage replay must not
+            -- move the source. Allow metadata corrections on identical inputs.
+            WHERE {accept_input} OR (
+                excluded.latest_mjd IS lsst_alerts.latest_mjd
+                AND excluded.first_mjd IS lsst_alerts.first_mjd
+                AND excluded.n_valid_obs = lsst_alerts.n_valid_obs
+                AND excluded.n_dia_sources = lsst_alerts.n_dia_sources
+                AND excluded.n_forced_sources = lsst_alerts.n_forced_sources
+                AND excluded.source_broker IN ('', lsst_alerts.source_broker)
+                AND excluded.base_score_json = lsst_alerts.base_score_json
+                AND excluded.lc_blob = lsst_alerts.lc_blob
+            )
             """,
             (
                 str(dia_object_id),
@@ -521,6 +559,7 @@ class LSSTAlertStore:
                 broker_src,
                 blob,
                 now,
+                _base_json(score) if stage == "v2.1" and blob is not None else None,
             ),
         )
         if only_if_newer:
@@ -607,16 +646,26 @@ class LSSTAlertStore:
         expected_alert: Optional[Dict[str, Any]] = None,
     ) -> bool:
         """A split can move the epoch backwards or change membership at the same epoch."""
-        now = utc_now_iso()
+        now = _alert_timestamp()
         meta = catalog_meta or {}
         expected = expected_alert or {}
         e_json = json.dumps(enrich_payload, separators=(",", ":")) if enrich_payload is not None else None
         with self._write_lock:
             con = self._connect_rw()
             try:
+                # A legacy raw row already has its exact base in the public
+                # columns. Save it on first promotion, never from fused rows.
+                con.execute("BEGIN IMMEDIATE")
+                legacy = con.execute(f"""
+                    SELECT {_ALERT_META_COLS} FROM lsst_alerts
+                    WHERE dia_object_id=? AND base_score_json IS NULL
+                        AND COALESCE(model_stage, 'v2.1') = 'v2.1'
+                """, (str(dia_object_id),)).fetchone()
+                base = _base_json(self._row_to_dict(legacy)) if legacy else None
                 result = con.execute(
                     """
                     UPDATE lsst_alerts SET
+                        base_score_json = COALESCE(base_score_json, ?),
                         top_class_sky = ?,
                         top_prob_sky = ?,
                         top_class_pl = ?,
@@ -644,11 +693,13 @@ class LSSTAlertStore:
                     WHERE dia_object_id = ?
                       AND latest_mjd IS ?
                       AND (? OR (ra_deg IS ? AND dec_deg IS ? AND n_dia_sources IS ?
+                                 AND n_valid_obs IS ? AND n_forced_sources IS ?
                                  AND first_mjd IS ? AND updated_at IS ?))
-                      AND NOT (model_stage = 'v9.1' AND enriched_mjd >= latest_mjd - 1e-4
+                      AND NOT (model_stage = 'v9.1' AND enriched_mjd >= latest_mjd
                                AND ? <> 'v9.1' AND enriched_mjd IS NOT NULL AND latest_mjd IS NOT NULL)
                     """,
                     (
+                        base,
                         str(score["top_class"]),
                         float(score["top_prob"]),
                         str(score["top_class_plasticc"]),
@@ -675,6 +726,7 @@ class LSSTAlertStore:
                         now,
                         str(dia_object_id), enriched_mjd, expected_alert is None,
                         expected.get("ra_deg"), expected.get("dec_deg"), expected.get("n_dia_sources"),
+                        expected.get("n_valid_obs"), expected.get("n_forced_sources"),
                         expected.get("first_mjd"), expected.get("updated_at"), str(model_stage),
                     ),
                 )
@@ -682,14 +734,18 @@ class LSSTAlertStore:
                     queue_missing(con, str(dia_object_id), enrich_payload)
                 con.commit()
                 return result.rowcount == 1
+            except Exception:
+                con.rollback()
+                raise
             finally:
                 if not self._is_memory:
                     con.close()
 
     _PENDING = """lc_blob IS NOT NULL AND top_class_sky <> 'Flat'
                   AND ra_deg IS NOT NULL AND dec_deg IS NOT NULL
+                  AND (COALESCE(model_stage, 'v2.1') = 'v2.1' OR base_score_json IS NOT NULL)
                   AND (model_stage IS NULL OR model_stage NOT LIKE ?
-                       OR enriched_mjd IS NULL OR latest_mjd > enriched_mjd + 1e-4)"""
+                       OR enriched_mjd IS NULL OR latest_mjd > enriched_mjd)"""
 
     def pending_enrichment_count(self) -> int:
         return self._exec_read(lambda con: con.execute(
@@ -710,7 +766,7 @@ class LSSTAlertStore:
             def select(direction, n):
                 return con.execute(
                     f"""
-                    SELECT {_ALERT_META_COLS} FROM lsst_alerts
+                    SELECT {_ALERT_META_COLS}, base_score_json FROM lsst_alerts
                     WHERE {self._PENDING}
                     ORDER BY latest_mjd {direction} LIMIT ?
                     """, (like_pat, n),
@@ -722,8 +778,32 @@ class LSSTAlertStore:
                 oldest = select("ASC", cap // 4)
                 ids = {r["dia_object_id"] for r in oldest}
                 rows = [r for r in rows if r["dia_object_id"] not in ids][:cap-len(oldest)] + oldest
-            return [self._row_to_dict(r) for r in rows]
+            return [base for r in rows if (base := self._base_alert(r)) is not None]
         return self._exec_read(_q)
+
+    @classmethod
+    def _base_alert(cls, record: sqlite3.Row) -> Optional[Dict[str, Any]]:
+        row = cls._row_to_dict(record)
+        if (row["model_stage"] or "v2.1") != "v2.1":
+            if record["base_score_json"] is None:
+                return None
+            base = json.loads(record["base_score_json"])
+            row.update({key: base[key] for key in _BASE_FIELDS})
+        row["model_stage"] = "v2.1"
+        return row
+
+    def get_base_alert(self, row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Get the raw score for this exact alert snapshot, never a previous refinement."""
+        record = self._exec_read(lambda con: con.execute(
+            f"SELECT {_ALERT_META_COLS}, base_score_json FROM lsst_alerts WHERE dia_object_id=?",
+            (str(row["dia_object_id"]),),
+        ).fetchone())
+        if record is None or any(record[key] != row.get(key) for key in (
+            "latest_mjd", "first_mjd", "updated_at", "ra_deg", "dec_deg",
+            "n_dia_sources", "n_forced_sources", "n_valid_obs", "enriched_mjd",
+        )):
+            return None
+        return self._base_alert(record)
 
     def get_enrich_payload(self, dia_object_id: str) -> Optional[Dict[str, Any]]:
         """Return persisted Stage-B enrichment bundle JSON if available."""
@@ -790,6 +870,7 @@ class LSSTAlertStore:
         self,
         *,
         prior_mode: str = "sky",
+        dashboard: bool = False,
         top_class: Optional[str] = None,
         domain: Optional[str] = None,
         ood_only: bool = False,
@@ -802,8 +883,11 @@ class LSSTAlertStore:
         ra: Optional[float] = None,
         dec: Optional[float] = None,
         radius: Optional[float] = None,
-    ) -> Tuple[str, List[Any], Optional[Tuple[float, float, float]]]:
+    ) -> Tuple[str, List[Any], Optional[Tuple[float, float, float]], str]:
         cls_col = "top_class_pl" if prior_mode in ("plasticc", "balanced") else "top_class_sky"
+        if dashboard:
+            # Apply before filtering and pagination, without changing the stored prediction.
+            cls_col = _dashboard_class_sql(cls_col)
         prob_col = "top_prob_pl" if prior_mode in ("plasticc", "balanced") else "top_prob_sky"
         clauses = ["1=1"]
         params: List[Any] = []
@@ -833,6 +917,8 @@ class LSSTAlertStore:
             ph = ",".join("?" for _ in LSST_EXTRAGALACTIC_CLASSES)
             clauses.append(f"{cls_col} IN ({ph})")
             params.extend(LSST_EXTRAGALACTIC_CLASSES)
+        if dashboard and (ood_only or min_prob is not None):
+            clauses.append(f"{cls_col} NOT IN ('Flat', 'Earlier score')")
         if ood_only:
             clauses.append("is_class99_anomaly = 1")
         if tns_only:
@@ -871,12 +957,13 @@ class LSSTAlertStore:
             clauses.append("(dia_object_id LIKE ? OR COALESCE(tns_name, '') LIKE ? OR COALESCE(tns_type, '') LIKE ? OR COALESCE(simbad_otype, '') LIKE ? OR COALESCE(fink_main_label, '') LIKE ?)")
             params.extend([like, like, like, like, like])
 
-        return " AND ".join(clauses), params, cone
+        return " AND ".join(clauses), params, cone, cls_col
 
     def list_alerts(
         self,
         *,
         prior_mode: str = "sky",
+        dashboard: bool = False,
         top_class: Optional[str] = None,
         domain: Optional[str] = None,
         ood_only: bool = False,
@@ -894,17 +981,28 @@ class LSSTAlertStore:
         offset: int = 0,
     ) -> List[Dict[str, Any]]:
         prob_col = "top_prob_pl" if prior_mode in ("plasticc", "balanced") else "top_prob_sky"
-        where_sql, params, cone = self._build_filter_sql(
-            prior_mode=prior_mode, top_class=top_class, domain=domain,
+        where_sql, params, cone, cls_col = self._build_filter_sql(
+            prior_mode=prior_mode, dashboard=dashboard, top_class=top_class, domain=domain,
             ood_only=ood_only, tns_only=tns_only, sn_only=sn_only,
             uncatalogued_only=uncatalogued_only, min_prob=min_prob,
             tag=tag, search=search, ra=ra, dec=dec, radius=radius,
         )
+        columns = _ALERT_META_COLS
+        if dashboard:
+            columns += f", {cls_col} AS display_class"
+
+        def serialize(row: sqlite3.Row) -> Dict[str, Any]:
+            item = self._row_to_dict(row)
+            if dashboard:
+                item["display_class"] = row["display_class"]
+            return item
+
         sort_map = {
             "latest_mjd": "latest_mjd DESC",
             "n_obs": "n_valid_obs DESC, latest_mjd DESC",
             "n_alerts": "n_dia_sources DESC, latest_mjd DESC, dia_object_id ASC",
-            "top_prob": f"{prob_col} DESC",
+            "top_prob": (f"CASE WHEN display_class NOT IN ('Flat', 'Earlier score') THEN {prob_col} END DESC, "
+                         "latest_mjd DESC, dia_object_id ASC" if dashboard else f"{prob_col} DESC"),
             "ood": "mahalanobis_norm DESC, epistemic_jsd DESC",
             "jsd": "epistemic_jsd DESC",
         }
@@ -913,25 +1011,26 @@ class LSSTAlertStore:
         off = max(0, int(offset))
         if cone is not None:
             c_ra, c_dec, c_rad = cone
-            sql = f"SELECT {_ALERT_META_COLS} FROM lsst_alerts WHERE {where_sql} ORDER BY {order_sql}"
+            sql = f"SELECT {columns} FROM lsst_alerts WHERE {where_sql} ORDER BY {order_sql}"
             rows = self._exec_read(lambda con: con.execute(sql, params).fetchall())
             matched = []
             for r in rows:
                 sep = angular_sep_deg(c_ra, c_dec, float(r["ra_deg"]), float(r["dec_deg"]))
                 if sep <= c_rad:
-                    d = self._row_to_dict(r)
+                    d = serialize(r)
                     d["sep_arcsec"] = round(sep * 3600.0, 2)
                     matched.append(d)
             return matched[off : off + lim]
-        sql = f"SELECT {_ALERT_META_COLS} FROM lsst_alerts WHERE {where_sql} ORDER BY {order_sql} LIMIT ? OFFSET ?"
+        sql = f"SELECT {columns} FROM lsst_alerts WHERE {where_sql} ORDER BY {order_sql} LIMIT ? OFFSET ?"
         params_q = list(params) + [lim, off]
         rows = self._exec_read(lambda con: con.execute(sql, params_q).fetchall())
-        return [self._row_to_dict(r) for r in rows]
+        return [serialize(r) for r in rows]
 
     def count_alerts(
         self,
         *,
         prior_mode: str = "sky",
+        dashboard: bool = False,
         top_class: Optional[str] = None,
         domain: Optional[str] = None,
         ood_only: bool = False,
@@ -945,8 +1044,8 @@ class LSSTAlertStore:
         dec: Optional[float] = None,
         radius: Optional[float] = None,
     ) -> int:
-        where_sql, params, cone = self._build_filter_sql(
-            prior_mode=prior_mode, top_class=top_class, domain=domain,
+        where_sql, params, cone, _ = self._build_filter_sql(
+            prior_mode=prior_mode, dashboard=dashboard, top_class=top_class, domain=domain,
             ood_only=ood_only, tns_only=tns_only, sn_only=sn_only,
             uncatalogued_only=uncatalogued_only, min_prob=min_prob,
             tag=tag, search=search, ra=ra, dec=dec, radius=radius,
@@ -1110,7 +1209,33 @@ class LSSTAlertStore:
         exg_set = set(LSST_EXTRAGALACTIC_CLASSES)
 
         def _q(con: sqlite3.Connection) -> Dict[str, Any]:
-            tot = int(con.execute("SELECT COUNT(*) FROM lsst_alerts").fetchone()[0])
+            # Group both priors together. Sparse rows need only the n_valid_obs
+            # index, and the total and display counts share one SQLite snapshot.
+            dashboard_counts = {
+                prior: dict(galactic_count=0, extragalactic_count=0, class99_ood_candidates=0, flat_count=0)
+                for prior in ("sky", "plasticc")
+            }
+            tot = 0
+            for sky, pl, n, anomalies in con.execute(f"""
+                SELECT {_dashboard_class_sql('top_class_sky')}, {_dashboard_class_sql('top_class_pl')},
+                       COUNT(*), SUM(is_class99_anomaly = 1)
+                FROM lsst_alerts WHERE n_valid_obs > 3 GROUP BY 1, 2
+                UNION ALL
+                SELECT 'Flat', 'Flat', COUNT(*), 0 FROM lsst_alerts WHERE n_valid_obs <= 3
+            """):
+                tot += n
+                for prior, label in (("sky", sky), ("plasticc", pl)):
+                    counts = dashboard_counts[prior]
+                    if label == "Flat":
+                        counts["flat_count"] += n
+                        continue
+                    if label == "Earlier score":
+                        continue
+                    counts["class99_ood_candidates"] += anomalies
+                    if label in gal_set:
+                        counts["galactic_count"] += n
+                    elif label in exg_set:
+                        counts["extragalactic_count"] += n
             c99 = int(con.execute("SELECT COUNT(*) FROM lsst_alerts WHERE is_class99_anomaly = 1").fetchone()[0])
             tns = int(con.execute("SELECT COUNT(*) FROM lsst_alerts WHERE tns_name IS NOT NULL AND tns_name != ''").fetchone()[0])
             max_mjd = con.execute("SELECT MAX(latest_mjd) FROM lsst_alerts").fetchone()[0]
@@ -1126,9 +1251,9 @@ class LSSTAlertStore:
             progress = con.execute(f"""
                 SELECT COUNT(*),
                     COUNT(CASE WHEN model_stage = 'v9.1' AND enriched_mjd IS NOT NULL
-                          AND (latest_mjd IS NULL OR latest_mjd <= enriched_mjd + 1e-4) THEN 1 END),
+                          AND (latest_mjd IS NULL OR latest_mjd <= enriched_mjd) THEN 1 END),
                     COUNT(CASE WHEN model_stage LIKE 'v9%' AND enriched_mjd IS NOT NULL
-                          AND (latest_mjd IS NULL OR latest_mjd <= enriched_mjd + 1e-4) THEN 1 END),
+                          AND (latest_mjd IS NULL OR latest_mjd <= enriched_mjd) THEN 1 END),
                     COUNT(CASE WHEN {self._PENDING} THEN 1 END)
                 FROM lsst_alerts WHERE lc_blob IS NOT NULL
             """, ("v9%",)).fetchone()
@@ -1144,6 +1269,7 @@ class LSSTAlertStore:
                 "tns_crossmatched": tns,
                 "galactic_count": gal_cnt,
                 "extragalactic_count": exg_cnt,
+                "dashboard_counts": dashboard_counts,
                 "latest_mjd": max_mjd,
                 "by_class_sky": by_cls,
                 "by_model_stage": by_stage,

@@ -115,7 +115,7 @@ const LSST_CLASS_LEGEND_GROUPS = [
     domainClass: 'exgal',
     items: [
       { code: 'AGN', name: 'Active Galactic Nucleus', desc: 'Persistent stochastic multi-season variability from an accreting SMBH.' },
-      { code: 'Flat', name: 'Flat / Quiescent (Stage-0)', desc: 'No ≥ 5σ variability above noise yet — shows Flat vs Active only until more data arrives.' },
+      { code: 'Flat', name: 'Flat · awaiting data', desc: 'Three or fewer model inputs, or the model withheld a class. A variable source can still receive this status.' },
       { code: '__OOD__', name: 'Unusual (OOD)', desc: 'Mahalanobis distance >95th pct — flags unmodeled physics (Miras, transits, anomalies).' },
     ],
   },
@@ -264,7 +264,7 @@ const state = {
     domain: '',
     oodOnly: false,
     tnsOnly: false,
-    sort: 'n_obs',
+    sort: 'n_alerts',
     freshSnOnly: false,
     search: '',
     showErr: false,
@@ -1368,7 +1368,8 @@ async function renderSkymap({ forceReload = false } = {}) {
     const cls = usePl ? a.top_class_plasticc : a.top_class;
     const prob = Number(usePl ? a.top_prob_plasticc : a.top_prob);
     const tns = a.tns_name ? ` · ${esc(a.tns_name)}` : '';
-    return `<b>Rubin · ${esc(a.dia_object_id)}</b>${tns}<br>Class: <b>${esc(cls)}</b> (${(prob * 100).toFixed(1)}%)<br>RA ${Number(a.ra_deg).toFixed(4)}° · Dec ${Number(a.dec_deg).toFixed(4)}°`;
+    const label = rubinDisplay(a, cls).label || `${cls} ${rubinScoreLabel(prob)}`;
+    return `<b>Rubin · ${esc(a.dia_object_id)}</b>${tns}<br>${esc(label)}<br>RA ${Number(a.ra_deg).toFixed(4)}° · Dec ${Number(a.dec_deg).toFixed(4)}°`;
   };
   const romanHover = (s) =>
     `<b>Roman · ${esc(s.oid)}</b>${s.field ? ` (${esc(formatRomanField(s.field))})` : ''}<br>Class: <b>${esc(s.latest_label)}</b> · ${esc(s.alert_tier)}<br>P(Anom): ${fmtProb(s.p_nonpspl)} · P(Micro): ${fmtProb(s.p_micro)}`;
@@ -1403,7 +1404,8 @@ async function renderSkymap({ forceReload = false } = {}) {
     if (visLsst.length) {
       const lGroups = new Map();
       for (const a of visLsst) {
-        const k = (usePl ? a.top_class_plasticc : a.top_class) || 'Other';
+        const cls = usePl ? a.top_class_plasticc : a.top_class;
+        const k = rubinDisplay(a, cls).label || cls || 'Other';
         if (!lGroups.has(k)) lGroups.set(k, []);
         lGroups.get(k).push(a);
       }
@@ -1416,7 +1418,7 @@ async function renderSkymap({ forceReload = false } = {}) {
           customdata: arr.map((a) => ({ survey: 'lsst', oid: a.dia_object_id })),
           mode: 'markers', type: traceType,
           name: `${k} (${arr.length})`,
-          marker: { color: LSST_CLASS_COLORS[k] || '#38BDF8', size: 4.8, opacity: 0.76, line: { width: 0 } },
+          marker: { color: LSST_CLASS_COLORS[k] || LSST_CLASS_COLORS.Flat, size: 4.8, opacity: 0.76, line: { width: 0 } },
           hovertemplate: '%{text}<extra></extra>',
         });
       }
@@ -1455,7 +1457,7 @@ async function renderSkymap({ forceReload = false } = {}) {
     const flagged = [];
     for (const a of visLsst) {
       const pt = { ra: Number(a.ra_deg), dec: Number(a.dec_deg), text: lsstHover(a), cd: { survey: 'lsst', oid: a.dia_object_id }, sym: 'circle', sz: 4.8 };
-      if (a.is_class99_anomaly_candidate || a.is_ood_99) flagged.push(pt);
+      if (!rubinDisplay(a).label && (a.is_class99_anomaly_candidate || a.is_ood_99)) flagged.push(pt);
       else normal.push(pt);
     }
     for (const s of visRoman) {
@@ -1468,7 +1470,7 @@ async function renderSkymap({ forceReload = false } = {}) {
       traces.push({
         x: normal.map((p) => p.ra), y: normal.map((p) => p.dec),
         text: normal.map((p) => p.text), customdata: normal.map((p) => p.cd),
-        mode: 'markers', type: traceType, name: `In-distribution (${normal.length.toLocaleString()})`,
+        mode: 'markers', type: traceType, name: `Unflagged (${normal.length.toLocaleString()})`,
         marker: { color: '#38BDF8', symbol: normal.map((p) => p.sym), size: normal.map((p) => p.sz), opacity: 0.68 },
         hovertemplate: '%{text}<extra></extra>',
       });
@@ -1484,11 +1486,22 @@ async function renderSkymap({ forceReload = false } = {}) {
     }
   } else {
     // Continuous Confidence (top_prob for Rubin, max class prob / p_nonpspl for Roman)
-    const pts = [];
+    const pts = [], pending = [];
     for (const a of visLsst) {
+      if (rubinDisplay(a, usePl ? a.top_class_plasticc : a.top_class).label) {
+        pending.push(a);
+        continue;
+      }
       const p = Number(usePl ? a.top_prob_plasticc : a.top_prob) || 0;
       pts.push({ ra: Number(a.ra_deg), dec: Number(a.dec_deg), val: p, text: lsstHover(a), cd: { survey: 'lsst', oid: a.dia_object_id }, sym: 'circle', sz: 4.5 + p * 3.5 });
     }
+    if (pending.length) traces.push({
+      x: pending.map(a => Number(a.ra_deg)), y: pending.map(a => Number(a.dec_deg)),
+      text: pending.map(lsstHover), customdata: pending.map(a => ({ survey: 'lsst', oid: a.dia_object_id })),
+      mode: 'markers', type: traceType, name: 'Awaiting evidence',
+      marker: { color: LSST_CLASS_COLORS.Flat, size: 4.8, opacity: 0.76 },
+      hovertemplate: '%{text}<extra></extra>',
+    });
     for (const s of visRoman) {
       const p = Math.max(Number(s.p_nonpspl || 0), Number(s.p_micro || 0));
       pts.push({ ra: Number(s.ra_deg), dec: Number(s.dec_deg), val: p, text: romanHover(s), cd: { survey: 'roman', oid: s.oid }, sym: 'diamond', sz: 6.5 + p * 5.0 });
@@ -2576,6 +2589,7 @@ pg = requests.get(f"{BASE}/api/v1/alerts/{oid}/periodogram").json()`;
 function buildLsstQueryParams(overrideLimit = null) {
   const L = state.lsst;
   const qp = new URLSearchParams({
+    dashboard: 'true',
     prior_mode: L.priorMode,
     sort: L.sort,
     limit: String(overrideLimit ?? L.limit ?? 200),
@@ -2696,16 +2710,21 @@ function renderLsstLocalTns(item) {
   </div>`;
 }
 
+function renderRubinCounts(alerts) {
+  const counts = alerts.dashboard_counts?.[state.lsst.priorMode] ?? alerts;
+  setText('lsstKpiOod', Number(counts.class99_ood_candidates ?? 0).toLocaleString());
+  if (counts.galactic_count != null) setText('lsstKpiGal', Number(counts.galactic_count).toLocaleString());
+  if (counts.extragalactic_count != null) setText('lsstKpiExgal', Number(counts.extragalactic_count).toLocaleString());
+}
+
 async function refreshLsstStatus() {
   const st = await apiJson('/api/v1/lsst/status');
   state.lsst.status = st;
   const a = st.alerts || {};
   const total = Number(a.total_objects ?? 0);
   setText('lsstKpiTotal', total.toLocaleString());
-  setText('lsstKpiOod', Number(a.class99_ood_candidates ?? 0).toLocaleString());
+  renderRubinCounts(a);
   setText('lsstKpiTns', Number(a.tns_crossmatched ?? 0).toLocaleString());
-  if (a.galactic_count != null) setText('lsstKpiGal', Number(a.galactic_count).toLocaleString());
-  if (a.extragalactic_count != null) setText('lsstKpiExgal', Number(a.extragalactic_count).toLocaleString());
   const pollTime = lsstPollTime(a.last_poll_utc);
   setText('lsstHeaderSync', pollTime ? `${total.toLocaleString()} live · ${pollTime}` : `${total.toLocaleString()} objects`);
   const dot = document.getElementById('lsstOnlineDot');
@@ -2715,10 +2734,11 @@ async function refreshLsstStatus() {
   if (altBtn) altBtn.textContent = isV2 ? 'Balanced' : 'PLAsTiCC';
   const clsSel = document.getElementById('lsstClassSelect');
   const clsList = Array.isArray(st.classes) && st.classes.length ? st.classes : null;
-  if (clsSel && clsList && clsSel.options.length - 1 !== clsList.length) {
+  if (clsSel && clsList && (clsSel.options.length !== clsList.length + 2 || !clsSel.querySelector('option[value="Flat"]'))) {
     const curVal = clsSel.value;
     clsSel.innerHTML = `<option value="">All ${clsList.length} classes</option>` +
-      clsList.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+      clsList.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join('') +
+      '<option value="Flat">Flat</option>';
     clsSel.value = curVal;
   }
 }
@@ -2801,6 +2821,27 @@ function rubinQueueCount(item, sort) {
   return n.toLocaleString('en-US') + ' ' + unit + (n === 1 ? '' : 's');
 }
 
+// The three-input limit only controls presentation. It does not change
+// which scores the model emits or the raw results used by class filters.
+function rubinDisplay(item, cls = item.top_class) {
+  const deferred = cls === 'Flat' || Boolean(item.detectability?.is_flat || item.suppress_probabilities);
+  const sparse = Number.isSafeInteger(item.n_valid_obs) && item.n_valid_obs >= 0 && item.n_valid_obs <= 3;
+  const stale = item.enriched_mjd != null && item.latest_mjd != null && item.enriched_mjd < item.latest_mjd;
+  const flat = sparse || deferred;
+  const label = flat ? 'Flat' : stale ? 'Earlier score' : '';
+  return { label, flat, sparse, stale };
+}
+
+function rubinReportScore(item, refinement, refinementName, stageName) {
+  const { flat, stale } = rubinDisplay(item);
+  if (flat) return 'Flat · Awaiting more data. No physical class assigned.';
+  if (stale) return 'New measurements received. Earlier score withheld.';
+  const result = refinement || item;
+  const cset = (result.conformal_set_95 || []).join(', ');
+  const model = refinement ? refinementName : stageName;
+  return `${model} · ${result.top_class} (${rubinScoreLabel(Number(result.top_prob))}) · 95% prediction set {${cset}}`;
+}
+
 function renderLsstTable() {
   const listEl = document.getElementById('lsstTableBody');
   if (!listEl) return;
@@ -2825,8 +2866,8 @@ function renderLsstTable() {
   const rowsHtml = rows.map((ev) => {
     const cls = usePl ? ev.top_class_plasticc : ev.top_class;
     const prob = Number(usePl ? ev.top_prob_plasticc : ev.top_prob);
-    const col = LSST_CLASS_COLORS[cls] || '#38BDF8';
-    const isFlatRow = cls === 'Flat';
+    const { label, flat } = rubinDisplay(ev, cls);
+    const col = label ? LSST_CLASS_COLORS.Flat : (LSST_CLASS_COLORS[cls] || '#38BDF8');
     const isSel = ev.dia_object_id === state.lsst.selectedOid;
 
     let subLeft = '';
@@ -2836,6 +2877,8 @@ function renderLsstTable() {
       subLeft = `<span>SIMBAD: ${esc(ev.simbad_otype)}</span>`;
     } else if (ev.vsx_type) {
       subLeft = `<span>VSX: ${esc(ev.vsx_type)}</span>`;
+    } else if (label) {
+      subLeft = flat ? '<span>Needs more data</span>' : '<span>New observations</span>';
     } else if (ev.fink_tag) {
       subLeft = `<span>${esc(String(ev.fink_tag).replace(/_/g, ' '))}</span>`;
     }
@@ -2850,10 +2893,10 @@ function renderLsstTable() {
       <button type="button" class="queue-row ${isSel ? 'selected' : ''}" data-loid="${esc(ev.dia_object_id)}" role="option" aria-selected="${isSel ? 'true' : 'false'}">
         <div class="q-line-1">
           <span class="q-id mono">${esc(ev.dia_object_id)}</span>
-          <span class="q-class mono"><span class="q-dot" style="background:${col}"></span>${isFlatRow ? 'Flat' : `${esc(cls)} ${esc(rubinScoreLabel(prob, 0))}`}</span>
+          <span class="q-class mono"><span class="q-dot" style="background:${col}"></span>${esc(label || `${cls} ${rubinScoreLabel(prob, 0)}`)}</span>
         </div>
         <div class="q-line-2">
-          <span class="q-sub-left">${isFlatRow ? '<span>Needs more data points</span>' : (subLeft || '<span>Rubin alert</span>')}</span>
+          <span class="q-sub-left">${subLeft || '<span>Rubin alert</span>'}</span>
           <span class="q-sub-right mono" title="${esc(countTitle)}">${esc(sepStr)}${esc(dateStr)} · ${esc(obsStr)}</span>
         </div>
       </button>`;
@@ -2958,7 +3001,7 @@ function renderLsstInspector(item, phot) {
 
   const usePl = state.lsst.priorMode === 'plasticc';
   const rawTopCls = usePl ? item.top_class_plasticc : item.top_class;
-  const isFlat = (rawTopCls === 'Flat') || Boolean(item.detectability?.is_flat) || Boolean(item.suppress_probabilities);
+  const { flat: isFlat, sparse, stale, label } = rubinDisplay(item, rawTopCls);
   const topCls = isFlat ? 'Flat' : rawTopCls;
   const topProb = Number(usePl ? item.top_prob_plasticc : item.top_prob);
   const probs = usePl ? (item.probabilities_plasticc || {}) : (item.probabilities || {});
@@ -2968,7 +3011,7 @@ function renderLsstInspector(item, phot) {
 
   const domBadge = document.getElementById('lsstGraphDomainBadge');
   if (domBadge) {
-    if (isFlat) {
+    if (label) {
       domBadge.classList.add('hidden');
     } else {
       const isGal = LSST_GALACTIC_CLASSES.has(topCls);
@@ -2984,13 +3027,13 @@ function renderLsstInspector(item, phot) {
   }
   const clsEl = document.getElementById('lsstInspClass');
   if (clsEl) {
-    clsEl.textContent = isFlat ? 'Flat' : `${topCls} · ${pctStr}`;
+    clsEl.textContent = label || `${topCls} · ${pctStr}`;
     clsEl.style.color = col;
     clsEl.style.borderColor = `${col}44`;
     clsEl.style.background = `${col}14`;
   }
 
-  document.getElementById('lsstInspOodBadge')?.classList.toggle('hidden', isFlat || !item.is_class99_anomaly_candidate);
+  document.getElementById('lsstInspOodBadge')?.classList.toggle('hidden', Boolean(label) || !item.is_class99_anomaly_candidate);
   const tnsEl = document.getElementById('lsstInspTnsBadge');
   if (tnsEl) {
     if (item.tns_name) {
@@ -3010,13 +3053,19 @@ function renderLsstInspector(item, phot) {
   const spanDays = (item.latest_mjd != null && item.first_mjd != null) ? (Number(item.latest_mjd) - Number(item.first_mjd)) : null;
   const verdictCard = document.getElementById('lsstVerdictCard');
   let verdictTone = 'verdict-confident';
-  let verdictTitle = `Likely ${topCls} (${pctStr}) — High model agreement`;
-  let verdictDesc = `95% conformal prediction set narrows to ${topCls}. Ensemble models agree (JSD ${jsd.toFixed(3)} · Mahalanobis ${maha.toFixed(2)}).`;
+  let verdictTitle = `Top model score · ${topCls} (${pctStr})`;
+  let verdictDesc = `The 95% prediction set contains ${cset.join(', ')}.`;
 
   if (isFlat) {
     verdictTone = 'verdict-neutral';
-    verdictTitle = 'Flat';
-    verdictDesc = 'Needs more data points';
+    verdictTitle = 'Flat · awaiting more data';
+    verdictDesc = sparse
+      ? `${item.n_valid_obs} measurement${item.n_valid_obs === 1 ? '' : 's'} in the model input. The dashboard waits for at least four before showing a class.`
+      : 'The model withheld a classification. The source may still be variable.';
+  } else if (stale) {
+    verdictTone = 'verdict-neutral';
+    verdictTitle = 'New observations · earlier score withheld';
+    verdictDesc = 'The latest measurements arrived after the last classification.';
   } else if (item.is_ood_99 || cset.length === 0) {
     verdictTone = 'verdict-unusual';
     verdictTitle = `Best guess: ${topCls} (${pctStr}) — Outside training data, verify manually`;
@@ -3030,7 +3079,7 @@ function renderLsstInspector(item, phot) {
     verdictDesc = `95% prediction set includes ${cset.join(', ')}.`;
   }
   // Preserve the model prediction separately from a catalog subtype it cannot output.
-  if (!isFlat && item.tns_type === 'SLSN-II' && !Object.hasOwn(probs, 'SLSN-II')) {
+  if (!label && item.tns_type === 'SLSN-II' && !Object.hasOwn(probs, 'SLSN-II')) {
     verdictTone = 'verdict-ambiguous';
     verdictTitle = 'TNS classification · SLSN-II';
     verdictDesc = 'This subtype is outside the model’s classes. Top model score · ' + topCls + ' (' + pctStr + ').'
@@ -3041,22 +3090,17 @@ function renderLsstInspector(item, phot) {
   setText('lsstVerdictHeadline', verdictTitle);
   setText('lsstVerdictDetail', verdictDesc);
 
-  // Clean Top 4 (or All 20) probability bars — or strictly Stage-0 P(Flat) vs P(Active) when Flat
-  const pFlatItem = Number(item.detectability?.p_flat ?? probs.Flat ?? topProb ?? 0.95);
-  const pActItem = Number(item.detectability?.p_active ?? probs.Active ?? Math.max(0, 1 - pFlatItem));
-  const sortedAll = isFlat
-    ? [['Flat', pFlatItem], ['Active', pActItem]]
-    : Object.entries(probs).sort((a, b) => Number(b[1]) - Number(a[1]));
-  const visibleProbs = isFlat ? sortedAll : (state.lsst.showAllProbs ? sortedAll : sortedAll.slice(0, 4));
+  // A display deferral has no class probability. Do not invent a Flat score.
+  for (const id of ['lsstPredictionSection', 'lsstProbCurveSection']) {
+    document.getElementById(id)?.classList.toggle('hidden', Boolean(label));
+  }
+  if (label) state.lsst.probCurveAbort?.abort();
+  const sortedAll = label ? [] : Object.entries(probs).sort((a, b) => Number(b[1]) - Number(a[1]));
+  const visibleProbs = state.lsst.showAllProbs ? sortedAll : sortedAll.slice(0, 4);
   const toggleBtn = document.getElementById('btnLsstToggleAllProbs');
   if (toggleBtn) {
-    toggleBtn.classList.toggle('hidden', isFlat);
-    if (!isFlat) toggleBtn.textContent = state.lsst.showAllProbs ? 'Show top 4' : `Show all ${sortedAll.length}`;
-  }
-  if (isFlat) {
-    setText('lsstInspPriorLabel', 'Stage-0 detectability gate (Flat vs Active)');
-  } else {
-    setText('lsstInspPriorLabel', usePl ? 'Balanced equal prior (1/20)' : 'Rubin sky-rate prior');
+    toggleBtn.classList.toggle('hidden', Boolean(label));
+    if (!label) toggleBtn.textContent = state.lsst.showAllProbs ? 'Show top 4' : `Show all ${sortedAll.length}`;
   }
   const barsEl = document.getElementById('lsstInspProbBars');
   if (barsEl) {
@@ -3106,7 +3150,7 @@ function renderLsstInspector(item, phot) {
     }
     if (portalTxt) portalTxt.textContent = 'ANTARES';
   }
-  setText('lsstInspPriorLabel', usePl ? (isV2 ? 'Balanced ELAsTiCC prior' : 'Balanced PLAsTiCC prior') : 'Rubin sky-rate prior');
+  setText('lsstInspPriorLabel', label || (usePl ? (isV2 ? 'Balanced ELAsTiCC prior' : 'Balanced PLAsTiCC prior') : 'Rubin sky-rate prior'));
 
   const csetChips = cset.length
     ? cset.map((c) => `<span class="conformal-chip">${esc(c)}</span>`).join('')
@@ -3139,7 +3183,7 @@ function renderLsstInspector(item, phot) {
   const altLbl = isV2 ? 'Rubin-Sky vs Balanced' : 'Rubin-Sky vs PLAsTiCC';
   const diagEl = document.getElementById('lsstInspDiagnostics');
   if (diagEl) {
-    diagEl.innerHTML = `
+    diagEl.innerHTML = label ? '' : `
       <div>
         <div class="muted" style="margin-bottom:6px">95% Conformal Prediction Set (${cset.length} class${cset.length === 1 ? '' : 'es'})</div>
         <div class="conformal-chips">${csetChips}</div>
@@ -3428,7 +3472,8 @@ function renderLsstXmatchCards(data) {
   setText('lsstXmatchSummary', nHit > 0 ? `${data.summary || 'Matched'} · ${nHit} catalog hit${nHit === 1 ? '' : 's'}` :
     matches.some(m => m.status === 'error') ? 'Catalog lookup incomplete' : 'No catalog match within search cone');
 
-  const review = data.catalog_review;
+  const withheld = rubinDisplay(state.lsst.currentItem || {}).label;
+  const review = withheld ? null : data.catalog_review;
   if (review?.catalog === 'VSX' && ['RRL', 'EB'].includes(review.catalog_class)) {
     const type = review.catalog_class === 'RRL' ? 'an RR Lyrae star' : 'an eclipsing binary';
     const distance = Number(review.sep_arcsec).toFixed(3);
@@ -3443,8 +3488,8 @@ function renderLsstXmatchCards(data) {
   }
 
   const mm = data.v91_physics_refined || data.v5_cutout_refined || data.v32_refined;
-  if (mm && mm.top_class) {
-    const pct = mm.top_prob != null ? `${(Number(mm.top_prob) * 100).toFixed(1)}%` : '';
+  if (mm && mm.top_class && !withheld) {
+    const pct = mm.top_prob != null ? rubinScoreLabel(Number(mm.top_prob)) : '';
     const mods = Array.isArray(mm.modalities_used) && mm.modalities_used.length
       ? mm.modalities_used
       : (() => {
@@ -3628,7 +3673,58 @@ function renderLsstActiveGraph(opts = {}) {
   renderLsstAntaresGraph(state.lsst.currentItem, opts);
 }
 
+// Order independent sources by their UTC instants, never by a presumed discovery sequence.
+function rubinTimeline(ms = {}, report) {
+  const steps = [];
+  const add = (kind, title, utc, details, linkName = '') => {
+    const iso = lsstUtcStamp(utc);
+    if (iso === '—') return;
+    const instant = new Date(/(Z|[+-]\d\d:\d\d)$/i.test(utc) ? utc : utc + 'Z');
+    const date = instant.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+    const time = iso.slice(11, 16) + ' UTC';
+    const name = /^(?:AT|SN)\s+(\d{4}[a-z]+)$/i.exec(linkName);
+    const detail = details.filter(Boolean).map(value => {
+      if (name && value === linkName) {
+        return `<a href="https://www.wis-tns.org/object/${encodeURIComponent(name[1])}" target="_blank" rel="noopener">${esc(value)} ↗</a>`;
+      }
+      return `<span>${esc(value)}</span>`;
+    }).join('');
+    steps.push({ kind, title, instant, date, time, detail });
+  };
+  const t0 = ms.first_obs_mjd;
+  add('first', 'First stored observation', ms.first_obs_utc,
+    [Number.isFinite(t0) && `MJD ${t0.toFixed(5)} TAI`]);
+  const samePoint = ms.first_call_utc && ms.first_call_utc === ms.high_conf_utc &&
+    ms.first_call_class === ms.high_conf_class;
+  const replay = (key, title) => {
+    const cls = ms[key + '_class'], p = ms[key + '_prob'], mjd = ms[key + '_mjd'];
+    if (!cls || cls === 'Flat') return;
+    const days = Number.isFinite(t0) && Number.isFinite(mjd) && mjd >= t0 ? mjd - t0 : null;
+    const elapsed = days > 0 ? (days < .05 ? '<0.1 d from start' : `+${days.toFixed(1)} d`) : '';
+    add('threshold', title, ms[key + '_utc'], [Number.isFinite(p) ? `${cls} ${rubinScoreLabel(p)}` : cls, elapsed]);
+  };
+  replay('first_call', samePoint ? 'Replay ≥50% and ≥85%' : 'Replay ≥50%');
+  if (!samePoint) replay('high_conf', 'Replay ≥85%');
+  if (report) {
+    add('receipt', 'TNS receipt via ANTARES', report.added_utc, [report.name, tnsGroups(report)], report.name);
+    if (report.type && lsstUtcStamp(report.added_utc) !== '—') {
+      add('update', 'TNS record updated', report.lastmodified_utc,
+        [report.type, Number.isFinite(report.redshift) && `z = ${report.redshift}`]);
+    }
+  }
+  if (!steps.length) return '';
+  steps.sort((a, b) => a.instant - b.instant);
+  return `<ol class="replay-events" data-size="${steps.length}" aria-label="Observation, replay and catalog dates in UTC">
+    ${steps.map(s => `<li class="replay-event replay-${s.kind}">
+      <span class="replay-key">${esc(s.title)}</span>
+      <time datetime="${s.instant.toISOString()}"><strong>${esc(s.date)}</strong><span>${esc(s.time)}</span></time>
+      <span class="replay-info">${s.detail}</span>
+    </li>`).join('')}
+  </ol>`;
+}
+
 async function renderLsstProbCurve(item) {
+  if (item && rubinDisplay(item).label) return;
   const plotEl = document.getElementById('lsstProbCurvePlot');
   const metaEl = document.getElementById('lsstProbCurveMeta');
   if (!item || !plotEl || !window.Plotly) return;
@@ -3643,8 +3739,8 @@ async function renderLsstProbCurve(item) {
   let data = state.lsst.probCurveCache[oid];
   if (data && data.itemUpdatedAt !== item.updated_at) data = null;
   const tlResetEl = document.getElementById('lsstProbTimeline');
+  if (tlResetEl) tlResetEl.innerHTML = '';
   if (!data) {
-    if (tlResetEl) tlResetEl.innerHTML = '';
     if (metaEl) metaEl.textContent = 'Computing causal probability curve…';
     Plotly.react(plotEl, [], {
       paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)', font: PLOTLY_FONT,
@@ -3667,8 +3763,23 @@ async function renderLsstProbCurve(item) {
   }
 
   const pts = data.points || [];
-  const tracked = data.tracked_classes || [];
-  if (!pts.length || !tracked.length) {
+  const tracked = (data.tracked_classes || []).filter(c => c !== 'Flat' && c !== 'Active');
+  const visible = p => !p.is_flat && p.top_class !== 'Flat' && (p.n_obs == null || p.n_obs > 3);
+  const scored = pts.filter(visible);
+  const tnsRep = data.tns_report;
+  const ms = { ...data.milestones };
+  // Raw replay milestones can precede the dashboard's four-input minimum.
+  if (pts.some(p => p.n_obs != null && p.n_obs <= 3)) {
+    for (const [key, threshold] of [['first_call', .50], ['high_conf', .85]]) {
+      const point = scored.find(p => p.top_prob >= threshold);
+      ms[key + '_utc'] = point?.utc;
+      ms[key + '_mjd'] = point?.mjd;
+      ms[key + '_class'] = point?.top_class;
+      ms[key + '_prob'] = point?.top_prob;
+    }
+  }
+  if (tlResetEl) tlResetEl.innerHTML = rubinTimeline(ms, tnsRep);
+  if (!scored.length || !tracked.length) {
     if (metaEl) metaEl.textContent = 'Not enough epochs yet';
     Plotly.react(plotEl, [], {
       paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)', font: PLOTLY_FONT,
@@ -3691,24 +3802,18 @@ async function renderLsstProbCurve(item) {
   const lastObsMjd = Number(pts[pts.length - 1].mjd);
   const traces = tracked.map((cls, idx) => ({
     x: xs,
-    y: pts.map((p) => +(Number(p.probs?.[cls] || 0) * 100).toFixed(1)),
+    y: pts.map(p => visible(p) && Number.isFinite(p.probs?.[cls]) ? p.probs[cls] * 100 : null),
+    connectgaps: false,
     customdata: pts.map((p) => [p.n_obs, p.dt_days, Number(p.mjd).toFixed(5)]),
     name: cls,
     type: 'scatter',
     mode: 'lines+markers',
-    line: { color: palette[idx % palette.length], width: idx === 0 ? 2.6 : 1.7, shape: 'spline', smoothing: 0.4 },
+    line: { color: palette[idx % palette.length], width: idx === 0 ? 2.4 : 1.5 },
     marker: { size: idx === 0 ? 5.5 : 4, color: palette[idx % palette.length] },
-    fill: idx === 0 ? 'tozeroy' : 'none',
-    fillcolor: idx === 0 ? 'rgba(56, 189, 248, 0.10)' : undefined,
     hovertemplate: `<b>${esc(cls)}</b> · %{y:.1f}%<br>${useUtc ? '%{x|%b %d, %Y %H:%M} UTC · ' : ''}MJD %{customdata[2]} TAI (Δt=%{customdata[1]}d, n=%{customdata[0]})<extra></extra>`,
   }));
 
-  const lead = tracked[0];
-  const pStart = (Number(pts[0].probs?.[lead] || 0) * 100).toFixed(1);
-  const pEnd = (Number(pts[pts.length - 1].probs?.[lead] || 0) * 100).toFixed(1);
-  const tnsRep = data.tns_report;
-  const ms = data.milestones || {};
-  let metaText = `${lead} · ${pStart}% → ${pEnd}% across ${pts.length} epochs`;
+  const metaText = `${scored.length} of ${pts.length} samples scored`;
   const shapes = [{
     type: 'line', xref: 'paper', x0: 0, x1: 1, y0: 85, y1: 85,
     line: { color: 'rgba(52, 211, 153, 0.45)', width: 1, dash: 'dot' },
@@ -3741,7 +3846,7 @@ async function renderLsstProbCurve(item) {
     const tMjd = Number(tnsRep.added_mjd);
     const tX = useUtc ? tnsRep.added_utc : tMjd;
     const tDate = tnsRep.added_utc ? fmtShortDate(tnsRep.added_utc) : `MJD ${tMjd.toFixed(1)}`;
-    const tName = tnsRep.name ? `${tnsRep.name} via ANTARES` : 'TNS via ANTARES';
+    const tName = 'TNS receipt';
     const tInWin = tMjd >= (firstObsMjd - inWinPad) && tMjd <= (lastObsMjd + inWinPad);
     const hasUpdate = Boolean(
       Number.isFinite(tnsRep.lastmodified_mjd) && (!useUtc || lsstUtcStamp(tnsRep.lastmodified_utc) !== '—')
@@ -3760,7 +3865,7 @@ async function renderLsstProbCurve(item) {
         line: { color: '#FBBF24', width: 1.8, dash: 'dash' },
       });
       annotations.push({
-        x: tX, y: 1.0, xref: 'x', yref: 'paper',
+        x: tX, y: 0.76, xref: 'x', yref: 'paper',
         text: esc(`${tName} · ${tDate}`),
         showarrow: false,
         xanchor: tAnchorRight ? 'right' : 'left',
@@ -3774,8 +3879,7 @@ async function renderLsstProbCurve(item) {
     } else if (tMjd > lastObsMjd + inWinPad) {
       addEdgePill('right', `${tName} · ${tDate} →`, '#FDE68A', 'rgba(251, 191, 36, 0.55)');
     } else {
-      const grp = tnsRep.reporting_group ? ` (${tnsRep.reporting_group})` : '';
-      addEdgePill('left', `← ${tName}${grp} · ${tDate}`, '#FDE68A', 'rgba(251, 191, 36, 0.55)');
+      addEdgePill('left', `← ${tName} · ${tDate}`, '#FDE68A', 'rgba(251, 191, 36, 0.55)');
     }
 
     if (hasUpdate) {
@@ -3788,7 +3892,7 @@ async function renderLsstProbCurve(item) {
           line: { color: '#34D399', width: 1.6, dash: 'dash' },
         });
         annotations.push({
-          x: mX, y: 0.78, xref: 'x', yref: 'paper',
+          x: mX, y: 0.48, xref: 'x', yref: 'paper',
           text: esc(`TNS updated · ${mDate}`),
           showarrow: false,
           xanchor: mAnchorRight ? 'right' : 'left',
@@ -3805,8 +3909,6 @@ async function renderLsstProbCurve(item) {
         addEdgePill('left', `← TNS updated · ${mDate}`, '#A7F3D0', 'rgba(52, 211, 153, 0.55)');
       }
     }
-
-    metaText += ` · TNS receipt via ANTARES ${tDate}`;
   }
   if (metaEl) metaEl.textContent = metaText;
 
@@ -3825,8 +3927,8 @@ async function renderLsstProbCurve(item) {
       tickfont: { size: 10, color: '#9CA3B2' },
     },
     yaxis: {
-      title: { text: 'P (%)', font: { size: 10.5, color: '#9CA3B2' } },
-      range: [0, 104],
+      title: { text: 'Score (%)', font: { size: 10.5, color: '#9CA3B2' } },
+      range: [-3, 104],
       dtick: 25,
       gridcolor: 'rgba(148,163,184,0.12)',
       tickfont: { size: 10, color: '#9CA3B2' },
@@ -3835,83 +3937,6 @@ async function renderLsstProbCurve(item) {
     annotations,
   }, { displayModeBar: false, responsive: true });
 
-  // Render clean horizontal chronological milestone strip below chart
-  const tlEl = document.getElementById('lsstProbTimeline');
-  if (tlEl) {
-    const fmtDate = (iso) => {
-      if (!iso) return '—';
-      const d = new Date(iso.endsWith('Z') ? iso : `${iso}Z`);
-      if (Number.isNaN(d.getTime())) return String(iso).slice(0, 10);
-      return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
-    };
-    const fmtTime = (iso) => {
-      if (!iso || String(iso).length < 16) return '';
-      return `${String(iso).slice(11, 16)} UTC`;
-    };
-    const steps = [];
-    const t0Mjd = ms.first_obs_mjd != null ? Number(ms.first_obs_mjd) : null;
-    if (ms.first_obs_utc) {
-      steps.push({
-        color: '#94A3B8', bg: 'rgba(148,163,184,0.08)', border: 'rgba(148,163,184,0.24)',
-        title: 'First stored point',
-        badge: 't₀',
-        date: fmtDate(ms.first_obs_utc),
-        sub: `${fmtTime(ms.first_obs_utc)} · MJD ${Number(ms.first_obs_mjd).toFixed(1)}`,
-      });
-    }
-    if (ms.first_call_utc && ms.first_call_class) {
-      const dt0 = t0Mjd != null ? Math.max(0, Number(ms.first_call_mjd) - t0Mjd) : null;
-      steps.push({
-        color: '#38BDF8', bg: 'rgba(56,189,248,0.09)', border: 'rgba(56,189,248,0.32)',
-        title: 'Replay ≥50%',
-        badge: dt0 != null ? `+${dt0.toFixed(1)}d` : '',
-        date: fmtDate(ms.first_call_utc),
-        sub: `${ms.first_call_class} · ${(Number(ms.first_call_prob || 0) * 100).toFixed(1)}% · ${fmtTime(ms.first_call_utc)}`,
-      });
-    }
-    if (ms.high_conf_utc && ms.high_conf_class && (!ms.first_call_mjd || Math.abs(Number(ms.high_conf_mjd) - Number(ms.first_call_mjd)) >= 0.4)) {
-      const dt0 = t0Mjd != null ? Math.max(0, Number(ms.high_conf_mjd) - t0Mjd) : null;
-      steps.push({
-        color: '#818CF8', bg: 'rgba(129,140,248,0.09)', border: 'rgba(129,140,248,0.32)',
-        title: 'Replay ≥85%',
-        badge: dt0 != null ? `+${dt0.toFixed(1)}d` : '',
-        date: fmtDate(ms.high_conf_utc),
-        sub: `${ms.high_conf_class} · ${(Number(ms.high_conf_prob || 0) * 100).toFixed(1)}% · ${fmtTime(ms.high_conf_utc)}`,
-      });
-    }
-    if (tnsRep && tnsRep.added_utc) {
-      steps.push({
-        color: '#FBBF24', bg: 'rgba(251,191,36,0.09)', border: 'rgba(251,191,36,0.38)',
-        title: 'TNS via ANTARES',
-        date: fmtDate(tnsRep.added_utc),
-        sub: [tnsRep.name, tnsGroups(tnsRep), `Received ${fmtTime(tnsRep.added_utc)}`].filter(Boolean).join(' · '),
-      });
-      if (tnsRep.type && tnsRep.lastmodified_utc) {
-        steps.push({
-          color: '#34D399', bg: 'rgba(52,211,153,0.09)', border: 'rgba(52,211,153,0.38)',
-          title: 'TNS record updated',
-          date: fmtDate(tnsRep.lastmodified_utc),
-          sub: `${tnsRep.type}${tnsRep.redshift != null ? ` · z = ${tnsRep.redshift}` : ''}`,
-        });
-      }
-    }
-    tlEl.innerHTML = steps.length ? `
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(148px,1fr));gap:8px;">
-        ${steps.map((s) => `
-          <div style="padding:8px 10px;border-radius:8px;background:${s.bg};border:1px solid ${s.border};border-top:2px solid ${s.color};">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-              <div style="display:flex;align-items:center;gap:5px;font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:#CBD5E1;font-weight:600;min-width:0;">
-                <span style="width:6px;height:6px;border-radius:999px;background:${s.color};flex:none;"></span>
-                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(s.title)}</span>
-              </div>
-              ${s.badge ? `<span class="mono" style="font-size:9.5px;padding:1px 5px;border-radius:999px;background:rgba(15,23,42,0.55);color:${s.color};border:1px solid ${s.border};white-space:nowrap;flex:none;">${esc(s.badge)}</span>` : ''}
-            </div>
-            <div class="mono" style="margin-top:4px;font-size:13px;font-weight:600;color:#F8FAFC;">${esc(s.date)}</div>
-            <div style="margin-top:2px;font-size:11px;color:#94A3B8;line-height:1.3;">${esc(s.sub)}</div>
-          </div>
-        `).join('')}
-      </div>` : '';
-  }
 }
 
 async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
@@ -4435,7 +4460,7 @@ async function runLsstLiveLookup(explicitOid = null) {
     state.lsst.currentPhot = res.photometry || {};
     renderLsstInspector(merged, res.photometry || {});
     resetLsstLiveLookup();
-    showToast(`Classified live Rubin ${res.dia_object_id}: ${sc.top_class} (${(Number(sc.top_prob) * 100).toFixed(1)}%)`);
+    showToast(`Rubin ${res.dia_object_id} · ${rubinDisplay(merged).label || `${sc.top_class} (${rubinScoreLabel(Number(sc.top_prob))})`}`);
   } catch (err) {
     if (!ctrl.signal.aborted) showToast(`Could not classify ${selected || oid} (${err.message})`);
   } finally {
@@ -4897,6 +4922,7 @@ function wireEvents() {
   document.querySelectorAll('#lsstPriorMode .seg-btn').forEach((b) => {
     b.addEventListener('click', () => {
       state.lsst.priorMode = b.dataset.prior;
+      if (state.lsst.status?.alerts) renderRubinCounts(state.lsst.status.alerts);
       document.querySelectorAll('#lsstPriorMode .seg-btn').forEach((x) => x.classList.toggle('active', x.dataset.prior === state.lsst.priorMode));
       refreshLsstAlerts({ skipAutoSelect: true });
       if (state.lsst.currentItem) renderLsstInspector(state.lsst.currentItem, state.lsst.currentPhot || {});
@@ -5130,10 +5156,6 @@ function wireEvents() {
     const raStr = it.ra_deg != null ? `${Number(it.ra_deg).toFixed(6)} (${raToHms(it.ra_deg)})` : 'N/A';
     const decStr = it.dec_deg != null ? `${Number(it.dec_deg).toFixed(6)} (${decToDms(it.dec_deg)})` : 'N/A';
     const stageLabel = it.model_stage ? `BinML-LSST ${it.model_stage}` : 'BinML-LSST v2.1';
-    const clsLine = mm
-      ? `${mm.top_class} (${(Number(mm.top_prob) * 100).toFixed(1)}%, ${mmTag}; ${stageLabel}: ${it.top_class} ${(Number(it.top_prob) * 100).toFixed(1)}%)`
-      : `${it.top_class} (${(Number(it.top_prob) * 100).toFixed(1)}%, ${stageLabel})`;
-    const cset = (mm?.conformal_set_95 || it.conformal_set_95 || []).join(', ');
     const tnsLine = it.tns_name ? `${it.tns_name}${it.tns_type ? ` (${it.tns_type})` : ''}` : 'No stored label';
     const local = it.tns_local;
     const localLines = singleTnsPosition(local, it.dia_object_id)
@@ -5142,8 +5164,8 @@ function wireEvents() {
     const report = [
       `Rubin/LSST Transient Candidate — LSST diaObjectId ${oid}`,
       `RA (J2000): ${raStr} | Dec (J2000): ${decStr}`,
-      `Observations: ${it.n_valid_obs ?? '—'} epochs | MJD ${it.first_mjd != null ? Number(it.first_mjd).toFixed(2) : '—'} -> ${it.latest_mjd != null ? Number(it.latest_mjd).toFixed(2) : '—'}`,
-      `BinML Classification: ${clsLine} | 95% Conformal Set: {${cset}}`,
+      `${it.n_dia_sources ?? '—'} reported detections · ${it.n_valid_obs ?? '—'} model inputs | MJD ${it.first_mjd != null ? Number(it.first_mjd).toFixed(2) : '—'} -> ${it.latest_mjd != null ? Number(it.latest_mjd).toFixed(2) : '—'}`,
+      rubinReportScore(it, mm, mmTag, stageLabel),
       `Upstream TNS · ${tnsLine}`,
       ...localLines,
       `Live Dossier: https://www.bramhaand.com/?view=lsst&oid=${encodeURIComponent(oid)}`,

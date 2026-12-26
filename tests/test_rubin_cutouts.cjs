@@ -344,7 +344,7 @@ test('historical scores and ANTARES metadata cannot establish a classification l
   await ctx.renderLsstProbCurve({ dia_object_id: oid });
   assert.equal(chart.xaxis.title.text, 'MJD (TAI)');
   assert.equal(traces[0].x[0], 60001);
-  assert.match(fields.lsstProbTimeline.innerHTML, /Replay ≥50%.*TNS via ANTARES.*TNS record updated/s);
+  assert.match(fields.lsstProbTimeline.innerHTML, /Replay ≥50%.*TNS receipt via ANTARES.*TNS record updated/s);
   assert.doesNotMatch(fields.lsstProbTimeline.innerHTML + fields.lsstProbCurveMeta.textContent +
     JSON.stringify(chart.annotations), /confirmed|typed|first call|lead/i);
   replay.points[0].utc = '2023-02-25T23:59:23Z';
@@ -355,7 +355,8 @@ test('historical scores and ANTARES metadata cannot establish a classification l
   assert.equal(chart.xaxis.type, 'date');
   assert.equal(chart.shapes[1].x0, replay.tns_report.added_utc);
   assert.equal(chart.shapes[2].x0, replay.tns_report.lastmodified_utc);
-  assert.match(fields.lsstProbCurveMeta.textContent, /TNS receipt via ANTARES/);
+  assert.match(fields.lsstProbTimeline.innerHTML, /TNS receipt via ANTARES/);
+  assert.match(fields.lsstProbCurveMeta.textContent, /1 of 1 samples scored/);
   replay.tns_report = null;
   await ctx.renderLsstProbCurve({ dia_object_id: oid });
   assert.doesNotMatch(fields.lsstProbTimeline.innerHTML, /not yet reported|no TNS|AT example/i);
@@ -576,7 +577,8 @@ test('Rubin queue counts distinguish reported alerts from the base sequence', ()
   assert.equal(ctx.rubinScoreLabel(.875), '87.5%');
   assert.equal(ctx.rubinScoreLabel(NaN), '—');
   const html = readFileSync(require.resolve('../broker/web/index.html'), 'utf8');
-  assert.match(html, /id="lsstSortSelect"[^>]*>[^]*?<option value="n_alerts">Most alerts<\/option>/);
+  assert.match(html, /id="lsstSortSelect"[^>]*>[^]*?<option value="n_alerts" selected>Most alerts<\/option>/);
+  assert.equal(vm.runInNewContext('state.lsst.sort', ctx), 'n_alerts');
   assert.match(html, /id="btnLsstFreshSNe"[^>]*aria-pressed="false"/);
 });
 
@@ -631,4 +633,133 @@ test('spectroscopic SLSN-II and the restricted model prediction remain distinct'
   item.tns_type = null;
   assert.throws(() => ctx.renderLsstInspector(item, {}), err => err === stop);
   assert.doesNotMatch(values.lsstVerdictHeadline, /SLSN-II/);
+});
+
+test('one through three inputs display Flat under either prior and preserve catalog evidence', async () => {
+  const { ctx } = fixture();
+  const lsst = vm.runInNewContext('state.lsst', ctx);
+  const queue = { querySelectorAll() { return []; } };
+  const csv = {};
+  const menu = { options: [], value: 'Flat' };
+  const fields = { lsstTableBody: queue, btnLsstExportCsv: csv, lsstClassSelect: menu };
+  ctx.document.getElementById = id => fields[id] || null;
+  ctx.URLSearchParams = URLSearchParams;
+  const text = {};
+  ctx.setText = (id, value) => { text[id] = value; };
+  const rows = [
+    { n_valid_obs: 1, simbad_otype: 'RR*' },
+    { n_valid_obs: 2, tns_name: 'AT 2026aqck' },
+    { n_valid_obs: 2, vsx_type: 'E' },
+    { n_valid_obs: 3, fink_tag: 'antares:rubin_quality' },
+  ].map((item, i) => Object.freeze({ dia_object_id: String(i + 10), latest_mjd: 61400,
+    top_class: 'Dwarf-Nova', top_prob: .9999, top_class_plasticc: 'RRL', top_prob_plasticc: .95, ...item }));
+  ctx.apiJson = async url => {
+    if (url.endsWith('/status')) return { classes: ['RRL', 'Dwarf-Nova'], alerts: {
+      galactic_count: 500, dashboard_counts: { sky: { galactic_count: 8 } },
+    }};
+    const params = new URL(url, 'https://example.org').searchParams;
+    assert.equal(params.get('dashboard'), 'true');
+    assert.equal(params.get('top_class'), 'Flat');
+    return { alerts: rows };
+  };
+  lsst.priorMode = 'sky';
+  lsst.classFilter = 'Flat';
+  await ctx.refreshLsstStatus();
+  assert.match(menu.innerHTML, /value="Flat"/);
+  assert.equal(menu.value, 'Flat');
+  assert.equal(text.lsstKpiGal, '8');
+  for (const prior of ['sky', 'plasticc']) {
+    lsst.priorMode = prior;
+    await ctx.refreshLsstAlerts({ skipAutoSelect: true });
+    assert.match(csv.href, /dashboard=true/);
+    assert.equal((queue.innerHTML.match(/>Flat<\/span>/g) || []).length, 4);
+    assert.match(queue.innerHTML, /VSX: E/);
+    assert.match(queue.innerHTML, /SIMBAD: RR\*/);
+    assert.match(queue.innerHTML, /AT 2026aqck/);
+    assert.doesNotMatch(queue.innerHTML, /Dwarf-Nova|RRL|%|rubin.quality/);
+    assert.equal(rows[0].top_prob, .9999);
+  }
+});
+
+test('a Flat display has no probability bars or confidence claims and clears when sufficient data arrive', () => {
+  const { ctx } = fixture();
+  const lsst = vm.runInNewContext('state.lsst', ctx);
+  const fields = {}, text = {};
+  const block = () => {
+    const f = { innerHTML: '', classList: { toggle(k, value) { f[k] = value; } } };
+    return f;
+  };
+  for (const id of ['lsstPredictionSection', 'lsstInspProbBars', 'lsstProbCurveSection',
+                    'lsstInspDiagnostics', 'lsstGraphDomainBadge', 'lsstXmatchGrid']) {
+    fields[id] = block();
+    fields[id].classList.add = k => { fields[id][k] = true; };
+  }
+  ctx.document.getElementById = id => fields[id] || null;
+  ctx.setText = (id, value) => { text[id] = value; };
+  ctx.renderLsstCoordinates = ctx.renderLsstKnownCatalogs = ctx.renderLsstLocalTns =
+    ctx.renderLsstCutout = ctx.renderLsstActiveGraph = () => {};
+  const active = { dia_object_id: oid, top_class: 'RRL', top_prob: .53364,
+    probabilities: { RRL: .53364, EB: .32214 }, conformal_set_95: ['RRL', 'EB'], n_valid_obs: 4 };
+  const crossMatch = { matches: [{ catalog: 'VSX', otype: 'E', matched: true, match_name: 'Target' }],
+    v91_physics_refined: { top_class: 'Dwarf-Nova', top_prob: .86 },
+    catalog_review: { catalog: 'VSX', catalog_class: 'EB', model_class: 'Dwarf-Nova', model_prob: .95 } };
+  for (const item of [{ ...active, n_valid_obs: 3 }, { ...active, top_class: 'Flat', n_valid_obs: 8 }]) {
+    lsst.currentItem = item;
+    ctx.renderLsstInspector(item, {});
+    ctx.renderLsstXmatchCards(crossMatch);
+    assert.match(text.lsstVerdictHeadline, /^Flat/);
+    assert.doesNotMatch(text.lsstVerdictDetail, /%|Dwarf-Nova|RRL/);
+    assert.match(fields.lsstXmatchGrid.innerHTML, /VSX/);
+    assert.doesNotMatch(fields.lsstXmatchGrid.innerHTML, /Dwarf-Nova|86\.0%/);
+    assert.equal(fields.lsstPredictionSection.hidden, true);
+    assert.equal(fields.lsstProbCurveSection.hidden, true);
+    assert.equal(fields.lsstInspProbBars.innerHTML, '');
+    assert.equal(fields.lsstInspDiagnostics.innerHTML, '');
+    assert.match(ctx.rubinReportScore(item, crossMatch.v91_physics_refined), /^Flat/);
+    assert.doesNotMatch(ctx.rubinReportScore(item), /%|RRL/);
+  }
+  lsst.currentItem = active;
+  ctx.renderLsstInspector(active, {});
+  assert.equal(fields.lsstPredictionSection.hidden, false);
+  assert.equal(fields.lsstProbCurveSection.hidden, false);
+  assert.match(fields.lsstInspProbBars.innerHTML, /RRL/);
+  assert.match(text.lsstVerdictHeadline, /RRL/);
+  const newer = { ...active, enriched_mjd: 61399, latest_mjd: 61400 };
+  ctx.renderLsstInspector(newer, {});
+  assert.match(text.lsstVerdictHeadline, /earlier score withheld/);
+  assert.equal(fields.lsstInspProbBars.innerHTML, '');
+  assert.doesNotMatch(ctx.rubinReportScore(newer), /RRL/);
+});
+
+test('UTC milestones place an earlier TNS receipt first and never conflate two distinct replay samples', () => {
+  const { ctx } = fixture();
+  const ms = { first_obs_utc: '2026-02-19T02:00:00Z', first_obs_mjd: 61090.084,
+    first_call_utc: '2026-02-19T02:02:00Z', first_call_mjd: 61090.085, first_call_class: 'AGN', first_call_prob: .73,
+    high_conf_utc: '2026-02-19T02:12:00Z', high_conf_mjd: 61090.092, high_conf_class: 'AGN', high_conf_prob: .9998 };
+  const report = { name: 'AT 2026elw', added_utc: '2026-02-19T03:24:00+02:00',
+                   reporting_group: '<unsafe>', type: 'SN Ia', lastmodified_utc: 'bad-date' };
+  const html = ctx.rubinTimeline(ms, report);
+  assert.match(html, /TNS receipt via ANTARES.*01:24 UTC.*First stored observation.*Replay ≥50%.*Replay ≥85%/s);
+  assert.match(html, /href="https:\/\/www.wis-tns.org\/object\/2026elw"/);
+  assert.match(html, /&lt;unsafe&gt;/);
+  assert.doesNotMatch(html, /<unsafe>|100\.0%|NaN|TNS record updated/);
+  assert.doesNotMatch(ctx.rubinTimeline(ms, { name: 'AT 2026elw', discovery_utc: report.added_utc }), /2026elw/);
+  assert.equal(ctx.rubinTimeline({}, null), '');
+});
+
+test('Flat and sparse prefixes leave gaps and cannot trigger a replay milestone', async () => {
+  const { ctx, fields } = lookupFixture();
+  const lsst = vm.runInNewContext('state.lsst', ctx);
+  lsst.selectedOid = oid;
+  let traces;
+  ctx.Plotly = ctx.window.Plotly = { react(_el, series) { traces = series; } };
+  const points = [1, 3, 4, 5, 6].map(n => ({ mjd: 61000 + n, n_obs: n, top_class: n === 5 ? 'Flat' : 'AGN',
+    utc: '2026-01-0' + n + 'T10:00:00Z', top_prob: .9, probs: { AGN: n === 5 ? 0 : .9 } }));
+  lsst.probCurveCache = { [oid]: { points, tracked_classes: ['AGN'],
+    milestones: { first_obs_mjd: 61001, first_obs_utc: points[0].utc, first_call_utc: points[0].utc } } };
+  await ctx.renderLsstProbCurve({ dia_object_id: oid, n_valid_obs: 6 });
+  assert.deepEqual([...traces[0].y], [null, null, 90, null, 90]);
+  assert.equal(traces[0].connectgaps, false);
+  assert.match(fields.lsstProbTimeline.innerHTML, /Replay ≥50% and ≥85%.*4 Jan 2026/s);
+  assert.match(fields.lsstProbCurveMeta.textContent, /2 of 5 samples scored/);
 });

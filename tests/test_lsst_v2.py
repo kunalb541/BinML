@@ -851,7 +851,8 @@ def test_breaker12_all_regressions(tmp_path):
         assert 'data-lcls="__TNS__"' not in html and 'data-lcls=""' not in html
         assert 'id="lsstCutoutImg"' in html and 'id="simSurveyTabs"' in html
         assert 'id="lsstEpochCutoutStrip"' in html and 'id="lsstEpochImgDiff"' in html
-        assert '<option value="n_obs" selected>Most observations</option>' in html
+        assert '<option value="n_alerts" selected>Most alerts</option>' in html
+        assert '<option value="n_obs">Most model inputs</option>' in html
         # Per-epoch cutout endpoint rejects non-numeric dia_source_id cleanly (400)
         r_bad_ds = client.get("/api/v1/lsst/alerts/170019717277810782/cutout?kind=difference&dia_source_id=../etc")
         assert r_bad_ds.status_code == 400

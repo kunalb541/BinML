@@ -440,7 +440,11 @@ def apply_multimodal_refinement(
     photometry: Optional[Dict[str, Any]] = None,
     allow_phot_only_v91: bool = False,
 ) -> Dict[str, Any]:
-    """Run `v3.2` -> `v5` -> `v9.1` refinement on stored probabilities and produce score update."""
+    """Refine an original light-curve score once, or return only catalog metadata."""
+    # A previous fusion output is never a valid base for another pass.
+    # Legacy objects can still request fresh catalog evidence without a scorer.
+    if scorer is not None and str(row.get("model_stage") or "v2.1").startswith(("v3", "v5", "v9")):
+        raise ValueError("Refinement needs the original light-curve score")
     probs_raw = row.get("probabilities_json") or row.get("probabilities")
     if isinstance(probs_raw, str):
         try:
@@ -659,6 +663,8 @@ def enrich_batch_sync(
     if scorer is None:
         return {"checked": 0, "upgraded": 0, "errors": 0}
     target_prefix = "v9" if getattr(scorer, "v91_physics_fusion", None) else ("v5" if getattr(scorer, "v5_cutout_fusion", None) else "v3")
+    # This store method supplies the saved base for the accepted photometry,
+    # including when a previous classification is still visible in the API.
     rows = store.list_alerts_needing_enrichment(limit=batch_size, target_stage_prefix=target_prefix)
     scheduled = getattr(cat_matcher, "scheduled_bulk", False) is True
     if not rows and not scheduled:
