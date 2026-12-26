@@ -1204,3 +1204,187 @@ test('a throttled replay waits for the requested pause and resumes the same page
   assert.equal(calls[1], calls[2]);
   assert.equal(lsst.probCurveCache[oid].points.length, 26);
 });
+
+// Every call creates a new document. Only the browser's storage survives.
+function replayStorage() {
+  const records = new Map();
+  return {
+    getItem(key) { return records.get(key) ?? null; },
+    setItem(key, value) { records.set(key, String(value)); },
+    removeItem(key) { records.delete(key); },
+  };
+}
+
+async function openReplay(storage, { revision = 'abc', scope = 'scope-a',
+  report = 'AT 2026abc', interrupted = false } = {}) {
+  const { ctx, lsst, first, last, renders } = replayFixture();
+  ctx.window.localStorage = ctx.localStorage = storage;
+  for (const page of [first, last]) {
+    page.replay_scope = scope;
+    page.revision = revision;
+    for (const p of page.points) {
+      p.utc = new Date((p.mjd - 40587) * 86400000 - 37000).toISOString();
+      p.is_flat = p.n_obs < 4;
+      p.dt_days = p.epoch;
+      p.probs[p.top_class] = p.top_prob;
+    }
+  }
+  first.tns_report = { name: report, added_utc: first.points[5].utc, added_mjd: first.points[5].mjd };
+  const paths = [];
+  ctx.apiJson = async url => {
+    paths.push(url);
+    if (paths.length === 1) return first;
+    if (interrupted) throw Error('Network interrupted');
+    return last;
+  };
+  await ctx.renderLsstProbCurve({ dia_object_id: oid, n_valid_obs: 26, updated_at: 'a' });
+  const result = lsst.probCurveCache[oid];
+  assert.match(paths[0], /\/prob-curve$/);
+  assert.equal(result.revision, revision);
+  assert.equal(result.tns_report.name, report);
+  if (interrupted) {
+    assert.equal(result.next_page, 1);
+    assert.equal(result.points.length, 22);
+  } else {
+    assert.equal(result.next_page, null);
+    assert.deepEqual(Array.from(result.points, p => p.epoch), Array.from({length: 26}, (_, i) => i));
+    assert.equal(renders.at(-1).find(t => t.name === 'SNIa').y[22], 90);
+  }
+  return paths.length;
+}
+
+test('a completed replay revalidates on reload and keeps the current catalog report', async () => {
+  const storage = replayStorage();
+  assert.equal(await openReplay(storage), 2);
+  assert.equal(await openReplay(storage, { report: 'SN 2026xyz' }), 1);
+});
+
+test('replay reload rejects changed photometry or model even at the same object and count', async () => {
+  for (const change of [{ revision: 'def' }, { scope: 'scope-b' }]) {
+    const storage = replayStorage();
+    assert.equal(await openReplay(storage), 2);
+    assert.equal(await openReplay(storage, change), 2);
+  }
+});
+
+test('an interrupted replay never supplies a complete result on reload', async () => {
+  const storage = replayStorage();
+  assert.equal(await openReplay(storage, { interrupted: true }), 2);
+  assert.equal(await openReplay(storage), 2);
+});
+
+test('replay still fetches every page with corrupt, blocked or full storage', async () => {
+  const corrupt = replayStorage();
+  assert.equal(await openReplay(corrupt), 2);
+  const read = corrupt.getItem;
+  corrupt.getItem = key => read(key) === null ? null : '{broken';
+  const blocked = () => { throw Object.assign(Error('Denied'), { name: 'SecurityError' }); };
+  const full = () => { throw Object.assign(Error('Full'), { name: 'QuotaExceededError' }); };
+  for (const storage of [corrupt, {getItem: blocked, setItem: blocked, removeItem: blocked},
+                         {...replayStorage(), setItem: full}]) {
+    assert.equal(await openReplay(storage), 2);
+  }
+});
+
+test('the calendar distinguishes pending scores from a measured gap, then preserves that gap', async () => {
+  const { ctx, first, last, fields, lsst } = replayFixture();
+  let layout, trace;
+  ctx.Plotly.react = (_, traces, chart) => { layout = chart; trace = traces[0]; };
+  const utc = mjd => new Date((mjd - 40587) * 86400000 - 37000).toISOString();
+  for (const p of first.points.concat(last.points)) {
+    if (p.epoch > 22) p.mjd += 149;
+    p.utc = utc(p.mjd);
+    if (p.epoch >= 4) p.n_obs += 1; // one simultaneous pair
+  }
+  first.time_gaps = [{ after_epoch: 22, start_mjd: 61022, end_mjd: 61172,
+    start_utc: utc(61022), end_utc: utc(61172) }];
+  const bands = () => layout.shapes.filter(s => s.type === 'rect').map(s => [s.x0, s.x1]);
+  const meter = () => fields.lsstReplayProgress;
+  let checked = false;
+  ctx.apiJson = async url => {
+    if (!url.includes('?')) return first;
+    assert.equal(meter().value, 22);
+    assert.equal(meter().max, 26);
+    assert.equal(meter().hidden, false);
+    assert.match(fields.lsstProbCurveMeta.textContent, /85%/);
+    assert.doesNotMatch(fields.lsstProbTimeline.innerHTML, /Replay ≥/);
+    assert.deepEqual(Array.from(bands()), [
+      [utc(61020), utc(61022)], [utc(61022), utc(61172)], [utc(61172), utc(61174)],
+    ]);
+    assert.match(layout.annotations[0].text, /150 days/);
+    checked = true;
+    return last;
+  };
+  await ctx.renderLsstProbCurve({ dia_object_id: oid, n_valid_obs: 27 });
+  assert.ok(checked);
+  assert.equal(meter().hidden, true);
+  assert.match(fields.lsstProbTimeline.innerHTML, /Replay ≥50% and ≥85%/);
+  assert.equal(trace.x[23], null);
+  assert.equal(trace.x[24], utc(61172));
+  assert.deepEqual(Array.from(bands()), [[utc(61022), utc(61172)]]);
+  fields.btnLsstReplayNumber.onclick();
+  assert.equal(layout.xaxis.type, 'linear');
+  assert.equal(layout.xaxis.title.text, 'Observation number');
+  assert.deepEqual(Array.from(trace.x), Array.from({ length: 26 }, (_, i) => i < 4 ? i + 1 : i + 2));
+  assert.match(layout.xaxis.ticktext[0], /^#1<br>.*<br>61000/);
+  assert.equal(layout.annotations.length, 0);
+  assert.equal(trace.customdata[23][2], '61172.00000');
+  fields.btnLsstReplayDates.onclick();
+  assert.equal(layout.xaxis.type, 'date');
+  assert.equal(trace.x[23], null);
+  assert.equal(lsst.probCurveCache[oid].points.length, 26);
+});
+
+test('replay starts near the chart, continues offscreen, and pauses in a hidden tab', async () => {
+  const { ctx, first, last, lsst } = replayFixture();
+  const listeners = new Set();
+  ctx.document.addEventListener = (event, fn) => listeners.add(fn);
+  ctx.document.removeEventListener = (event, fn) => listeners.delete(fn);
+  let seen = 0, requests = 0;
+  ctx.window.IntersectionObserver = class {
+    constructor(fn) { this.fn = fn; }
+    observe() { seen++; this.fn([{isIntersecting: true}]); }
+    disconnect() {}
+  };
+  ctx.apiJson = async () => {
+    if (++requests === 1) {
+      ctx.document.hidden = true;
+      return first;
+    }
+    return last;
+  };
+  const pending = ctx.renderLsstProbCurve({ dia_object_id: oid, n_valid_obs: 26 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests, 1);
+  assert.equal(listeners.size, 1);
+  ctx.document.hidden = false;
+  for (const fn of listeners) fn();
+  await pending;
+  assert.equal(seen, 1);
+  assert.equal(requests, 2);
+  assert.equal(listeners.size, 0);
+  assert.equal(lsst.probCurveCache[oid].next_page, null);
+});
+
+test('expired entries, malformed points and inconsistent previews cannot replace fresh scores', async () => {
+  for (const invalidate of [
+    entry => { entry.saved = 0; },
+    entry => { entry.points[22].epoch--; },
+    entry => { entry.points[22].probs.AGN = 2; },
+    entry => { entry.points[22].utc = 'unavailable'; },
+    entry => { entry.points[22].top_prob = .23; },
+    entry => { entry.points[4].top_prob = .93; },
+  ]) {
+    const storage = replayStorage();
+    assert.equal(await openReplay(storage), 2);
+    const read = storage.getItem;
+    storage.getItem = key => {
+      const data = read(key);
+      if (!data) return data;
+      const entries = JSON.parse(data);
+      invalidate(entries[0]);
+      return JSON.stringify(entries);
+    };
+    assert.equal(await openReplay(storage), 2);
+  }
+});

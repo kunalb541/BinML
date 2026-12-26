@@ -178,7 +178,7 @@ function probabilityCoordinate(x) {
   return Date.parse(iso.length === 10 || /(Z|[+-]\d\d:\d\d)$/i.test(iso) ? iso : iso + 'Z');
 }
 
-function probabilityTicks(xs, mjds, width, range, dates) {
+function probabilityTicks(xs, mjds, width, range, dates, numbered) {
   // Use paired samples, never an inferred UTC offset or a fictitious visit
   // in a seasonal gap. The plot retains all points, even when labels thin out.
   const points = xs.map((x, i) => ({ x, t: probabilityCoordinate(x), date: dates?.[i] ?? x, mjd: mjds[i] }))
@@ -200,16 +200,17 @@ function probabilityTicks(xs, mjds, width, range, dates) {
       day: 'numeric', month: 'short', year: short ? undefined : 'numeric', timeZone: 'UTC',
     });
     const time = short ? ' ' + date.toISOString().slice(11, 16) : '';
+    if (numbered) return `#${p.x.toLocaleString()}<br>${day}${time}<br>${p.mjd.toFixed(2)}`;
     return `${day}${time}<br>${p.mjd.toFixed(short || dates ? 5 : 2)}`;
   });
   return { tickvals: labels.map(p => p.x), ticktext };
 }
 
-function renderProbabilityChart(el, traces, layout, mjds, timeHover, syncLc, dates) {
+function renderProbabilityChart(el, traces, layout, mjds, timeHover, syncLc, dates, numbered = false) {
   const xs = traces[0]?.x || [];
-  const ticks = range => probabilityTicks(xs, mjds, el.clientWidth || 640, range, dates);
+  const ticks = range => probabilityTicks(xs, mjds, el.clientWidth || 640, range, dates, numbered);
   Object.assign(layout.xaxis, { tickmode: 'array', tickangle: 0, automargin: true, ...ticks(layout.xaxis.range) });
-  layout.margin.b = 58;
+  layout.margin.b = numbered ? 74 : 58;
   // Show the shared time once, even after hiding the first class in the legend.
   const scores = traces.map(t => t.hovertemplate);
   const templates = data => {
@@ -3892,7 +3893,123 @@ function mergeReplayPage(data, part) {
   return { ...data, points, next_page: part.next_page };
 }
 
-// Only consume another batch while this chart is in or near the viewport.
+// Reuse only complete public score histories. Ask for page zero on a new
+// visit so changed observations, a new scorer or fresh TNS context win.
+const REPLAY_STORAGE = 'bramhaand:rubin-replays:1';
+function savedReplays() {
+  const raw = localStorage.getItem(REPLAY_STORAGE);
+  if (!raw || raw.length > 2000000) return [];
+  let entries;
+  try { entries = JSON.parse(raw); } catch { return []; }
+  const now = Date.now();
+  return Array.isArray(entries) ? entries.filter(r => Number.isFinite(r?.saved) &&
+    now >= r.saved && now - r.saved < 86400000) : [];
+}
+
+function saveReplay(data) {
+  if (!data.replay_scope || !data.revision || data.next_page != null ||
+      data.points.length !== data.total_epochs || data.total_epochs > 4500) return;
+  try {
+    const item = { oid: data.dia_object_id, revision: data.revision, scope: data.replay_scope,
+      saved: Date.now(), points: data.points };
+    const items = [item, ...savedReplays().filter(r => r.oid !== item.oid).slice(0, 2)];
+    while (items.length) {
+      const value = JSON.stringify(items);
+      if (value.length <= 2000000) {
+        localStorage.setItem(REPLAY_STORAGE, value);
+        break;
+      }
+      items.pop();
+    }
+  } catch { /* Private mode, storage limits and corrupt records never block a replay. */ }
+}
+
+function restoreReplay(part) {
+  if (part.next_page == null || !part.replay_scope || !part.revision) return part;
+  try {
+    const saved = savedReplays().find(r => r.oid === part.dia_object_id &&
+      r.scope === part.replay_scope && r.revision === part.revision);
+    const points = saved?.points;
+    if (!Array.isArray(points) || points.length !== part.total_epochs) return part;
+    const score = p => Number.isFinite(p) && p >= 0 && p <= 1;
+    const known = name => typeof name === 'string' && Object.hasOwn(LSST_CLASS_COLORS, name);
+    const valid = points.every((p, i) => p.epoch === i && Number.isFinite(p.mjd) &&
+      Number.isInteger(p.n_obs) && p.n_obs > 0 && Number.isInteger(p.n_model) &&
+      p.n_model > 0 && p.n_model <= p.n_obs && Number.isFinite(p.dt_days) &&
+      lsstUtcStamp(p.utc) !== '—' && typeof p.is_flat === 'boolean' && known(p.top_class) &&
+      score(p.top_prob) && p.probs && Object.keys(p.probs).length > 0 &&
+      // Milestones use unrounded scores. Plot values round to four decimals.
+      (p.is_flat || Math.abs(p.probs[p.top_class] - p.top_prob) <= .0000500001) &&
+      Object.entries(p.probs).every(([k, v]) => known(k) && score(v)) &&
+      (!i || (p.mjd > points[i - 1].mjd && p.n_obs > points[i - 1].n_obs)));
+    if (valid && part.points.every(p => JSON.stringify(p) === JSON.stringify(points[p.epoch]))) {
+      return { ...part, points, next_page: null };
+    }
+  } catch { /* A fresh continuation is always available. */ }
+  return part;
+}
+
+function replayProgress(done, total) {
+  const meter = document.getElementById('lsstReplayProgress');
+  if (!meter) return;
+  meter.hidden = !(total > done);
+  if (!meter.hidden) {
+    meter.max = total;
+    meter.value = done;
+  }
+}
+
+function waitForVisibleTab(signal) {
+  if (!document.hidden || signal.aborted) return Promise.resolve();
+  return new Promise(resolve => {
+    function resume() {
+      if (document.hidden && !signal.aborted) return;
+      document.removeEventListener('visibilitychange', resume);
+      signal.removeEventListener('abort', resume);
+      resolve();
+    }
+    document.addEventListener('visibilitychange', resume);
+    signal.addEventListener('abort', resume);
+  });
+}
+
+// Calendar time may include genuine gaps in the stored photometry. Subtract
+// them from the loading tint, even when neither endpoint has a score yet.
+function drawReplayIntervals(shapes, annotations, points, gaps, partial, numbered, useUtc, width = 640) {
+  const at = p => numbered ? p.n_obs : useUtc ? p.utc : p.mjd;
+  const edge = (g, key) => useUtc ? g[key + '_utc'] : g[key + '_mjd'];
+  const region = (x0, x1, gap) => shapes.push({
+    type: 'rect', xref: 'x', yref: 'paper', x0, x1, y0: 0, y1: 1, layer: 'below',
+    fillcolor: gap ? 'rgba(148,163,184,.105)' : 'rgba(56,189,248,.055)',
+    line: gap ? { color: 'rgba(148,163,184,.32)', dash: 'dot', width: 1 } : { width: 0 },
+  });
+  let end = 0;
+  while (end + 1 < points.length && points[end + 1].epoch === end + 1) end++;
+  const past = points[end], last = points.at(-1);
+  let pendingStart = at(past);
+  if (!numbered) {
+    for (const gap of gaps) {
+      const lo = edge(gap, 'start'), hi = edge(gap, 'end');
+      const days = gap.end_mjd - gap.start_mjd;
+      if (partial && gap.after_epoch >= past.epoch) {
+        if (gap.after_epoch > past.epoch) region(pendingStart, lo, false);
+        pendingStart = hi;
+      }
+      region(lo, hi, true);
+      const pixels = (width - 90) * days / (last.mjd - points[0].mjd);
+      if (pixels < 45) continue;
+      const middle = (probabilityCoordinate(lo) + probabilityCoordinate(hi)) / 2;
+      annotations.push({
+        x: useUtc ? new Date(middle).toISOString() : middle, xref: 'x', y: .35, yref: 'paper',
+        text: pixels >= 134 ? `No stored observations<br>${Math.round(days)} days` : pixels >= 76 ? `${Math.round(days)}-day gap` : `${Math.round(days)} d<br>gap`,
+        font: { size: 11, color: '#ADB7C7' }, showarrow: false, align: 'center',
+      });
+    }
+  }
+  if (partial && pendingStart !== at(last)) region(pendingStart, at(last), false);
+}
+
+// Wait for initial interest before starting an expensive replay.
 function replayInView(el, signal) {
   if (!window.IntersectionObserver || signal.aborted) return Promise.resolve();
   return new Promise(resolve => {
@@ -3929,11 +4046,22 @@ async function renderLsstProbCurve(item) {
   const cache = state.lsst.probCurveCache ||= {};
   const retry = document.getElementById('btnLsstReplayRetry');
   const zoom = document.getElementById('btnLsstReplayEarly');
-  if (retry) retry.hidden = true;
-  if (zoom) {
-    zoom.hidden = true;
-    zoom.textContent = 'First 20 epochs';
+  const calendar = document.getElementById('btnLsstReplayDates');
+  const numbered = document.getElementById('btnLsstReplayNumber');
+  const controls = document.getElementById('lsstReplayModes');
+  let view = 'calendar';
+  function selectView(mode) {
+    view = mode;
+    for (const [button, name] of [[calendar, 'calendar'], [numbered, 'number'], [zoom, 'early']]) {
+      button?.classList?.toggle?.('active', mode === name);
+      button?.setAttribute?.('aria-pressed', String(mode === name));
+    }
   }
+  selectView(view);
+  replayProgress(0, 0);
+  setText('lsstReplayNote', '');
+  if (controls) controls.hidden = true;
+  if (retry) retry.hidden = true;
   setText('lsstReplayInputs', '');
   const timeline = document.getElementById('lsstProbTimeline');
   if (timeline) timeline.innerHTML = '';
@@ -3949,20 +4077,29 @@ async function renderLsstProbCurve(item) {
   const endpoint = '/api/v1/lsst/alerts/' + encodeURIComponent(oid) + '/prob-curve';
   let restarted = false;
   let retries = 0;
-  let early = false;
-  if (zoom) zoom.onclick = () => {
-    if (!current() || !data) return;
-    early = !early;
-    zoom.textContent = early ? 'Full span' : 'First 20 epochs';
-    drawLsstReplay(data, plotEl, metaEl, early);
-  };
+  let started = false;
+  function redraw() {
+    if (controls) controls.hidden = !data.points.length;
+    if (zoom) zoom.hidden = data.points.length <= 20;
+    drawLsstReplay(data, plotEl, metaEl, view);
+  }
+  for (const [button, name] of [[calendar, 'calendar'], [numbered, 'number'], [zoom, 'early']]) {
+    if (button) button.onclick = () => {
+      if (!current() || !data) return;
+      selectView(name === 'early' && view === 'early' ? 'calendar' : name);
+      redraw();
+    };
+  }
   while (current()) {
     if (data) {
-      drawLsstReplay(data, plotEl, metaEl, early);
-      if (zoom) zoom.hidden = data.points.length <= 20;
+      redraw();
       if (data.next_page == null) return;
     }
-    await replayInView(plotEl, ctrl.signal);
+    // Once the visitor reaches this chart, keep going while they scroll.
+    // One request at a time. Stop on selection changes and pause in hidden tabs.
+    if (!started) await replayInView(plotEl, ctrl.signal);
+    started = true;
+    await waitForVisibleTab(ctrl.signal);
     if (!current()) return;
     const query = data ? '?page=' + data.next_page + '&revision=' + encodeURIComponent(data.revision) : '';
     try {
@@ -3970,7 +4107,13 @@ async function renderLsstProbCurve(item) {
       if (!current()) return;
       retries = 0;
       if (part.dia_object_id !== oid) throw Error('Wrong Rubin object');
-      data = data ? mergeReplayPage(data, part) : { ...part, itemUpdatedAt: item.updated_at };
+      if (data) {
+        if (data.replay_scope !== part.replay_scope) throw Object.assign(Error('Replay changed'), { status: 409 });
+        data = mergeReplayPage(data, part);
+        if (data.next_page == null) saveReplay(data);
+      } else {
+        data = { ...restoreReplay(part), itemUpdatedAt: item.updated_at };
+      }
       // Bound retained histories, including partially loaded ones when changing objects.
       delete cache[oid];
       if (Object.keys(cache).length >= 8) delete cache[Object.keys(cache)[0]];
@@ -3994,11 +4137,10 @@ async function renderLsstProbCurve(item) {
       if (err.status === 409) {
         delete cache[oid];
         data = null;
-        early = false;
-        if (zoom) {
-          zoom.hidden = true;
-          zoom.textContent = 'First 20 epochs';
-        }
+        selectView('calendar');
+        if (controls) controls.hidden = true;
+        replayProgress(0, 0);
+        setText('lsstReplayNote', '');
         Plotly.react(plotEl, [], { xaxis: { visible: false }, yaxis: { visible: false } });
         if (timeline) timeline.innerHTML = '';
         setText('lsstReplayInputs', '');
@@ -4018,7 +4160,9 @@ async function renderLsstProbCurve(item) {
   }
 }
 
-function drawLsstReplay(data, plotEl, metaEl, early = false) {
+function drawLsstReplay(data, plotEl, metaEl, view = 'calendar') {
+  const early = view === 'early';
+  const numbered = view === 'number';
   const pts = data.points || [];
   const visible = p => !p.is_flat && p.top_class !== 'Flat' && (p.n_obs == null || p.n_obs > 3);
   const scored = pts.filter(visible);
@@ -4036,10 +4180,11 @@ function drawLsstReplay(data, plotEl, metaEl, early = false) {
   }
   const last = pts.at(-1);
   const partial = data.next_page != null;
-  const progress = 'Replaying ' + pts.length.toLocaleString() + ' of ' + data.total_epochs?.toLocaleString() + ' epochs';
+  const percent = Math.min(99, Math.round(100 * pts.length / data.total_epochs));
+  const progress = `Loading ${pts.length.toLocaleString()} of ${data.total_epochs?.toLocaleString()} epochs · ${percent}%`;
+  replayProgress(pts.length, data.total_epochs);
   if (last?.n_model && last.n_obs > last.n_model) {
-    setText('lsstReplayInputs', 'At the latest epoch, all ' + last.n_obs.toLocaleString() +
-      ' stored measurements contribute to filter summaries. The model also reads ' + last.n_model + ' individually. ');
+    setText('lsstReplayInputs', `For the latest score, all ${last.n_obs.toLocaleString()} measurements contribute to filter summaries and ${last.n_model} are read individually. `);
   }
   const tnsRep = data.tns_report;
   const ms = { ...data.milestones };
@@ -4056,6 +4201,9 @@ function drawLsstReplay(data, plotEl, metaEl, early = false) {
   }
   const timeline = document.getElementById('lsstProbTimeline');
   if (timeline) timeline.innerHTML = rubinTimeline(ms, tnsRep);
+  setText('lsstReplayNote', early ? 'First 20 observation times, equally spaced.' :
+    numbered ? 'Simultaneous measurements share one score.' :
+    partial ? 'Blue shading marks scores still loading.' : '');
   if (!scored.length || !tracked.length) {
     if (metaEl) metaEl.textContent = partial ? progress : 'No class scores yet';
     // A cached empty history may follow a different object's populated chart.
@@ -4073,13 +4221,23 @@ function drawLsstReplay(data, plotEl, metaEl, early = false) {
     if (Number.isNaN(d.getTime())) return String(iso).slice(0, 10);
     return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
   };
-  // An isolated first visit can compress a whole later night into one pixel.
-  // In the early view retain the true dates but space observations by epoch.
-  // A null separator breaks preview lines until every intermediate epoch is available.
-  const shown = early ? pts.slice(0, 20) : pts.flatMap((p, i) =>
-    partial && i && p.epoch > pts[i - 1].epoch + 1 ? [null, p] : [p]);
+  // Skip uncomputed spans in either view. Also break calendar traces across
+  // verified observing gaps, even after the last page has arrived.
+  const gaps = data.time_gaps || [];
+  if (!early && !numbered && !partial && gaps.length) {
+    const format = (g, key) => fmtShortDate(useUtc ? g[key + '_utc'] : mjdToIso(g[key + '_mjd']));
+    setText('lsstReplayNote', gaps.length === 1
+      ? `Gap in stored data · ${format(gaps[0], 'start')} – ${format(gaps[0], 'end')}`
+      : `${gaps.length} gaps of 60 days or longer in stored data`);
+  }
+  const breaks = new Set(gaps.map(g => g.after_epoch));
+  const shown = early ? pts.slice(0, 20) : pts.flatMap((p, i) => {
+    const prev = pts[i - 1];
+    const skipped = prev && partial && p.epoch > prev.epoch + 1;
+    return skipped || (!numbered && prev && breaks.has(prev.epoch)) ? [null, p] : [p];
+  });
   const dates = shown.map(p => p && (useUtc ? p.utc : p.mjd));
-  const xs = early ? shown.map((_, i) => i + 1) : dates;
+  const xs = early ? shown.map((_, i) => i + 1) : numbered ? shown.map(p => p && p.n_obs) : dates;
   const times = shown.map(p => p?.mjd);
   const details = shown.map(p => p && [p.n_obs, p.dt_days, Number(p.mjd).toFixed(5),
     useUtc ? lsstUtcStamp(p.utc) : mjdToIso(p.mjd).slice(0, 19).replace('T', ' ') + ' TAI']);
@@ -4138,7 +4296,7 @@ function drawLsstReplay(data, plotEl, metaEl, early = false) {
     });
   };
 
-  if (!early && Number.isFinite(tnsRep?.added_mjd) && (!useUtc || lsstUtcStamp(tnsRep.added_utc) !== '—')) {
+  if (!early && !numbered && Number.isFinite(tnsRep?.added_mjd) && (!useUtc || lsstUtcStamp(tnsRep.added_utc) !== '—')) {
     const tMjd = Number(tnsRep.added_mjd);
     const tX = useUtc ? tnsRep.added_utc : tMjd;
     const tDate = tnsRep.added_utc ? fmtShortDate(tnsRep.added_utc) : `MJD ${tMjd.toFixed(1)}`;
@@ -4206,10 +4364,11 @@ function drawLsstReplay(data, plotEl, metaEl, early = false) {
       }
     }
   }
+  if (!early) drawReplayIntervals(shapes, annotations, pts, gaps, partial, numbered, useUtc, plotEl.clientWidth);
   if (metaEl) metaEl.textContent = metaText;
 
   renderProbabilityChart(plotEl, traces, {
-    uirevision: (data.revision || data.dia_object_id) + (early ? '-early' : '-full'),
+    uirevision: (data.revision || data.dia_object_id) + '-' + view,
     yaxis2: { overlaying: 'y', range: [0, 1], visible: false, fixedrange: true },
     paper_bgcolor: 'rgba(0,0,0,0)',
     plot_bgcolor: 'rgba(15,23,42,0.28)',
@@ -4218,9 +4377,9 @@ function drawLsstReplay(data, plotEl, metaEl, early = false) {
     hovermode: 'x unified',
     legend: { orientation: 'h', y: 1.18, x: 0, font: { size: 11 } },
     xaxis: {
-      type: !early && useUtc ? 'date' : 'linear',
-      title: { text: early ? 'First 20 epochs · equal spacing' : useUtc ? 'Date (UTC) · MJD (TAI)' : 'Date (TAI) · MJD (TAI)', font: PLOTLY_TITLE_FONT, standoff: 8 },
-      hoverformat: early ? 'd' : useUtc ? '%b %d, %Y' : '.5f',
+      type: !early && !numbered && useUtc ? 'date' : 'linear',
+      title: { text: early ? 'First 20 epochs · equal spacing' : numbered ? 'Observation number' : useUtc ? 'Date (UTC) · MJD (TAI)' : 'Date (TAI) · MJD (TAI)', font: PLOTLY_TITLE_FONT, standoff: 8 },
+      hoverformat: early || numbered ? 'd' : useUtc ? '%b %d, %Y' : '.5f',
       gridcolor: 'rgba(148,163,184,0.10)',
       tickfont: { size: 10, color: '#9CA3B2' },
     },
@@ -4234,7 +4393,7 @@ function drawLsstReplay(data, plotEl, metaEl, early = false) {
     shapes,
     annotations,
   }, times, '%{customdata[3]}<br>MJD %{customdata[2]} TAI<br>Δt = %{customdata[1]} d · n = %{customdata[0]}',
-    null, early ? dates : null);
+    null, early || numbered ? dates : null, numbered);
 
 }
 
