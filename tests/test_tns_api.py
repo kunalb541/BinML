@@ -12,6 +12,9 @@ from broker import lsst_api
 
 BASE = "/api/v1/lsst"
 OID = "313976545432567829"
+# The stored row has zero valid observations. A positional TNS match must
+# never supply a missing model domain or turn on the prior review flag.
+DEFERRED = {"sky": None, "balanced": None, "prior_flip": False, "nearby": []}
 CANDIDATE = {
     "dia_object_id": OID, "name_prefix": "AT", "name": "2026example", "type": None,
     "candidate_count": 1, "ambiguous": False, "separation_arcsec": 0.24,
@@ -67,7 +70,7 @@ def test_alert_preserves_upstream_label_and_score_with_local_match(api):
     before = api.store.get_alert(OID)
     response = api.client.get(f"alerts/{OID}")
     assert response.status_code == 200
-    assert response.json() == {**before, "tns_local": CANDIDATE}
+    assert response.json() == {**before, "domain_evidence": DEFERRED, "tns_local": CANDIDATE}
     api.match.assert_called_once()
     path, alert = api.match.call_args.args
     assert path == api.store.db_path
@@ -89,7 +92,9 @@ def test_missing_catalog_leaves_ordinary_alerts_available(api, state):
     api.match.return_value = None
     assert api.client.get("status").json()["alerts"]["tns_catalog"] == api.status.return_value
     assert api.client.get("tns/candidates").json() == api.status.return_value
-    assert api.client.get(f"alerts/{OID}").json() == {**api.store.get_alert(OID), "tns_local": None}
+    assert api.client.get(f"alerts/{OID}").json() == {
+        **api.store.get_alert(OID), "domain_evidence": DEFERRED, "tns_local": None,
+    }
 
 
 def test_candidate_pages_forward_defaults_and_bounds(api):
