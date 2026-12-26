@@ -1,5 +1,11 @@
 # Changelog
 
+## Bramhaand v2.43.1 · 26 December 2026
+
+- Dashboard v5.13.3 adds Most alerts for Rubin. Rank the available detection count independently of the capped model sequence. The list API and CSV share `sort=n_alerts` and stable tie handling.
+- Clarify when the unmatched supernova filter is active. Present SLSN-II as a catalog subtype outside the current label set and keep its model score separate. Avoid rounding a near-unity score to certainty.
+- Preserve the broker databases, training artifacts and scientific models. The paired Roman and Rubin training experiment runs offline.
+
 ## Bramhaand v2.43.0 · 25 December 2026
 
 - When a Solar System object crosses a stationary Rubin source, verify the complete ANTARES history and the separate source identifiers. Use only stationary visits for photometry, coordinates and the latest observation. Ambiguous associations stay unresolved.

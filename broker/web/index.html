@@ -19,7 +19,7 @@
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" defer></script>
   <script src="https://aladin.cds.unistra.fr/AladinLite/api/v3/latest/aladin.js" defer></script>
-  <link rel="stylesheet" href="/static/styles.css?v=4.7" />
+  <link rel="stylesheet" href="/static/styles.css?v=4.8" />
 </head>
 <body>
   <div class="sky-backdrop" aria-hidden="true"></div>
@@ -130,7 +130,7 @@
           <button class="seg-btn" data-domain="galactic">Galactic <span class="q-count mono" id="lsstKpiGal">—</span></button>
           <button class="seg-btn" data-domain="extragalactic">Extragalactic <span class="q-count mono" id="lsstKpiExgal">—</span></button>
         </div>
-        <button class="queue-pill" id="btnLsstFreshSNe" data-lcls="__FRESH_SN__" title="Supernova candidates with P ≥ 80% and no stored upstream TNS, VSX or Gaia match. The local TNS catalog is checked separately." style="border-color:rgba(56,189,248,0.45);color:#7DD3FC;">✦ SNe without an upstream match</button>
+        <button class="queue-pill" id="btnLsstFreshSNe" data-lcls="__FRESH_SN__" title="Supernova candidates with P ≥ 80% and no stored upstream TNS, VSX or Gaia match. The local TNS catalog is checked separately." aria-pressed="false">SNe without an upstream match</button>
         <button class="queue-pill pill-ood" data-lcls="__OOD__" title="Toggle unusual (out-of-distribution) alerts">Unusual <span class="q-count mono" id="lsstKpiOod">—</span></button>
         <select id="lsstClassSelect" class="queue-select" aria-label="Filter by transient class">
           <option value="">All 20 classes</option>
@@ -161,6 +161,7 @@
       <div class="triage-tools">
         <select id="lsstSortSelect" aria-label="Sort Rubin alerts">
           <option value="n_obs" selected>Most observations</option>
+          <option value="n_alerts">Most alerts</option>
           <option value="latest_mjd">Newest first</option>
           <option value="top_prob">Highest confidence</option>
           <option value="ood">Most unusual (OOD)</option>
@@ -1026,6 +1027,6 @@
   </div>
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=5.13.2" defer></script>
+  <script src="/static/app.js?v=5.13.3" defer></script>
 </body>
 </html>

@@ -87,6 +87,11 @@ from .lsst_scorer import OnnxLSSTEnsembleScorer
 log = logging.getLogger(__name__)
 LSST_BAND_TO_FID = {"u": 1, "g": 2, "r": 3, "i": 4, "z": 5, "y": 6}
 LSST_FID_TO_BAND = {v: k for k, v in LSST_BAND_TO_FID.items()}
+_ALERT_SORT_PATTERN = "^(latest_mjd|n_obs|n_alerts|top_prob|ood|jsd)$"
+_ALERT_SORT_DESCRIPTION = (
+    "n_alerts ranks by reported DIA detections in the available history, excluding forced photometry. "
+    "n_obs ranks by valid observations in the base model sequence."
+)
 
 
 class LSSTPacketRequest(BaseModel):
@@ -402,7 +407,7 @@ def build_lsst_router(
         ra: Optional[float] = Query(None, ge=-360.0, le=360.0),
         dec: Optional[float] = Query(None, ge=-90.0, le=90.0),
         radius: Optional[float] = Query(None, gt=0.0, le=45.0),
-        sort: str = Query("latest_mjd", pattern="^(latest_mjd|n_obs|top_prob|ood|jsd)$"),
+        sort: str = Query("latest_mjd", pattern=_ALERT_SORT_PATTERN, description=_ALERT_SORT_DESCRIPTION),
         limit: int = Query(100, ge=1, le=500),
         offset: int = Query(0, ge=0),
     ):
@@ -458,8 +463,9 @@ def build_lsst_router(
         ra: Optional[float] = Query(None, ge=-360.0, le=360.0),
         dec: Optional[float] = Query(None, ge=-90.0, le=90.0),
         radius: Optional[float] = Query(None, gt=0.0, le=45.0),
-        sort: str = Query("latest_mjd", pattern="^(latest_mjd|n_obs|top_prob|ood|jsd)$"),
+        sort: str = Query("latest_mjd", pattern=_ALERT_SORT_PATTERN, description=_ALERT_SORT_DESCRIPTION),
         limit: int = Query(500, ge=1, le=500),
+        offset: int = Query(0, ge=0),
     ):
         clean_search = search.strip(" \t\r\n()[].,;:") if isinstance(search, str) else None
         clean_search = clean_search or None
@@ -479,6 +485,7 @@ def build_lsst_router(
             radius=radius,
             sort=sort,
             limit=limit,
+            offset=offset,
         )
         cols = [
             "dia_object_id", "ra_deg", "dec_deg", "latest_mjd", "n_dia_sources", "n_forced_sources",

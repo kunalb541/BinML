@@ -207,12 +207,14 @@ out of the public tree; the `pipeline` modules underneath them are what run. See
 
 ## Bramhaand and the research pipelines
 
-### 1. [Bramhaand](https://www.bramhaand.com/) · Broker v2.43.0 · Dashboard v5.13.2
+### 1. [Bramhaand](https://www.bramhaand.com/) · Broker v2.43.1 · Dashboard v5.13.3
 
 | Track | Data on the public site | Where to check |
 | --- | --- | --- |
 | Rubin/LSST | Live six-band alerts via ANTARES and Fink, plus historical retrieval. The v2.1 ONNX ensemble produces initial scores. Stage B v9.1 refines eligible objects. | [Rubin status](https://www.bramhaand.com/api/v1/lsst/status) shows worker progress, scoring stages, catalog retries and scan coverage. |
 | Roman | Synthetic replay of 120 events using the six-class BinML model. | [Roman status](https://www.bramhaand.com/api/v1/status) gives the current mode and model provenance. [Readiness](https://www.bramhaand.com/api/v1/ready) checks the web app, database and disk. |
+
+**Sort the Rubin stream.** Choose **Most alerts** to rank by reported detections, excluding forced measurements. **Most observations** still ranks by base model inputs, which can stop at 384. [Check the alert order](https://www.bramhaand.com/api/v1/lsst/alerts?sort=n_alerts&limit=10). The CSV follows the same filters and sort.
 
 **Rubin history checks.** When a moving object crosses a stationary source, Bramhaand verifies their identifiers separately and excludes the moving detections from the stationary light curve. The [operations guide](docs/operations_security_scaling.md) explains catalog delays and backfill progress.
 

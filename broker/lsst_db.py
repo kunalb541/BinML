@@ -903,6 +903,7 @@ class LSSTAlertStore:
         sort_map = {
             "latest_mjd": "latest_mjd DESC",
             "n_obs": "n_valid_obs DESC, latest_mjd DESC",
+            "n_alerts": "n_dia_sources DESC, latest_mjd DESC, dia_object_id ASC",
             "top_prob": f"{prob_col} DESC",
             "ood": "mahalanobis_norm DESC, epistemic_jsd DESC",
             "jsd": "epistemic_jsd DESC",

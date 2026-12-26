@@ -660,6 +660,12 @@ select {
   color: var(--text-bright);
   font-weight: 600;
 }
+#btnLsstFreshSNe[aria-pressed="true"] {
+  color: #7dd3fc;
+  border-color: rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.1);
+}
+#btnLsstFreshSNe[aria-pressed="true"]::before { content: "✓ "; }
 .queue-pill .q-count {
   font-size: 11px;
   font-weight: 500;

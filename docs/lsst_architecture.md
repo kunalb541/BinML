@@ -132,7 +132,7 @@ All three trained `BinMLv6LSST` seeds were exported cleanly to opset-17 ONNX via
 - **Database Isolation:** Live Rubin/LSST alerts live in `/data/lsst_broker.db` (`broker/lsst_db.py`, SQLite WAL, `2,000`-point write cap, `1 MB` zip-bomb decompression cap on `lc_blob`, `idx_lsst_n_obs` index for `sort=n_obs`), completely isolated from `/data/roman_broker.db`.
 - **Live Public Stream Endpoints (`/api/v1/lsst/*` & `/api/v1/classify/alert`):**
   - `GET /api/v1/lsst/status` — ONNX bundle provenance (`v2` or `v1`), benchmark summary, live object counts, prospective TNS spectroscopic match summary
-  - `GET /api/v1/lsst/alerts` & `/alerts.csv` — Dual-prior (`sky` | `balanced` | `plasticc`), Class-99 OOD, TNS, tag, search & `sort=latest_mjd|n_obs|top_prob|ood|jsd` filters
+  - `GET /api/v1/lsst/alerts` & `/alerts.csv` — Dual-prior (`sky` | `balanced` | `plasticc`), Class-99 OOD, TNS, tag, search & `sort=latest_mjd|n_obs|n_alerts|top_prob|ood|jsd` filters
   - `GET /api/v1/lsst/alerts/{dia_object_id}` & `/lightcurve` — Full 20-class (`v2`) or 14-class (`v1`) posteriors, 5-broad & 2-top marginals, 95% conformal set, 6-band `ugrizy` signed DIA photometry
   - `GET /api/v1/lsst/snapshot/tonight-lsst.json` — `Brahmaand`-compatible live sky feed
   - `POST /api/v1/lsst/classify/{fink,fink-api,antares,dia,upload}` & `POST /api/v1/classify/alert` — Stateless real-time classification (rate-limited by Nginx + FastAPI token bucket)

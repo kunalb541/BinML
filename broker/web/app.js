@@ -265,6 +265,7 @@ const state = {
     oodOnly: false,
     tnsOnly: false,
     sort: 'n_obs',
+    freshSnOnly: false,
     search: '',
     showErr: false,
     rangeMode: 'full',
@@ -2724,6 +2725,11 @@ async function refreshLsstStatus() {
 
 async function refreshLsstAlerts({ skipAutoSelect = false, forceSelectFirst = false, preserveScroll = false } = {}) {
   const selectionAtRequest = state.lsst.selectAbort;
+  document.getElementById('btnLsstFreshSNe')?.setAttribute('aria-pressed', String(Boolean(state.lsst.freshSnOnly)));
+  const sortMenu = document.getElementById('lsstSortSelect');
+  if (sortMenu) sortMenu.title = state.lsst.sort === 'n_alerts'
+    ? 'Reported detections in the stored Rubin history, excluding forced measurements'
+    : state.lsst.sort === 'n_obs' ? 'Observations in the base model sequence (up to 384)' : '';
   const listEl = document.getElementById('lsstTableBody');
   const prevScroll = (preserveScroll && listEl) ? listEl.scrollTop : 0;
   const qp = buildLsstQueryParams();
@@ -2740,6 +2746,8 @@ async function refreshLsstAlerts({ skipAutoSelect = false, forceSelectFirst = fa
   const res = wanted > 500
     ? await fetchLsstAlertsPaginated(qp, wanted)
     : await apiJson(`/api/v1/lsst/alerts?${qp.toString()}`);
+  // A slower, earlier sort or filter request must not replace the current list.
+  if (qp.toString() !== buildLsstQueryParams().toString()) return;
   state.lsst.alerts = res.alerts || [];
   state.lsst.total = Number(res.total ?? state.lsst.alerts.length);
   setText('lsstTableCount', `${state.lsst.alerts.length.toLocaleString()} / ${state.lsst.total.toLocaleString()}`);
@@ -2776,6 +2784,21 @@ function resetLsstFilters() {
     b.classList.toggle('active', b.dataset.domain === '');
   });
   refreshLsstAlerts({ forceSelectFirst: true });
+}
+
+function rubinScoreLabel(prob, decimals = 1) {
+  if (!Number.isFinite(prob) || prob < 0 || prob > 1) return '—';
+  if (prob > 0.999) return '>99.9%';
+  if (prob > 0.99 && decimals === 0) return '>99%';
+  return (prob * 100).toFixed(decimals) + '%';
+}
+
+function rubinQueueCount(item, sort) {
+  const useInputs = sort === 'n_obs';
+  const n = useInputs ? item.n_valid_obs : item.n_dia_sources;
+  if (!Number.isSafeInteger(n) || n < 0) return '—';
+  const unit = useInputs ? 'input' : 'alert';
+  return n.toLocaleString('en-US') + ' ' + unit + (n === 1 ? '' : 's');
 }
 
 function renderLsstTable() {
@@ -2818,18 +2841,20 @@ function renderLsstTable() {
     }
 
     const dateStr = formatShortDate(ev.latest_mjd);
-    const obsStr = `${ev.n_valid_obs ?? 0} obs`;
+    const obsStr = rubinQueueCount(ev, state.lsst.sort);
+    const countTitle = 'Stored detections excluding forced points · ' + rubinQueueCount(ev, 'n_alerts')
+      + ' · Base model sequence · ' + rubinQueueCount(ev, 'n_obs');
     const sepStr = ev.sep_arcsec != null ? `${Number(ev.sep_arcsec) < 120 ? Number(ev.sep_arcsec).toFixed(1) + '″' : (Number(ev.sep_arcsec) / 60).toFixed(1) + '′'} · ` : '';
 
     return `
       <button type="button" class="queue-row ${isSel ? 'selected' : ''}" data-loid="${esc(ev.dia_object_id)}" role="option" aria-selected="${isSel ? 'true' : 'false'}">
         <div class="q-line-1">
           <span class="q-id mono">${esc(ev.dia_object_id)}</span>
-          <span class="q-class mono"><span class="q-dot" style="background:${col}"></span>${isFlatRow ? 'Flat' : `${esc(cls)} ${(prob * 100).toFixed(0)}%`}</span>
+          <span class="q-class mono"><span class="q-dot" style="background:${col}"></span>${isFlatRow ? 'Flat' : `${esc(cls)} ${esc(rubinScoreLabel(prob, 0))}`}</span>
         </div>
         <div class="q-line-2">
           <span class="q-sub-left">${isFlatRow ? '<span>Needs more data points</span>' : (subLeft || '<span>Rubin alert</span>')}</span>
-          <span class="q-sub-right mono">${esc(sepStr)}${esc(dateStr)} · ${esc(obsStr)}</span>
+          <span class="q-sub-right mono" title="${esc(countTitle)}">${esc(sepStr)}${esc(dateStr)} · ${esc(obsStr)}</span>
         </div>
       </button>`;
   }).join('');
@@ -2939,7 +2964,7 @@ function renderLsstInspector(item, phot) {
   const probs = usePl ? (item.probabilities_plasticc || {}) : (item.probabilities || {});
   const cset = usePl ? (item.conformal_set_95_plasticc || []) : (item.conformal_set_95 || []);
   const col = LSST_CLASS_COLORS[topCls] || '#38BDF8';
-  const pctStr = `${(topProb * 100).toFixed(1)}%`;
+  const pctStr = rubinScoreLabel(topProb);
 
   const domBadge = document.getElementById('lsstGraphDomainBadge');
   if (domBadge) {
@@ -3002,7 +3027,15 @@ function renderLsstInspector(item, phot) {
   } else if (cset.length > 1) {
     verdictTone = 'verdict-ambiguous';
     verdictTitle = `Best guess: ${topCls} (${pctStr}) — Ambiguous (${cset.length} classes plausible)`;
-    verdictDesc = `95% conformal set also allows ${cset.join(', ')}.`;
+    verdictDesc = `95% prediction set includes ${cset.join(', ')}.`;
+  }
+  // Preserve the model prediction separately from a catalog subtype it cannot output.
+  if (!isFlat && item.tns_type === 'SLSN-II' && !Object.hasOwn(probs, 'SLSN-II')) {
+    verdictTone = 'verdict-ambiguous';
+    verdictTitle = 'TNS classification · SLSN-II';
+    verdictDesc = 'This subtype is outside the model’s classes. Top model score · ' + topCls + ' (' + pctStr + ').'
+      + (cset.length ? ' 95% prediction set · ' + cset.join(', ') + '.' : '')
+      + (item.is_ood_99 ? ' Unusual inputs. Check the measurements.' : '');
   }
   if (verdictCard) verdictCard.className = `verdict-card ${verdictTone}`;
   setText('lsstVerdictHeadline', verdictTitle);
@@ -3034,7 +3067,7 @@ function renderLsstInspector(item, phot) {
         <div class="pbar-row">
           <div class="pbar-top">
             <span style="color:${Number(val) > 0.15 ? 'var(--text-bright)' : 'var(--text-dim)'}">${esc(name)}</span>
-            <strong class="mono" style="color:${c}">${pct.toFixed(1)}%</strong>
+            <strong class="mono" style="color:${c}">${esc(rubinScoreLabel(Number(val)))}</strong>
           </div>
           <div class="pbar-track"><div class="pbar-fill" style="width:${pct.toFixed(1)}%;background:${c}"></div></div>
         </div>`;
@@ -3046,7 +3079,7 @@ function renderLsstInspector(item, phot) {
   chips.push(item.hostgal_photoz != null
     ? `<span class="meta-chip mono">Photo-z ${Number(item.hostgal_photoz).toFixed(3)}${item.hostgal_photoz_err != null ? ' ± ' + Number(item.hostgal_photoz_err).toFixed(3) : ''}</span>`
     : '<span class="meta-chip mono">Photo-z: none</span>');
-  chips.push(`<span class="meta-chip mono">${item.n_dia_sources ?? 0} det · ${item.n_forced_sources ?? 0} forced</span>`);
+  chips.push(`<span class="meta-chip mono">${esc(rubinQueueCount(item, "n_alerts"))} · ${item.n_forced_sources ?? 0} forced · ${esc(rubinQueueCount(item, "n_obs"))}</span>`);
   if (item.simbad_otype) chips.push(`<span class="meta-chip">SIMBAD: ${esc(item.simbad_otype)}</span>`);
   if (item.vsx_type) chips.push(`<span class="meta-chip">VSX: ${esc(item.vsx_type)}</span>`);
   if (item.gaia_name) chips.push('<span class="meta-chip mono">Gaia counterpart</span>');
@@ -5235,6 +5268,8 @@ function renderLsstClassLegend() {
     grid.querySelectorAll('.legend-item-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         const code = btn.dataset.legendClass || '';
+        state.lsst.freshSnOnly = false;
+        document.getElementById('btnLsstFreshSNe')?.classList.remove('active');
         const clsSel = document.getElementById('lsstClassSelect');
         if (code === '__OOD__') {
           state.lsst.oodOnly = !state.lsst.oodOnly;

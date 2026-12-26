@@ -561,3 +561,74 @@ test('one image notice per visit, partial images retained, stale responses ignor
     for (const img of Object.values(images)) assert.equal(img.parentElement.href, undefined);
   }
 });
+
+test('Rubin queue counts distinguish reported alerts from the base sequence', () => {
+  const { ctx } = fixture();
+  const item = { n_dia_sources: 746, n_forced_sources: 14, n_valid_obs: 384 };
+  assert.equal(ctx.rubinQueueCount(item, 'n_alerts'), '746 alerts');
+  assert.equal(ctx.rubinQueueCount(item, 'n_obs'), '384 inputs');
+  assert.equal(ctx.rubinQueueCount({ n_dia_sources: 1 }, 'n_alerts'), '1 alert');
+  assert.equal(ctx.rubinQueueCount({ n_dia_sources: 1400 }, 'n_alerts'), '1,400 alerts');
+  assert.equal(ctx.rubinQueueCount({}, 'n_alerts'), '—');
+  assert.equal(ctx.rubinScoreLabel(.99935, 0), '>99.9%');
+  assert.equal(ctx.rubinScoreLabel(.99999), '>99.9%');
+  assert.equal(ctx.rubinScoreLabel(1), '>99.9%');
+  assert.equal(ctx.rubinScoreLabel(.875), '87.5%');
+  assert.equal(ctx.rubinScoreLabel(NaN), '—');
+  const html = readFileSync(require.resolve('../broker/web/index.html'), 'utf8');
+  assert.match(html, /id="lsstSortSelect"[^>]*>[^]*?<option value="n_alerts">Most alerts<\/option>/);
+  assert.match(html, /id="btnLsstFreshSNe"[^>]*aria-pressed="false"/);
+});
+
+test('Rubin count sort and CSV agree even if an earlier response arrives late', async () => {
+  const { ctx } = fixture();
+  const lsst = vm.runInNewContext('state.lsst', ctx);
+  const queue = { querySelectorAll() { return []; } };
+  const csv = {}, sort = {}, pill = { setAttribute(k, v) { this[k] = v; } };
+  const elements = { lsstTableBody: queue, btnLsstExportCsv: csv, lsstSortSelect: sort, btnLsstFreshSNe: pill };
+  ctx.document.getElementById = id => elements[id] || null;
+  ctx.URLSearchParams = URLSearchParams;
+  ctx.setText = () => {};
+  const calls = [];
+  ctx.apiJson = url => new Promise(resolve => calls.push({ url, resolve }));
+  lsst.sort = 'n_obs';
+  const old = ctx.refreshLsstAlerts({ skipAutoSelect: true });
+  assert.equal(pill['aria-pressed'], 'false');
+  lsst.sort = 'n_alerts';
+  lsst.freshSnOnly = true;
+  const recent = ctx.refreshLsstAlerts({ skipAutoSelect: true });
+  assert.equal(pill['aria-pressed'], 'true');
+  for (const url of [csv.href, calls[1].url]) {
+    const params = new URL(url, 'https://example.org').searchParams;
+    assert.equal(params.get('sort'), 'n_alerts');
+    assert.equal(params.get('uncatalogued_only'), 'true');
+  }
+  calls[1].resolve({ alerts: [{ dia_object_id: oid, n_dia_sources: 746, n_valid_obs: 384,
+                               top_class: 'SLSN-I', top_prob: .99935, latest_mjd: 61400 }] });
+  await recent;
+  calls[0].resolve({ alerts: [] });
+  await old;
+  assert.equal(lsst.alerts[0].dia_object_id, oid);
+  assert.match(queue.innerHTML, /746 alerts<\/span>/);
+  assert.match(queue.innerHTML, /SLSN-I &gt;99\.9%/);
+  assert.doesNotMatch(queue.innerHTML, /100%/);
+});
+
+test('spectroscopic SLSN-II and the restricted model prediction remain distinct', () => {
+  const { ctx } = fixture();
+  const values = {};
+  ctx.document.getElementById = () => null;
+  ctx.renderLsstCoordinates = () => {};
+  ctx.setText = (id, value) => { values[id] = value; };
+  const stop = new Error('stop before fetching cutouts');
+  ctx.renderLsstKnownCatalogs = () => { throw stop; };
+  const item = { dia_object_id: '313761043604045880', tns_name: '2025agpz', tns_type: 'SLSN-II',
+    top_class: 'SLSN-I', top_prob: .99935, probabilities: { 'SLSN-I': .99935, SNII: .0006 },
+    conformal_set_95: ['SNII', 'SLSN-I'] };
+  assert.throws(() => ctx.renderLsstInspector(item, {}), err => err === stop);
+  assert.match(values.lsstVerdictHeadline, /TNS classification · SLSN-II/);
+  assert.match(values.lsstVerdictDetail, /outside the model.*SLSN-I \(>99.9%\)/);
+  item.tns_type = null;
+  assert.throws(() => ctx.renderLsstInspector(item, {}), err => err === stop);
+  assert.doesNotMatch(values.lsstVerdictHeadline, /SLSN-II/);
+});
