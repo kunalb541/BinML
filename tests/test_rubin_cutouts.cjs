@@ -1133,6 +1133,8 @@ test('replay fills the preview once, keeps brief leaders, Flat ticks and first-p
   await ctx.renderLsstProbCurve(item);
   assert.match(paths[1], /prob-curve\?page=1&revision=abc$/);
   assert.equal(renders.length, 2);
+  assert.equal(renders[0][0].x.at(-2), null);
+  assert.equal(renders[0][0].y.at(-2), null);
   assert.deepEqual([...renders[1][0].x], Array.from({ length: 26 }, (_, i) => 61000 + i));
   assert.equal(renders[1].find(t => t.name === 'SNIa').y[22], 90);
   assert.deepEqual([...renders[1][0].y.slice(0, 4)], [null, null, null, 49]);
@@ -1157,7 +1159,7 @@ test('an updated replay starts over and never appends an earlier revision', asyn
   let calls = 0;
   ctx.apiJson = async () => {
     if (++calls === 1) return first;
-    if (calls === 2) throw Error('HTTP 409: Restart the replay');
+    if (calls === 2) throw Object.assign(Error('Restart the replay'), { status: 409 });
     return { ...(calls === 3 ? first : last), revision: 'b' };
   };
   await ctx.renderLsstProbCurve({ dia_object_id: oid, n_valid_obs: 26 });
@@ -1176,4 +1178,29 @@ test('a late replay page cannot repaint a different Rubin object', async () => {
   await ctx.renderLsstProbCurve({ dia_object_id: oid, n_valid_obs: 26 });
   assert.equal(renders.length, 1);
   assert.equal(lsst.probCurveCache[oid].next_page, 1);
+});
+
+test('a cached empty replay clears the previous object', async () => {
+  const { ctx, lsst, fields } = replayFixture();
+  ctx.document.getElementById('lsstProbCurvePlot').data = [{ name: 'SNIa' }];
+  lsst.probCurveCache = { [oid]: { points: [] } };
+  await ctx.renderLsstProbCurve({ dia_object_id: oid, n_valid_obs: 26 });
+  assert.equal(fields.lsstProbCurvePlot.data.length, 0);
+  assert.equal(fields.lsstProbCurveMeta.textContent, 'No class scores yet');
+});
+
+test('a throttled replay waits for the requested pause and resumes the same page', async () => {
+  const { ctx, first, last, lsst } = replayFixture();
+  const calls = [];
+  ctx.setTimeout = (done, ms) => { assert.equal(ms, 3000); Promise.resolve().then(done); };
+  ctx.apiJson = async url => {
+    calls.push(url);
+    if (calls.length === 1) return first;
+    if (calls.length === 2) throw Object.assign(Error('busy'), { status: 429, retryAfter: 3 });
+    return last;
+  };
+  await ctx.renderLsstProbCurve({ dia_object_id: oid, n_valid_obs: 26 });
+  assert.equal(calls.length, 3);
+  assert.equal(calls[1], calls[2]);
+  assert.equal(lsst.probCurveCache[oid].points.length, 26);
 });

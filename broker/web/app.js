@@ -413,7 +413,10 @@ async function apiJson(url, opts = {}) {
   }
   if (!resp.ok) {
     const txt = await resp.text();
-    throw new Error(`HTTP ${resp.status}: ${txt}`);
+    const error = new Error(`HTTP ${resp.status}: ${txt}`);
+    error.status = resp.status;
+    if (resp.status === 429) error.retryAfter = Number(resp.headers.get('Retry-After'));
+    throw error;
   }
   return resp.json();
 }
@@ -3945,6 +3948,7 @@ async function renderLsstProbCurve(item) {
   }
   const endpoint = '/api/v1/lsst/alerts/' + encodeURIComponent(oid) + '/prob-curve';
   let restarted = false;
+  let retries = 0;
   let early = false;
   if (zoom) zoom.onclick = () => {
     if (!current() || !data) return;
@@ -3964,6 +3968,7 @@ async function renderLsstProbCurve(item) {
     try {
       const part = await apiJson(endpoint + query, { signal: ctrl.signal });
       if (!current()) return;
+      retries = 0;
       if (part.dia_object_id !== oid) throw Error('Wrong Rubin object');
       data = data ? mergeReplayPage(data, part) : { ...part, itemUpdatedAt: item.updated_at };
       // Bound retained histories, including partially loaded ones when changing objects.
@@ -3972,7 +3977,21 @@ async function renderLsstProbCurve(item) {
       cache[oid] = data;
     } catch (err) {
       if (!current()) return;
-      if (/^HTTP 409/.test(err.message)) {
+      if (err.status === 429 && ++retries <= 3 && !(err.retryAfter > 60)) {
+        const seconds = Math.max(1, err.retryAfter || 2);
+        setText('lsstProbCurveMeta', 'Replay paused · retrying in ' + seconds + ' s');
+        await new Promise(resolve => {
+          const timer = setTimeout(done, seconds * 1000);
+          function done() {
+            clearTimeout(timer);
+            ctrl.signal.removeEventListener('abort', done);
+            resolve();
+          }
+          ctrl.signal.addEventListener('abort', done);
+        });
+        continue;
+      }
+      if (err.status === 409) {
         delete cache[oid];
         data = null;
         early = false;
@@ -4039,6 +4058,11 @@ function drawLsstReplay(data, plotEl, metaEl, early = false) {
   if (timeline) timeline.innerHTML = rubinTimeline(ms, tnsRep);
   if (!scored.length || !tracked.length) {
     if (metaEl) metaEl.textContent = partial ? progress : 'No class scores yet';
+    // A cached empty history may follow a different object's populated chart.
+    Plotly.react(plotEl, [], {
+      paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)',
+      xaxis: { visible: false }, yaxis: { visible: false },
+    }, { displayModeBar: false, responsive: true });
     return;
   }
 
@@ -4051,16 +4075,18 @@ function drawLsstReplay(data, plotEl, metaEl, early = false) {
   };
   // An isolated first visit can compress a whole later night into one pixel.
   // In the early view retain the true dates but space observations by epoch.
-  const shown = early ? pts.slice(0, 20) : pts;
-  const dates = shown.map(p => useUtc ? p.utc : p.mjd);
+  // A null separator breaks preview lines until every intermediate epoch is available.
+  const shown = early ? pts.slice(0, 20) : pts.flatMap((p, i) =>
+    partial && i && p.epoch > pts[i - 1].epoch + 1 ? [null, p] : [p]);
+  const dates = shown.map(p => p && (useUtc ? p.utc : p.mjd));
   const xs = early ? shown.map((_, i) => i + 1) : dates;
-  const times = shown.map(p => p.mjd);
-  const details = shown.map(p => [p.n_obs, p.dt_days, Number(p.mjd).toFixed(5),
+  const times = shown.map(p => p?.mjd);
+  const details = shown.map(p => p && [p.n_obs, p.dt_days, Number(p.mjd).toFixed(5),
     useUtc ? lsstUtcStamp(p.utc) : mjdToIso(p.mjd).slice(0, 19).replace('T', ' ') + ' TAI']);
   const lastObsMjd = Number(pts[pts.length - 1].mjd);
   const traces = tracked.map((cls, idx) => ({
     x: xs,
-    y: shown.map(p => visible(p) && Number.isFinite(p.probs?.[cls]) ? p.probs[cls] * 100 : null),
+    y: shown.map(p => p && visible(p) && Number.isFinite(p.probs?.[cls]) ? p.probs[cls] * 100 : null),
     connectgaps: false,
     customdata: details,
     name: cls,
@@ -4071,11 +4097,11 @@ function drawLsstReplay(data, plotEl, metaEl, early = false) {
     hovertemplate: `<b>${esc(cls)}</b> · %{y:.1f}%<extra></extra>`,
   }));
 
-  if (shown.some(p => !visible(p))) {
+  if (shown.some(p => p && !visible(p))) {
     // Deferred epochs live on a separate strip outside the numeric score scale.
     traces.push({
       uid: 'Flat', name: 'Flat', showlegend: false, type: 'scatter', mode: 'markers', yaxis: 'y2',
-      x: xs, y: shown.map(p => visible(p) ? null : .012), customdata: details,
+      x: xs, y: shown.map(p => p && !visible(p) ? .012 : null), customdata: details,
       marker: { symbol: 'line-ns-open', size: 7, color: '#94A3B8' },
       // Unified hover may otherwise pull in a *different* nearby time from the strip.
       hoverinfo: 'skip',
