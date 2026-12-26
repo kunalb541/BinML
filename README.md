@@ -207,9 +207,9 @@ out of the public tree; the `pipeline` modules underneath them are what run. See
 
 ## Bramhaand and the research pipelines
 
-### 1. [Bramhaand](https://www.bramhaand.com/) · Broker v2.44.0 · Dashboard v5.16.0
+### 1. [Bramhaand](https://www.bramhaand.com/) · Broker v2.45.0 · Dashboard v5.17.0
 
-**Classification replay** fills in every distinct stored Rubin observation time as you view the chart. Choose **First 20 epochs** to separate closely spaced visits. Gray ticks mark deferred scores. Each date appears with its Modified Julian Date (MJD). Hover for the time and cumulative measurement count. All valid measurements enter the per-filter summaries, and the base model reads up to 384 individually. Rubin stores MJD in TAI and shows the calendar date in UTC when available.
+**Classification replay** follows each distinct stored Rubin observation time. In **Calendar**, blue shading marks scores still loading. Gray bands mark gaps of at least 60 days between stored measurements. Use **Observation #** to inspect crowded intervals or **First 20 epochs** to separate early visits. Dates appear with MJD (TAI). Calendar time uses UTC when available. Gray ticks mark deferred scores. Simultaneous measurements share a score. All valid measurements enter the filter summaries, and the base model reads up to 384 individually.
 
 In the Rubin light curve, **Signed flux** shows which detections are brighter or fainter than the template. Expand **Compare** when available to inspect opposite residuals in the same band within a minute. The comparison leaves model scores unchanged.
 

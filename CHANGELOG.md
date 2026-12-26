@@ -1,5 +1,11 @@
 # Changelog
 
+## Bramhaand v2.45.0 · 26 December 2026
+
+- Show loading progress separately from gaps of 60 days or longer in stored Rubin photometry. Break the calendar trace across these gaps.
+- Switch between calendar time, cumulative observation number and the first 20 epochs. Retain dates and MJD on all views.
+- Continue loading after the chart scrolls out of view in an active tab. Reuse completed replays in the same browser after checking the current preview, observations and scorer.
+
 ## Bramhaand v2.44.0 · 26 December 2026
 
 - Replay every distinct stored Rubin observation time in batches. Show the first 64 together with a preview through the latest epoch. Keep brief changes in the leading class visible.
