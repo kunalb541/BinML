@@ -90,3 +90,32 @@ python3 -m experimental.rubin_audit.periodic_trial \
 ~~~
 
 The [in-memory tests](../../tests/test_rubin_periodic.py) need no private inputs. The model files, raw records and predictions remain outside the repository.
+
+## Does requiring detections improve short histories?
+
+The [sparse trial](sparse_trial.py) uses complete histories of four to nine recorded inputs. It does not truncate long histories to mimic early alerts. The 457 periodic training objects include 333 from the original archive and 124 additional training objects. Their 379 RR Lyrae, 73 eclipsing binaries and five Delta Scuti stars had only detections, each with an absolute signal-to-noise ratio of at least five.
+
+Four repetitions on each schedule gave 1,828 opportunities to generate matched triplets. Each attempt shared visit times, passbands and errors across the three classes. We kept the first entire triplet meeting the threshold at every donor detection within 16 attempts. Forced measurements would be exempt. We drew an independent, unfiltered triplet for every accepted schedule and repetition. Both arms retained 1,696 triplets on 445 distinct schedules, or 5,088 synthetic curves each. Of the unfiltered curves, 1,298 had at least one subthreshold point. This experiment conditions on the recorded schedule. It cannot reconstruct missed visits or estimate the survey selection function.
+
+The three specialists used the same training budget as the earlier trial. Each had its own temperature fitted on 95 short periodic calibration objects. Selection on 116 short validation objects favored a 50% weight after pretraining on the thresholded simulations and fine-tuning on real histories. The alternatives included zero weight. The runner saves the choice and model before evaluating the historical test set.
+
+| Specialist | Weight | Short matches out of 90 | All matches out of 132 | All-object mean log loss | TNS in first 74 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Frozen v9.1 | 0% | 68 | 108 | 0.75435 | 10 |
+| Real only | 25% | 69 | 109 | 0.75306 | 10 |
+| Unfiltered then real | 25% | 69 | 109 | 0.75356 | 11 |
+| Thresholded then real | 25% | 69 | 109 | 0.75260 | 11 |
+| Thresholded then real, validation choice | 50% | 69 | 109 | 0.75793 | 11 |
+
+**Every specialist corrected the same one object.** All 11 false RR Lyrae calls remained, including ten in short histories. The 42 longer histories kept their exact scores. The selected model increased errors in the first 74 from six to seven and worsened mean log loss. These results on a reused archive provide no evidence that conditioning improves classification over training on real examples alone. Keep the frozen model.
+
+Use the same private files as the preceding experiment and a fresh output path.
+
+~~~sh
+python3 -m experimental.rubin_audit.sparse_trial \
+  --strict /path/to/strict/real_rubin_v21_corpus.npz \
+  --expansion /path/to/more_real/training.csv \
+  --output tmp/periodic-short-trial
+~~~
+
+The [synthetic tests](../../tests/test_rubin_sparse_trial.py) check matched schedules, signed detection thresholds, forced measurements, reproducibility and unchanged scores outside the input range.
