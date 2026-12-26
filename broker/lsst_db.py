@@ -972,11 +972,32 @@ class LSSTAlertStore:
 
         return " AND ".join(clauses), params, cone, cls_col
 
+    def sky_points(self, prior_mode: str = "sky") -> List[Dict[str, Any]]:
+        """One snapshot of recent positions, with the same public labels as the queue."""
+        suffix = "pl" if prior_mode in ("plasticc", "balanced") else "sky"
+        label = _dashboard_class_sql(f"top_class_{suffix}")
+        query = f"""
+            SELECT dia_object_id AS id, ra_deg AS ra, dec_deg AS dec,
+                   {label} AS label, top_prob_{suffix} AS score, tns_name AS tns
+            FROM lsst_alerts
+            WHERE ra_deg >= 0 AND ra_deg < 360 AND dec_deg BETWEEN -90 AND 90
+            ORDER BY latest_mjd DESC, dia_object_id ASC LIMIT 5000
+        """
+        rows = self._exec_read(lambda con: con.execute(query).fetchall())
+        points = []
+        for row in rows:
+            point = dict(row)
+            if point["label"] in ("Flat", "Earlier score"):
+                point["score"] = None
+            points.append(point)
+        return points
+
     def list_alerts(
         self,
         *,
         prior_mode: str = "sky",
         dashboard: bool = False,
+        compact: bool = False,
         top_class: Optional[str] = None,
         domain: Optional[str] = None,
         prior_flip: bool = False,
@@ -1002,10 +1023,20 @@ class LSSTAlertStore:
             tag=tag, search=search, ra=ra, dec=dec, radius=radius,
         )
         columns = _ALERT_META_COLS
+        if compact:
+            # Queue rows never read the large vectors or prediction sets.
+            columns = (
+                "dia_object_id, ra_deg, dec_deg, latest_mjd, enriched_mjd, n_dia_sources, "
+                "n_valid_obs, tns_name, tns_type, simbad_otype, vsx_type, fink_tag, "
+                "top_class_sky AS top_class, top_prob_sky AS top_prob, "
+                "top_class_pl AS top_class_plasticc, top_prob_pl AS top_prob_plasticc"
+            )
         if dashboard:
             columns += f", {cls_col} AS display_class"
 
         def serialize(row: sqlite3.Row) -> Dict[str, Any]:
+            if compact:
+                return dict(row)
             item = self._row_to_dict(row)
             if dashboard:
                 item["display_class"] = row["display_class"]

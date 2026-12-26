@@ -168,3 +168,65 @@ def test_prior_flip_filter_across_endpoints(dashboard):
     store._exec_write(lambda c: c.execute("UPDATE lsst_alerts SET enriched_mjd=latest_mjd-1"))
     assert client.get(URL, params=params).json()["total"] == 0
     assert not client.get(URL + "/103").json()["domain_evidence"]["prior_flip"]
+
+
+def test_skymap_uses_valid_positions_and_public_scores(dashboard, monkeypatch):
+    client, store = dashboard
+    url = "/api/v1/lsst/skymap"
+    oid = "313963405651214357"
+    store._exec_write(lambda c: c.executescript(f"""
+        UPDATE lsst_alerts SET ra_deg=NULL WHERE dia_object_id='101';
+        UPDATE lsst_alerts SET dec_deg=91 WHERE dia_object_id='106';
+        UPDATE lsst_alerts SET enriched_mjd=latest_mjd-1 WHERE dia_object_id='103';
+        UPDATE lsst_alerts SET dia_object_id='{oid}', ra_deg=0, dec_deg=0,
+            tns_name='AT test' WHERE dia_object_id='104';
+    """))
+    result = client.get(url)
+    assert result.status_code == 200 and "max-age=" in result.headers["cache-control"]
+    rows = result.json()["points"]
+    assert [p["id"] for p in rows] == ["105", oid, "103", "102"]
+    assert [(p["label"], p["score"]) for p in rows] == [
+        ("Flat", None), ("SNII", .81), ("Earlier score", None), ("Flat", None)]
+    assert rows[1] == dict(id=oid, ra=0., dec=0., label="SNII", score=.81, tns="AT test")
+    alt = client.get(url, params={"prior_mode": "balanced"}).json()
+    assert [(p["label"], p["score"]) for p in alt["points"]][:2] == [("AGN", .72), ("Dwarf-Nova", .71)]
+    monkeypatch.setattr(store, "sky_points", lambda *_: pytest.fail("Repeated database read"))
+    assert client.get(url, params={"prior_mode": "plasticc"}).json() == alt
+    assert client.get(url).content == result.content
+    assert client.get(url, params={"prior_mode": "other"}).status_code == 422
+
+
+@pytest.mark.parametrize("params", [
+    {"sort": "n_alerts"}, {"sort": "top_prob", "prior_mode": "balanced"},
+    {"sort": "ood", "ra": 10, "dec": -15, "radius": .1}, {"domain": "galactic"},
+])
+def test_compact_rubin_rows_match_full_rows(dashboard, params):
+    client, _ = dashboard
+    params.update(dashboard=True)
+    full = client.get(URL, params=params).json()
+    short = client.get(URL, params=dict(params, compact=True)).json()
+    assert full["total"] == short["total"] > 0
+    assert len(full["alerts"]) == len(short["alerts"])
+    for row, visible in zip(full["alerts"], short["alerts"]):
+        assert {"dia_object_id", "top_class", "top_prob", "top_class_plasticc", "top_prob_plasticc",
+                "n_valid_obs", "n_dia_sources", "display_class", "latest_mjd", "enriched_mjd",
+                "tns_name", "tns_type", "simbad_otype", "vsx_type", "fink_tag"} <= visible.keys()
+        assert ("sep_arcsec" in row) == ("sep_arcsec" in visible)
+        assert "probabilities" not in visible
+        assert visible == {key: row[key] for key in visible}
+
+
+def test_lightcurve_summary_keeps_validation_and_original_response(dashboard, monkeypatch):
+    client, store = dashboard
+    path = URL + "/103/lightcurve"
+    monkeypatch.setattr(store, "get_lightcurve", lambda oid: {"mjd": [61000.]})
+    assert client.get(path).json() == {"dia_object_id": "103", "photometry": {"mjd": [61000.]}}
+    assert client.get(path + "?summary=true").json() == {"dia_object_id": "103"}
+    monkeypatch.setattr(store, "get_lightcurve", lambda oid: None)
+    assert client.get(path + "?summary=true").status_code == 404
+
+    def corrupt(oid):
+        raise ValueError("invalid stored curve")
+
+    monkeypatch.setattr(store, "get_lightcurve", corrupt)
+    assert client.get(path + "?summary=true").status_code == 500

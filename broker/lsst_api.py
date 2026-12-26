@@ -5,6 +5,7 @@ in the web process. The scheduled Rubin ingestion worker shares its SQLite datab
 
 Endpoints:
   - `GET  /api/v1/lsst/status` — ONNX ensemble provenance, benchmark metrics, live alert counts
+  - `GET  /api/v1/lsst/skymap` — Compact positions and public display labels
   - `GET  /api/v1/lsst/alerts` — Filterable live Rubin/LSST alert stream (`sky` or `plasticc` mode)
   - `GET  /api/v1/lsst/alerts/{dia_object_id}` & `/lightcurve` — Full alert detail & 6-band DIA flux
   - `GET  /api/v1/lsst/snapshot/tonight-lsst.json` — Exact `Brahmaand` live sky-map feed schema
@@ -447,10 +448,32 @@ def build_lsst_router(
             "prospective_tns": store.prospective_tns_summary(),
         }
 
+    # Keep one serialized public snapshot per prior. Concurrent visits share
+    # the same read, and a slow map request never locks the rest of the API.
+    sky_cache: Dict[str, Tuple[float, bytes]] = {}
+    sky_lock = threading.Lock()
+
+    @router.get("/skymap")
+    def lsst_skymap(prior_mode: str = Query("sky", pattern="^(sky|plasticc|balanced)$")):
+        """Latest 5,000 mappable Rubin objects. IDs are strings, deferred scores are null."""
+        prior = "sky" if prior_mode == "sky" else "plasticc"
+        with sky_lock:
+            expires, body = sky_cache.get(prior, (0., b""))
+            if expires <= time.monotonic():
+                body = json.dumps(
+                    {"prior_mode": prior, "points": store.sky_points(prior)},
+                    separators=(",", ":"), allow_nan=False,
+                ).encode()
+                expires = time.monotonic() + 20
+                sky_cache[prior] = expires, body
+        ttl = max(0, int(expires - time.monotonic()))
+        return Response(body, media_type="application/json", headers={"Cache-Control": f"public, max-age={ttl}"})
+
     @router.get("/alerts")
     def lsst_list_alerts(
         prior_mode: str = Query("sky", pattern="^(sky|plasticc|balanced)$"),
         dashboard: bool = Query(False, description=_DASHBOARD_DESCRIPTION),
+        compact: bool = Query(False, description="Only return fields used by the object queue."),
         top_class: Optional[str] = Query(None),
         domain: Optional[str] = Query(None, pattern="^(galactic|extragalactic)$"),
         prior_flip: bool = Query(False, description="Current leading class changes between Galactic and extragalactic when switching priors."),
@@ -472,7 +495,7 @@ def build_lsst_router(
         clean_search = clean_search or None
         items = store.list_alerts(
             prior_mode=prior_mode,
-            dashboard=dashboard,
+            dashboard=dashboard, compact=compact,
             top_class=top_class,
             domain=domain, prior_flip=prior_flip,
             ood_only=ood_only,
@@ -679,13 +702,16 @@ def build_lsst_router(
         return ev
 
     @router.get("/alerts/{dia_object_id}/lightcurve")
-    def lsst_get_lightcurve(dia_object_id: str):
+    def lsst_get_lightcurve(dia_object_id: str, summary: bool = False):
+        """Validate the stored curve. The inspector only needs the ID before loading its plot."""
         try:
             lc = store.get_lightcurve(dia_object_id)
         except ValueError as exc:
             raise HTTPException(status_code=500, detail=f"Stored light curve failed safety check: {exc}")
         if lc is None:
             raise HTTPException(status_code=404, detail=f"Light curve for {dia_object_id!r} not found")
+        if summary:
+            return {"dia_object_id": dia_object_id}
         return {"dia_object_id": dia_object_id, "photometry": lc}
 
     @router.get("/alerts/{dia_object_id}/photometry.csv")
