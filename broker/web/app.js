@@ -211,6 +211,12 @@ function renderProbabilityChart(el, traces, layout, mjds, timeHover, syncLc, dat
   const ticks = range => probabilityTicks(xs, mjds, el.clientWidth || 640, range, dates, numbered);
   Object.assign(layout.xaxis, { tickmode: 'array', tickangle: 0, automargin: true, ...ticks(layout.xaxis.range) });
   layout.margin.b = numbered ? 74 : 58;
+  if (rubinPhone() && layout.legend?.orientation === 'h') {
+    // Anchor the bottom edge so additional legend rows grow above the plot.
+    Object.assign(layout.legend, { y: 1.02, yanchor: 'bottom' });
+    layout.margin.t = 48;
+    layout.dragmode = false;
+  }
   // Show the shared time once, even after hiding the first class in the legend.
   const scores = traces.map(t => t.hovertemplate);
   const templates = data => {
@@ -1438,6 +1444,7 @@ function skyDraw() {
   const left = height < 1 ? 72 : 52, top = 18, pw = w - left - 22, ph = h - top - 36;
   if (pw < 1 || ph < 1) return;
   skyMap.box = { left, top, pw, ph };
+  canvas.style.touchAction = rubinPhone() && !skyMap.moved ? 'pan-y' : 'none';
   const x = a => left + pw * (.5 - (a - ra) / width);
   const y = d => top + ph * (.5 - (d - dec) / height);
   ctx.lineWidth = 1;
@@ -1598,7 +1605,7 @@ function skyOpen(hit) {
   if (!hit) return;
   skyFocus(null);
   switchView('lsst', { skipLsstAutoSelect: true });
-  selectLsstObject(hit.p.id);
+  selectLsstObject(hit.p.id, { openDetail: true });
 }
 
 function wireSkyMap() {
@@ -1813,6 +1820,7 @@ function rubinHostNote(score) {
 }
 
 function renderSimLsstResults(res) {
+  const phone = rubinPhone();
   state.lastSimResult = res;
   state.lastSimSurvey = 'lsst';
   setSimPlotChromeForSurvey('lsst');
@@ -1964,12 +1972,14 @@ function renderSimLsstResults(res) {
     Plotly.react(lcEl, traces, {
       paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)',
       font: PLOTLY_FONT, hoverlabel: PLOTLY_HOVERLABEL,
-      margin: { l: 58, r: 16, t: 24, b: 40 },
-      xaxis: makeObsidianAxis(`MJD · Rubin / LSST 6-Band Photometry · ${mjds.length} obs${nSeas >= 2 ? ` · ${nSeas} seasons` : ''}`, { tickformat: '.0f', separatethousands: false }),
+      margin: phone ? { l: 51, r: 12, t: 64, b: 40 } : { l: 58, r: 16, t: 24, b: 40 },
+      xaxis: makeObsidianAxis(phone ? `MJD · ${mjds.length} obs` :
+        `MJD · Rubin / LSST 6-Band Photometry · ${mjds.length} obs${nSeas >= 2 ? ` · ${nSeas} seasons` : ''}`,
+        { tickformat: '.0f', separatethousands: false, ...(phone ? { nticks: 4 } : {}) }),
       yaxis: makeObsidianAxis('Signed DIA Flux (FLUXCAL)', { zeroline: true, zerolinecolor: 'rgba(255,255,255,0.16)' }),
       shapes: seasonShapes,
       annotations: seasonAnnotations,
-      legend: { orientation: 'h', y: 1.16, x: 0, bgcolor: 'rgba(0,0,0,0)', font: { size: 10.5, color: '#9CA3B2', family: 'JetBrains Mono, monospace' } },
+      legend: { orientation: 'h', ...(phone ? { y: 1.02, yanchor: 'bottom' } : { y: 1.16 }), x: 0, bgcolor: 'rgba(0,0,0,0)', font: { size: 10.5, color: '#9CA3B2', family: 'JetBrains Mono, monospace' } },
       hovermode: 'closest',
     }, { responsive: true, displayModeBar: false });
   }
@@ -2837,6 +2847,7 @@ async function refreshLsstStatus() {
 
 async function refreshLsstAlerts({ skipAutoSelect = false, forceSelectFirst = false, preserveScroll = false } = {}) {
   const selectionAtRequest = state.lsst.selectAbort;
+  updateRubinFilters();
   document.getElementById('btnLsstFreshSNe')?.setAttribute('aria-pressed', String(Boolean(state.lsst.freshSnOnly)));
   const sortMenu = document.getElementById('lsstSortSelect');
   if (sortMenu) sortMenu.title = state.lsst.sort === 'n_alerts'
@@ -2879,7 +2890,7 @@ async function refreshLsstAlerts({ skipAutoSelect = false, forceSelectFirst = fa
     listEl.scrollTop = prevScroll;
   }
   // Keep any selection made while the filtered list was loading.
-  if (state.activeView !== 'lsst' || state.lsst.selectAbort !== selectionAtRequest) return;
+  if (rubinPhone() || state.activeView !== 'lsst' || state.lsst.selectAbort !== selectionAtRequest) return;
   if (forceSelectFirst && state.lsst.alerts.length) {
     selectLsstObject(state.lsst.alerts[0].dia_object_id);
   } else if (!skipAutoSelect && !state.lsst.currentItem && state.lsst.alerts.length) {
@@ -3093,7 +3104,11 @@ function renderLsstTable() {
   listEl.innerHTML = rowsHtml + footerHtml;
 
   listEl.querySelectorAll('.queue-row[data-loid]').forEach((row) => {
-    row.addEventListener('click', () => selectLsstObject(row.dataset.loid));
+    row.addEventListener('click', async () => {
+      if (rubinPhone()) row.setAttribute('aria-busy', 'true');
+      try { await selectLsstObject(row.dataset.loid, { openDetail: true }); }
+      finally { row.removeAttribute('aria-busy'); }
+    });
   });
   document.getElementById('btnLsstLoadMore')?.addEventListener('click', async (e) => {
     const btn = e.currentTarget;
@@ -3133,7 +3148,98 @@ function markLsstSelection(oid) {
   });
 }
 
-async function selectLsstObject(oid, { throwOnError = false } = {}) {
+// On a phone the queue and inspector share one column. Keep the queue
+// mounted so filters, fetched rows and the selected position survive Back.
+const PHONE_QUERY = '(max-width: 740px)';
+function rubinPhone() {
+  return Boolean(window.matchMedia?.(PHONE_QUERY).matches);
+}
+
+function rubinPhoneList() {
+  return rubinPhone() && !document.getElementById('view-lsst')?.classList.contains('phone-detail');
+}
+
+function showRubinPhoneDetail() {
+  if (!rubinPhone() || state.activeView !== 'lsst') return;
+  if (rubinPhoneList()) {
+    state.lsst.queueTop = window.scrollY;
+    state.lsst.listTop = document.getElementById('lsstTableBody')?.scrollTop;
+  }
+  document.getElementById('view-lsst').classList.add('phone-detail');
+  loadCharts();
+  window.scrollTo(0, 0);
+  document.getElementById('lsstInspectorPanel')?.focus({ preventScroll: true });
+}
+
+function returnRubinQueue({ focus = true } = {}) {
+  const view = document.getElementById('view-lsst');
+  if (!view?.classList.contains('phone-detail')) return;
+  resetLsstLiveLookup();
+  state.lsst.antaresAbort?.abort();
+  state.lsst.probCurveAbort?.abort();
+  view.classList.remove('phone-detail');
+  const url = new URL(window.location.href);
+  url.searchParams.delete('oid');
+  url.searchParams.set('view', 'lsst');
+  window.history.replaceState({}, '', url.toString());
+  if (state.activeView !== 'lsst') return;
+  const list = document.getElementById('lsstTableBody');
+  if (list) list.scrollTop = state.lsst.listTop || 0;
+  window.scrollTo(0, state.lsst.queueTop || 0);
+  if (focus) (list?.querySelector('.selected') || document.getElementById('phoneRubinFilters'))?.focus({ preventScroll: true });
+}
+
+function updateRubinFilters() {
+  const { domain, classFilter, freshSnOnly, oodOnly } = state.lsst;
+  const count = Number(Boolean(classFilter)) + Number(Boolean(freshSnOnly)) + Number(Boolean(oodOnly));
+  document.getElementById('phoneRubinFilters')?.classList?.toggle('has-filter', count > 0);
+  setText('phoneFilterLabel', count ? `Filters (${count})` : 'Filters');
+  document.querySelectorAll('#lsstDomainGroup [data-domain]').forEach(b =>
+    b.setAttribute('aria-pressed', String((b.dataset.domain || '') === (domain || ''))));
+  document.getElementById('lsstUnusual')?.setAttribute('aria-pressed', String(Boolean(oodOnly)));
+}
+
+function wireRubinPhone() {
+  const view = document.getElementById('view-lsst');
+  const filters = document.getElementById('phoneRubinFilters');
+  filters?.addEventListener('click', () => {
+    const expanded = view.classList.toggle('phone-filters-open');
+    filters.setAttribute('aria-expanded', String(expanded));
+    if (!expanded && document.getElementById('btnLsstClassLegend')?.getAttribute('aria-expanded') === 'true') {
+      document.getElementById('btnLsstClassLegend').click();
+    }
+  });
+  document.getElementById('phoneRubinBack')?.addEventListener('click', () => {
+    if (window.history.state?.rubinObject) window.history.back();
+    else returnRubinQueue();
+  });
+  document.getElementById('phoneRubinCurve')?.addEventListener('click', () => {
+    document.getElementById('rubinLightCurve')?.scrollIntoView({ block: 'start' });
+  });
+  window.addEventListener('popstate', e => {
+    if (state.activeView !== 'lsst') return;
+    if (e.state?.rubinObject) selectLsstObject(e.state.rubinObject, { openDetail: true });
+    else if (rubinPhone()) returnRubinQueue();
+  });
+  const input = document.getElementById('globalLookupInput');
+  const placeholder = input?.placeholder;
+  function adaptWidth() {
+    if (input) input.placeholder = rubinPhone() ? 'ID, TNS or RA, Dec' : placeholder;
+    if (state.activeView !== 'lsst' || !state.lsst.loaded) return;
+    if (rubinPhoneList()) {
+      state.lsst.antaresAbort?.abort();
+      state.lsst.probCurveAbort?.abort();
+    } else {
+      loadCharts();
+      if (state.lsst.currentItem) renderLsstCharts();
+      else if (!state.lsst.pendingOid && state.lsst.alerts.length) selectLsstObject(state.lsst.alerts[0].dia_object_id);
+    }
+  }
+  window.matchMedia?.(PHONE_QUERY)?.addEventListener?.('change', adaptWidth);
+  adaptWidth();
+}
+
+async function selectLsstObject(oid, { throwOnError = false, openDetail = false } = {}) {
   resetLsstLiveLookup();
   const ctrl = new AbortController();
   state.lsst.selectAbort = ctrl;
@@ -3153,9 +3259,18 @@ async function selectLsstObject(oid, { throwOnError = false } = {}) {
     state.lsst.currentPhot = lcRes.photometry || {};
     if (state.activeView === 'lsst') {
       const u = new URL(window.location.href);
+      const fromQueue = openDetail && rubinPhoneList() && u.searchParams.get('oid') !== oid;
       u.searchParams.set('view', 'lsst');
-      u.searchParams.set('oid', oid);
-      window.history.replaceState({}, '', u.toString());
+      if (fromQueue) {
+        u.searchParams.delete('oid');
+        window.history.replaceState({}, '', u.toString());
+        u.searchParams.set('oid', oid);
+        window.history.pushState({ rubinObject: oid }, '', u.toString());
+      } else {
+        u.searchParams.set('oid', oid);
+        window.history.replaceState(window.history.state?.rubinObject ? { rubinObject: oid } : {}, '', u.toString());
+      }
+      if (openDetail) showRubinPhoneDetail();
     }
     renderLsstInspector(detail, lcRes.photometry || {});
   } catch (err) {
@@ -3370,7 +3485,7 @@ function renderLsstInspector(item, phot, { metadataOnly = false } = {}) {
 
 // A light-curve unit, range or error-bar change does not affect the replay.
 function renderLsstCharts() {
-  if (plotsLoading || state.activeView !== 'lsst' || !state.lsst.currentItem) return;
+  if (plotsLoading || rubinPhoneList() || state.activeView !== 'lsst' || !state.lsst.currentItem) return;
   renderLsstActiveGraph();
   renderLsstProbCurve(state.lsst.currentItem);
 }
@@ -4498,6 +4613,7 @@ function showLsstVisitReview(oid, points) {
 }
 
 async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
+  const phone = rubinPhone();
   const plotEl = document.getElementById('lsstLcPlot');
   if (!item || !plotEl) return;
 
@@ -4662,7 +4778,7 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
         });
         gapAnnots.push({
           x: 0.5 * (visMjds[i - 1] + visMjds[i]), y: 0.06, xref: 'x', yref: 'paper',
-          text: `Seasonal gap (${Math.round(dm)} d)`, showarrow: false,
+          text: phone ? `${Math.round(dm)} d` : `Seasonal gap (${Math.round(dm)} d)`, showarrow: false,
           font: { size: 9.5, color: 'rgba(156, 163, 178, 0.7)', family: 'JetBrains Mono, monospace' },
         });
       }
@@ -4685,7 +4801,7 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
         x: g.dx, y: g.dy, customdata: g.du,
         error_y: state.lsst.antaresShowErr ? { type: 'data', array: g.de, visible: true, thickness: 1.0, width: 0, color: `${col}66` } : undefined,
         marker: { color: col, size: 7, symbol: g.symbol, opacity: 0.94, line: { color: '#07080A', width: 0.5 } },
-        hovertemplate: `<b>${b}</b> (${source}) · MJD <b>%{x:.6f}</b> (%{customdata[0]} TAI)<br>%{customdata[3]} <b>%{y:.3f}</b> · <i>%{customdata[2]}</i><extra></extra>`,
+        hovertemplate: `<b>${b}</b> (${source})${phone ? '<br>' : ' · '}MJD <b>%{x:.6f}</b>${phone ? '<br>' : ' '}(%{customdata[0]} TAI)<br>%{customdata[3]} <b>%{y:.3f}</b> · <i>%{customdata[2]}</i><extra></extra>`,
       });
     }
     if (g.ux.length) {
@@ -4693,7 +4809,7 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
         type: 'scatter', mode: 'markers', name: `${b} lim`, showlegend: !g.dx.length,
         x: g.ux, y: g.uy, customdata: g.uu,
         marker: { color: col, size: 7.0, opacity: 0.70, symbol: 'triangle-down-open', line: { width: 1.2 } },
-        hovertemplate: `<b>${b}</b> 5σ limit (${source}) · MJD <b>%{x:.3f}</b> (%{customdata} TAI)<br>Mag &gt; <b>%{y:.2f}</b><extra></extra>`,
+        hovertemplate: `<b>${b}</b> 5σ limit (${source})${phone ? '<br>' : ' · '}MJD <b>%{x:.3f}</b> (%{customdata} TAI)<br>Mag &gt; <b>%{y:.2f}</b><extra></extra>`,
       });
     }
   }
@@ -4711,20 +4827,21 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
   Plotly.react(plotEl, traces, {
     paper_bgcolor: 'rgba(0,0,0,0)',
     plot_bgcolor: 'rgba(0,0,0,0)',
-    margin: { l: 58, r: 16, t: 24, b: 42 },
+    margin: phone ? { l: 53, r: 12, t: 64, b: 42 } : { l: 58, r: 16, t: 24, b: 42 },
     font: PLOTLY_FONT,
     hoverlabel: PLOTLY_HOVERLABEL,
-    xaxis: makeObsidianAxis('MJD (TAI)', { tickformat: '.1f', separatethousands: false }),
+    xaxis: makeObsidianAxis('MJD (TAI)', { tickformat: '.1f', separatethousands: false, ...(phone ? { nticks: 4 } : {}) }),
     yaxis: fluxMode
       ? makeObsidianAxis('Difference flux (nJy)', { autorange: true, zeroline: true, zerolinecolor: '#708198' })
       : makeObsidianAxis('AB magnitude of |ΔF|', { autorange: 'reversed' }),
     shapes: gapShapes,
     annotations: gapAnnots,
     legend: {
-      orientation: 'h', y: 1.15, x: 0, bgcolor: 'rgba(0,0,0,0)',
+      orientation: 'h', ...(phone ? { y: 1.02, yanchor: 'bottom' } : { y: 1.15 }), x: 0, bgcolor: 'rgba(0,0,0,0)',
       font: { size: 10.5, color: '#9CA3B2', family: 'JetBrains Mono, monospace' },
     },
     hovermode: 'closest',
+    ...(phone ? { dragmode: false } : {}),
   }, { responsive: true, displayModeBar: false, displaylogo: false });
 
   // Click any detection dot to view its exact per-epoch Rubin Science / Template / Difference cutouts
@@ -5032,6 +5149,13 @@ async function runLsstLiveLookup(explicitOid = null) {
     markLsstSelection(res.dia_object_id);
     state.lsst.currentItem = merged;
     state.lsst.currentPhot = res.photometry || {};
+    if (rubinPhone() && state.activeView === 'lsst') {
+      const url = new URL(window.location.href);
+      url.searchParams.set('view', 'lsst');
+      url.searchParams.set('oid', merged.dia_object_id);
+      window.history.replaceState({}, '', url.toString());
+      showRubinPhoneDetail();
+    }
     renderLsstInspector(merged, res.photometry || {});
     resetLsstLiveLookup();
     const { cls, prob } = rubinPrediction(merged);
@@ -5117,7 +5241,7 @@ function loadCharts() {
 }
 
 function switchView(name, { skipLsstAutoSelect = false } = {}) {
-  if (['lsst', 'stream', 'simulator'].includes(name)) loadCharts();
+  if ((name === 'lsst' && !rubinPhoneList()) || name === 'stream' || name === 'simulator') loadCharts();
   const previous = state.activeView;
   if (name !== 'lsst') {
     state.lsst.probCurveAbort?.abort();
@@ -5136,6 +5260,7 @@ function switchView(name, { skipLsstAutoSelect = false } = {}) {
   document.getElementById('replayControls')?.classList.add('hidden');
 
   if (name === 'lsst') {
+    if (rubinPhone() && (skipLsstAutoSelect || previous === 'lsst')) returnRubinQueue();
     if (skipLsstAutoSelect && previous === 'skymap') {
       // Never present the last object's plots as the result of a map click.
       document.getElementById('lsstInspectorContent')?.classList.add('hidden');
@@ -5147,7 +5272,7 @@ function switchView(name, { skipLsstAutoSelect = false } = {}) {
       renderLsstCharts();
     }
     if (!state.lsst.loaded) return initLsstView({ skipAutoSelect: skipLsstAutoSelect });
-    if (!skipLsstAutoSelect && !state.lsst.currentItem && !state.lsst.pendingOid && state.lsst.alerts.length) {
+    if (!rubinPhone() && !skipLsstAutoSelect && !state.lsst.currentItem && !state.lsst.pendingOid && state.lsst.alerts.length) {
       selectLsstObject(state.lsst.alerts[0].dia_object_id);
     }
     return;
@@ -5238,6 +5363,7 @@ async function runLiveXmatch() {
 
 /* ---------------------------------------------------------------------- Wire UI Events */
 function wireEvents() {
+  wireRubinPhone();
   document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => switchView(t.dataset.view)));
 
   document.querySelectorAll('#tierPills .queue-pill').forEach((p) => {
@@ -5615,6 +5741,11 @@ function wireEvents() {
   document.getElementById('btnLsstClassLegend')?.addEventListener('click', () => toggleLsstClassLegend());
   document.getElementById('btnCloseLsstClassLegend')?.addEventListener('click', () => toggleLsstClassLegend(false));
   document.getElementById('btnLsstOpenLegendFromProbs')?.addEventListener('click', () => {
+    if (rubinPhone()) {
+      returnRubinQueue({ focus: false });
+      const filters = document.getElementById('phoneRubinFilters');
+      if (filters.getAttribute('aria-expanded') !== 'true') filters.click();
+    }
     toggleLsstClassLegend(true);
     document.getElementById('lsstClassLegendPanel')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   });
@@ -5636,6 +5767,7 @@ function wireEvents() {
   const globalLookupInp = document.getElementById('globalLookupInput');
   globalLookupInp?.addEventListener('input', (e) => {
     resetLsstLiveLookup();
+    if (rubinPhone() && state.activeView === 'lsst') returnRubinQueue({ focus: false });
     const val = e.target.value;
     state.lsst.search = val;
     state.lsst.limit = 200;
@@ -5668,7 +5800,7 @@ function wireEvents() {
       // The live endpoint returns all verified choices before classification.
       if (isNumId) {
         try {
-          await selectLsstObject(q, { throwOnError: true });
+          await selectLsstObject(q, { throwOnError: true, openDetail: true });
           if (globalLookupInp.value.trim() === q && state.lsst.currentItem?.dia_object_id === q) {
             showToast(`Opened Rubin object ${q}`);
           }
@@ -5710,6 +5842,7 @@ function wireEvents() {
       state.lsst.rangeMode = b.dataset.lsstRange || 'full';
       document.querySelectorAll('#lsstRangeTabs .seg-btn').forEach((x) => {
         x.classList.toggle('active', x.dataset.lsstRange === state.lsst.rangeMode);
+        x.setAttribute('aria-pressed', String(x.dataset.lsstRange === state.lsst.rangeMode));
       });
       if (state.lsst.currentItem) renderLsstAntaresGraph(state.lsst.currentItem);
     });
@@ -5811,7 +5944,7 @@ function wireEvents() {
         e.preventDefault();
         document.getElementById('globalLookupInput')?.focus();
       } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        if (!state.lsst.alerts.length) return;
+        if (rubinPhone() || !state.lsst.alerts.length) return;
         e.preventDefault();
         const target = state.lsst.pendingOid || state.lsst.selectedOid;
         const idx = state.lsst.alerts.findIndex((a) => a.dia_object_id === target);
@@ -5968,7 +6101,7 @@ async function boot() {
     if (targetView === 'lsst') {
       const queue = switchView('lsst', { skipLsstAutoSelect: Boolean(initialOid) });
       if (initialOid) {
-        selectLsstObject(initialOid, { throwOnError: true }).catch(() => runLsstLiveLookup(initialOid));
+        selectLsstObject(initialOid, { throwOnError: true, openDetail: true }).catch(() => runLsstLiveLookup(initialOid));
       }
       await queue;
     } else if (targetView === 'stream') {

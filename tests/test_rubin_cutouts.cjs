@@ -1616,3 +1616,90 @@ test('map and API never load the chart library, Rubin loads it once even during 
   scripts[0].onload();
   assert.equal(draws, 2);
 });
+
+function rubinPhoneFixture(narrow = true) {
+  const { ctx } = fixture();
+  const classes = new Set();
+  const panel = {
+    classList: {
+      contains: name => classes.has(name), add: name => classes.add(name), remove: name => classes.delete(name),
+      toggle(name, on) { if (on) classes.add(name); else classes.delete(name); },
+    },
+    querySelector: () => null, scrollIntoView() {},
+  };
+  ctx.window.matchMedia = query => ({ matches: narrow && query === '(max-width: 740px)' });
+  ctx.window.location = { href: 'https://example.test/?view=lsst' };
+  ctx.window.history = { replaceState() {}, pushState() {} };
+  ctx.window.scrollTo = () => {};
+  ctx.window.requestAnimationFrame = ctx.requestAnimationFrame = fn => fn();
+  ctx.document.getElementById = id => id === 'view-lsst' ? panel : null;
+  ctx.document.querySelector = () => null;
+  ctx.CSS = { escape: String };
+  ctx.URLSearchParams = URLSearchParams;
+  ctx.renderLsstInspector = () => {};
+  return { ctx, lsst: vm.runInNewContext('state.lsst', ctx), detail: () => classes.has('phone-detail') };
+}
+
+test('a phone opens the inspector only after both responses match and can return to the queue', async () => {
+  const { ctx, detail } = rubinPhoneFixture();
+  assert.equal(ctx.rubinPhone(), true);
+  const pending = [];
+  ctx.apiJson = () => new Promise(resolve => pending.push(resolve));
+  const loading = ctx.selectLsstObject(oid, { openDetail: true, throwOnError: true });
+  assert.equal(detail(), false);
+  pending[0]({ dia_object_id: oid });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(detail(), false);
+  pending[1]({ dia_object_id: oid });
+  await loading;
+  assert.equal(detail(), true);
+  ctx.returnRubinQueue();
+  assert.equal(detail(), false);
+});
+
+test('failed or mismatched object requests cannot open the phone inspector', async () => {
+  for (const failure of ['offline', 'detail', 'curve']) {
+    const { ctx, detail } = rubinPhoneFixture();
+    ctx.apiJson = async url => {
+      const curve = url.includes('/lightcurve');
+      if (failure === 'offline' && curve) throw Error('offline');
+      return { dia_object_id: (curve ? 'curve' : 'detail') === failure ? sibling : oid };
+    };
+    await assert.rejects(ctx.selectLsstObject(oid, { openDetail: true, throwOnError: true }), /offline|does not match/);
+    assert.equal(detail(), false);
+  }
+});
+
+test('a stale phone selection cannot reopen details after returning to the queue', async () => {
+  const { ctx, detail } = rubinPhoneFixture();
+  const old = [];
+  ctx.apiJson = () => new Promise(resolve => old.push(resolve));
+  const stale = ctx.selectLsstObject(oid, { openDetail: true });
+  ctx.apiJson = async () => ({ dia_object_id: sibling });
+  await ctx.selectLsstObject(sibling, { openDetail: true, throwOnError: true });
+  assert.equal(detail(), true);
+  ctx.returnRubinQueue();
+  for (const resolve of old) resolve({ dia_object_id: oid });
+  await stale;
+  assert.equal(detail(), false);
+});
+
+test('phone queues skip automatic and forced first selection while desktop still selects', async () => {
+  for (const narrow of [true, false]) {
+    const { ctx, lsst, detail } = rubinPhoneFixture(narrow);
+    assert.equal(ctx.rubinPhone(), narrow);
+    const calls = [];
+    const select = ctx.selectLsstObject;
+    ctx.apiJson = async () => ({ alerts: [{ dia_object_id: oid }], total: 1 });
+    ctx.selectLsstObject = id => calls.push(id);
+    await ctx.refreshLsstAlerts();
+    assert.equal(lsst.alerts.length, 1);
+    assert.deepEqual(calls, narrow ? [] : [oid]);
+    lsst.currentItem = { dia_object_id: sibling };
+    await ctx.refreshLsstAlerts({ forceSelectFirst: true });
+    assert.deepEqual(calls, narrow ? [] : [oid, oid]);
+    ctx.apiJson = async () => ({ dia_object_id: oid });
+    if (!narrow) await select(oid, { openDetail: true, throwOnError: true });
+    assert.equal(detail(), false);
+  }
+});
