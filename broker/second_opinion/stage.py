@@ -29,8 +29,15 @@ LIVE = ("SNIa", "SNIa-91bg", "SNIax", "SNIbc", "SNII", "KN", "M-dwarf", "Dwarf-N
         "SLSN-I", "TDE", "ILOT", "CART", "PISN", "Cepheid", "RRL", "Delta-Scuti", "EB", "AGN")
 OUT = LIVE + ("Other star", "Residual")
 TRANSIENT = ("SNIa", "SNIa-91bg", "SNIax", "SNIbc", "SNII", "KN", "SLSN-I", "TDE", "ILOT", "CART", "PISN")
+SUPERNOVA = ("SNIa", "SNIa-91bg", "SNIax", "SNIbc", "SNII", "SLSN-I")
+MICROLENSING = ("uLens-Single", "uLens-Binary")
+CATEGORY = {c: "Supernova" if c in SUPERNOVA else "Microlensing" if c in MICROLENSING else c for c in OUT}
+CATEGORIES = tuple(dict.fromkeys(CATEGORY.values()))
 RANKED = ("AGN", "RRL", "EB", "Delta-Scuti", "Dwarf-Nova")
 RANK_LABELS = RANKED + ("other",)
+MATCH_ARCSEC = 0.7
+PARALLAX_SIGMA = 5.0
+MOTION_SIGMA = 6.0
 OTHER, RESIDUAL = OUT.index("Other star"), OUT.index("Residual")
 
 # Absolute brightness and cadence describe how a label was obtained at least as much as what the
@@ -45,7 +52,7 @@ PHOTOMETRY = (
 GAIA = ("g_mag", "g_col", "g_plx", "g_pm", "g_quasar", "g_galaxy", "g_abs")
 
 
-def gaia_features(gaia: pd.DataFrame, radius: float = 0.7) -> pd.DataFrame:
+def gaia_features(gaia: pd.DataFrame, radius: float = MATCH_ARCSEC) -> pd.DataFrame:
     """Astrometry and colour of the nearest Gaia source, blank beyond `radius` arcsec."""
     near = gaia.sep <= radius
     plx = gaia.parallax / gaia.parallax_error
@@ -57,6 +64,13 @@ def gaia_features(gaia: pd.DataFrame, radius: float = 0.7) -> pd.DataFrame:
         "g_quasar": gaia.classprob_dsc_combmod_quasar, "g_galaxy": gaia.classprob_dsc_combmod_galaxy,
         "g_abs": absolute.where(plx > 3),
     }).where(near)
+
+
+def star_flag(gaia: pd.DataFrame) -> pd.Series:
+    """Significant parallax or proper motion: the source is in the Milky Way."""
+    plx = gaia.parallax / gaia.parallax_error
+    pm = np.hypot(gaia.pmra / gaia.pmra_error, gaia.pmdec / gaia.pmdec_error)
+    return (gaia.sep <= MATCH_ARCSEC) & ((plx > PARALLAX_SIGMA) | (pm > MOTION_SIGMA))
 
 
 def live_matrix(probabilities: pd.Series) -> np.ndarray:
@@ -72,6 +86,8 @@ def live_matrix(probabilities: pd.Series) -> np.ndarray:
 _T = np.array([LIVE.index(c) for c in TRANSIENT])
 _R = np.array([LIVE.index(c) for c in RANKED])
 _AGN = LIVE.index("AGN")
+_C = np.array([CATEGORIES.index(CATEGORY[c]) for c in OUT])
+_TC = np.isin(CATEGORIES, [CATEGORY[c] for c in TRANSIENT])  # the categories that are transients
 
 
 def log_odds(live: np.ndarray, floor: float = 1e-3) -> np.ndarray:
@@ -124,14 +140,23 @@ def combine(live: np.ndarray, static: np.ndarray, rank: np.ndarray, star: np.nda
     return out / out.sum(1, keepdims=True)
 
 
-def decide(p: np.ndarray) -> np.ndarray:
-    """Called class. Transients compete as one family first: eleven names must not split their own vote."""
+def by_category(p: np.ndarray) -> np.ndarray:
+    """Probabilities in `CATEGORIES` order: the six supernova types are one category, single and binary lenses another."""
     p = np.asarray(p, dtype=float)
-    family = p[:, _T].sum(1)
-    rest = p.copy()
-    rest[:, _T] = 0.0
-    best = np.where(family >= rest.max(1), _T[p[:, _T].argmax(1)], rest.argmax(1))
-    return np.array(OUT, dtype=object)[best]
+    return np.stack([p[:, _C == k].sum(1) for k in range(len(CATEGORIES))], axis=1)
+
+
+def decide(p: np.ndarray) -> np.ndarray:
+    """Called class: the likeliest type within the winning category.
+
+    Names must not split their own vote. So all transients together compete with everything else first, and
+    then the winning side's categories compete with each other.
+    """
+    p = np.asarray(p, dtype=float)
+    group = by_category(p)
+    transients_win = group[:, _TC].sum(1) >= group[:, ~_TC].max(1)
+    winner = np.where(transients_win[:, None] == _TC, group, -1.0).argmax(1)
+    return np.array(OUT, dtype=object)[np.where(_C == winner[:, None], p, -1.0).argmax(1)]
 
 
 def confidence_set(p: np.ndarray, level: float = 0.95) -> list[str]:
@@ -147,66 +172,6 @@ def confidence_set(p: np.ndarray, level: float = 0.95) -> list[str]:
     return out
 
 
-# ---------- learned parts ----------
-
-BINARY = dict(objective="binary", learning_rate=0.06, num_leaves=12, min_data_in_leaf=25, feature_fraction=0.5,
-              bagging_fraction=0.8, bagging_freq=1, lambda_l2=5.0, verbose=-1, deterministic=True, force_row_wise=True)
-MULTI = {**BINARY, "objective": "multiclass", "num_class": len(RANK_LABELS)}
-
-
-def fit_static(x: pd.DataFrame, is_static: np.ndarray, weight: np.ndarray, trees: int = 120, seed: int = 1, threads: int = 2):
-    import lightgbm as lgb
-    return lgb.train({**BINARY, "seed": seed, "num_threads": threads}, lgb.Dataset(x, np.asarray(is_static, int), weight=weight), trees)
-
-
-def fit_rank(x: pd.DataFrame, y: np.ndarray, trees: int = 90, seed: int = 1, threads: int = 2):
-    """Square-root class weights: rare classes matter, but five labels must not outweigh a thousand."""
-    import lightgbm as lgb
-    n = np.bincount(y, minlength=len(RANK_LABELS))
-    w = np.sqrt(n.max() / np.maximum(n, 1))
-    return lgb.train({**MULTI, "seed": seed, "num_threads": threads}, lgb.Dataset(x, y, weight=w[y]), trees)
-
-
-def fit_agn(x: pd.DataFrame, is_agn: np.ndarray, weight: np.ndarray, trees: int = 150, seed: int = 1, threads: int = 2):
-    import lightgbm as lgb
-    par = {**BINARY, "learning_rate": 0.05, "num_leaves": 10, "seed": seed, "num_threads": threads}
-    return lgb.train(par, lgb.Dataset(x, np.asarray(is_agn, int), weight=weight), trees)
-
-
-def agn_weights(is_agn: np.ndarray, faint: np.ndarray, typed: np.ndarray) -> np.ndarray:
-    """AGN and transients count equally. So do AGN with and without a Gaia match. Typed transients get 30% of their side."""
-    is_agn, faint, typed = (np.asarray(a, dtype=bool) for a in (is_agn, faint, typed))
-    w = np.zeros(len(is_agn))
-    for m, share in ((is_agn & faint, 0.5), (is_agn & ~faint, 0.5), (~is_agn & typed, 0.3), (~is_agn & ~typed, 0.7)):
-        if m.any():
-            w[m] = share / m.sum()
-    return w / w.mean()
-
-
-def fit_blend(physics: np.ndarray, live: np.ndarray, is_agn: np.ndarray, weight: np.ndarray) -> np.ndarray:
-    """Two weights and an offset. `physics` must be out-of-fold, or its weight comes out too large."""
-    from sklearn.linear_model import LogisticRegression
-    m = LogisticRegression(C=10.0).fit(np.column_stack([physics, live]), np.asarray(is_agn, int), sample_weight=weight)
-    return np.r_[m.coef_[0], m.intercept_]
-
-
 def blend(physics: np.ndarray, live: np.ndarray, coef: np.ndarray) -> np.ndarray:
     """Probability of AGN given "AGN or transient"."""
     return 1 / (1 + np.exp(-np.clip(coef[0] * np.asarray(physics) + coef[1] * np.asarray(live) + coef[2], -500, 500)))
-
-
-def static_weights(domain: pd.Series, faint: pd.Series) -> np.ndarray:
-    """Equal total weight for star residuals and everything else, with each other domain counted equally.
-
-    Objects without a Gaia match are the ones this head has to decide alone, so within a domain they
-    get the same total weight as the matched ones.
-    """
-    w = pd.Series(0.0, index=domain.index)
-    s = domain == "static"
-    w[s] = 0.5 / max(s.sum(), 1)
-    rest = [d for d in domain[~s].unique()]
-    for d in rest:
-        parts = [m for m in ((domain == d) & faint, (domain == d) & ~faint) if m.sum() >= 25] or [domain == d]
-        for m in parts:
-            w[m] = 0.5 / len(rest) / len(parts) / m.sum()
-    return (w / w[w > 0].mean()).to_numpy()

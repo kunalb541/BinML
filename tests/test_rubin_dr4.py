@@ -1,14 +1,17 @@
 """Small in-memory checks for the Gaia DR4 study. No network and no research datasets."""
-from pathlib import Path
+import json
 
 import numpy as np
 import pandas as pd
 import pytest
 
+from broker.second_opinion import score as A
+from broker.second_opinion import stage as M
+from broker.second_opinion import trees
+from broker.second_opinion.features import episodes, object_features, physics_flags
+from experimental.rubin_dr4 import fit as F
 from experimental.rubin_dr4 import scorecard as S
-from experimental.rubin_dr4 import stage as M
-from experimental.rubin_dr4.features import episodes, object_features, physics_flags
-from experimental.rubin_dr4.labels import build_labels, star_flag, transient_family, vsx_class
+from experimental.rubin_dr4.labels import build_labels, transient_family, vsx_class
 
 
 def points(oid, t, flux, err=100.0, **extra):
@@ -68,7 +71,7 @@ def test_episodes_need_a_long_gap_and_two_points():
 
 def test_star_flag_needs_a_close_match_and_a_significant_motion():
     g = gaia(["near", "far", "still", "plx"], pmra=[9.0, 9.0, 0.5, 0.0], sep=[.2, .9, .2, .2], parallax=[0, 0, 0, 2.0])
-    assert star_flag(g).tolist() == [True, False, False, True]
+    assert M.star_flag(g).tolist() == [True, False, False, True]
 
 
 def test_labels_drop_conflicts_and_never_call_a_known_variable_static():
@@ -214,7 +217,7 @@ def test_deferred_live_scores_become_missing_rows():
 def test_residual_head_weights_balance_domains_and_unmatched_objects():
     d = pd.Series(["static"] * 100 + ["agn"] * 200 + ["transient"] * 50)
     faint = pd.Series([False] * 100 + [True] * 30 + [False] * 170 + [True] * 50)
-    w = pd.Series(M.static_weights(d, faint))
+    w = pd.Series(F.static_weights(d, faint))
     assert w[d == "static"].sum() == pytest.approx(w[d != "static"].sum())
     assert w[d == "agn"].sum() == pytest.approx(w[d == "transient"].sum())
     assert w[(d == "agn") & faint].sum() == pytest.approx(w[(d == "agn") & ~faint].sum())
@@ -243,19 +246,32 @@ def test_blend_recovers_known_weights():
     r = np.random.default_rng(0)
     x, y = r.normal(size=20000), r.normal(size=20000)
     truth = r.uniform(size=20000) < 1 / (1 + np.exp(-(1.0 * x + 0.5 * y + 0.3)))
-    c = M.fit_blend(x, y, truth, np.ones(20000))
+    c = F.fit_blend(x, y, truth, np.ones(20000))
     np.testing.assert_allclose(c, [1.0, 0.5, 0.3], atol=0.06)
     p = M.blend(x, y, c)
     assert ((p > 0) & (p < 1)).all() and abs(p.mean() - truth.mean()) < 0.01
     assert M.blend(1e9, 0, c) == 1 and M.blend(-1e9, 0, c) == pytest.approx(0)
 
 
-def test_transients_compete_as_one_family():
-    p = np.zeros((3, len(M.OUT)))
-    p[0, [M.OUT.index("AGN"), M.OUT.index("SNIa"), M.OUT.index("SNII")]] = 0.4, 0.35, 0.25
-    p[1, [M.OUT.index("AGN"), M.OUT.index("SNIa")]] = 0.6, 0.4
-    p[2, [M.OUT.index("Residual"), M.OUT.index("SNIa")]] = 0.9, 0.1
-    assert M.decide(p).tolist() == ["SNIa", "AGN", "Residual"]
+@pytest.mark.parametrize("said, answer", [
+    (dict(AGN=0.4, SNIa=0.35, SNII=0.25), "SNIa"),  # transients vote together against everything else
+    (dict(AGN=0.6, SNIa=0.4), "AGN"),
+    (dict(Residual=0.9, SNIa=0.1), "Residual"),
+    (dict(TDE=0.4, SNIa=0.3, SNII=0.2, RRL=0.1), "SNIa"),  # supernova types vote together against other transients
+    (dict(TDE=0.45, SNIa=0.25, SNII=0.15, RRL=0.15), "TDE"),
+    (dict(TDE=0.3, KN=0.25, AGN=0.45), "TDE"),
+    ({"uLens-Single": 0.3, "uLens-Binary": 0.25, "AGN": 0.45}, "uLens-Single"),  # so do single and binary lenses
+    ({"SLSN-I": 0.35, "SNII": 0.25, "ILOT": 0.4}, "SLSN-I")])
+def test_the_category_is_decided_before_the_type(said, answer):
+    p = np.array([[said.get(c, 0.0) for c in M.OUT]])
+    assert M.decide(p).tolist() == [answer]
+    assert M.by_category(p).sum() == pytest.approx(1) and M.CATEGORY[answer] in M.CATEGORIES
+
+
+def test_every_class_belongs_to_one_category():
+    assert set(M.CATEGORY) == set(M.OUT) and len(M.CATEGORIES) == len(M.OUT) - 6
+    assert {c for c in M.OUT if M.CATEGORY[c] == "Supernova"} == set(S.SUPERNOVA) == set(M.SUPERNOVA)
+    assert set(S.TRANSIENT) == set(M.TRANSIENT) and set(M.SUPERNOVA) < set(M.TRANSIENT)
 
 
 def test_confidence_sets_are_the_shortest_that_hold_the_level():
@@ -269,7 +285,7 @@ def test_agn_weights_balance_the_two_sides_and_matched_objects():
     agn = np.array([1] * 90 + [0] * 30, bool)
     faint = np.array([1] * 10 + [0] * 110, bool)
     typed = np.array([0] * 90 + [1] * 5 + [0] * 25, bool)
-    w = M.agn_weights(agn, faint, typed)
+    w = F.agn_weights(agn, faint, typed)
     assert w[agn].sum() == pytest.approx(w[~agn].sum()) and w[faint].sum() == pytest.approx(w[agn & ~faint].sum())
     assert w[typed].sum() == pytest.approx(0.3 * w[~agn].sum()) and w.mean() == pytest.approx(1)
 
@@ -279,21 +295,19 @@ def test_agn_weights_balance_the_two_sides_and_matched_objects():
 @pytest.mark.parametrize("classes", [1, 3])
 def test_exported_trees_match_lightgbm_exactly(classes):
     lgb = pytest.importorskip("lightgbm")
-    from experimental.rubin_dr4 import trees as T
-
     r = np.random.default_rng(1)
     x = r.normal(size=(3000, 6))
     x[r.uniform(size=x.shape) < 0.2] = np.nan
     x[:, 5] = r.normal(size=3000)  # one column that was never missing in training
     y = (np.nan_to_num(x[:, 0]) + np.nan_to_num(x[:, 1], nan=1.0) * x[:, 5] > 0.3).astype(int)
     y = y + (classes > 1) * (np.nan_to_num(x[:, 2]) > 0.5)
-    par = dict(M.BINARY, seed=1, num_threads=1, **({} if classes == 1 else dict(objective="multiclass", num_class=3)))
+    par = dict(F.BINARY, seed=1, num_threads=1, **({} if classes == 1 else dict(objective="multiclass", num_class=3)))
     b = lgb.train(par, lgb.Dataset(x, y), 25)
     test = r.normal(size=(2000, 6))
     test[r.uniform(size=test.shape) < 0.3] = np.nan
-    raw = T.predict(T.export(b), test, classes)
+    raw = trees.predict(F.export(b), test, classes)
     np.testing.assert_allclose(raw, b.predict(test, raw_score=True, num_threads=1), atol=1e-9)
-    p = T.sigmoid(raw) if classes == 1 else T.softmax(raw)
+    p = trees.sigmoid(raw) if classes == 1 else trees.softmax(raw)
     np.testing.assert_allclose(p, b.predict(test, num_threads=1), atol=1e-9)
 
 
@@ -303,8 +317,6 @@ def test_exported_trees_match_lightgbm_exactly(classes):
 def fitted():
     """A stage fitted on toy objects: every domain differs in a few alert-packet quantities."""
     pytest.importorskip("lightgbm")
-    from experimental.rubin_dr4 import apply as A
-
     r = np.random.default_rng(0)
     n = 1500
     kind = r.choice(["static", "agn", "typed", "weak", "RRL", "EB", "other"], n)
@@ -322,7 +334,7 @@ def fitted():
     gaia[["parallax_error", "pmra_error", "pmdec_error"]] = 1.0
     net = r.dirichlet(np.ones(20), n)
     folds = r.integers(0, 5, n)
-    return A, A.fit(x, gaia, labels, net, folds, threads=1), x, gaia, net, labels, folds
+    return A, F.fit(x, gaia, labels, net, folds, threads=1), x, gaia, net, labels, folds
 
 
 def alerts(n=8, **extra):
@@ -352,10 +364,10 @@ def test_one_object_is_scored_from_live_inputs(fitted):
     s = A.PhysicsStage(model)
     net = {c: 0.05 for c in M.LIVE}
     r = s.score(net, alerts())
-    assert r["top_class"] in M.OUT and sum(r["probabilities"].values()) == pytest.approx(1) == sum(r["families"].values())
+    assert r["category"] in M.CATEGORIES and sum(r["probabilities"].values()) == pytest.approx(1)
     moving = {**{c: None for c in A.GAIA_COLUMNS}, **dict(sep=0.1, parallax=5.0, parallax_error=0.1, pmra=50.0, pmra_error=0.1, pmdec=1.0, pmdec_error=0.1)}
-    f = s.score(net, alerts(), moving)["families"]
-    assert f["Transient"] == 0 and f["AGN"] == 0
+    r = s.score(net, alerts(), moving)
+    assert all(r["probabilities"][c] == 0 for c in M.TRANSIENT + ("AGN",)) and r["facts"]["gaia"]["in_milky_way"]
 
 
 def test_the_stage_steps_aside_when_there_is_too_little(fitted):
@@ -384,7 +396,7 @@ def test_short_light_curves_are_scored(fitted, n, band):
     A, model, *_ = fitted
     rows = [{**r, "r:band": band or r["r:band"]} for r in alerts(n)]
     r = A.PhysicsStage(model).score({c: 0.05 for c in M.LIVE}, rows)
-    assert r["top_class"] in M.OUT and sum(r["probabilities"].values()) == pytest.approx(1)
+    assert r["category"] in M.CATEGORIES and sum(r["probabilities"].values()) == pytest.approx(1)
 
 
 def test_host_columns_in_the_rows_are_ignored(fitted):
@@ -433,10 +445,29 @@ def test_glint_rows_are_dropped_as_in_training(fitted):
     assert s.score(net, rows + [glint]) == s.score(net, alerts())
 
 
-def test_the_stated_probability_belongs_to_the_called_class(fitted):
+def test_the_stated_probability_belongs_to_the_category(fitted):
     A, model, *_ = fitted
-    r = A.PhysicsStage(model).score({c: 0.05 for c in M.LIVE}, alerts())
-    assert r["top_prob"] == r["probabilities"][r["top_class"]]
+    s = A.PhysicsStage(model)
+    for net in ({c: 0.05 for c in M.LIVE}, {**{c: 0.001 for c in M.LIVE}, "SNIa": 0.5, "SNII": 0.481}):
+        r = s.score(net, alerts())
+        members = [c for c in M.OUT if M.CATEGORY[c] == r["category"]]
+        assert r["category_prob"] == pytest.approx(sum(r["probabilities"][c] for c in members))
+        assert r["best_guess"] == (max(members, key=r["probabilities"].get) if len(members) > 1 else None)
+
+
+def test_facts_are_plain_measurements(fitted):
+    A, model, *_ = fitted
+    s, net = A.PhysicsStage(model), {c: 0.05 for c in M.LIVE}
+    f = s.score(net, alerts(), {**STAR, "sep": 0.31})["facts"]
+    assert (f["detections"], f["nights"], f["days"], f["share_brighter"], f["share_fainter"]) == (8, 8, 21.0, 0.875, 0.0)  # one point is below 5 sigma
+    assert f["gaia"]["motion_mas_yr"] == pytest.approx(np.hypot(60, 20), abs=1e-3) and f["gaia"]["parallax_sigma"] == pytest.approx(40)
+    assert f["gaia"]["matched"] and f["gaia"]["in_milky_way"] and f["gaia"]["sep_arcsec"] == 0.31
+    far = s.score(net, alerts(), {**STAR, "sep": 1.4})["facts"]["gaia"]
+    assert far["sep_arcsec"] == 1.4 and not far["matched"] and not far["in_milky_way"]
+    assert s.score(net, alerts())["facts"]["gaia"] is None
+    both = s.score(net, alerts(**{"r:psfFlux": [900, -900] * 4}))["facts"]
+    assert both["both_signs"] and both["share_brighter"] == both["share_fainter"] == 0.5
+    json.dumps(s.score(net, alerts(3), {**{c: None for c in A.GAIA_COLUMNS}, "sep": 0.2}), allow_nan=False)  # what is unknown is null, not NaN
 
 
 def light_curve(flux, science=0.0, template=0.0, **extra):
@@ -457,23 +488,21 @@ WAVERING = light_curve(1500 * np.sin(np.arange(20) / 2.0), science=2e4, template
 
 
 def shipped():
-    from experimental.rubin_dr4.apply import PhysicsStage
-
-    return PhysicsStage.load(Path(__file__).parents[1] / "experimental/rubin_dr4/model/stage.json.gz")
+    return A.PhysicsStage.load()
 
 
 SAYS_SNIA = {**{c: 0.02 for c in M.LIVE}, "SNIa": 0.62}
 
 
-@pytest.mark.parametrize("rows, gaia, top, probability, answers", [
-    (RISING, None, "SNIa", 0.5951968, 6),
-    (SHIFTED, STAR, "Residual", 0.5711073, 4),
-    (WAVERING, QUASAR, "AGN", 0.7883021, 5)])
-def test_the_shipped_model_gives_known_answers(rows, gaia, top, probability, answers):
+@pytest.mark.parametrize("rows, gaia, category, guess, probability, answers", [
+    (RISING, None, "Supernova", "SNIa", 0.5951968, 6),
+    (SHIFTED, STAR, "Residual", None, 0.5711073, 4),
+    (WAVERING, QUASAR, "AGN", None, 0.7883021, 5)])
+def test_the_shipped_model_gives_known_answers(rows, gaia, category, guess, probability, answers):
     """The live model says SNIa three times and is right once. Change these numbers only together with the model file."""
     r = shipped().score(SAYS_SNIA, rows, gaia)
-    assert (r["top_class"], r["set_95"][0], len(r["set_95"])) == (top, "Transient" if top == "SNIa" else top, answers)
-    assert r["top_prob"] == pytest.approx(probability, abs=1e-6)
+    assert (r["category"], r["best_guess"], r["set_95"][0], len(r["set_95"])) == (category, guess, "Transient" if guess else category, answers)
+    assert r["probabilities"][guess or category] == pytest.approx(probability, abs=1e-6)
 
 
 def test_a_missing_value_is_not_a_zero():
@@ -484,8 +513,6 @@ def test_a_missing_value_is_not_a_zero():
 def test_physics_is_weighed_by_answers_on_unseen_sky():
     """With features that mean nothing the trees still learn their own training rows by heart. The live score must win."""
     pytest.importorskip("lightgbm")
-    from experimental.rubin_dr4 import apply as A
-
     r, n = np.random.default_rng(3), 900
     x = pd.DataFrame(r.normal(size=(n, len(M.PHOTOMETRY))), columns=list(M.PHOTOMETRY)).assign(pos_span=5.0, episodes_pos=1, minor_sign=0.0)
     kind = r.choice(["static", "agn", "transient", "variable"], n)
@@ -493,7 +520,7 @@ def test_physics_is_weighed_by_answers_on_unseen_sky():
     gaia = pd.DataFrame(r.normal(size=(n, len(A.GAIA_COLUMNS))), columns=A.GAIA_COLUMNS).assign(sep=0.2, parallax_error=1.0, pmra_error=1.0, pmdec_error=1.0)
     live = r.dirichlet(np.ones(20), n)
     live[kind == "agn", M.LIVE.index("AGN")] += 0.3
-    trees, score, _ = A.fit(x, gaia, labels, live / live.sum(1, keepdims=True), r.integers(0, 5, n), threads=1)["blend"]
+    trees, score, _ = F.fit(x, gaia, labels, live / live.sum(1, keepdims=True), r.integers(0, 5, n), threads=1)["blend"]
     assert trees < 2 < score  # near 0, against about 5 when the trees judge their own training rows
 
 
@@ -560,6 +587,17 @@ def test_differences_count_an_improvement_as_positive():
         "AGN found": 100, "AGN called transients": -100, "RRL found": -100, "EB found": 100, "confirmed transients kept": 0,
         "reported transients kept": -100, "reported transients kept, both sides vote as a family": -100}
     assert (d["AGN found"]["site"], d["AGN found"]["stage"]) == (0, 100)
+
+
+def test_supernova_calls_are_judged_as_one_category():
+    from experimental.rubin_dr4.evaluate import supernova_calls
+
+    labels = pd.DataFrame(dict(domain=["transient"] * 3 + [None, "agn", "static", "variable", None], cls=["SNIa", "SNII", "TDE", None, "AGN", "static", "RRL", None],
+                               weak_transient=[False] * 3 + [True] + [False] * 4, cell=list("abcdabcd")))
+    r = supernova_calls(pd.Series(["SNII", "AGN", "SNIa", "SLSN-I", "SNIa", "SNIax", "RRL", "SNIa"]), labels)  # the type may be wrong, the category counts
+    assert (r["calls"], r["calls_with_a_known_answer"]) == (6, 5)
+    assert (r["confirmed_supernovae_found"]["rate"], r["confirmed_supernovae_found"]["n"], r["reported_transients_found"]["rate"]) == (0.5, 2, 1.0)
+    assert {k: v["rate"] for k, v in r["of_these"].items()} == {"real transient": 0.6, "AGN": 0.2, "unchanged star": 0.2, "variable star": 0.0}
 
 
 def test_only_real_transients_count_as_transients():

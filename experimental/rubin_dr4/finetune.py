@@ -18,12 +18,13 @@ import numpy as np
 import torch
 
 from experimental.rubin_dr4.network import LONGITUDE, without_host
-from experimental.rubin_dr4.stage import LIVE, TRANSIENT
 from pipeline.lsst.classes_lsst import LSST_BANDS
+from pipeline.lsst.classes_lsst_v2 import CLASS_NAMES_LSST_V2 as LIVE
 from pipeline.lsst.features_lsst import GLOBAL_FLUX_SCALE, tokenize_lsst_lightcurve
 from pipeline.lsst.model_lsst_v2 import apply_lsst_v2_train_augmentations
 
 GALACTIC = ("M-dwarf", "Dwarf-Nova", "Cepheid", "RRL", "Delta-Scuti", "EB")
+TRANSIENT = tuple(c for c in LIVE if c not in GALACTIC + ("uLens-Single", "uLens-Binary", "AGN"))
 NAMES = {"SLSN": "SLSN-I"}
 SETS = {"transient": TRANSIENT, "other star": GALACTIC}
 

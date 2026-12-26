@@ -156,7 +156,7 @@ def test_supernova_templates_cover_every_subtype():
 
 
 def test_the_simulator_covers_the_live_classes():
-    from experimental.rubin_dr4.stage import LIVE
+    from broker.second_opinion.stage import LIVE
 
     assert set(S.COUNTS) == set(LIVE)
 

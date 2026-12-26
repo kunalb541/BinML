@@ -1,7 +1,7 @@
 """Judge the stage on sky it has not seen: fit on four fifths of the sky cells, score the last fifth, repeat.
 
     F=experimental/rubin_dr4
-    python -m experimental.rubin_dr4.evaluate --data DIR --out $F/results.json --model $F/model/stage.json.gz
+    python -m experimental.rubin_dr4.evaluate --data DIR --out $F/results.json --model broker/second_opinion/stage.json.gz
 
 DIR holds four tables with one row per object: `objects.parquet` (the site's stored answers), `labels.parquet`
 (labels.build_labels), `features.parquet` (features.object_features) and `gaia.parquet` (nearest Gaia DR4 source).
@@ -18,10 +18,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from experimental.rubin_dr4 import apply as A
+from broker.second_opinion import score as A
+from broker.second_opinion import stage as M
+from broker.second_opinion.features import physics_flags
 from experimental.rubin_dr4 import scorecard as S
-from experimental.rubin_dr4 import stage as M
-from experimental.rubin_dr4.features import physics_flags
+from experimental.rubin_dr4.fit import fit
 
 FOLDS = 5
 
@@ -49,7 +50,7 @@ def held_out(x, gaia, labels, live, folds, k: int, threads: int = 2, blind: bool
     """Row numbers and answers for fold `k`, from a stage that was fitted on the other folds only.
     With `blind` the answers are given as if Gaia had no match for any object."""
     known, scored = folds != k, np.flatnonzero((folds == k) & np.isfinite(live).all(1))
-    model = A.fit(x[known], gaia[known], labels[known], live[known], folds[known], threads=threads)
+    model = fit(x[known], gaia[known], labels[known], live[known], folds[known], threads=threads)
     seen = pd.DataFrame(np.nan, x.index[scored], A.GAIA_COLUMNS) if blind else gaia.iloc[scored]
     return scored, A.PhysicsStage(model).table(live[scored], x.iloc[scored], seen)
 
@@ -76,12 +77,25 @@ def set_quality(sets: pd.Series, answer: pd.Series, cell: pd.Series) -> dict:
             "holds_truth": {g: S.rate(hit[group == g], cell[known.index][group == g]) for g in sorted(group.unique())}}
 
 
+def supernova_calls(top: pd.Series, labels: pd.DataFrame) -> dict:
+    """Supernovae as one category: how many known ones are found, and what the calls with a known answer really are."""
+    call, typed = top.isin(S.SUPERNOVA), labels.domain == "transient"
+    weak = labels.weak_transient.astype(bool) & ~typed
+    confirmed = typed & (labels.cls != "TDE")
+    answer = labels.domain.mask(weak, "transient").map({"transient": "real transient", "agn": "AGN", "static": "unchanged star", "variable": "variable star"})
+    known = call & answer.notna()
+    return {"calls": int(call.sum()), "confirmed_supernovae_found": S.rate(call[confirmed], labels.cell[confirmed]),
+            "reported_transients_found": S.rate(call[weak], labels.cell[weak]), "calls_with_a_known_answer": int(known.sum()),
+            "of_these": {k: S.rate(answer[known] == k, labels.cell[known]) for k in ("real transient", "AGN", "unchanged star", "variable star")}}
+
+
 def judge(pred: pd.DataFrame, sets: pd.Series, labels: pd.DataFrame, flags: pd.DataFrame) -> dict:
     card = S.scorecard(pred, labels, flags, labels.dev)
     cosmos = labels.cell == "COSMOS"
     card["contradicted_by_field"] = {name: S.contradictions(pred[m], labels.star[m], flags[flags.index.isin(pred.index[m])])["any"]
                                      for name, m in (("COSMOS", cosmos), ("all other fields", ~cosmos))}
     card["sets_95"] = set_quality(sets, truth(labels), labels.cell)
+    card["supernova_category"] = supernova_calls(pred.top_class, labels)
     return card
 
 
@@ -162,6 +176,8 @@ def main() -> None:
               "| unchanged stars as transients:", pct(r["references"]["static"]["called_transient"]))
         print("  variables:", {k: pct(v) for k, v in r["references"]["variable"]["by_class"].items()})
         print(f"  95% sets: mean size {r['sets_95']['mean_size']:.2f}, hold the truth:", {k: pct(v) for k, v in r["sets_95"]["holds_truth"].items()})
+        sn = r["supernova_category"]
+        print(f"  supernova as one category: confirmed found {pct(sn['confirmed_supernovae_found'])}, the calls with a known answer are:", {k: pct(v) for k, v in sn["of_these"].items()})
         if "warnings" in r:
             print("  warnings:", r["warnings"])
         for k, v in r.get("differences", {}).items():
@@ -169,7 +185,7 @@ def main() -> None:
     if a.out:
         Path(a.out).write_text(json.dumps(result, indent=1) + "\n")
     if a.model:
-        A.PhysicsStage(A.fit(d["features"], d["gaia"], labels, live, sky_folds(labels.cell))).save(a.model)
+        A.PhysicsStage(fit(d["features"], d["gaia"], labels, live, sky_folds(labels.cell))).save(a.model)
 
 
 if __name__ == "__main__":

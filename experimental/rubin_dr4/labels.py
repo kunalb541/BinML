@@ -14,12 +14,10 @@ Four domains are used:
 """
 from __future__ import annotations
 
-import numpy as np
 import pandas as pd
 
-MATCH_ARCSEC = 0.7
-PARALLAX_SIGMA = 5.0
-MOTION_SIGMA = 6.0
+from broker.second_opinion.stage import MATCH_ARCSEC, star_flag
+
 QSO_PROB = 0.9
 
 DR4_TO_CLASS = {
@@ -42,13 +40,6 @@ TRANSIENT_FAMILIES = {
     "TDE": ("TDE", "TDE-H", "TDE-HE", "TDE-H-HE"),
 }
 _FAMILY = {t: k for k, v in TRANSIENT_FAMILIES.items() for t in v}
-
-
-def star_flag(gaia: pd.DataFrame) -> pd.Series:
-    """Significant parallax or proper motion: the source is in the Milky Way."""
-    plx = gaia.parallax / gaia.parallax_error
-    pm = np.hypot(gaia.pmra / gaia.pmra_error, gaia.pmdec / gaia.pmdec_error)
-    return (gaia.sep <= MATCH_ARCSEC) & ((plx > PARALLAX_SIGMA) | (pm > MOTION_SIGMA))
 
 
 def vsx_class(v) -> str | None:

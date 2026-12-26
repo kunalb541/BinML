@@ -3,7 +3,8 @@
 One small step after the live Rubin score. It uses numbers that the alerts already carry (brightness before and after,
 shape, repeat history) to fix the largest errors of the live list.
 
-Status: tested offline, **not connected to the site**.
+Status: tested offline, **not connected to the site**. The code that scores one object now lives in
+`broker/second_opinion/`, ready for a second opinion beside the live class.
 
 ## Result
 
@@ -26,12 +27,24 @@ False supernovae are mostly a problem of one field:
 | Supernova calls that physics contradicts | Site now | With the stage |
 |---|---|---|
 | COSMOS field | 71.7% of 2,619 | 0.4% of 513 |
-| All other fields | 2.6% of 3,786 | 1.4% of 2,810 |
+| All other fields | 2.6% of 3,786 | 1.4% of 2,812 |
 
 A call is contradicted when Gaia shows that the object is a star in our galaxy, or when it was clearly brighter than the
 reference image on some visits and clearly fainter on others. The stage uses both facts itself, but the drop does not
 depend on that: with Gaia hidden the share over all fields is 1.4% instead of 1.2%, and a stage fitted without the second
 fact does as well on it.
+
+"Supernova" is therefore shown as one category first, with the type as a best guess below it. As a category it holds up
+well. These are the supernova calls whose true answer is known:
+
+| | Site now (2,966) | With the stage (1,091) |
+|---|---|---|
+| Real transients | 35.9% (16.9 to 93.7) | 97.5% (96.2 to 98.7) |
+| Unchanged stars | 60.5% | 0.3% |
+| AGN | 3.1% | 2.0% |
+
+Both find nearly all 50 confirmed supernovae (98.0% and 100.0%) and the same share of the 1,170 reported transients
+(86.9% and 86.7%). With Gaia hidden from the stage, 97.0% of its supernova calls are real transients.
 
 95% sets, with all transient classes counted as one answer on both sides:
 
@@ -87,7 +100,8 @@ reported transients, of which 439 and 83 would get a redshift:
 
 ## How it works
 
-`stage.py` holds the rules, `apply.py` fits and applies them, `model/stage.json.gz` is the fitted stage (0.3 MB).
+In `broker/second_opinion/`, `stage.py` holds the rules, `score.py` applies them to one object and `stage.json.gz` is the
+fitted stage (0.3 MB). `fit.py` in this folder makes that file.
 
 - *Residual*: trees on alert physics.
 - *AGN or transient*: the same kind of trees plus the live score, combined with two weights.
@@ -98,12 +112,13 @@ reported transients, of which 439 and 83 would get a redshift:
   has a match. The live score in the second one does.
 
 ```python
-from experimental.rubin_dr4.apply import PhysicsStage
-stage = PhysicsStage.load("experimental/rubin_dr4/model/stage.json.gz")
+from broker.second_opinion.score import PhysicsStage
+stage = PhysicsStage.load()
 stage.score(live_probabilities, fink_dia_sources, gaia_match)
 ```
 
-It needs only NumPy and pandas and takes about 85 ms per object. It returns `None` when the live model gave no class or
+The answer names the category first ("Supernova", "Microlensing", "AGN", ...) and then the likeliest type inside it as a
+best guess. It needs only NumPy and pandas and takes about 85 ms per object. It returns `None` when the live model gave no class or
 when there are fewer than 3 detections. Missing input raises an error.
 
 ## To connect it
@@ -111,12 +126,11 @@ when there are fewer than 3 detections. Missing input raises an error.
 **The simple way** is a second opinion: keep the live class, store the answer of the stage in a field of its own and
 show it beside the class. No stored class changes, and new alerts show how good the stage really is.
 
-1. Look up the nearest source in `gaiadr4.gaia_source` with the columns in `apply.GAIA_COLUMNS` and its distance `sep`
+1. Look up the nearest source in `gaiadr4.gaia_source` with the columns in `score.GAIA_COLUMNS` and its distance `sep`
    in arcsec. Leave the DR3 lookup alone, because the live models were trained on it.
 2. Also request `r:glint_trail` from Fink. Training dropped those rows.
 3. Call the stage with the stored v9.1 probabilities. If Fink or Gaia did not answer, do not score, and try again later.
-4. Move the stage into `broker/`, because neither Docker image contains `experimental/`.
-5. Score the stored objects once, in small batches, because each needs a request to Fink. Refit the stage when the live
+4. Score the stored objects once, in small batches, because each needs a request to Fink. Refit the stage when the live
    model changes.
 
 **Replacing the class** also needs all of this:
@@ -153,7 +167,7 @@ The four tables in DIR, the visit tables and the training data are not in this r
 ```bash
 # scorecard and fitted stage, under a minute
 python -m experimental.rubin_dr4.evaluate --data DIR --out experimental/rubin_dr4/results.json \
-    --model experimental/rubin_dr4/model/stage.json.gz
+    --model broker/second_opinion/stage.json.gz
 
 # simulate on AWS spot machines, results go to a private S3 bucket
 export BINML_V2_BUCKET=<your private bucket>
