@@ -170,6 +170,75 @@ function makeObsidianAxis(titleText, extra = {}) {
   };
 }
 
+// Plotly date ranges can omit the zone or time. Read them in UTC even when
+// the viewer and the observatory are on different calendar days.
+function probabilityCoordinate(x) {
+  if (typeof x !== 'string') return x;
+  const iso = x.replace(' ', 'T');
+  return Date.parse(iso.length === 10 || /(Z|[+-]\d\d:\d\d)$/i.test(iso) ? iso : iso + 'Z');
+}
+
+function probabilityTicks(xs, mjds, width, range) {
+  // Use paired samples, never an inferred UTC offset or a fictitious visit
+  // in a seasonal gap. The plot retains all points, even when labels thin out.
+  const points = xs.map((x, i) => ({ x, t: probabilityCoordinate(x), mjd: mjds[i] }))
+    .filter(p => Number.isFinite(p.t) && Number.isFinite(p.mjd));
+  const [lo, hi] = (range || [points[0]?.t, points.at(-1)?.t]).map(probabilityCoordinate);
+  const visible = points.filter(p => p.t >= lo && p.t <= hi);
+  const last = visible.at(-1);
+  const spacing = (hi - lo) * 100 / Math.max(100, width - 90);
+  const labels = [];
+  for (const p of visible) {
+    if (labels.length && (p.t === labels.at(-1).t || p.t - labels.at(-1).t < spacing)) continue;
+    if (labels.length && p !== last && last.t - p.t < spacing) continue;
+    labels.push(p);
+  }
+  const short = labels.length > 1 && last.mjd - visible[0].mjd < 2;
+  const ticktext = labels.map(p => {
+    const date = typeof p.x === 'string' ? new Date(p.t) : new Date(mjdToIso(p.mjd));
+    const day = date.toLocaleDateString('en-GB', {
+      day: 'numeric', month: 'short', year: short ? undefined : 'numeric', timeZone: 'UTC',
+    });
+    const time = short ? ' ' + date.toISOString().slice(11, 16) : '';
+    return `${day}${time}<br>${p.mjd.toFixed(short ? 5 : 2)}`;
+  });
+  return { tickvals: labels.map(p => p.x), ticktext };
+}
+
+function renderProbabilityChart(el, traces, layout, mjds, timeHover, syncLc) {
+  const xs = traces[0]?.x || [];
+  const ticks = range => probabilityTicks(xs, mjds, el.clientWidth || 640, range);
+  Object.assign(layout.xaxis, { tickmode: 'array', tickangle: 0, automargin: true, ...ticks(layout.xaxis.range) });
+  layout.margin.b = 58;
+  // Show the shared time once, even after hiding the first class in the legend.
+  const scores = traces.map(t => t.hovertemplate);
+  const templates = data => {
+    const first = data.findIndex(t => t.visible !== false && t.visible !== 'legendonly');
+    return scores.map((score, i) => (i === first && timeHover ? timeHover + '<br>' : '') + score);
+  };
+  templates(traces).forEach((text, i) => { traces[i].hovertemplate = text; });
+  el._detachProbability?.();
+  Plotly.react(el, traces, layout, { displayModeBar: false, responsive: true });
+  const unlink = syncLc && bindSyncZoom(syncLc, el);
+  const zoom = changes => {
+    if (!el.data?.length || !Object.keys(changes).some(k => k.startsWith('xaxis.range') ||
+        k === 'xaxis.autorange' || k === 'autosize' || k === 'width')) return;
+    const { tickvals, ticktext } = ticks(el.layout.xaxis.range);
+    Plotly.relayout(el, { 'xaxis.tickvals': tickvals, 'xaxis.ticktext': ticktext });
+  };
+  const legend = ([changes]) => {
+    if (changes.visible !== undefined && el.data?.length) Plotly.restyle(el, { hovertemplate: templates(el.data) });
+  };
+  el.on?.('plotly_relayout', zoom);
+  el.on?.('plotly_restyle', legend);
+  el._detachProbability = () => {
+    unlink?.();
+    el.removeListener?.('plotly_relayout', zoom);
+    el.removeListener?.('plotly_restyle', legend);
+    delete el._detachProbability;
+  };
+}
+
 function presetAccentFor(key, category) {
   const s = `${key || ''} ${category || ''}`.toLowerCase();
   if (s.includes('multi-season') || s.includes('agn') || s.includes('slsn') || s.includes('pisn') || s.includes('tde')) return '#C084FC';
@@ -443,8 +512,7 @@ function bindSyncZoom(lcEl, evoEl) {
   if (!lcEl || !evoEl) return;
   let syncing = false;
   const link = (src, dst) => {
-    src.removeAllListeners?.('plotly_relayout');
-    src.on('plotly_relayout', (ev) => {
+    const sync = ev => {
       if (syncing || !ev) return;
       if (ev['xaxis.range[0]'] !== undefined && ev['xaxis.range[1]'] !== undefined) {
         syncing = true;
@@ -455,10 +523,12 @@ function bindSyncZoom(lcEl, evoEl) {
         Plotly.relayout(dst, { 'xaxis.autorange': true })
           .finally(() => { syncing = false; });
       }
-    });
+    };
+    src.on('plotly_relayout', sync);
+    return () => src.removeListener?.('plotly_relayout', sync);
   };
-  link(lcEl, evoEl);
-  link(evoEl, lcEl);
+  const fromLightCurve = link(lcEl, evoEl), fromScores = link(evoEl, lcEl);
+  return () => { fromLightCurve(); fromScores(); };
 }
 
 function formatRomanField(raw) {
@@ -1041,6 +1111,7 @@ function renderLightcurveShared({
   if (evoEl && evolution) {
     const validEvo = evolution.filter((r) => Number.isFinite(Number(r.day)) && Number(r.day) >= 0);
     const dates = validEvo.map((r) => dayToDateIso(r.day, safeOriginMjd));
+    const mjds = validEvo.map(r => safeOriginMjd + Number(r.day));
     const series = [
       ['NonPSPL', 'p_nonpspl', 2.2],
       ['PSPL', 'p_pspl', 1.9],
@@ -1056,16 +1127,17 @@ function renderLightcurveShared({
       name,
       line: { color: CLASS_COLORS[name], width, shape: 'linear' },
       marker: { size: 3.5, line: { width: 0 } },
-      hovertemplate: '%{y:.3f}',
+      customdata: mjds,
+      hovertemplate: `${name} · %{y:.3f}<extra></extra>`,
     }));
-    Plotly.react(evoEl, evoTraces, {
+    renderProbabilityChart(evoEl, evoTraces, {
       paper_bgcolor: 'rgba(0,0,0,0)',
       plot_bgcolor: 'rgba(0,0,0,0)',
       font: PLOTLY_FONT,
       hoverlabel: PLOTLY_HOVERLABEL,
       margin: { l: 54, r: 14, t: 22, b: 36 },
       hovermode: 'x unified',
-      xaxis: makeObsidianAxis(`Date — UTC (2-day cadence · from ${startLabel})`, { type: 'date', range: [xStartIso, xEndIso] }),
+      xaxis: makeObsidianAxis('Date (UTC) · MJD', { type: 'date', range: [xStartIso, xEndIso], hoverformat: '%d %b %Y %H:%M:%S UTC' }),
       yaxis: makeObsidianAxis('Prob', { range: [-0.02, 1.05], dtick: 0.25 }),
       legend: {
         orientation: 'h',
@@ -1079,9 +1151,7 @@ function renderLightcurveShared({
         ...pauseShapes,
         { type: 'line', xref: 'paper', x0: 0, x1: 1, y0: threshold, y1: threshold, line: { color: 'rgba(255, 107, 74, 0.68)', width: 1.15, dash: 'dot' } },
       ],
-    }, { displayModeBar: false, responsive: true });
-
-    if (mode === 'time') bindSyncZoom(lcEl, evoEl);
+    }, mjds, '%{x|%Y-%m-%d %H:%M:%S} UTC<br>MJD %{customdata:.5f}', mode === 'time' ? lcEl : null);
   }
 }
 
@@ -1911,29 +1981,32 @@ function renderSimLsstResults(res) {
   }
 
   const evoEl = document.getElementById('simEvoPlot');
+  evoEl?._detachProbability?.();
   const evo = res.evolution || [];
   if (evoEl && window.Plotly && !isFlat) {
     if (evo.length) {
       const tracked = res.top_classes_tracked || Object.keys(evo[0].probs || {});
+      const times = evo.map(r => Number(r.mjd));
+      const dates = times.map(m => Number.isFinite(m) ? mjdToIso(m).slice(0, 19).replace('T', ' ') : '—');
       const evoTraces = tracked.map((cls) => ({
         type: 'scatter', mode: 'lines+markers', name: cls,
-        x: evo.map((r) => Number(r.mjd)),
+        x: times, customdata: dates,
         y: evo.map((r) => rubinDisplay(r).flat || !Number.isFinite(r.probs?.[cls]) ? null : r.probs[cls]),
         connectgaps: false,
         line: { color: LSST_CLASS_COLORS[cls] || '#38BDF8', width: 2 },
         marker: { size: 4.5 },
-        hovertemplate: `<b>${cls}</b> · MJD %{x:.1f} · P = <b>%{y:.3f}</b><extra></extra>`,
+        hovertemplate: `<b>${esc(cls)}</b> · P = <b>%{y:.3f}</b><extra></extra>`,
       }));
-      Plotly.react(evoEl, evoTraces, {
+      renderProbabilityChart(evoEl, evoTraces, {
         paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)',
         font: PLOTLY_FONT, hoverlabel: PLOTLY_HOVERLABEL,
         margin: { l: 54, r: 14, t: 18, b: 36 },
-        xaxis: makeObsidianAxis('Causal Post-Trigger Timeline (MJD)', { tickformat: '.0f', separatethousands: false }),
+        xaxis: makeObsidianAxis('Simulated date · MJD', { type: 'linear', separatethousands: false }),
         yaxis: makeObsidianAxis('Class Probability', { range: [0, 1.04] }),
         shapes: seasonShapes,
         legend: { orientation: 'h', y: 1.18, x: 0, bgcolor: 'rgba(0,0,0,0)', font: { size: 10.5, color: '#9CA3B2', family: 'JetBrains Mono, monospace' } },
         hovermode: 'x unified',
-      }, { responsive: true, displayModeBar: false });
+      }, times, '%{customdata}<br>MJD %{x:.5f}');
     } else {
       Plotly.react(evoEl, [], {
         paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)',
@@ -3812,6 +3885,7 @@ async function renderLsstProbCurve(item) {
   if (!oid) return;
 
   if (state.lsst.probCurveAbort) state.lsst.probCurveAbort.abort();
+  plotEl._detachProbability?.();
   const ctrl = new AbortController();
   state.lsst.probCurveAbort = ctrl;
   state.lsst.probCurveCache = state.lsst.probCurveCache || {};
@@ -3879,18 +3953,21 @@ async function renderLsstProbCurve(item) {
     return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
   };
   const xs = pts.map(p => useUtc ? p.utc : p.mjd);
+  const times = pts.map(p => p.mjd);
+  const details = pts.map(p => [p.n_obs, p.dt_days, Number(p.mjd).toFixed(5),
+    useUtc ? lsstUtcStamp(p.utc) : mjdToIso(p.mjd).slice(0, 19).replace('T', ' ') + ' TAI']);
   const lastObsMjd = Number(pts[pts.length - 1].mjd);
   const traces = tracked.map((cls, idx) => ({
     x: xs,
     y: pts.map(p => visible(p) && Number.isFinite(p.probs?.[cls]) ? p.probs[cls] * 100 : null),
     connectgaps: false,
-    customdata: pts.map((p) => [p.n_obs, p.dt_days, Number(p.mjd).toFixed(5)]),
+    customdata: details,
     name: cls,
     type: 'scatter',
     mode: 'lines+markers',
     line: { color: palette[idx % palette.length], width: idx === 0 ? 2.4 : 1.5 },
     marker: { size: idx === 0 ? 5.5 : 4, color: palette[idx % palette.length] },
-    hovertemplate: `<b>${esc(cls)}</b> · %{y:.1f}%<br>${useUtc ? '%{x|%b %d, %Y %H:%M} UTC · ' : ''}MJD %{customdata[2]} TAI (Δt=%{customdata[1]}d, n=%{customdata[0]})<extra></extra>`,
+    hovertemplate: `<b>${esc(cls)}</b> · %{y:.1f}%<extra></extra>`,
   }));
 
   const metaText = `${scored.length} of ${pts.length} samples scored`;
@@ -3992,7 +4069,7 @@ async function renderLsstProbCurve(item) {
   }
   if (metaEl) metaEl.textContent = metaText;
 
-  Plotly.react(plotEl, traces, {
+  renderProbabilityChart(plotEl, traces, {
     paper_bgcolor: 'rgba(0,0,0,0)',
     plot_bgcolor: 'rgba(15,23,42,0.28)',
     font: PLOTLY_FONT,
@@ -4001,7 +4078,7 @@ async function renderLsstProbCurve(item) {
     legend: { orientation: 'h', y: 1.18, x: 0, font: { size: 11 } },
     xaxis: {
       type: useUtc ? 'date' : 'linear',
-      title: { text: useUtc ? 'UTC Date' : 'MJD (TAI)', font: { size: 10.5, color: '#9CA3B2' } },
+      title: { text: useUtc ? 'Date (UTC) · MJD (TAI)' : 'Date (TAI) · MJD (TAI)', font: PLOTLY_TITLE_FONT, standoff: 8 },
       hoverformat: useUtc ? '%b %d, %Y' : '.5f',
       gridcolor: 'rgba(148,163,184,0.10)',
       tickfont: { size: 10, color: '#9CA3B2' },
@@ -4015,7 +4092,7 @@ async function renderLsstProbCurve(item) {
     },
     shapes,
     annotations,
-  }, { displayModeBar: false, responsive: true });
+  }, times, '%{customdata[3]}<br>MJD %{customdata[2]} TAI<br>Δt = %{customdata[1]} d · n = %{customdata[0]}');
 
 }
 

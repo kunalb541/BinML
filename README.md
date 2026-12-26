@@ -207,7 +207,9 @@ out of the public tree; the `pipeline` modules underneath them are what run. See
 
 ## Bramhaand and the research pipelines
 
-### 1. [Bramhaand](https://www.bramhaand.com/) · Broker v2.43.5 · Dashboard v5.14.0
+### 1. [Bramhaand](https://www.bramhaand.com/) · Broker v2.43.6 · Dashboard v5.15.0
+
+**Classification replay** pairs each calendar date with its Modified Julian Date (MJD). Hover over a score for its observation time. Rubin stores MJD in TAI and shows the calendar date in UTC when available.
 
 In the Rubin light curve, **Signed flux** shows which detections are brighter or fainter than the template. Expand **Compare** when available to inspect opposite residuals in the same band within a minute. The comparison leaves model scores unchanged.
 

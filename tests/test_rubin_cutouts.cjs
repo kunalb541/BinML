@@ -342,7 +342,9 @@ test('historical scores and ANTARES metadata cannot establish a classification l
   };
   lsst.probCurveCache = { [oid]: replay };
   await ctx.renderLsstProbCurve({ dia_object_id: oid });
-  assert.equal(chart.xaxis.title.text, 'MJD (TAI)');
+  assert.equal(chart.xaxis.title.text, 'Date (TAI) · MJD (TAI)');
+  assert.equal(chart.xaxis.ticktext[0], '26 Feb 2023<br>60001.00');
+  assert.equal(traces[0].customdata[0][3], '2023-02-26 00:00:00 TAI');
   assert.equal(traces[0].x[0], 60001);
   assert.match(fields.lsstProbTimeline.innerHTML, /Replay ≥50%.*TNS receipt via ANTARES.*TNS record updated/s);
   assert.doesNotMatch(fields.lsstProbTimeline.innerHTML + fields.lsstProbCurveMeta.textContent +
@@ -353,6 +355,10 @@ test('historical scores and ANTARES metadata cannot establish a classification l
   await ctx.renderLsstProbCurve({ dia_object_id: oid });
   assert.equal(traces[0].x[0], replay.points[0].utc);
   assert.equal(chart.xaxis.type, 'date');
+  assert.equal(chart.xaxis.title.text, 'Date (UTC) · MJD (TAI)');
+  assert.equal(chart.xaxis.tickvals[0], replay.points[0].utc);
+  assert.equal(chart.xaxis.ticktext[0], '25 Feb 2023<br>60001.00');
+  assert.deepEqual([...traces[0].customdata[0]].slice(2), ['60001.00000', '2023-02-25 23:59:23 UTC']);
   assert.equal(chart.shapes[1].x0, replay.tns_report.added_utc);
   assert.equal(chart.shapes[2].x0, replay.tns_report.lastmodified_utc);
   assert.match(fields.lsstProbTimeline.innerHTML, /TNS receipt via ANTARES/);
@@ -360,6 +366,67 @@ test('historical scores and ANTARES metadata cannot establish a classification l
   replay.tns_report = null;
   await ctx.renderLsstProbCurve({ dia_object_id: oid });
   assert.doesNotMatch(fields.lsstProbTimeline.innerHTML, /not yet reported|no TNS|AT example/i);
+});
+
+test('probability labels thin on small panels and follow the actual visits when zoomed', () => {
+  const { ctx } = fixture();
+  const dates = ['2025-12-24T06:39:31Z', '2026-02-19T04:56:17Z', '2026-02-20T04:05:51Z',
+    '2026-02-20T04:31:00Z', '2026-12-21T07:02:33Z'];
+  const mjds = [61033.27787, 61090.20619, 61091.17116, 61091.18862, 61395.29387];
+  const listeners = new Set();
+  const el = { clientWidth: 320, on(k, cb) { if (k === 'plotly_relayout') listeners.add(cb); },
+    removeListener(k, cb) { listeners.delete(cb); } };
+  let update;
+  ctx.Plotly = {
+    react(el, data, layout) { Object.assign(el, { data, layout }); },
+    relayout(el, options) { update = options; },
+  };
+  for (let i = 0; i < 2; i++) {
+    ctx.renderProbabilityChart(el, [{ x: dates }], { margin: {}, xaxis: { type: 'date' } }, mjds);
+  }
+  assert.equal(listeners.size, 1);
+  assert.deepEqual([...el.layout.xaxis.ticktext], ['24 Dec 2025<br>61033.28', '21 Dec 2026<br>61395.29']);
+  const [change] = listeners;
+  el.layout.xaxis.range = ['2026-02-20 04:00:00', '2026-02-20 04:40:00'];
+  change({ 'xaxis.range': el.layout.xaxis.range });
+  assert.deepEqual([...update['xaxis.tickvals']], dates.slice(2, 4));
+  assert.deepEqual([...update['xaxis.ticktext']], ['20 Feb 04:05<br>61091.17116', '20 Feb 04:31<br>61091.18862']);
+  update = null;
+  change({ 'xaxis.tickvals': [] });
+  assert.equal(update, null);
+  el.layout.xaxis.range = [dates[0], dates.at(-1)];
+  el.clientWidth = 1000;
+  change({ autosize: true });
+  assert.deepEqual([...update['xaxis.tickvals']], [dates[0], dates[1], dates[4]]);
+});
+
+test('Roman probability dates and MJDs use the same custom origin as the light curve', () => {
+  const { ctx } = fixture();
+  const { EventEmitter } = require('node:events');
+  const lc = new EventEmitter(), evo = new EventEmitter();
+  evo.clientWidth = 660;
+  ctx.document.getElementById = id => id === 'lc' ? lc : evo;
+  ctx.Plotly = ctx.window.Plotly = {
+    react(el, data, layout) { Object.assign(el, { data, layout }); },
+    restyle(el, changes) { changes.hovertemplate.forEach((v, i) => { el.data[i].hovertemplate = v; }); },
+  };
+  ctx.renderLightcurveShared({ lcPlotId: 'lc', evoPlotId: 'evo', mode: 'time',
+    bandsObj: {}, visibleBands: {}, mBaseRef: 20, xEnd: 4, threshold: .9, originMjd: 61033.25,
+    evolution: [{ day: 0, p_pspl: .1 }, { day: 2, p_pspl: .7 }] });
+  assert.deepEqual([...evo.layout.xaxis.ticktext], ['24 Dec 2025<br>61033.25', '26 Dec 2025<br>61035.25']);
+  assert.deepEqual([...evo.data[1].customdata], [61033.25, 61035.25]);
+  assert.equal(evo.data[1].x[0], lc.layout.xaxis.range[0]);
+  assert.match(evo.data[0].hovertemplate, /MJD/);
+  assert.doesNotMatch(evo.data[1].hovertemplate, /MJD/);
+  evo.data[0].visible = 'legendonly';
+  evo.emit('plotly_restyle', [{ visible: ['legendonly'] }, [0]]);
+  assert.match(evo.data[1].hovertemplate, /MJD/);
+  assert.equal(lc.listenerCount('plotly_relayout'), 1);
+  ctx.renderLightcurveShared({ lcPlotId: 'lc', evoPlotId: 'evo', mode: 'phase', period: 2,
+    bandsObj: {}, visibleBands: {}, mBaseRef: 20, xEnd: 4, threshold: .9, originMjd: 61033.25,
+    evolution: [{ day: 0, p_pspl: .1 }, { day: 2, p_pspl: .7 }] });
+  assert.equal(lc.listenerCount('plotly_relayout'), 0);
+  assert.equal(evo.listenerCount('plotly_relayout'), 1);
 });
 
 test('Rubin status refreshes update the header and filters without rendering diagnostics or review lists', async () => {
@@ -805,7 +872,7 @@ test('Rubin previews and uploads label the base model and omit sparse or deferre
   ctx.document.getElementById = id => fields[id] ??= {
     style: {}, classList: { add() {}, remove() {}, toggle() {} }, closest: () => section,
   };
-  ctx.Plotly = ctx.window.Plotly = { react(el, traces) { el.traces = traces; } };
+  ctx.Plotly = ctx.window.Plotly = { react(el, traces, layout) { Object.assign(el, { traces, layout }); } };
   const score = { top_class: 'AGN', top_prob: .99999, probabilities: { AGN: .99999 },
     conformal_set_95: ['AGN'], n_valid_obs: 3 };
   ctx.renderSimLsstResults({ score });
@@ -820,6 +887,9 @@ test('Rubin previews and uploads label the base model and omit sparse or deferre
   assert.equal(section.hidden, false);
   assert.deepEqual([...fields.simEvoPlot.traces[0].y], [null, .9, null, .9]);
   assert.equal(fields.simEvoPlot.traces[0].connectgaps, false);
+  assert.equal(fields.simEvoPlot.layout.xaxis.type, 'linear');
+  assert.equal(fields.simEvoPlot.layout.xaxis.ticktext[0], '24 Nov 2025<br>61003.00');
+  assert.equal(fields.simEvoPlot.traces[0].customdata[0], '2025-11-24 00:00:00');
 });
 
 test('UTC milestones place an earlier TNS receipt first and never conflate two distinct replay samples', () => {

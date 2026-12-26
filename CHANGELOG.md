@@ -1,5 +1,10 @@
 # Changelog
 
+## Bramhaand v2.43.6 · 26 December 2026
+
+- Pair calendar dates with MJD on Rubin and Roman probability curves. Show precise times on hover and adjust labels to the visible interval.
+- Keep Rubin MJD in TAI and use verified UTC dates when available.
+
 ## Bramhaand v2.43.5 · 26 December 2026
 
 - Inspect signed Rubin difference flux and its uncertainty in nJy. AB magnitude remains the default view.

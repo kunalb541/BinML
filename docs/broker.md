@@ -2,7 +2,7 @@
 
 [Live dashboard](https://www.bramhaand.com) · [Rubin status](https://www.bramhaand.com/api/v1/lsst/status) · [Streaming plan and release history](../unified_streaming_plan.md)
 
-**Broker v2.43.5 · Dashboard v5.14.0 · 26 December 2026.** Rubin receives live observations from ANTARES and Fink over HTTPS. Roman runs a synthetic replay of 120 events. One Lightsail host runs the web app and a separate ingestion worker. The release number identifies the application. Each prediction has its own model version.
+**Broker v2.43.6 · Dashboard v5.15.0 · 26 December 2026.** Rubin receives live observations from ANTARES and Fink over HTTPS. Roman runs a synthetic replay of 120 events. One Lightsail host runs the web app and a separate ingestion worker. The release number identifies the application. Each prediction has its own model version.
 
 1. **Vera C. Rubin Observatory / LSST Live Track (`BinML-LSST v2`, `/api/v1/lsst/*`):**
    - Polls new six-band (`ugrizy`) objects, checks recent intervals for missed observations and works backward through older ANTARES data. Counts include historical objects. See [Rubin status](https://www.bramhaand.com/api/v1/lsst/status) for scan progress and outstanding retries.
@@ -98,7 +98,7 @@ The Galactic and extragalactic filters follow the leading class under the select
 - Catalog reviews require the current object, coordinates and epoch, a successful match and exactly one neighbor reported within the search radius. The displayed separation must be at most 1″ for selected VSX and SIMBAD types. The Gaia review looks for a star within 0.5″ with positive parallax at least ten times its uncertainty, total proper motion at least 5 mas/yr and RUWE in (0, 1.4]. These exploratory thresholds limit review volume. A foreground object could be unrelated. A catalog may already contribute features to the score or become available later.
 - A v2 simulation or uploaded light curve with host features also returns `without_host` for a visible class. This repeats the base classification with only host redshift, association and host photometry removed. Sky coordinates, extinction and visits are unchanged. The comparison cannot validate a host or reproduce live v9.1 refinement.
 
-### Observatory dashboard v5.14.0 (`broker/web/`)
+### Observatory dashboard v5.15.0 (`broker/web/`)
 - **Unified Multi-Survey Shell:** Clean `<title>Bramhaand</title>`, charcoal `#14171F` topbar with bold **BRAMHAAND** wordmark (`Powered by BinML · See Paper ↗ · See GitHub ↗`), unified topbar search pill (`Lookup ID, TNS, or RA, Dec` with `/` shortcut & coordinate cone search), public **Sync** button, **Feed** modal, and single-click navigation across **Rubin / LSST**, **Roman**, **Sky Map**, **Test & Upload**, and **API**.
 - **Rubin / LSST Dossier:**
   - Streamlined triage bar: **`All Sky | Galactic | Extragalactic`** domain toggle (with live counts), **`Unusual`** OOD toggle, 20-class dropdown, and default **`sort=n_alerts` ("Most alerts")** keeping side-by-side equal-height queue and light curve synced (`Load next 200` / `Show all` paginated cleanly at `500`/page).
@@ -106,7 +106,7 @@ The Galactic and extragalactic filters follow the leading class under the select
   - **Flat** means classification deferred. The dashboard applies this rule for `n_valid_obs <= 3` and whenever the model withholds a class. Inputs may include forced measurements and multiple points from a single night. Four points allow a class to be shown but provide no guarantee of reliability. The light curve and catalog matches remain available.
   - **Research exports.** With `dashboard=true`, the list and CSV add `display_class` for the selected prior. The class, domain and supernova filters use it before pagination. Flat rows are excluded from minimum score and unusual selections and follow scored objects when sorted by confidence. The dashboard Atom feed also accepts the flag. Omit the flag to use the raw model filters. `top_class` and `top_prob` retain the stored sky prior output in both modes.
   - **Catalog interpretation.** A reported SLSN-II is outside the current 20-class model. The inspector identifies that limitation and shows the model output separately. High scores are displayed as bounds near 100%. The blue check on the unmatched supernova control indicates that its filter is active.
-  - **Classification replay.** The chart usually samples up to 12 dates from the stored curve and reruns the light-curve model through each date. Gaps mark deferred samples. The timeline orders the first stored observation, sampled score thresholds and available TNS records by UTC. Replay times cannot date a live classification. TNS record edits can occur for many reasons.
+  - **Classification replay.** The chart usually samples up to 12 dates from the stored curve and reruns the light-curve model through each date. Each labeled sample shows its calendar date above its Modified Julian Date (MJD). Rubin MJD uses TAI. Calendar dates use the server’s UTC conversions, switching the entire chart to TAI if any conversion is unavailable. Zoom for more labels or hover for the observation time. Gaps mark deferred samples. The timeline orders the first stored observation, sampled score thresholds and available TNS records by UTC. Replay times cannot date a live classification. TNS record edits can occur for many reasons.
   - **Light curve.** Full history uses every plottable point in the returned ANTARES series or the stored fallback. It can differ from the stored detection count, the forced measurements and the 384-input model limit. Click a detection to inspect its source ID, band and observation time. Diamonds mark negative difference flux. Their plotted magnitudes use the absolute value of the flux. Open triangles mark upper limits. The photometry CSV preserves the sign.
   - **Signed flux** plots detections with measured signed difference flux in nJy and available errors. The default AB view includes limits and magnitude-only detections. The signed view reports how many points it omits.
   - **Compare visits** pairs each eligible point with the nearest earlier opposite sign in the same filter within 60 seconds. Each must have a unique source ID and absolute flux at least five times its positive uncertainty. Pairs are ordered by the smaller absolute signal-to-noise ratio, largest first. Expand the comparison to fetch the two Difference images. Select either timestamp for all three image types. A source, band or time mismatch beyond 0.1 s leaves the image unavailable. Check the images before interpreting a reversal. The dashboard makes no automated artifact or class decision from this test.
@@ -128,7 +128,7 @@ The Galactic and extragalactic filters follow the leading class under the select
 
 ## 4. Complete REST API Reference (Rubin/LSST, Roman & Universal)
 
-Most endpoints return JSON. Exports, feeds and cutouts return CSV, Atom XML or PNG. The [Swagger interface](https://www.bramhaand.com/docs) and [ReDoc reference](https://www.bramhaand.com/redoc) use the same [OpenAPI schema](https://www.bramhaand.com/openapi.json). In this release the schema’s `info.version` and the `broker_version` field on health, readiness and status responses report `2.43.5`.
+Most endpoints return JSON. Exports, feeds and cutouts return CSV, Atom XML or PNG. The [Swagger interface](https://www.bramhaand.com/docs) and [ReDoc reference](https://www.bramhaand.com/redoc) use the same [OpenAPI schema](https://www.bramhaand.com/openapi.json). In this release the schema’s `info.version` and the `broker_version` field on health, readiness and status responses report `2.43.6`.
 
 ### A. Core Health, Universal & Roman Endpoints (`/api/v1/*`)
 | Endpoint | Purpose |
@@ -192,7 +192,7 @@ See [`deploy/brahmaand-integration.md`](../deploy/brahmaand-integration.md) for 
 
 ## 5. Production Deployment on AWS Lightsail (`us-east-1`) — `www.bramhaand.com`
 
-The production host runs two containers from `roman-binml:v2.43.5`. Nginx forwards requests to the web app on `127.0.0.1:8080`. Only `roman-binml-ingestor` schedules polling. Both use `/srv/roman-binml/data:/data`, including the existing databases and model bundles.
+The production host runs two containers from `roman-binml:v2.43.6`. Nginx forwards requests to the web app on `127.0.0.1:8080`. Only `roman-binml-ingestor` schedules polling. Both use `/srv/roman-binml/data:/data`, including the existing databases and model bundles.
 
 The host uses Docker directly. [Lightsail Compose settings](../deploy/lightsail-streaming.yml) describe the equivalent layout for recovery. The generic [Compose example](../deploy/docker-compose.yml) uses a separate volume and a Kafka-capable worker. Preserve the production mount and run only one scheduled worker. See the [operations guide](operations_security_scaling.md) for checks and rollback.
 
