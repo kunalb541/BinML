@@ -2690,6 +2690,8 @@ function buildLsstQueryParams(overrideLimit = null) {
     limit: String(overrideLimit ?? L.limit ?? 200),
   });
   if (L.classFilter === '__PRIOR_FLIP__') qp.set('prior_flip', 'true');
+  else if (L.classFilter === '__SN_AGREE__' && L.priorMode === 'sky') qp.set('sn_agreement', 'true');
+  else if (L.classFilter === '__SN__' || L.classFilter === '__SN_AGREE__') qp.set('sn_only', 'true');
   else if (L.classFilter) qp.set('top_class', L.classFilter);
   if (L.domain) qp.set('domain', L.domain);
   if (L.oodOnly) qp.set('ood_only', 'true');
@@ -2831,13 +2833,14 @@ async function refreshLsstStatus() {
   if (altBtn) altBtn.textContent = isV2 ? 'Balanced' : 'PLAsTiCC';
   const clsSel = document.getElementById('lsstClassSelect');
   const clsList = Array.isArray(st.classes) && st.classes.length ? st.classes : null;
-  if (clsSel && clsList && (clsSel.options.length !== clsList.length + 3 || !clsSel.querySelector('option[value="__PRIOR_FLIP__"]'))) {
+  if (clsSel && clsList && (clsSel.options.length !== clsList.length + 5 || !clsSel.querySelector('option[value="__PRIOR_FLIP__"]'))) {
     const curVal = clsSel.value;
-    clsSel.innerHTML = `<option value="">All ${clsList.length} classes</option>` +
+    clsSel.innerHTML = `<option value="">All ${clsList.length} classes</option><option value="__SN__">Supernova (all types)</option>` +
       clsList.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join('') +
-      '<option value="Flat">Flat</option><optgroup label="Review"><option value="__PRIOR_FLIP__">Domain changes with prior</option></optgroup>';
+      '<option value="Flat">Flat</option><optgroup label="Review"><option value="__SN_AGREE__" hidden disabled>Supernova · both agree</option><option value="__PRIOR_FLIP__">Domain changes with prior</option></optgroup>';
     clsSel.value = curVal;
   }
+  syncRubinOpinionFilter();
   // Details can arrive first. Fill in the model cutoffs and local catalog state
   // without issuing new image, catalog or chart requests.
   if (initial && state.lsst.currentItem) {
@@ -2925,6 +2928,82 @@ function rubinScoreLabel(prob, decimals = 1) {
   if (prob > 0.999) return '>99.9%';
   if (prob > 0.99 && decimals === 0) return '>99%';
   return (prob * 100).toFixed(decimals) + '%';
+}
+
+// Group the stored winner for display only. Never pick a different winner by summing scores.
+const RUBIN_SN = new Set(['SNIa', 'SNIa-91bg', 'SNIax', 'SNIbc', 'SNII', 'SLSN-I']);
+function rubinCategory(cls) {
+  if (RUBIN_SN.has(cls)) return 'Supernova';
+  if (cls === 'uLens-Single' || cls === 'uLens-Binary') return 'Microlensing';
+  return cls;
+}
+
+function rubinCategorySummary(cls, prob, probs) {
+  const category = rubinCategory(cls);
+  const totals = new Map();
+  for (const [name, value] of Object.entries(probs)) {
+    if (!Number.isFinite(value) || value < 0 || value > 1) continue;
+    const key = rubinCategory(name);
+    totals.set(key, (totals.get(key) || 0) + value);
+  }
+  const score = totals.get(category) ?? prob;
+  const larger = [...totals].sort((a, b) => b[1] - a[1])[0];
+  const note = larger && larger[1] > score + .0001
+    ? `BinML ranks individual classes. Combined, ${larger[0]} scores higher (${rubinScoreLabel(Math.min(1, larger[1]))}).` : '';
+  const grouped = category !== cls && totals.has(category) &&
+    Object.keys(probs).some(c => c !== cls && rubinCategory(c) === category);
+  const label = grouped ? `${category} (${rubinScoreLabel(Math.min(1, score))})`
+    : `${category === cls ? '' : category + ' · '}${cls} (${rubinScoreLabel(prob)})`;
+  return { label, note, grouped };
+}
+
+function renderRubinOpinion(item, cls) {
+  const el = document.getElementById('lsstSecondOpinion');
+  if (!el) return;
+  el.className = 'hidden';
+  for (const id of ['lsstOpinionState', 'lsstOpinionResult', 'lsstOpinionEvidence']) setText(id, '');
+  const so = item.second_opinion;
+  if (!so || state.lsst.priorMode !== 'sky' || item.model_stage !== 'v9.1' || rubinDisplay(item, cls).label) return;
+
+  if (so.state === 'waiting' || so.state === 'not_possible') {
+    el.className = 'rubin-opinion pending';
+    setText('lsstOpinionState', so.state === 'waiting' ? 'Waiting for data' : 'Unavailable');
+    if (so.state === 'not_possible') {
+      setText('lsstOpinionEvidence', so.reason === 'insufficient_detections'
+        ? 'Fink has fewer than four usable detections.' : 'No second opinion for these observations.');
+    }
+    return;
+  }
+  if (so.state !== 'ready' || !so.category || rubinScoreLabel(so.category_prob) === '—') return;
+  const agrees = rubinCategory(cls) === so.category;
+  el.className = 'rubin-opinion' + (agrees ? '' : ' differs');
+  setText('lsstOpinionState', agrees ? 'Same category' : 'Different category');
+  setText('lsstOpinionResult', `${so.category} (${rubinScoreLabel(so.category_prob)})`);
+  const facts = so.facts || {};
+  const details = [];
+  if (so.best_guess && rubinCategory(so.best_guess) === so.category) details.push(`Best guess · ${so.best_guess}`);
+  if (so.category === 'Residual') details.push('Possible subtraction artifact');
+  if (facts.both_signs) details.push('Brighter and fainter than the reference');
+  if (facts.gaia?.matched && Number.isFinite(facts.gaia.sep_arcsec)) {
+    details.push(`Gaia DR4 match ${facts.gaia.sep_arcsec.toFixed(2)}″ away`);
+  }
+  if (Number.isFinite(so.latest_mjd)) {
+    details.push(`Fink through MJD ${so.latest_mjd.toFixed(4)}`);
+  }
+  setText('lsstOpinionEvidence', details.join(' · '));
+}
+
+function syncRubinOpinionFilter() {
+  const menu = document.getElementById('lsstClassSelect');
+  const sky = state.lsst.priorMode === 'sky';
+  const option = menu?.querySelector?.('option[value="__SN_AGREE__"]');
+  const enabled = state.lsst.status?.second_opinion_enabled === true;
+  if (option) option.hidden = option.disabled = !(sky && enabled);
+  if (!(sky && enabled) && state.lsst.classFilter === '__SN_AGREE__') {
+    state.lsst.classFilter = '__SN__';
+    if (menu) menu.value = '__SN__';
+    showToast('Switched to all supernovae. The agreement filter needs the sky prior and second opinions.');
+  }
 }
 
 function rubinQueueCount(item, sort) {
@@ -3021,12 +3100,14 @@ function rubinUnusualNote(item) {
 
 function rubinReportScore(item) {
   // Copy the selected result. A separate cross-match may use another prior or epoch.
-  const { cls, prob, cset, prior } = rubinPrediction(item);
+  const { cls, prob, probs, cset, prior } = rubinPrediction(item);
   const { flat, stale } = rubinDisplay(item, cls);
   if (flat) return 'Flat · Awaiting more data. No physical class assigned.';
   if (stale) return 'New measurements received. Earlier score withheld.';
   const stage = item.model_stage || 'base model';
-  return [`BinML-LSST ${stage} · ${prior} · ${cls} (${rubinScoreLabel(prob)})`,
+  const summary = rubinCategorySummary(cls, prob, probs);
+  return [`BinML-LSST ${stage} · ${prior} · ${summary.label}`,
+    summary.grouped && `BinML best guess · ${cls} (${rubinScoreLabel(prob)}).`, summary.note,
     rubinDomainReview(item).note, rubinSetNote(cset, cls), rubinUnusualNote(item)].filter(Boolean).join(' ');
 }
 
@@ -3057,6 +3138,13 @@ function renderLsstTable() {
     const { label, flat } = rubinDisplay(ev, cls);
     const col = label ? LSST_CLASS_COLORS.Flat : (LSST_CLASS_COLORS[cls] || '#38BDF8');
     const isSel = ev.dia_object_id === state.lsst.selectedOid;
+    const category = rubinCategory(cls);
+    const grouped = category !== cls && Number.isFinite(ev.display_category_prob);
+    const score = grouped ? ev.display_category_prob : prob;
+    const result = label || `${grouped ? category : cls} ${rubinScoreLabel(score, 0)}`;
+    const other = !label && !usePl && ev.second_opinion_category;
+    const difference = other && other !== category
+      ? `<div class="q-second">Second opinion · ${esc(other)}</div>` : '';
 
     let subLeft = '';
     if (ev.tns_name) {
@@ -3081,12 +3169,12 @@ function renderLsstTable() {
       <button type="button" class="queue-row ${isSel ? 'selected' : ''}" data-loid="${esc(ev.dia_object_id)}" role="option" aria-selected="${isSel ? 'true' : 'false'}">
         <div class="q-line-1">
           <span class="q-id mono">${esc(ev.dia_object_id)}</span>
-          <span class="q-class mono"><span class="q-dot" style="background:${col}"></span>${esc(label || `${cls} ${rubinScoreLabel(prob, 0)}`)}</span>
+          <span class="q-class mono"><span class="q-dot" style="background:${col}"></span>${esc(result)}</span>
         </div>
         <div class="q-line-2">
           <span class="q-sub-left">${subLeft || '<span>Rubin alert</span>'}</span>
           <span class="q-sub-right mono" title="${esc(countTitle)}">${esc(sepStr)}${esc(dateStr)} · ${esc(obsStr)}</span>
-        </div>
+        </div>${difference}
       </button>`;
   }).join('');
 
@@ -3300,6 +3388,7 @@ function renderLsstInspector(item, phot, { metadataOnly = false } = {}) {
   const topCls = isFlat ? 'Flat' : rawTopCls;
   const col = LSST_CLASS_COLORS[topCls] || '#38BDF8';
   const pctStr = rubinScoreLabel(topProb);
+  const summary = rubinCategorySummary(topCls, topProb, probs);
 
   const domainReview = rubinDomainReview(item);
   renderRubinDomain('lsstGraphDomainBadge', domainReview.scores);
@@ -3311,7 +3400,7 @@ function renderLsstInspector(item, phot, { metadataOnly = false } = {}) {
   }
   const clsEl = document.getElementById('lsstInspClass');
   if (clsEl) {
-    clsEl.textContent = label || `${topCls} · ${pctStr}`;
+    clsEl.textContent = label || summary.label;
     clsEl.style.color = col;
     clsEl.style.borderColor = `${col}44`;
     clsEl.style.background = `${col}14`;
@@ -3336,8 +3425,9 @@ function renderLsstInspector(item, phot, { metadataOnly = false } = {}) {
   const verdictCard = document.getElementById('lsstVerdictCard');
   const unusual = rubinUnusualNote(item);
   let verdictTone = 'verdict-neutral';
-  let verdictTitle = `Top model score · ${topCls} (${pctStr})`;
-  let verdictDesc = [domainReview.note, rubinSetNote(cset, topCls), unusual].filter(Boolean).join(' ');
+  let verdictTitle = `BinML · ${summary.label}`;
+  let verdictDesc = [summary.grouped && `BinML best guess · ${topCls} (${pctStr}).`, summary.note,
+    domainReview.note, rubinSetNote(cset, topCls), unusual].filter(Boolean).join(' ');
 
   if (isFlat) {
     verdictTone = 'verdict-neutral';
@@ -3351,7 +3441,7 @@ function renderLsstInspector(item, phot, { metadataOnly = false } = {}) {
     verdictDesc = 'The latest measurements arrived after the last classification.';
   } else if (domainReview.note || unusual || (cset && !cset.includes(topCls))) {
     verdictTone = unusual ? 'verdict-unusual' : 'verdict-ambiguous';
-    verdictTitle = `Review · ${topCls} (${pctStr})`;
+    verdictTitle = `Review · ${summary.label}`;
   } else if (cset) {
     verdictTone = cset.length > 1 ? 'verdict-ambiguous' : 'verdict-confident';
   }
@@ -3359,11 +3449,12 @@ function renderLsstInspector(item, phot, { metadataOnly = false } = {}) {
   if (!label && item.tns_type === 'SLSN-II' && !Object.hasOwn(probs, 'SLSN-II')) {
     verdictTone = 'verdict-ambiguous';
     verdictTitle = 'TNS classification · SLSN-II';
-    verdictDesc = `This subtype is outside the model’s classes. Top model score · ${topCls} (${pctStr}). ${verdictDesc}`;
+    verdictDesc = `This subtype is outside the model’s classes. BinML · ${summary.label}. ${verdictDesc}`;
   }
   if (verdictCard) verdictCard.className = `verdict-card ${verdictTone}`;
   setText('lsstVerdictHeadline', verdictTitle);
   setText('lsstVerdictDetail', verdictDesc);
+  renderRubinOpinion(item, rawTopCls);
 
   // A display deferral has no class probability. Do not invent a Flat score.
   for (const id of ['lsstPredictionSection', 'lsstProbCurveSection']) {
@@ -5649,6 +5740,7 @@ function wireEvents() {
   document.querySelectorAll('#lsstPriorMode .seg-btn').forEach((b) => {
     b.addEventListener('click', () => {
       state.lsst.priorMode = b.dataset.prior;
+      syncRubinOpinionFilter();
       if (state.lsst.status?.alerts) renderRubinCounts(state.lsst.status.alerts);
       document.querySelectorAll('#lsstPriorMode .seg-btn').forEach((x) => x.classList.toggle('active', x.dataset.prior === state.lsst.priorMode));
       refreshLsstAlerts({ skipAutoSelect: true });

@@ -1309,6 +1309,35 @@ input[type="range"]::-webkit-slider-thumb {
   line-height: 1.5;
 }
 
+/* Keep BinML and its experimental check together without displacing the catalog row. */
+.rubin-comparison {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.rubin-opinion {
+  align-self: stretch;
+  border-inline-start: 2px solid var(--border);
+  padding: 10px 14px;
+  color: var(--text-dim);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.rubin-opinion-label { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+.rubin-opinion-label span { color: var(--text-muted); }
+.rubin-opinion.differs { border-color: var(--c-warn); }
+.rubin-opinion.differs .rubin-opinion-label span, .q-second { color: var(--c-warn); }
+.rubin-opinion strong { display: block; color: var(--text-bright); font-size: 14px; margin-top: 3px; }
+.rubin-opinion p { margin: 3px 0 0; }
+.rubin-opinion :empty { display: none; }
+.rubin-opinion.pending { padding-block: 4px; }
+.q-second { margin-top: 5px; font-size: 12px; overflow-wrap: anywhere; }
+#view-lsst .q-line-1 { flex-wrap: wrap; }
+@container (min-width: 560px) {
+  .rubin-comparison:has(.rubin-opinion:not(.pending)) { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+}
+
 /* Badges & Status Indicators */
 .badge, .class-badge, .ood-badge, .truth-pill, .tier-badge {
   display: inline-flex;

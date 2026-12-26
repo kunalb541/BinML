@@ -132,6 +132,7 @@
         <button class="queue-pill pill-ood" id="lsstUnusual" data-lcls="__OOD__" title="Toggle unusual (out-of-distribution) alerts">Unusual <span class="q-count mono" id="lsstKpiOod">—</span></button>
         <select id="lsstClassSelect" class="queue-select" aria-label="Filter by Rubin class or review changes between priors">
           <option value="">All 20 classes</option>
+          <option value="__SN__">Supernova (all types)</option>
           <option value="SNIa">SNIa</option>
           <option value="SNIa-91bg">SNIa-91bg</option>
           <option value="SNIax">SNIax</option>
@@ -154,6 +155,7 @@
           <option value="EB">Eclipsing Binary (EB)</option>
           <option value="Flat">Flat</option>
           <optgroup label="Review">
+            <option value="__SN_AGREE__" hidden disabled>Supernova · both agree</option>
             <option value="__PRIOR_FLIP__">Domain changes with prior</option>
           </optgroup>
         </select>
@@ -279,14 +281,20 @@
                 </div>
               </div>
 
-              <!-- Plain-English Verdict Summary -->
-              <div class="verdict-card" id="lsstVerdictCard">
-                <div class="verdict-top">
-                  <span class="verdict-dot" id="lsstVerdictDot" aria-hidden="true"></span>
-                  <span class="verdict-headline" id="lsstVerdictHeadline">—</span>
-                  <span class="class-badge hidden" id="lsstInspClass">—</span>
+              <div class="rubin-comparison">
+                <div class="verdict-card" id="lsstVerdictCard">
+                  <div class="verdict-top">
+                    <span class="verdict-dot" id="lsstVerdictDot" aria-hidden="true"></span>
+                    <span class="verdict-headline" id="lsstVerdictHeadline">—</span>
+                    <span class="class-badge hidden" id="lsstInspClass">—</span>
+                  </div>
+                  <p class="verdict-detail" id="lsstVerdictDetail">—</p>
                 </div>
-                <p class="verdict-detail" id="lsstVerdictDetail">—</p>
+                <aside id="lsstSecondOpinion" class="hidden" aria-label="Experimental second opinion">
+                  <div class="rubin-opinion-label" title="Experimental check using the BinML result, Fink photometry and Gaia DR4">Second opinion <span id="lsstOpinionState"></span></div>
+                  <strong id="lsstOpinionResult"></strong>
+                  <p id="lsstOpinionEvidence"></p>
+                </aside>
               </div>
               <div id="lsstLocalTns" class="muted" aria-live="polite" style="margin-top:8px;overflow-wrap:anywhere"></div>
             </div>
