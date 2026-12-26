@@ -126,3 +126,23 @@ def test_dashboard_withholds_stale_and_sparse_predictions_from_feed_and_filters(
     assert "[Flat] LSST 101" in feed and "[Earlier score] LSST 103" in feed
     assert "RRL" not in feed and "EB 75.0%" not in feed
     assert "SNII 81.0%" in feed
+
+
+def test_status_and_atom_use_complete_prediction_sets(dashboard):
+    client, store = dashboard
+    store._exec_write(lambda c: c.execute("""
+        UPDATE lsst_alerts SET tns_type='SN II', tns_name='SN 2026' || dia_object_id,
+        conformal_set_sky_json='["SNIa","EB","Dwarf-Nova","TDE","AGN","SNII"]',
+        top_prob_sky=1.0 WHERE dia_object_id IN ('101','104')
+    """))
+    data = client.get("/api/v1/lsst/status").json()["prospective_tns"]
+    assert data["n_classified_tns"] == 2
+    assert data["named_agreement"]["excluded"] == {"deferred": 1}
+    assert data["named_agreement"]["overall"] == dict(
+        evaluated=1, top_match=1, in_prediction_set=1, always_Ia_match=0)
+    url = "/api/v1/lsst/feeds/alerts.atom"
+    feed = client.get(url, params={"dashboard": True, "top_class": "SNII"}).text
+    assert "AGN, SNII}" in feed and "&gt;99.9%" in feed and "100.0%" not in feed
+    store._exec_write(lambda c: c.execute("""UPDATE lsst_alerts SET
+        conformal_set_sky_json='["SNII"]' WHERE dia_object_id='103'"""))
+    assert "Top class outside the set" in client.get(url, params={"dashboard": True}).text

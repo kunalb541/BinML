@@ -810,6 +810,7 @@ def test_breaker12_all_regressions(tmp_path):
             js = rsim.json()
             assert js["survey"] == "lsst" and len(js["score"]["probabilities"]) == N_CLASSES_LSST_V2
             assert len(js["photometry"]["mjd"]) >= 30 and len(js["evolution"]) >= 1
+            assert all(0 < point["n_valid_obs"] <= js["score"]["n_valid_obs"] for point in js["evolution"])
             if etype in ("agn", "ulens_long"):
                 assert js["multi_season"] is True
                 assert js["seasons"]["n_seasons"] >= 2

@@ -116,7 +116,7 @@ const LSST_CLASS_LEGEND_GROUPS = [
     items: [
       { code: 'AGN', name: 'Active Galactic Nucleus', desc: 'Persistent stochastic multi-season variability from an accreting SMBH.' },
       { code: 'Flat', name: 'Flat · awaiting data', desc: 'Three or fewer model inputs, or the model withheld a class. A variable source can still receive this status.' },
-      { code: '__OOD__', name: 'Unusual (OOD)', desc: 'Mahalanobis distance >95th pct — flags unmodeled physics (Miras, transits, anomalies).' },
+      { code: '__OOD__', name: 'Unusual (OOD)', desc: 'The base model flags distance above the 99th percentile, above the 95th with high disagreement, or an empty sky prediction set. Short histories can also trigger review.' },
     ],
   },
 ];
@@ -1752,13 +1752,12 @@ function renderSimLsstResults(res) {
   document.getElementById('simResultsContent')?.classList.remove('hidden');
 
   const sc = res.score || res;
-  const isFlat = (sc.top_class === 'Flat') || Boolean(sc.detectability?.is_flat) || Boolean(sc.suppress_probabilities);
+  const { flat: isFlat, sparse } = rubinDisplay(sc);
   const topCls = isFlat ? 'Flat' : (sc.top_class || '—');
-  const topProb = Number(sc.top_prob || 0);
   const col = LSST_CLASS_COLORS[topCls] || '#38BDF8';
   const lblEl = document.getElementById('simVerdictLabel');
   if (lblEl) {
-    lblEl.textContent = isFlat ? 'Flat' : `BinML-LSST v5: ${topCls} ${(topProb * 100).toFixed(1)}%`;
+    lblEl.textContent = isFlat ? 'Flat' : `Base model · ${topCls} ${rubinScoreLabel(sc.top_prob)}`;
     lblEl.style.color = col;
     lblEl.classList.remove('hidden');
   }
@@ -1772,7 +1771,7 @@ function renderSimLsstResults(res) {
     'simVerdictMeta',
     isFlat
       ? 'Needs more data points'
-      : `${hint} · ${sc.n_valid_obs ?? 0} obs${nSeas >= 2 ? ` · ${nSeas} seasons (${Math.round(spanD)} d)` : ''} · ${Number(sc.latency_ms ?? 0).toFixed(1)} ms`,
+      : `${hint} · ${rubinQueueCount(sc, 'n_obs')}${nSeas >= 2 ? ` · ${nSeas} seasons (${Math.round(spanD)} d)` : ''} · ${Number(sc.latency_ms ?? 0).toFixed(1)} ms`,
   );
 
   const simDom = document.getElementById('simDomainBadge');
@@ -1831,22 +1830,19 @@ function renderSimLsstResults(res) {
     }
   }
 
-  const cset = sc.conformal_set_95 || [];
   setText(
     'simDiagMeta',
     isFlat
-      ? 'Stage-0 detectability gate · Flat vs Active'
-      : `95% Conformal: [${cset.join(', ') || 'empty'}] · Maha ${Number(sc.mahalanobis_norm_score ?? 0).toFixed(2)} · JSD ${Number(sc.epistemic_jsd ?? 0).toFixed(4)}`,
+      ? (sparse ? 'At least four model inputs are needed to display a class.' : 'The base model withheld a class.')
+      : [rubinSetNote(sc.conformal_set_95, topCls), rubinUnusualNote(sc),
+         Number.isFinite(sc.mahalanobis_norm_score) && `Mahalanobis ${sc.mahalanobis_norm_score.toFixed(3)}`,
+         Number.isFinite(sc.epistemic_jsd) && `JSD ${sc.epistemic_jsd.toFixed(4)}`].filter(Boolean).join(' · '),
   );
 
   const simEvoSec = document.getElementById('simEvoPlot')?.closest('.dossier-section');
   if (simEvoSec) simEvoSec.classList.toggle('hidden', isFlat);
 
-  const pFlatSim = Number(sc.detectability?.p_flat ?? sc.probabilities?.Flat ?? topProb ?? 0.95);
-  const pActSim = Number(sc.detectability?.p_active ?? sc.probabilities?.Active ?? Math.max(0, 1 - pFlatSim));
-  const pairs = isFlat
-    ? [['Flat', pFlatSim], ['Active', pActSim]]
-    : Object.entries(sc.probabilities || {}).sort((a, b) => Number(b[1]) - Number(a[1])).slice(0, 10);
+  const pairs = isFlat ? [] : Object.entries(sc.probabilities || {}).sort((a, b) => Number(b[1]) - Number(a[1])).slice(0, 10);
   const barsEl = document.getElementById('simProbBars');
   if (barsEl) {
     barsEl.innerHTML = pairs.map(([cls, p]) => {
@@ -1854,7 +1850,7 @@ function renderSimLsstResults(res) {
       const c = LSST_CLASS_COLORS[cls] || '#38BDF8';
       return `
         <div class="pbar-row">
-          <div class="pbar-top"><span style="color:${Number(p) > 0.15 ? '#F3F4F6' : '#7C8494'}">${esc(cls)}</span><strong class="mono" style="color:${c}">${pct}%</strong></div>
+          <div class="pbar-top"><span style="color:${Number(p) > 0.15 ? '#F3F4F6' : '#7C8494'}">${esc(cls)}</span><strong class="mono" style="color:${c}">${esc(rubinScoreLabel(p))}</strong></div>
           <div class="pbar-track"><div class="pbar-fill" style="width:${pct}%;background:${c}"></div></div>
         </div>`;
     }).join('');
@@ -1921,13 +1917,14 @@ function renderSimLsstResults(res) {
 
   const evoEl = document.getElementById('simEvoPlot');
   const evo = res.evolution || [];
-  if (evoEl && window.Plotly) {
+  if (evoEl && window.Plotly && !isFlat) {
     if (evo.length) {
       const tracked = res.top_classes_tracked || Object.keys(evo[0].probs || {});
       const evoTraces = tracked.map((cls) => ({
         type: 'scatter', mode: 'lines+markers', name: cls,
         x: evo.map((r) => Number(r.mjd)),
-        y: evo.map((r) => Number(r.probs?.[cls] ?? 0)),
+        y: evo.map((r) => rubinDisplay(r).flat || !Number.isFinite(r.probs?.[cls]) ? null : r.probs[cls]),
+        connectgaps: false,
         line: { color: LSST_CLASS_COLORS[cls] || '#38BDF8', width: 2 },
         marker: { size: 4.5 },
         hovertemplate: `<b>${cls}</b> · MJD %{x:.1f} · P = <b>%{y:.3f}</b><extra></extra>`,
@@ -1946,7 +1943,7 @@ function renderSimLsstResults(res) {
       Plotly.react(evoEl, [], {
         paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)',
         font: PLOTLY_FONT,
-        annotations: [{ text: 'Full-light-curve BinML-LSST v2 classification complete', showarrow: false, font: { color: '#9CA3B2', size: 12 } }],
+        annotations: [{ text: 'Only the final score is available', showarrow: false, font: { color: '#9CA3B2', size: 12 } }],
       }, { responsive: true, displayModeBar: false });
     }
   }
@@ -1969,6 +1966,7 @@ function renderSimResults(res) {
   state.lastSimResult = res;
   state.lastSimSurvey = 'roman';
   setSimPlotChromeForSurvey('roman');
+  document.getElementById('simEvoPlot')?.closest('.dossier-section')?.classList.remove('hidden');
   document.getElementById('simDomainBadge')?.classList.add('hidden');
   document.getElementById('simSeasonBadge')?.classList.add('hidden');
   setText('simEvoSubtitle', 'How predictions evolve across the 72-day window');
@@ -2392,7 +2390,7 @@ async function classifyUploadedCsv() {
         photometry: res.photometry || {},
         evolution: [],
       });
-      showToast(`Classified Rubin/LSST ${state.uploadFilename || 'CSV'} → ${res.top_class} (${(Number(res.top_prob) * 100).toFixed(1)}%)`);
+      showToast(`Rubin/LSST ${state.uploadFilename || 'CSV'} · ${rubinDisplay(res).label || `${res.top_class} (${rubinScoreLabel(res.top_prob)})`}`);
       return;
     }
 
@@ -2821,8 +2819,7 @@ function rubinQueueCount(item, sort) {
   return n.toLocaleString('en-US') + ' ' + unit + (n === 1 ? '' : 's');
 }
 
-// The three-input limit only controls presentation. It does not change
-// which scores the model emits or the raw results used by class filters.
+// Display deferrals leave the stored research scores intact.
 function rubinDisplay(item, cls = item.top_class) {
   const deferred = cls === 'Flat' || Boolean(item.detectability?.is_flat || item.suppress_probabilities);
   const sparse = Number.isSafeInteger(item.n_valid_obs) && item.n_valid_obs >= 0 && item.n_valid_obs <= 3;
@@ -2832,14 +2829,43 @@ function rubinDisplay(item, cls = item.top_class) {
   return { label, flat, sparse, stale };
 }
 
-function rubinReportScore(item, refinement, refinementName, stageName) {
-  const { flat, stale } = rubinDisplay(item);
+function rubinPrediction(item) {
+  const alt = state.lsst.priorMode === 'plasticc';
+  const probs = (alt ? item.probabilities_plasticc : item.probabilities) || {};
+  const isV2 = Boolean(state.lsst.status?.model?.is_v2 || Object.keys(probs).length >= 19);
+  const rawSet = alt ? item.conformal_set_95_plasticc : item.conformal_set_95;
+  return {
+    cls: alt ? item.top_class_plasticc : item.top_class,
+    prob: alt ? item.top_prob_plasticc : item.top_prob,
+    probs, isV2,
+    cset: Array.isArray(rawSet) ? rawSet : null,
+    prior: alt ? (isV2 ? 'Balanced ELAsTiCC prior' : 'PLAsTiCC prior') : 'Rubin sky-rate prior',
+  };
+}
+
+// Class-specific cutoffs can exclude the highest-scoring class, even for a singleton set.
+function rubinSetNote(cset, cls) {
+  if (!Array.isArray(cset)) return 'Prediction set unavailable.';
+  if (!cset.length) return 'The nominal 95% prediction set is empty.';
+  const note = `Nominal 95% set · ${cset.join(', ')}.`;
+  return cset.includes(cls) ? note : `${note} ${cls} is outside this set.`;
+}
+
+function rubinUnusualNote(item) {
+  if (item.is_ood_99) return 'Base-model distance exceeds the 99th percentile cutoff.';
+  if (item.is_class99_anomaly_candidate) return 'The base model flagged this input for review.';
+  return '';
+}
+
+function rubinReportScore(item) {
+  // Copy the selected result. A separate cross-match may use another prior or epoch.
+  const { cls, prob, cset, prior } = rubinPrediction(item);
+  const { flat, stale } = rubinDisplay(item, cls);
   if (flat) return 'Flat · Awaiting more data. No physical class assigned.';
   if (stale) return 'New measurements received. Earlier score withheld.';
-  const result = refinement || item;
-  const cset = (result.conformal_set_95 || []).join(', ');
-  const model = refinement ? refinementName : stageName;
-  return `${model} · ${result.top_class} (${rubinScoreLabel(Number(result.top_prob))}) · 95% prediction set {${cset}}`;
+  const stage = item.model_stage || 'base model';
+  return [`BinML-LSST ${stage} · ${prior} · ${cls} (${rubinScoreLabel(prob)})`,
+    rubinSetNote(cset, cls), rubinUnusualNote(item)].filter(Boolean).join(' ');
 }
 
 function renderLsstTable() {
@@ -2999,13 +3025,9 @@ function renderLsstInspector(item, phot) {
   document.getElementById('lsstInspectorEmpty')?.classList.add('hidden');
   document.getElementById('lsstInspectorContent')?.classList.remove('hidden');
 
-  const usePl = state.lsst.priorMode === 'plasticc';
-  const rawTopCls = usePl ? item.top_class_plasticc : item.top_class;
+  const { cls: rawTopCls, prob: topProb, probs, cset, isV2, prior } = rubinPrediction(item);
   const { flat: isFlat, sparse, stale, label } = rubinDisplay(item, rawTopCls);
   const topCls = isFlat ? 'Flat' : rawTopCls;
-  const topProb = Number(usePl ? item.top_prob_plasticc : item.top_prob);
-  const probs = usePl ? (item.probabilities_plasticc || {}) : (item.probabilities || {});
-  const cset = usePl ? (item.conformal_set_95_plasticc || []) : (item.conformal_set_95 || []);
   const col = LSST_CLASS_COLORS[topCls] || '#38BDF8';
   const pctStr = rubinScoreLabel(topProb);
 
@@ -3048,13 +3070,12 @@ function renderLsstInspector(item, phot) {
   renderLsstCoordinates(ra, dec);
 
   // Plain-English Verdict Summary
-  const maha = Number(item.mahalanobis_norm_score ?? 0);
-  const jsd = Number(item.epistemic_jsd ?? 0);
   const spanDays = (item.latest_mjd != null && item.first_mjd != null) ? (Number(item.latest_mjd) - Number(item.first_mjd)) : null;
   const verdictCard = document.getElementById('lsstVerdictCard');
-  let verdictTone = 'verdict-confident';
+  const unusual = rubinUnusualNote(item);
+  let verdictTone = 'verdict-neutral';
   let verdictTitle = `Top model score · ${topCls} (${pctStr})`;
-  let verdictDesc = `The 95% prediction set contains ${cset.join(', ')}.`;
+  let verdictDesc = [rubinSetNote(cset, topCls), unusual].filter(Boolean).join(' ');
 
   if (isFlat) {
     verdictTone = 'verdict-neutral';
@@ -3066,25 +3087,17 @@ function renderLsstInspector(item, phot) {
     verdictTone = 'verdict-neutral';
     verdictTitle = 'New observations · earlier score withheld';
     verdictDesc = 'The latest measurements arrived after the last classification.';
-  } else if (item.is_ood_99 || cset.length === 0) {
-    verdictTone = 'verdict-unusual';
-    verdictTitle = `Best guess: ${topCls} (${pctStr}) — Outside training data, verify manually`;
-    const spanNote = spanDays !== null && spanDays < 14.0
-      ? ` Short ${spanDays.toFixed(1)}-day baseline causes cadence shift vs 3-year training curves.`
-      : '';
-    verdictDesc = `Curve shape is rarer than 99% of training objects (Mahalanobis ${maha.toFixed(2)}, threshold 1.40 · ensemble JSD ${jsd.toFixed(2)}).${spanNote}`;
-  } else if (cset.length > 1) {
-    verdictTone = 'verdict-ambiguous';
-    verdictTitle = `Best guess: ${topCls} (${pctStr}) — Ambiguous (${cset.length} classes plausible)`;
-    verdictDesc = `95% prediction set includes ${cset.join(', ')}.`;
+  } else if (unusual || (cset && !cset.includes(topCls))) {
+    verdictTone = unusual ? 'verdict-unusual' : 'verdict-ambiguous';
+    verdictTitle = `Review · ${topCls} (${pctStr})`;
+  } else if (cset) {
+    verdictTone = cset.length > 1 ? 'verdict-ambiguous' : 'verdict-confident';
   }
   // Preserve the model prediction separately from a catalog subtype it cannot output.
   if (!label && item.tns_type === 'SLSN-II' && !Object.hasOwn(probs, 'SLSN-II')) {
     verdictTone = 'verdict-ambiguous';
     verdictTitle = 'TNS classification · SLSN-II';
-    verdictDesc = 'This subtype is outside the model’s classes. Top model score · ' + topCls + ' (' + pctStr + ').'
-      + (cset.length ? ' 95% prediction set · ' + cset.join(', ') + '.' : '')
-      + (item.is_ood_99 ? ' Unusual inputs. Check the measurements.' : '');
+    verdictDesc = `This subtype is outside the model’s classes. Top model score · ${topCls} (${pctStr}). ${verdictDesc}`;
   }
   if (verdictCard) verdictCard.className = `verdict-card ${verdictTone}`;
   setText('lsstVerdictHeadline', verdictTitle);
@@ -3134,7 +3147,6 @@ function renderLsstInspector(item, phot) {
   renderLsstKnownCatalogs(item);
   renderLsstLocalTns(item);
 
-  const isV2 = Boolean(state.lsst.status?.model?.is_v2 || Object.keys(probs).length >= 19);
   const finkBtn = document.getElementById('lsstBtnFinkPortal');
   const portalTxt = document.getElementById('lsstBtnPortalText');
   const antMatch = String(item.fink_main_label || '').startsWith('ANTARES:')
@@ -3150,11 +3162,11 @@ function renderLsstInspector(item, phot) {
     }
     if (portalTxt) portalTxt.textContent = 'ANTARES';
   }
-  setText('lsstInspPriorLabel', label || (usePl ? (isV2 ? 'Balanced ELAsTiCC prior' : 'Balanced PLAsTiCC prior') : 'Rubin sky-rate prior'));
+  setText('lsstInspPriorLabel', label || [item.model_stage, prior].filter(Boolean).join(' · '));
 
-  const csetChips = cset.length
+  const csetChips = cset?.length
     ? cset.map((c) => `<span class="conformal-chip">${esc(c)}</span>`).join('')
-    : '<span class="ood-badge mono">Empty (outside 95% calibration)</span>';
+    : `<span class="muted">${cset ? 'No class met its cutoff' : 'Unavailable'}</span>`;
   const scGroups = isV2
     ? {
         'SN-like': ['SNIa', 'SNIa-91bg', 'SNIax', 'SNIbc', 'SNII'],
@@ -3173,25 +3185,31 @@ function renderLsstInspector(item, phot) {
   for (const [grp, members] of Object.entries(scGroups)) {
     sc[grp] = members.reduce((acc, m) => acc + Number(probs[m] || 0), 0);
   }
-  const scStr = Object.entries(sc).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${(v * 100).toFixed(0)}%`).join(' · ');
+  const scStr = Object.entries(sc).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${rubinScoreLabel(Math.min(v, 1), 0)}`).join(' · ');
 
   let cadenceNote = '';
   if (spanDays !== null && spanDays < 14.0) {
-    cadenceNote = `<div class="lsst-cadence-note"><b>Year-1 Rubin Cadence Note:</b> Observed span is <b>${spanDays.toFixed(1)} days</b> (vs 3-year training curves). Elevated OOD distance often reflects short baseline coverage; confirm against external catalogs.</div>`;
+    cadenceNote = `<div class="lsst-cadence-note">The observations span <b>${spanDays.toFixed(1)} days</b>. Short coverage can increase the distance from the calibration sample.</div>`;
   }
-  const oodThr = isV2 ? '1.38' : '1.40';
+  // Use the saved flags. Rounded distances and the currently loaded model can differ from scoring time.
+  const limits = state.lsst.status?.model?.ens_maha_thresholds;
+  const cutoffs = Array.isArray(limits) && limits.length === 2 && limits.every(Number.isFinite)
+    ? ` · current 95th / 99th cutoffs ${limits[0].toFixed(3)} / ${limits[1].toFixed(3)}` : '';
+  const flag = item.is_ood_99 ? ' · above 99th' : item.is_ood_95 ? ' · above 95th' : '';
+  const maha = Number.isFinite(item.mahalanobis_norm_score) ? item.mahalanobis_norm_score.toFixed(3) : '—';
+  const jsd = Number.isFinite(item.epistemic_jsd) ? item.epistemic_jsd.toFixed(4) : '—';
   const altLbl = isV2 ? 'Rubin-Sky vs Balanced' : 'Rubin-Sky vs PLAsTiCC';
   const diagEl = document.getElementById('lsstInspDiagnostics');
   if (diagEl) {
     diagEl.innerHTML = label ? '' : `
       <div>
-        <div class="muted" style="margin-bottom:6px">95% Conformal Prediction Set (${cset.length} class${cset.length === 1 ? '' : 'es'})</div>
+        <div class="muted" style="margin-bottom:6px">Nominal 95% prediction set · 95% is a calibration target across examples. Each class has its own cutoff.</div>
         <div class="conformal-chips">${csetChips}</div>
       </div>
       <div class="lsst-diag-row"><span class="muted">${isV2 ? '5-Way ELAsTiCC hierarchy' : 'Superclass breakdown'}</span><span class="mono" style="color:var(--text-bright)">${esc(scStr || '—')}</span></div>
-      <div class="lsst-diag-row"><span class="muted">Mahalanobis distance (OOD &gt; ${oodThr})</span><strong class="mono" style="color:${item.is_ood_99 ? 'var(--c-ood)' : (item.is_ood_95 ? 'var(--c-warn)' : 'var(--c-eruptive)')}">${maha.toFixed(3)} ${item.is_ood_99 ? '(>99%)' : (item.is_ood_95 ? '(>95%)' : '(in-dist)')}</strong></div>
-      <div class="lsst-diag-row"><span class="muted">3-model ensemble disagreement (JSD)</span><strong class="mono" style="color:var(--text-bright)">${jsd.toFixed(4)}</strong></div>
-      <div class="lsst-diag-row"><span class="muted">${altLbl}</span><span class="mono" style="color:var(--text)">${esc(item.top_class)} (${(Number(item.top_prob) * 100).toFixed(0)}%) vs ${esc(item.top_class_plasticc)} (${(Number(item.top_prob_plasticc) * 100).toFixed(0)}%)</span></div>
+      <div class="lsst-diag-row"><span class="muted">Base Mahalanobis distance${cutoffs}</span><strong class="mono" style="color:${item.is_ood_99 ? 'var(--c-ood)' : (item.is_ood_95 ? 'var(--c-warn)' : 'var(--text-bright)')}">${maha}${flag}</strong></div>
+      <div class="lsst-diag-row"><span class="muted">Base ensemble disagreement (JSD)</span><strong class="mono" style="color:var(--text-bright)">${jsd}</strong></div>
+      <div class="lsst-diag-row"><span class="muted">${altLbl}</span><span class="mono" style="color:var(--text)">${esc(item.top_class)} (${esc(rubinScoreLabel(item.top_prob))}) vs ${esc(item.top_class_plasticc)} (${esc(rubinScoreLabel(item.top_prob_plasticc))})</span></div>
       ${cadenceNote}
     `;
   }
@@ -3477,11 +3495,11 @@ function renderLsstXmatchCards(data) {
   if (review?.catalog === 'VSX' && ['RRL', 'EB'].includes(review.catalog_class)) {
     const type = review.catalog_class === 'RRL' ? 'an RR Lyrae star' : 'an eclipsing binary';
     const distance = Number(review.sep_arcsec).toFixed(3);
-    const confidence = (Number(review.model_prob) * 100).toFixed(1);
+    const confidence = rubinScoreLabel(review.model_prob);
     cards.unshift(`
       <div class="lsst-xm-card" role="note" style="grid-column:1 / -1;border-color:var(--c-warn)">
         <div class="lsst-xm-cat" style="color:var(--c-warn)">Review suggested</div>
-        <div class="lsst-xm-name">BinML sky prior · ${esc(review.model_class)} (${confidence}%)</div>
+        <div class="lsst-xm-name">BinML sky prior · ${esc(review.model_class)} (${esc(confidence)})</div>
         <div class="lsst-xm-sub">VSX lists ${type} (${esc(review.catalog_type)}) ${distance}″ away.
           Check whether it is the same source. The model score is unchanged.</div>
       </div>`);
@@ -3499,9 +3517,7 @@ function renderLsstXmatchCards(data) {
           if (mm === data.v5_cutout_refined) arr.push('3-ch Cutout');
           return arr;
         })();
-    const cset = Array.isArray(mm.conformal_set_95) && mm.conformal_set_95.length
-      ? `95% set: {${mm.conformal_set_95.slice(0, 4).join(', ')}${mm.conformal_set_95.length > 4 ? ', …' : ''}}`
-      : '';
+    const cset = rubinSetNote(mm.conformal_set_95, mm.top_class);
     const diagParts = [];
     const pInfo = data.v91_physics_refined?.physics;
     if (pInfo) {
@@ -3539,7 +3555,7 @@ function renderLsstXmatchCards(data) {
           <span class="lsst-xm-cat">${esc(badgeTitle)}</span>
           <span class="lsst-xm-sep mono">${esc(mods.join(' + '))}</span>
         </div>
-        <div class="lsst-xm-name">${esc(mm.top_class)} <span class="mono" style="opacity:.85">${esc(pct)}</span></div>
+        <div class="lsst-xm-name">Rubin sky prior · ${esc(mm.top_class)} <span class="mono" style="opacity:.85">${esc(pct)}</span></div>
         <div class="lsst-xm-sub">${esc(subLine || 'Multimodal physics refinement')}</div>
         ${source ? `<div class="lsst-xm-sub" style="overflow-wrap:anywhere">${esc(stamp.join(' · '))}. The selected and latest images may show other observations.</div>` : (mm === data.v91_physics_refined && !mods.includes('Cutout') ? '<div class="lsst-xm-sub">This prediction used no image features.</div>' : '')}
       </div>`);
@@ -4460,7 +4476,8 @@ async function runLsstLiveLookup(explicitOid = null) {
     state.lsst.currentPhot = res.photometry || {};
     renderLsstInspector(merged, res.photometry || {});
     resetLsstLiveLookup();
-    showToast(`Rubin ${res.dia_object_id} · ${rubinDisplay(merged).label || `${sc.top_class} (${rubinScoreLabel(Number(sc.top_prob))})`}`);
+    const { cls, prob } = rubinPrediction(merged);
+    showToast(`Rubin ${res.dia_object_id} · ${rubinDisplay(merged, cls).label || `${cls} (${rubinScoreLabel(prob)})`}`);
   } catch (err) {
     if (!ctrl.signal.aborted) showToast(`Could not classify ${selected || oid} (${err.message})`);
   } finally {
@@ -5150,12 +5167,8 @@ function wireEvents() {
     const it = state.lsst.currentItem;
     if (!it) return;
     const oid = String(it.dia_object_id || '');
-    const xm = (state.lsst.xmatchCache || {})[oid];
-    const mm = xm?.v91_physics_refined || xm?.v5_cutout_refined || xm?.v32_refined;
-    const mmTag = xm?.v91_physics_refined ? 'BinML v9.1' : (xm?.v5_cutout_refined ? 'BinML v5' : 'BinML v3.2');
     const raStr = it.ra_deg != null ? `${Number(it.ra_deg).toFixed(6)} (${raToHms(it.ra_deg)})` : 'N/A';
     const decStr = it.dec_deg != null ? `${Number(it.dec_deg).toFixed(6)} (${decToDms(it.dec_deg)})` : 'N/A';
-    const stageLabel = it.model_stage ? `BinML-LSST ${it.model_stage}` : 'BinML-LSST v2.1';
     const tnsLine = it.tns_name ? `${it.tns_name}${it.tns_type ? ` (${it.tns_type})` : ''}` : 'No stored label';
     const local = it.tns_local;
     const localLines = singleTnsPosition(local, it.dia_object_id)
@@ -5165,7 +5178,7 @@ function wireEvents() {
       `Rubin/LSST Transient Candidate — LSST diaObjectId ${oid}`,
       `RA (J2000): ${raStr} | Dec (J2000): ${decStr}`,
       `${it.n_dia_sources ?? '—'} reported detections · ${it.n_valid_obs ?? '—'} model inputs | MJD ${it.first_mjd != null ? Number(it.first_mjd).toFixed(2) : '—'} -> ${it.latest_mjd != null ? Number(it.latest_mjd).toFixed(2) : '—'}`,
-      rubinReportScore(it, mm, mmTag, stageLabel),
+      rubinReportScore(it),
       `Upstream TNS · ${tnsLine}`,
       ...localLines,
       `Live Dossier: https://www.bramhaand.com/?view=lsst&oid=${encodeURIComponent(oid)}`,

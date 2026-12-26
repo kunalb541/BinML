@@ -1,24 +1,21 @@
-"""Fetch & build a clean, zero-leakage REAL Vera C. Rubin Observatory labeled corpus for BinML-LSST v2.1 fine-tuning.
+"""Build a new Rubin training corpus from catalog associations and alert photometry.
 
-Sources (100% public, zero login):
-  1. Local snapshot of live bramhaand.com DB (`tmp/lsst_v21_finetune/lsst_broker_live.db`, 12,537 real Rubin alerts)
-  2. NOIRLab ANTARES v2 `tns_public_objects` matched to `properties.survey.lsst` (spectroscopic SNe, TDEs, SLSNe, CVs)
-  3. NOIRLab ANTARES v2 `milliquas` matched to `properties.survey.lsst` (confirmed QSO/AGN)
-  4. NOIRLab ANTARES v2 `vsx` + `dwarf_nova_outburst` matched to `properties.survey.lsst` (Galactic variables: RRL, EB, Cepheid, Delta-Scuti, Dwarf-Nova, M-dwarf)
+Use --offline to recheck the saved ANTARES labels and local database without
+fetching any additional records. Use --legacy-v21 only to reproduce the historical
+snapshot, including its broader label mappings. Both modes leave the original
+inputs and any existing output directory untouched.
 
-Every row is filtered strictly to Vera C. Rubin / LSST observations (`ant_survey == 4` / `lsst_diaSource_psfFlux`),
-tokenized with the exact production `tokenize_antares_v2_lsst_locus` / `tokenize_lsst_v2_lightcurve` pipeline,
-and deduplicated by canonical `dia_object_id`, `locus_id`, and 5-arcsec sky cross-match.
-
-Output:
-  tmp/lsst_v21_finetune/real_rubin_v21_corpus.npz  (clean tensors + splits + provenance)
-  tmp/lsst_v21_finetune/real_rubin_v21_meta.json   (counts, split manifest, class map)
+The TNS subset is ordered by first observation within each class. It shares
+calendar dates with training and belongs to the existing test set. Positional
+catalog associations can still be ambiguous.
 """
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import argparse
 import collections
 import hashlib
+from itertools import product
 import json
 import math
 import sqlite3
@@ -52,29 +49,32 @@ from pipeline.lsst.features_lsst_v2 import (
 OUT_DIR = ROOT / "tmp/lsst_v21_finetune"
 LIVE_DB = OUT_DIR / "lsst_broker_live.db"
 CACHE_JSONL = OUT_DIR / "antares_fetched_labeled.jsonl"
+SIMBAD_AGN = ("QSO", "AGN", "SY1", "SY2", "BLL", "BLA")
 
 
-def map_tns_type_to_v2(t: str) -> Optional[str]:
+def map_tns_type_to_v2(t: str, *, legacy_v21: bool = False) -> Optional[str]:
     s = (t or "").strip().upper()
     if not s or s in ("AT", "NONE", "UNKNOWN", "-", "NAN", "OTHER", "VARSTAR", "SN", "SN I"):
         return None
-    if "91BG" in s:
+    if s in ("SN IA-91BG", "SN IA-91BG-LIKE") or (legacy_v21 and "91BG" in s):
         return "SNIa-91bg"
-    if "IAX" in s:
+    if s == "SN IAX" or (legacy_v21 and "IAX" in s):
         return "SNIax"
     if s in ("SN IA", "SN IA-NORM", "SN IA-91T-LIKE", "SN IA-CSM", "SN IA-PEC", "SN IA-SC", "SN IA-02CX-LIKE"):
         return "SNIa"
-    if s.startswith("SN IA"):
+    if legacy_v21 and s.startswith("SN IA"):
         return "SNIa"
     if s in ("SN IB", "SN IC", "SN IBC", "SN IB/C", "SN IC-BL", "SN IIB", "SN IBN", "SN ICN", "SN IB-PEC", "SN IC-PEC"):
         return "SNIbc"
     if s in ("SN II", "SN IIP", "SN IIL", "SN IIN", "SN II-P", "SN II-L", "SN II-PEC"):
         return "SNII"
-    if s.startswith("SLSN"):
+    if s == "SLSN-I" or (legacy_v21 and s.startswith("SLSN")):
         return "SLSN-I"
-    if s == "TDE" or s.startswith("TDE"):
+    if not legacy_v21 and s in ("SLSN I", "SLSNI"):
+        return "SLSN-I"
+    if s in ("TDE", "TDE-H", "TDE-HE", "TDE-H-HE") or (legacy_v21 and s.startswith("TDE")):
         return "TDE"
-    if s in ("CV", "NOVA", "DN", "DWARF NOVA"):
+    if s in ("DN", "DWARF NOVA") or (legacy_v21 and s in ("CV", "NOVA")):
         return "Dwarf-Nova"
     if s in ("ILOT", "LBV", "IMPOSTOR-SN", "LRN", "GAP"):
         return "ILOT"
@@ -85,11 +85,15 @@ def map_tns_type_to_v2(t: str) -> Optional[str]:
     return None
 
 
-def map_vsx_type_to_v2(v: str) -> Optional[str]:
+def map_vsx_type_to_v2(v: str, *, legacy_v21: bool = False) -> Optional[str]:
     raw = (v or "").strip().upper()
     if not raw or raw in ("VAR", "MISC", "CST", "L", "S", "SR", "SRA", "SRB", "SRC", "SRD", "M", "LPV", "ROT", "BY", "RS", "YSO", "TTS", "BE", "GCAS", "WR"):
         return None
+    if not legacy_v21 and any(mark in raw for mark in ("|", "+", ":", "?")):
+        return None
     tok = raw.split("|")[0].split("+")[0].split("/")[0].rstrip(":").strip()
+    if not legacy_v21 and tok in ("ELL", "EP", "GDOR"):
+        return None
     if tok in ("RRAB", "RRC", "RRD", "RR", "RRA", "RRB"):
         return "RRL"
     if tok in ("EW", "EA", "EB", "E", "ELL", "EP"):
@@ -98,13 +102,38 @@ def map_vsx_type_to_v2(v: str) -> Optional[str]:
         return "Cepheid"
     if tok in ("DSCT", "HADS", "DSCTC", "SXPHE", "GDOR"):
         return "Delta-Scuti"
-    if tok.startswith("UG") or tok in ("CV", "AM", "NL", "ZAND", "N", "NA", "NB", "NC", "NR", "DQ", "DN", "IBWD"):
+    # An outburst or a generic cataclysmic-variable type does not establish a dwarf nova.
+    if raw in ("UG", "UGSS", "UGSU", "UGZ", "UGWZ", "UGER", "DN"):
+        return "Dwarf-Nova"
+    if legacy_v21 and (tok.startswith("UG") or tok in ("CV", "AM", "NL", "ZAND", "N", "NA", "NB", "NC", "NR", "DQ", "DN", "IBWD")):
         return "Dwarf-Nova"
     if tok in ("UV", "UVN"):
         return "M-dwarf"
     if tok in ("QSO", "BLLAC", "AGN", "FSRQ", "SY1", "SY2"):
         return "AGN"
     return None
+
+
+def _valid_label(record: Dict[str, Any]) -> bool:
+    """Recheck the source string, including rows read from the legacy alert cache."""
+    source, _, raw_type = str(record.get("label_src") or "").partition(":")
+    if source in ("tns", "db_tns"):
+        label = map_tns_type_to_v2(raw_type)
+    elif source in ("vsx", "db_vsx"):
+        label = map_vsx_type_to_v2(raw_type)
+    elif source == "milliquas" and raw_type.strip().startswith(("Q", "A")):
+        # The case of the leading Milliquas type is significant. Lowercase q is a candidate.
+        label = "AGN"
+    elif source == "db_simbad" and raw_type.strip().upper() in SIMBAD_AGN:
+        label = "AGN"
+    else:
+        return False
+    return bool(label and record.get("label") == label and record.get("label_id") == CLASS_TO_IDX_V2[label])
+
+
+def _unsupported_tns(tns_type: str) -> bool:
+    """Do not relabel an unsupported typed transient with its host's classification."""
+    return tns_type.strip().upper() not in ("", "AT", "NONE", "UNKNOWN", "-", "NAN", "OTHER", "VARSTAR")
 
 
 def search_antares_loci(
@@ -172,11 +201,10 @@ def fetch_one_locus_record(loc: Dict[str, Any], stream_tag: str) -> Optional[Dic
         if n_obs < 2:
             return None
 
-        # Extract true catalog label strictly from spectroscopic / vetted catalog cross-matches
+        # Use the named catalog type as a provisional training label.
         lm = tok.get("live_meta") or {}
         tns_type = str(lm.get("tns_type") or "").strip()
         vsx_type = str(lm.get("vsx_type") or "").strip()
-        has_milliquas = False
         mquas_type = ""
         for cm in cats:
             ca = cm.get("attributes") or cm
@@ -187,8 +215,7 @@ def fetch_one_locus_record(loc: Dict[str, Any], stream_tag: str) -> Optional[Dic
             if "vsx" in cn and not vsx_type:
                 vsx_type = str(cp.get("Type") or cp.get("type") or "").strip()
             if "milliquas" in cn:
-                has_milliquas = True
-                mquas_type = str(cp.get("broad_type") or cp.get("type") or "Q")
+                mquas_type = str(cp.get("broad_type") or cp.get("type") or "").strip()
 
         label = None
         label_src = None
@@ -197,20 +224,18 @@ def fetch_one_locus_record(loc: Dict[str, Any], stream_tag: str) -> Optional[Dic
         if lbl_tns:
             label = lbl_tns
             label_src = f"tns:{tns_type}"
+        elif _unsupported_tns(tns_type):
+            return None
         # Priority 2: VSX variable star catalog
         if label is None:
             lbl_vsx = map_vsx_type_to_v2(vsx_type)
             if lbl_vsx:
                 label = lbl_vsx
                 label_src = f"vsx:{vsx_type}"
-        # Priority 3: Milliquas confirmed QSO/AGN (only when queried as AGN stream & no transient TNS)
-        if label is None and has_milliquas and stream_tag == "milliquas":
+        # Priority 3: Milliquas association on the dedicated stream.
+        if label is None and mquas_type.startswith(("Q", "A")) and stream_tag == "milliquas":
             label = "AGN"
             label_src = f"milliquas:{mquas_type}"
-        # Priority 4: ANTARES dwarf_nova_outburst tag
-        if label is None and stream_tag == "dwarf_nova" and "dwarf_nova_outburst" in (loc.get("tags") or []):
-            label = "Dwarf-Nova"
-            label_src = "antares_tag:dwarf_nova_outburst"
 
         if label is None:
             return None
@@ -239,22 +264,28 @@ def fetch_one_locus_record(loc: Dict[str, Any], stream_tag: str) -> Optional[Dic
         return None
 
 
-def load_live_db_labeled() -> List[Dict[str, Any]]:
+def load_live_db_labeled(*, legacy_v21: bool = False) -> List[Dict[str, Any]]:
     if not LIVE_DB.exists():
         return []
-    con = sqlite3.connect(str(LIVE_DB))
+    wal = LIVE_DB.with_name(LIVE_DB.name + "-wal")
+    if wal.exists() and wal.stat().st_size:
+        raise ValueError("Use a checkpointed database snapshot for the training corpus")
+    con = sqlite3.connect(LIVE_DB.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)
     con.row_factory = sqlite3.Row
     out: List[Dict[str, Any]] = []
     for r in con.execute("SELECT * FROM lsst_alerts"):
         d = dict(r)
-        lbl = map_tns_type_to_v2(d.get("tns_type") or "")
+        tns_type = d.get("tns_type") or ""
+        lbl = map_tns_type_to_v2(tns_type, legacy_v21=legacy_v21)
+        if not legacy_v21 and lbl is None and _unsupported_tns(tns_type):
+            continue
         src = f"db_tns:{d.get('tns_type')}" if lbl else None
         if lbl is None:
-            lbl = map_vsx_type_to_v2(d.get("vsx_type") or "")
+            lbl = map_vsx_type_to_v2(d.get("vsx_type") or "", legacy_v21=legacy_v21)
             src = f"db_vsx:{d.get('vsx_type')}" if lbl else None
         if lbl is None:
             sim = (d.get("simbad_otype") or "").strip().upper()
-            if sim in ("QSO", "AGN", "SY1", "SY2", "BLL", "BLA"):
+            if sim in SIMBAD_AGN:
                 lbl = "AGN"
                 src = f"db_simbad:{sim}"
         if lbl is None or not d.get("lc_blob"):
@@ -298,7 +329,7 @@ def load_live_db_labeled() -> List[Dict[str, Any]]:
     return out
 
 
-def fetch_antares_labeled_corpus() -> List[Dict[str, Any]]:
+def fetch_antares_labeled_corpus(output_dir: Path, *, offline: bool) -> List[Dict[str, Any]]:
     t0 = time.time()
     cached: Dict[str, Dict[str, Any]] = {}
     if CACHE_JSONL.exists():
@@ -307,14 +338,16 @@ def fetch_antares_labeled_corpus() -> List[Dict[str, Any]]:
                 rec = json.loads(line)
                 cached[rec["locus_id"]] = rec
         print(f"Loaded {len(cached)} cached ANTARES labeled records from {CACHE_JSONL}", flush=True)
+    if offline:
+        return list(cached.values())
 
     lsst_exists = {"exists": {"field": "properties.survey.lsst"}}
     fetch_plan = [
         # 1. TNS matched Rubin loci — grab up to 1,200 richest-alert TNS loci to get hundreds of spec-typed SNe/TDEs/SLSNe/CVs!
         ("tns", {"query": {"bool": {"must": [lsst_exists, {"term": {"catalogs": "tns_public_objects"}}]}} }, 1200, "-properties.num_alerts"),
-        # 2. Milliquas confirmed Rubin AGN/QSOs
+        # 2. Milliquas associations
         ("milliquas", {"query": {"bool": {"must": [lsst_exists, {"term": {"catalogs": "milliquas"}}], "must_not": [{"term": {"catalogs": "tns_public_objects"}}]}} }, 650, "-properties.num_alerts"),
-        # 3. Dwarf Novae (ANTARES curated Rubin outburst tag)
+        # 3. Outburst candidates still require a specific catalog label.
         ("dwarf_nova", {"query": {"bool": {"must": [lsst_exists, {"term": {"tags": "dwarf_nova_outburst"}}]}} }, 197, "-properties.num_alerts"),
         # 4. Additional VSX Rubin loci (diverse Galactic classes beyond the live DB)
         ("vsx", {"query": {"bool": {"must": [lsst_exists, {"term": {"catalogs": "vsx"}}], "must_not": [{"term": {"tags": "extragalactic"}}]}} }, 600, "-properties.num_alerts"),
@@ -337,7 +370,7 @@ def fetch_antares_labeled_corpus() -> List[Dict[str, Any]]:
     print(f"Fetching alerts + catalog matches for {len(jobs)} ANTARES loci across 10 workers...", flush=True)
     done = 0
     kept = 0
-    with CACHE_JSONL.open("a") as out_f, ThreadPoolExecutor(max_workers=10) as ex:
+    with (output_dir / "new_antares_records.jsonl").open("x") as out_f, ThreadPoolExecutor(max_workers=10) as ex:
         futs = [ex.submit(fetch_one_locus_record, loc, tag) for loc, tag in jobs]
         for fut in as_completed(futs):
             done += 1
@@ -352,26 +385,36 @@ def fetch_antares_labeled_corpus() -> List[Dict[str, Any]]:
     return list(cached.values())
 
 
-def deduplicate_and_split(records: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    # Prefer ANTARES-fetched records (richer catalog 15-D meta) over live_db fallback when same dia_object_id
-    by_oid: Dict[str, Dict[str, Any]] = {}
+def _deduplicate_sky(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Keep the preferred record within five arcseconds, across poles and the RA seam."""
+    chord = 2.0 * math.sin(math.radians(5.0 / 3600.0) / 2.0)
+    grid = collections.defaultdict(list)
+    kept = []
     for rec in records:
-        oid = str(rec["dia_object_id"])
-        prev = by_oid.get(oid)
-        if prev is None:
-            by_oid[oid] = rec
-        else:
-            # Prefer TNS over VSX/Milliquas, and ANTARES (has locus_id) over db-only
-            p_tns = "tns:" in str(prev["label_src"])
-            r_tns = "tns:" in str(rec["label_src"])
-            if (r_tns and not p_tns) or (r_tns == p_tns and rec["n_valid_obs"] > prev["n_valid_obs"]):
-                by_oid[oid] = rec
+        ra, dec = float(rec["ra"]), float(rec["dec"])
+        if not (0 <= ra < 360 and -90 <= dec <= 90):
+            continue
+        ra, dec = math.radians(ra), math.radians(dec)
+        xyz = (math.cos(dec) * math.cos(ra), math.cos(dec) * math.sin(ra), math.sin(dec))
+        # Points closer than one chord differ by at most one cell along each Cartesian axis.
+        x, y, z = (math.floor(v / chord) for v in xyz)
+        if any(
+            math.dist(xyz, other) < chord
+            for dx, dy, dz in product((-1, 0, 1), repeat=3)
+            for other in grid.get((x + dx, y + dy, z + dz), ())
+        ):
+            continue
+        grid[x, y, z].append(xyz)
+        kept.append(rec)
+    return kept
 
-    # Spatial deduplication within 5 arcsec (~0.0014 deg) so identical sky objects can never split across train/test!
-    deduped: List[Dict[str, Any]] = []
+
+def _legacy_deduplicate_sky(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Preserve the original tangent-plane grid for historical reproduction only."""
+    deduped = []
     grid: Dict[Tuple[int, int], List[Tuple[float, float, int]]] = collections.defaultdict(list)
-    cell = 0.005  # ~18 arcsec grid cells
-    for rec in sorted(by_oid.values(), key=lambda r: (-("tns:" in str(r["label_src"])), -r["n_valid_obs"], r["dia_object_id"])):
+    cell = 0.005
+    for rec in records:
         ra, dec = float(rec["ra"]), float(rec["dec"])
         gx, gy = int(math.floor(ra / cell)), int(math.floor(dec / cell))
         dup = False
@@ -392,11 +435,33 @@ def deduplicate_and_split(records: List[Dict[str, Any]]) -> Tuple[List[Dict[str,
             idx = len(deduped)
             deduped.append(rec)
             grid[(gx, gy)].append((ra, dec, idx))
+    return deduped
 
-    # Assign strictly zero-leakage splits:
-    # - For TNS spectroscopic objects: STRICT TEMPORAL split by `first_mjd` per class
-    #   (earliest 60% train, next 15% val_select, next 15% val_cal, latest 10-20% strictly future test!)
-    # - For VSX/Milliquas/Dwarf-Nova: deterministic SHA-256 hash split stratified by class (60/15/15/10)
+
+def deduplicate_and_split(
+    records: List[Dict[str, Any]], *, legacy_v21: bool = False,
+    previous_splits: Optional[Dict[str, str]] = None,
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    # Prefer ANTARES-fetched records (richer catalog 15-D meta) over live_db fallback when same dia_object_id
+    by_oid: Dict[str, Dict[str, Any]] = {}
+    for rec in records:
+        if not legacy_v21 and not _valid_label(rec):
+            continue
+        oid = str(rec["dia_object_id"])
+        prev = by_oid.get(oid)
+        if prev is None:
+            by_oid[oid] = rec
+        else:
+            # Prefer TNS over VSX/Milliquas, and ANTARES (has locus_id) over db-only
+            p_tns = "tns:" in str(prev["label_src"])
+            r_tns = "tns:" in str(rec["label_src"])
+            if (r_tns and not p_tns) or (r_tns == p_tns and rec["n_valid_obs"] > prev["n_valid_obs"]):
+                by_oid[oid] = rec
+
+    ordered = sorted(by_oid.values(), key=lambda r: (-("tns:" in str(r["label_src"])), -r["n_valid_obs"], r["dia_object_id"]))
+    deduped = _legacy_deduplicate_sky(ordered) if legacy_v21 else _deduplicate_sky(ordered)
+
+    # Within each class, use first observation for TNS and deterministic ordering otherwise.
     by_group: Dict[Tuple[bool, str], List[Dict[str, Any]]] = collections.defaultdict(list)
     for rec in deduped:
         is_tns = "tns:" in str(rec["label_src"])
@@ -419,7 +484,7 @@ def deduplicate_and_split(records: List[Dict[str, Any]]) -> Tuple[List[Dict[str,
                 sp = "test" if i == n - 1 else "train"
                 rec["split"] = sp
         else:
-            # Reserve at least 15-20% newest TNS for strictly prospective future test
+            # The TNS subset of test is chronological within its own class.
             n_test = max(1, int(round(n * (0.20 if is_tns else 0.12))))
             n_val_cal = max(1, int(round(n * 0.15)))
             n_val_sel = max(1, int(round(n * 0.15)))
@@ -436,6 +501,9 @@ def deduplicate_and_split(records: List[Dict[str, Any]]) -> Tuple[List[Dict[str,
                 rec["split"] = sp
 
         for rec in grp:
+            # Label exclusions change group sizes. Never quietly train on a previous test object.
+            if previous_splits and rec["dia_object_id"] in previous_splits:
+                rec["split"] = previous_splits[rec["dia_object_id"]]
             split_counts[rec["split"]] += 1
             cls_split_counts[cls_name][rec["split"]] += 1
 
@@ -457,7 +525,9 @@ def deduplicate_and_split(records: List[Dict[str, Any]]) -> Tuple[List[Dict[str,
     return deduped, meta
 
 
-def save_tokenized_npz(records: List[Dict[str, Any]], meta: Dict[str, Any]) -> None:
+def save_tokenized_npz(
+    records: List[Dict[str, Any]], meta: Dict[str, Any], output_dir: Path, *, legacy_v21: bool = False,
+) -> None:
     n = len(records)
     obs_feats = np.zeros((n, MAX_SEQ_LEN_LSST_V2, 9), dtype=np.float32)
     times = np.zeros((n, MAX_SEQ_LEN_LSST_V2), dtype=np.float32)
@@ -496,35 +566,64 @@ def save_tokenized_npz(records: List[Dict[str, Any]], meta: Dict[str, Any]) -> N
         n_obs_arr[i] = int(rec["n_valid_obs"])
         first_mjd_arr[i] = float(rec["first_mjd"])
 
-    out_npz = OUT_DIR / "real_rubin_v21_corpus.npz"
-    np.savez_compressed(
-        out_npz,
-        obs_feats=obs_feats,
-        times=times,
-        bands=bands,
-        valid=valid,
-        band_stats=band_stats,
-        meta=meta_arr,
-        labels=labels,
-        splits=splits,
-        oids=oids,
-        is_tns=is_tns,
-        n_obs=n_obs_arr,
-        first_mjd=first_mjd_arr,
-    )
-    (OUT_DIR / "real_rubin_v21_meta.json").write_text(json.dumps(meta, indent=2))
+    out_npz = output_dir / "real_rubin_v21_corpus.npz"
+    provenance = {} if legacy_v21 else {"label_src": np.asarray([r["label_src"] for r in records])}
+    with out_npz.open("xb") as stream:
+        np.savez_compressed(
+            stream,
+            obs_feats=obs_feats,
+            times=times,
+            bands=bands,
+            valid=valid,
+            band_stats=band_stats,
+            meta=meta_arr,
+            labels=labels,
+            splits=splits,
+            oids=oids,
+            is_tns=is_tns,
+            n_obs=n_obs_arr,
+            first_mjd=first_mjd_arr,
+            **provenance,
+        )
+    with (output_dir / "real_rubin_v21_meta.json").open("x") as stream:
+        stream.write(json.dumps(meta, indent=2))
     print(f"\nSaved {n} real Rubin tokenized objects -> {out_npz} ({out_npz.stat().st_size / 1e6:.2f} MB)", flush=True)
     print(json.dumps(meta, indent=2), flush=True)
 
 
-def main() -> None:
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    db_recs = load_live_db_labeled()
+def main(argv: Optional[List[str]] = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--offline", action="store_true", help="Use only the local ANTARES cache and DB snapshot.")
+    parser.add_argument("--legacy-v21", action="store_true", help="Replay the original labels offline, including known mislabels.")
+    parser.add_argument("--output-dir", type=Path, help="New directory. Existing directories are never reused.")
+    args = parser.parse_args(argv)
+    offline = args.offline or args.legacy_v21
+    if args.legacy_v21 and not (CACHE_JSONL.is_file() and LIVE_DB.is_file()):
+        parser.error("Legacy reproduction requires both original ANTARES and database snapshots")
+    output_dir = args.output_dir or OUT_DIR / ("legacy-v21-replay" if args.legacy_v21 else "strict")
+    output_dir.mkdir(parents=True, exist_ok=False)
+    db_recs = load_live_db_labeled(legacy_v21=args.legacy_v21)
     print(f"Loaded {len(db_recs)} labeled real Rubin objects from live DB snapshot.", flush=True)
-    ant_recs = fetch_antares_labeled_corpus()
+    ant_recs = fetch_antares_labeled_corpus(output_dir, offline=offline)
     print(f"Total ANTARES fetched labeled objects: {len(ant_recs)}", flush=True)
-    deduped, meta = deduplicate_and_split(ant_recs + db_recs)
-    save_tokenized_npz(deduped, meta)
+    previous_splits = {}
+    if not args.legacy_v21:
+        for name in ("real_rubin_v21_corpus.npz", "real_rubin_v23_corpus.npz"):
+            path = OUT_DIR / name
+            if path.is_file():
+                with np.load(path, allow_pickle=False) as manifest:
+                    for oid, split in zip(manifest["oids"], manifest["splits"]):
+                        if previous_splits.setdefault(str(oid), str(split)) != split:
+                            raise ValueError(f"Conflicting historical splits for {oid}")
+    deduped, meta = deduplicate_and_split(
+        ant_recs + db_recs, legacy_v21=args.legacy_v21, previous_splits=previous_splits,
+    )
+    if not deduped:
+        parser.error("No eligible labeled records")
+    if not args.legacy_v21:
+        meta["label_policy"] = "strict-v1"
+        meta["preserved_splits"] = sum(r["dia_object_id"] in previous_splits for r in deduped)
+    save_tokenized_npz(deduped, meta, output_dir, legacy_v21=args.legacy_v21)
 
 
 if __name__ == "__main__":

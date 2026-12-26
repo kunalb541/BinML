@@ -166,3 +166,30 @@ def test_same_epoch_raw_replacement_invalidates_inflight_refinement(store):
     assert not refine(store, expected=first)
     assert refine(store, expected=next_row)
     assert store.get_base_alert(store.get_alert("1"))["top_class"] == "EB"
+
+
+def test_shorter_antares_context_can_only_fill_missing_fields_on_the_same_source(store):
+    base = ingest(store, n=120)
+    assert refine(store)
+    meta = dict(ra=150., dec=-2., latest_mjd=61000., n_dia_sources=4,
+                hostgal_photoz=.19, hostgal_photoz_err=.03, fink_main_label="ANTARES:ANTexample",
+                simbad_otype="QSO", tns_name="SN unrelated")
+    curve = store.get_lightcurve("1")
+    before = store.get_alert("1")
+
+    def send(**kwargs):
+        store.upsert_alert("1", score("AGN", 4, .98), dict(meta, **kwargs),
+                           {"mjd": [1., 2., 3., 4.]}, fink_tag="antares:test")
+
+    send(ra=130.)
+    send(latest_mjd=60999.)
+    assert store.get_alert("1") == before
+    send()
+    after = store.get_alert("1")
+    assert after == dict(before, fink_main_label="ANTARES:ANTexample", updated_at=after["updated_at"],
+                         hostgal_photoz=.19, hostgal_photoz_err=.03)
+    send(fink_main_label="ANTARES:ANTdifferent", hostgal_photoz=.38)
+    send(hostgal_photoz=.38, hostgal_photoz_err=.13)
+    assert store.get_alert("1") == after
+    assert store.get_lightcurve("1") == curve
+    assert store.get_base_alert(after)["probabilities"] == base["probabilities"]

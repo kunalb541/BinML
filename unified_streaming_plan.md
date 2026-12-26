@@ -4,7 +4,7 @@
 
 ## Deployed on 26 December 2026
 
-Broker v2.43.2 reports its version in the OpenAPI schema and as `broker_version` on the health, readiness and status endpoints. Dashboard v5.13.4 displays this separately from the classification model. The research package remains at 1.0.0.
+Broker v2.43.3 reports its version in the OpenAPI schema and as `broker_version` on the health, readiness and status endpoints. Dashboard v5.13.5 displays this separately from the classification model. The research package remains at 1.0.0.
 
 See [Rubin status](https://www.bramhaand.com/api/v1/lsst/status) for the last check and the number of objects with photometry. The TNS timestamp marks the end of uninterrupted catalog coverage. Missing hourly updates can persist even when later ones have arrived.
 
@@ -12,10 +12,16 @@ The public [Rubin status endpoint](https://www.bramhaand.com/api/v1/lsst/status)
 
 | Component | Live behavior |
 | --- | --- |
-| Web | `roman-binml:v2.43.2`, container `roman-binml`, loopback port 8080 behind nginx. Background polling disabled. Roman serves 120 replay events. Interactive cross-match reads shared storage on every request and checks the observation date. |
-| Worker | Worker image `roman-binml:v2.43.2`, container `roman-binml-ingestor`. Launches `binml-broker ingest-daemon --poll-seconds 25`. Up to half a CPU and 700 MiB. The delay starts after a cycle finishes. |
+| Web | `roman-binml:v2.43.3`, container `roman-binml`, loopback port 8080 behind nginx. Background polling disabled. Roman serves 120 replay events. Interactive cross-match reads shared storage on every request and checks the observation date. |
+| Worker | Worker image `roman-binml:v2.43.3`, container `roman-binml-ingestor`. Launches `binml-broker ingest-daemon --poll-seconds 25`. Up to half a CPU and 700 MiB. The delay starts after a cycle finishes. |
 | Rubin | ANTARES and Fink HTTP polling, adaptive time slices, and Stage B in batches of 20. Identified solar-system-only tracklets filtered. Known ANTARES loci skipped when unchanged. New observations invalidate stale enrichments. |
 | Optional streams | Kafka requires a configured source, credentials where applicable, and the Kafka-capable worker image. The ten-class Roman v2.2 sidecar needs its own validated ONNX bundle and calibration metadata. Neither is active here. |
+
+## Rubin classification checks in v2.43.3
+
+The worker reads the Gaia parallax field used by both catalog providers. Fink parent records must match the requested integer ID. Older single-object photometry responses that omit the ID column remain supported. At identical coordinates and epoch a shorter ANTARES history can add a missing host redshift or link while retaining the richer photometry and its score.
+
+A leading class outside its nominal prediction set triggers review. The [retrospective model audit](experimental/rubin_audit/README.md) separates scores by reference cohort. The experimental fits remain offline. Check the deployed sky-prior agreement by family and model stage under `prospective_tns.named_agreement`. A saved TNS type alone cannot establish independent performance or prediction timing.
 
 ## Rubin classifications in v2.43.2
 
@@ -164,7 +170,7 @@ The old ANTARES cursor could move beyond the part of a page actually consumed. T
 The running host uses Docker directly. [Lightsail Compose settings](deploy/lightsail-streaming.yml) record the equivalent split layout for recreation with the existing image and bind mount. The generic Compose file uses a different volume. Only one scheduled ingestion process should write to the live feed. The web process needs its existing admin env file. The polling worker does not need that token.
 
 - Inspect `alerts.last_sync_cycle` for finished time, source results, errors and Stage B counts. A process heartbeat means a loop completed, even if a source had errors. Check `alerts.enrichment` for score coverage. The worker health check allows 10 minutes for startup and checks for a completed cycle within 15 minutes.
-- Image v2.43.2 retains the deployed ONNX bundles and the split worker configuration. To roll back, stop both containers and preserve their data mount. Restore the previous web and worker containers with their original environment and cursor. Start the web container before the worker. Only one ingestion worker should run at a time.
+- Image v2.43.3 retains the deployed ONNX bundles and the split worker configuration. To roll back, stop both containers and preserve their data mount. Restore the previous web and worker containers with their original environment and cursor. Start the web container before the worker. Only one ingestion worker should run at a time.
 
 ## Next engineering priorities
 

@@ -24,8 +24,10 @@ import numpy as np
 from pipeline.lsst.classes_lsst_v2 import broad5_prob_dict
 from .catalogs import gaia_match, summarize_xmatch
 from .db import angular_sep_deg
-from .ingest.antares_lsst import ANTARES_V2_API_BASE
-from .ingest.fink_lsst import FINK_LSST_API_BASE, fetch_fink_objects_batch
+from .ingest.antares_lsst import ANTARES_V2_API_BASE, _exact_rubin_id
+from .ingest.fink_lsst import (
+    FINK_LSST_API_BASE, _fink_object_id, _fink_object_row, _safe_json_list, fetch_fink_objects_batch,
+)
 from .lsst_db import LSSTAlertStore
 from .rubin_stamps import stamp_request, stamp_request_async
 from .lsst_scorer import _build_conformal_set, _superclass_probs_v1
@@ -183,12 +185,12 @@ def parse_antares_catalog_items(items: Sequence[Dict[str, Any]], coords=None) ->
 def _object_sources(rows, oid):
     if not isinstance(rows, list):
         return []
-    return [r for r in rows if isinstance(r, dict) and str(r.get("r:diaObjectId")) == oid]
+    return [r for r in rows if isinstance(r, dict) and _fink_object_id(r) == oid]
 
 
 def _best_source(rows):
     # Use the same detection for the stamp request and the stored provenance.
-    valid = (r for r in rows if str(r.get("r:diaSourceId")).isdigit())
+    valid = (r for r in rows if _exact_rubin_id(r.get("r:diaSourceId")) is not None)
     return max(valid, key=lambda r: abs(_number(r.get("r:snr")) or 0.0), default=None)
 
 
@@ -340,12 +342,9 @@ async def fetch_fink_diaobject_async(
             )
             if ro.status_code != 200:
                 return None
-            rows_o = ro.json()
-            if isinstance(rows_o, list) and rows_o and isinstance(rows_o[0], dict):
-                return rows_o[0]
+            return _fink_object_row(_safe_json_list(ro), oid_str)
     except Exception:
         return None
-    return None
 
 
 def _abs_sin_b(ra_deg: float, dec_deg: float) -> float:
@@ -561,13 +560,14 @@ def apply_multimodal_refinement(
     if isinstance(best_ref, dict) and isinstance(best_ref.get("probabilities"), dict):
         p_sky_dict = best_ref["probabilities"]
         derived = _derive_plasticc_and_superclass(p_sky_dict, row, scorer)
-        cset_sky = list(best_ref.get("conformal_set_95") or row.get("conformal_set_95") or [])
+        # An explicitly empty refined set carries information about the new score.
+        cset_sky = list(best_ref.get("conformal_set_95", row.get("conformal_set_95")) or [])
         score_update = {
             "top_class": str(best_ref["top_class"]),
             "top_prob": float(best_ref["top_prob"]),
             "probabilities": p_sky_dict,
             "conformal_set_95": cset_sky,
-            "conformal_set_size": int(best_ref.get("conformal_set_size") or len(cset_sky)),
+            "conformal_set_size": len(cset_sky),
             "mahalanobis_norm_score": float(row.get("mahalanobis_norm_score") or 0.0),
             "is_ood_95": bool(row.get("is_ood_95")),
             "is_ood_99": bool(row.get("is_ood_99")),

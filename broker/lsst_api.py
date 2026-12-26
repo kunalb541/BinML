@@ -550,7 +550,7 @@ def build_lsst_router(
         now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         flt_bits = []
         if sn_only: flt_bits.append("Supernovae")
-        if uncatalogued_only: flt_bits.append("Uncatalogued")
+        if uncatalogued_only: flt_bits.append("No upstream match")
         if top_class: flt_bits.append(top_class)
         if min_prob is not None: flt_bits.append(f"P≥{int(round(min_prob * 100))}%")
         if ood_only: flt_bits.append("Class-99 OOD")
@@ -564,13 +564,16 @@ def build_lsst_router(
             cset = ev.get("conformal_set_95_plasticc" if prior_mode in ("plasticc", "balanced") else "conformal_set_95") or []
             ra_s = f"{float(ev['ra_deg']):.5f}" if ev.get("ra_deg") is not None else "—"
             dec_s = f"{float(ev['dec_deg']):+.5f}" if ev.get("dec_deg") is not None else "—"
-            tns_tag = f" · TNS {ev['tns_name']}" + (f" ({ev['tns_type']})" if ev.get("tns_type") else "") if ev.get("tns_name") else " · Uncatalogued"
+            tns_tag = f" · TNS {ev['tns_name']}" + (f" ({ev['tns_type']})" if ev.get("tns_type") else "") if ev.get("tns_name") else ""
             link_u = f"{base_u}/?view=lsst&oid={quote(oid, safe='')}"
-            title = f"[{cls_v} {prob_v:.1f}%] LSST {oid}{tns_tag}"
+            percent = ">99.9%" if prob_v > 99.9 else f"{prob_v:.1f}%"
+            title = f"[{cls_v} {percent}] LSST {oid}{tns_tag}"
             summary = (
                 f"RA={ra_s}, Dec={dec_s} · MJD {float(ev.get('latest_mjd') or 0):.2f} · "
-                f"{int(ev.get('n_valid_obs') or 0)} model inputs · 95% Conformal Set: {{{', '.join(cset[:5])}}}"
+                f"{int(ev.get('n_valid_obs') or 0)} model inputs · Nominal 95% set {{{', '.join(cset)}}}"
             )
+            if cls_v != "Flat" and cls_v not in cset:
+                summary += " · Top class outside the set" if cset else " · Empty prediction set"
             if ev.get("display_class") == "Flat":
                 title = f"[Flat] LSST {oid}{tns_tag}"
                 summary = f"RA={ra_s}, Dec={dec_s} · {ev['n_valid_obs']} model inputs · Awaiting more data"
@@ -1433,6 +1436,7 @@ def build_lsst_router(
                     evolution.append({
                         "mjd": round(t0 + float(h_d), 4),
                         "horizon_d": round(float(h_d), 2),
+                        "n_valid_obs": int(tok_h["n_valid"]),
                         "top_class": sc_h["top_class"],
                         "probs": {c: round(float(sc_h["probabilities"].get(c, 0.0)), 4) for c in top4},
                     })

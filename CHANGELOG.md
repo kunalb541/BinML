@@ -1,5 +1,12 @@
 # Changelog
 
+## Bramhaand v2.43.3 · 26 December 2026
+
+- Restore Gaia parallax inputs, require matching Fink object IDs where provided and keep missing context from a shorter, co-located ANTARES history at the same epoch.
+- Show a review warning when the leading label falls outside the nominal prediction set. Preserve empty sets, include full sets in Atom and keep sparse simulator steps unclassified.
+- Separate current TNS family agreement from the legacy summary. Break it down by stage, family and reason for exclusion.
+- Recheck historical labels for future training, retain the original splits and preserve explicit legacy reproduction. Compare calibration and new physical-feature classifiers offline. The production weights and stored historical predictions are unchanged.
+
 ## Bramhaand v2.43.2 · 26 December 2026
 
 - Most alerts is now the default Rubin order. The replay timeline places observations, threshold crossings and TNS receipt in UTC order. Deferred samples are gaps in the replay chart.

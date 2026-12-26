@@ -17,6 +17,7 @@ import threading
 from typing import Any, Dict, List, Optional, Tuple
 import zlib
 
+from .lsst_agreement import tns_agreement
 from .lsst_retries import init_retries, queue_missing
 from .lsst_recovery import init_recovery
 from .lsst_history import init_history
@@ -447,7 +448,7 @@ class LSSTAlertStore:
                     (str(dia_object_id), label, float(epoch))).fetchone():
                 con.rollback()
                 return False
-        con.execute(
+        written = con.execute(
             f"""
             INSERT INTO lsst_alerts (
                 dia_object_id, ra_deg, dec_deg, latest_mjd, first_mjd,
@@ -564,6 +565,29 @@ class LSSTAlertStore:
         )
         if only_if_newer:
             return True
+        # A shorter ANTARES light curve can supply a missing portal link or
+        # photo-z at the same epoch. Never replace the accepted curve, score,
+        # position, or catalog identities with those of the rejected packet.
+        link = live_meta.get("fink_main_label")
+        if (written.rowcount == 0 and isinstance(link, str) and link.startswith("ANTARES:ANT")
+                and blob is not None and score.get("n_valid_obs", 0) > 0):
+            z, err = live_meta.get("hostgal_photoz"), live_meta.get("hostgal_photoz_err")
+            if type(z) not in (int, float) or not math.isfinite(z) or z < 0:
+                z = None
+            if type(err) not in (int, float) or not math.isfinite(err) or err < 0:
+                err = None
+            con.execute("""
+                UPDATE lsst_alerts SET fink_main_label = :link, updated_at = :now,
+                    hostgal_photoz = COALESCE(hostgal_photoz, :z),
+                    hostgal_photoz_err = CASE WHEN hostgal_photoz IS NULL AND :z IS NOT NULL
+                                              THEN :err ELSE hostgal_photoz_err END
+                WHERE dia_object_id = :oid AND latest_mjd = :epoch
+                  AND ra_deg = :ra AND dec_deg = :dec AND n_valid_obs > :n
+                  AND (COALESCE(fink_main_label, '') NOT LIKE 'ANTARES:%'
+                       OR (fink_main_label = :link AND hostgal_photoz IS NULL AND :z IS NOT NULL))
+            """, dict(link=link, now=now, z=z, err=err, oid=str(dia_object_id),
+                      epoch=live_meta.get("latest_mjd"), ra=live_meta.get("ra"),
+                      dec=live_meta.get("dec"), n=int(score["n_valid_obs"])))
 
     def mixed_antares_complete(self, lid, snapshot):
         """Only skip a mixed locus after checking this exact membership and history."""
@@ -1081,7 +1105,7 @@ class LSSTAlertStore:
 
     @staticmethod
     def _tns_type_to_expected_classes(tns_type: Optional[str]) -> Optional[tuple[str, ...]]:
-        """Map confirmed TNS spectroscopic classifications to expected BinML-LSST leaf classes (word-boundary strict)."""
+        """Legacy loose family mapping retained for older clients and archived reports."""
         if not tns_type:
             return None
         s = str(tns_type).strip().lower()
@@ -1118,10 +1142,11 @@ class LSSTAlertStore:
         return None
 
     def prospective_tns_summary(self) -> Dict[str, Any]:
-        """Compute live prospective Rubin spectroscopic match rates across TNS-classified alerts."""
+        """Keep legacy counters and separately report retrospective named-class agreement."""
         def _q(con: sqlite3.Connection) -> List[sqlite3.Row]:
             return con.execute(
-                "SELECT dia_object_id, tns_name, tns_type, top_class_sky, top_prob_sky, conformal_set_sky_json "
+                "SELECT dia_object_id, tns_name, tns_type, top_class_sky, top_prob_sky, conformal_set_sky_json, "
+                f"model_stage, {_dashboard_class_sql('top_class_sky')} AS display_class "
                 "FROM lsst_alerts WHERE tns_type IS NOT NULL AND tns_type != '' ORDER BY latest_mjd DESC"
             ).fetchall()
 
@@ -1153,6 +1178,9 @@ class LSSTAlertStore:
                 "conformal95_match": hit_c95,
             })
         return {
+            "interpretation": "Legacy retrospective counters include broad labels and deferred scores. "
+                              "Use named_agreement for the current dashboard comparison.",
+            "named_agreement": tns_agreement(rows),
             "n_classified_tns": n_eval,
             "top1_match_count": n_top1,
             "top1_match_rate": round(n_top1 / n_eval, 4) if n_eval > 0 else None,

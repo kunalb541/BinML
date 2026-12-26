@@ -27,6 +27,7 @@ from pipeline.lsst.features_lsst_v2 import from_fink_lsst_api_v2
 from ..db import utc_now_iso
 from ..lsst_db import LSSTAlertStore
 from ..lsst_scorer import OnnxLSSTEnsembleScorer
+from .antares_lsst import _exact_rubin_id
 
 log = logging.getLogger(__name__)
 
@@ -58,6 +59,29 @@ def _safe_json_list(resp: httpx.Response, *, strict: bool = False) -> List[Dict[
     return [row for row in parsed if isinstance(row, dict)]
 
 
+_OBJECT_KEYS = ("r:diaObjectId", "diaObjectId")
+
+
+def _fink_object_id(row: Dict[str, Any]) -> Optional[str]:
+    """Require all present object ID columns to agree without any float conversion."""
+    ids = {_exact_rubin_id(row[key]) for key in _OBJECT_KEYS if key in row}
+    return ids.pop() if len(ids) == 1 else None
+
+
+def _fink_photometry(rows: Sequence[Dict[str, Any]], oid: str) -> List[Dict[str, Any]]:
+    # Older single-object photometry projections can omit the entire ID column.
+    # Once present, only rows carrying the requested exact ID can contribute.
+    if all(not any(k in r for k in _OBJECT_KEYS) for r in rows):
+        return list(rows)
+    return [row for row in rows if _fink_object_id(row) == oid]
+
+
+def _fink_object_row(rows: Sequence[Dict[str, Any]], oid: str) -> Optional[Dict[str, Any]]:
+    """Omit optional context when the provider returns ambiguous parent rows."""
+    matches = [row for row in rows if _fink_object_id(row) == oid]
+    return matches[0] if len(matches) == 1 else None
+
+
 def fetch_fink_tag_oids(
     tag: str,
     *,
@@ -78,13 +102,10 @@ def fetch_fink_tag_oids(
         seen = set()
         oids: List[str] = []
         for row in rows:
-            oid = row.get("r:diaObjectId") or row.get("diaObjectId")
-            if oid is None:
-                continue
-            s = str(oid).strip()
-            if s and s not in seen:
-                seen.add(s)
-                oids.append(s)
+            oid = _fink_object_id(row)
+            if oid and oid not in seen:
+                seen.add(oid)
+                oids.append(oid)
         if rows and not oids:
             raise ValueError("No object IDs in nonempty Fink tag response")
         return oids
@@ -101,21 +122,24 @@ def fetch_fink_object_lightcurve(
     client: Optional[httpx.Client] = None,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Optional[Dict[str, Any]]]:
     """Fetch full live `diaSource`, `diaForcedSource`, and `diaObject` JSON from Fink LSST."""
+    oid = _exact_rubin_id(dia_object_id)
+    if oid is None:
+        raise ValueError("Expected an exact Rubin diaObjectId")
     own = client is None
     cli = client or httpx.Client(timeout=25.0, follow_redirects=True)
     base = api_base.rstrip("/")
-    payload = {"diaObjectId": str(dia_object_id), "output-format": "json"}
+    payload = {"diaObjectId": oid, "output-format": "json"}
     try:
         r_src = cli.post(f"{base}/api/v1/sources", json=payload)
         r_src.raise_for_status()
-        src_rows = _safe_json_list(r_src)
+        src_rows = _fink_photometry(_safe_json_list(r_src), oid)
 
         fp_rows: List[Dict[str, Any]] = []
         if include_fp:
             try:
                 r_fp = cli.post(f"{base}/api/v1/fp", json=payload)
                 if r_fp.status_code == 200:
-                    fp_rows = _safe_json_list(r_fp)
+                    fp_rows = _fink_photometry(_safe_json_list(r_fp), oid)
             except Exception as exc:
                 log.debug("Fink /fp fetch skipped for %s: %s", dia_object_id, exc)
 
@@ -123,9 +147,7 @@ def fetch_fink_object_lightcurve(
         try:
             r_obj = cli.post(f"{base}/api/v1/objects", json=payload)
             if r_obj.status_code == 200:
-                od = _safe_json_list(r_obj)
-                if od:
-                    obj_row = od[0]
+                obj_row = _fink_object_row(_safe_json_list(r_obj), oid)
         except Exception as exc:
             log.debug("Fink /objects fetch skipped for %s: %s", dia_object_id, exc)
 
@@ -143,7 +165,9 @@ def fetch_fink_objects_batch(
     chunk_size: int = 50,
 ) -> Dict[str, Dict[str, Any]]:
     """Batch-fetch `diaObject` rows from Fink LSST `/api/v1/objects` (up to 50 comma-joined IDs per call)."""
-    clean_ids = [str(o).strip() for o in dia_object_ids if o is not None and str(o).strip()]
+    clean_ids = list(dict.fromkeys(
+        oid for o in dia_object_ids if (oid := _exact_rubin_id(o)) is not None
+    ))
     if not clean_ids:
         return {}
     own = client is None
@@ -161,12 +185,12 @@ def fetch_fink_objects_batch(
                 )
                 if r.status_code != 200:
                     continue
+                groups: Dict[str, List[Dict[str, Any]]] = {}
                 for row in _safe_json_list(r):
-                    oid = row.get("r:diaObjectId") or row.get("diaObjectId")
-                    if oid is not None:
-                        s_oid = str(oid).strip()
-                        if s_oid:
-                            out[s_oid] = row
+                    oid = _fink_object_id(row)
+                    if oid in chunk:
+                        groups.setdefault(oid, []).append(row)
+                out.update({oid: group[0] for oid, group in groups.items() if len(group) == 1})
             except Exception as exc:
                 log.debug("Fink batch /objects fetch skipped (%d ids): %s", len(chunk), exc)
         return out
@@ -185,6 +209,13 @@ def score_fink_object_payload(
     horizon_days: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Tokenize and CPU-score an already-fetched Fink LSST object payload (pure CPU, no network)."""
+    oid = _exact_rubin_id(dia_object_id)
+    if oid is None:
+        raise ValueError("Expected an exact Rubin diaObjectId")
+    src_rows = _fink_photometry(src_rows, oid)
+    fp_rows = _fink_photometry(fp_rows, oid)
+    if obj_row is not None and _fink_object_id(obj_row) != oid:
+        obj_row = None
     if not src_rows and not fp_rows:
         raise ValueError(f"No Rubin photometry returned by Fink LSST for diaObjectId={dia_object_id}")
     adapter = from_fink_lsst_api_v2 if getattr(scorer, "is_v2", False) else from_fink_lsst_api
@@ -199,7 +230,7 @@ def score_fink_object_payload(
         raise ValueError(f"No valid finite Rubin photometry parsed for diaObjectId={dia_object_id}")
     score = scorer.score_one(tok)
     return {
-        "dia_object_id": str(dia_object_id),
+        "dia_object_id": oid,
         "score": score,
         "live_meta": tok["live_meta"],
         "raw_photometry": tok["raw_photometry"],

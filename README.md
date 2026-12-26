@@ -207,7 +207,7 @@ out of the public tree; the `pipeline` modules underneath them are what run. See
 
 ## Bramhaand and the research pipelines
 
-### 1. [Bramhaand](https://www.bramhaand.com/) · Broker v2.43.2 · Dashboard v5.13.4
+### 1. [Bramhaand](https://www.bramhaand.com/) · Broker v2.43.3 · Dashboard v5.13.5
 
 | Track | Data on the public site | Where to check |
 | --- | --- | --- |
@@ -246,18 +246,18 @@ Continuous-time 6-band (`ugrizy`) signed-flux Fourier Transformer (`BinMLv6LSST`
   - **Benchmark 3 (Ablations & Year-1 Stress):** `86.97%` live-broker metadata parity, `86.87%` no-photo-z, **`85.31%` (`98.02%` 5-broad) pure photometry (0 metadata)**; Year-1 short-baseline `0`-pre-history 3-band (`+7d/+14d`) reaches `54.21% / 58.76%` (`81.2% / 83.5%` 5-broad) with elevated `Maha95` (`92.0% / 85.0%`), directly motivating `v2.1` real-Rubin fine-tuning.
   - **Benchmarks 4 & 5 (Zero-Shot External Transfer):** Strictly unseen `Mira` OOD **Mahalanobis AUROC `0.9544`** (`100%` flagged `> 95%`) on PLAsTiCC v1; `>175×` microlensing selectivity (`41.6–42.7%` top-1 uLens vs `0.24%` on `RRL`/`Constant`) on 1-band `r` `Zenodo-ML`. Full tables and figures in [`docs/lsst_architecture.md`](docs/lsst_architecture.md).
 - **`BinML-LSST v2.1 + FixConf`, `v3.2` Catalog Fusion & `v4` ZTF BTS Transfer ([`results/lsst_v21/lsst_v21_eval.json`](results/lsst_v21/lsst_v21_eval.json), historical evaluation):**
-  - 3-seed parallel Modal A100 domain adaptation (`deploy/modal_finetune_lsst_v21.py`) mixing original `shards_v2/train` (Year-1 detection-only sparse 1–3 band + full replay), `2,515` deduplicated real Vera C. Rubin labeled alerts (`train=1,440` / `val_select=377` / `val_cal=377` / strictly temporal `test=321` including `41` future spectroscopic TNS transients), and `15,000` physics-simulated curves, plus an astrophysically calibrated `Rubin-Sky` prior, Stage-0 `Flat` vs `Active` detectability gate, finite-sample `FixConf` 95% Mondrian conformal calibration, and an optional pure-NumPy (`< 0.5 ms` CPU) **`v3.2` Factored Gaia DR3 (`<= 2"`) + AllWISE (`<= 3"`)** residual fusion head (`gaia_wise_fusion_v32.json`).
+  - 3-seed parallel Modal A100 domain adaptation (`deploy/modal_finetune_lsst_v21.py`) mixing original `shards_v2/train` (Year-1 detection-only sparse 1–3 band + full replay), `2,515` deduplicated real Vera C. Rubin labeled alerts (`train=1,440` / `val_select=377` / `val_cal=377` / `test=321` including `41` objects with TNS labels), and `15,000` physics-simulated curves, plus an astrophysically calibrated `Rubin-Sky` prior, Stage-0 `Flat` vs `Active` detectability gate, finite-sample `FixConf` 95% Mondrian conformal calibration, and an optional pure-NumPy (`< 0.5 ms` CPU) **`v3.2` Factored Gaia DR3 (`<= 2"`) + AllWISE (`<= 3"`)** residual fusion head (`gaia_wise_fusion_v32.json`).
   - **December 2026 evaluation sample of 12,537 Rubin alerts.** False `OOD > 95%` **`98.2% → 8.1%`**, `PISN` hallucinations **`3,354 → 1`** (`-99.97%`), while passing **`16/16`** interactive simulator presets (including Stage-0 `Flat`).
-  - **Verified Zero-Leakage Real-Rubin & Transfer Benchmarks** (strictly temporal held-out `RealTest n=321`, strictly future spectroscopic `FutureTNS n=41`; small-sample real-sky metrics are reported honestly as operational progress rather than asymptotic Rubin Y10 performance):
+  - **Historical Rubin benchmarks.** The 41 TNS objects are a subset of the 321 test objects. Their first observation dates are ordered within each class and can overlap training dates in other classes. The remaining objects use stratified splits. The original labels include ambiguous dwarf-nova examples and two SLSN-II objects mapped to SLSN-I. The historical table retains those results. See the [classification audit](experimental/rubin_audit/README.md) for stricter labels, scores by input count and the experimental fits. The live weights remain frozen.
 
-  | Model / Stage | RealTest (`n=321`) | RealTest Macro-F1 | RealTest C95 | FutureTNS (`n=41`) | ELAsTiCC (19c) | Mira OOD AUROC | Presets |
+  | Model / Stage | RealTest (`n=321`) | RealTest Macro-F1 | RealTest C95 | TNS subset (`n=41`) | ELAsTiCC (19c) | Mira OOD AUROC | Presets |
   |---|---|---|---|---|---|---|---|
   | `BinML-LSST v2.1 + FixConf` *(photometry + 15-D meta, live)* | **69.8%** | 0.272 | **93.8%** | **46.3%** *(B5 75.6%)* | **87.5%** *(87.2% 20c)* | **0.861** | **16/16** |
   | `+ v8-Hard21` Learned 21st `Flat/Undetectable` *(single-spike veto, live)* | 66.0% *(0% false Flat)* | 0.244 | — | — *(96.7% bogus spike catch)* | **88.05%** *(20c)* | — | **16/16** |
   | `+ v3.2` Factored Gaia DR3 + AllWISE Fusion *(live xmatch)* | **79.1%** *(78.2% val-cal)* | **0.313** *(0.337)* | **94.4%** *(sz 3.48)* | **48.8%** *(F1 0.180)* | — *(catalog head)* | — | — |
   | `+ v5` Cutout Morphology Fusion *(3-ch Sci/Tpl/Diff, 343 KB NumPy, live)* | **80.1%** *(ValSel 81.4%)* | 0.306 *(ValSel 0.375)* | **94.7%** *(sz 3.40)* | **48.8%** *(**F1 0.224**)* | — *(cutout head)* | — | — |
   | `+ v6` Physics Multimodal *(+ DIA ext/flux + 18 LC phys + Forced Phot / LS)* | **81.0%** *(ValSel 81.7%)* | **0.322** *(ValSel 0.376)* | **95.0%** *(sz 3.31)* | **51.2%** *(F1 0.234)* | — *(physics head)* | — | — |
-  | **`+ v9.1` Sky-Invariant Pure-Physics LightGBM** *(117-D + 6-band `diaObject` SEDs, 3.2 MB NumPy, **live**)* | **81.9%** *(B5 **91.3%**, ValSel **83.3%**)* | **0.333** *(ValSel **0.391**)* | **95.0%** *(sz **3.19**)* | **51.2%** *(**F1 0.239**, **B5 73.2%**)* | — *(physics head)* | — | — |
+  | **`+ v9.1` Sky-Invariant Pure-Physics LightGBM** *(117-D + 6-band `diaObject` SEDs, 3.2 MB NumPy, **live**)* | **81.9%** *(ValSel **83.3%**)* | **0.333** *(ValSel **0.391**)* | **95.0%** *(sz **3.19**)* | **51.2%** | — *(physics head)* | — | — |
   | `v4` ZTF BTS Transfer *(exploratory OOD/transfer)* | — | — | — | — | — | **0.914** | — |
 
 ### 3. `BinML v2.2` (`pipeline/v2/`, `v2.2.0`) — 10-Class Uncertainty-Aware Roman GBTDS Pipeline

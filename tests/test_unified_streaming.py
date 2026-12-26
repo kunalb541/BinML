@@ -227,7 +227,7 @@ def test_fink_batch_objects_and_stage_b_enrichment(monkeypatch):
     r1.json.return_value = [{"r:diaObjectId": "170019717277810782", "r:r_psfFluxMean": 1200.0}]
     mock_cli.post.return_value = r1
 
-    ids = [str(1000 + i) for i in range(55)]
+    ids = ["170019717277810782"] + [str(1000 + i) for i in range(54)]
     res = fetch_fink_objects_batch(ids, client=mock_cli, chunk_size=50)
     assert mock_cli.post.call_count == 2
     assert "170019717277810782" in res

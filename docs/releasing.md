@@ -5,8 +5,8 @@
 | Artifact | Current version | Where to check |
 |---|---|---|
 | Python distribution and six-class API | `binml==1.0.0` | [pyproject.toml](../pyproject.toml), [binml.__version__](../binml/__init__.py), [CITATION.cff](../CITATION.cff) |
-| Bramhaand broker | `2.43.2` | [broker.__version__](../broker/__init__.py) and the shared `roman-binml:v2.43.2` image for web and worker in the [Lightsail manifest](../deploy/lightsail-streaming.yml) |
-| Dashboard JavaScript | `5.13.4` | [index.html](../broker/web/index.html) loads `/static/app.js?v=5.13.4` |
+| Bramhaand broker | `2.43.3` | [broker.__version__](../broker/__init__.py) and the shared `roman-binml:v2.43.3` image for web and worker in the [Lightsail manifest](../deploy/lightsail-streaming.yml) |
+| Dashboard JavaScript | `5.13.5` | [index.html](../broker/web/index.html) loads `/static/app.js?v=5.13.5` |
 
 For a broker release, update the broker version, image tag and [release notes](../CHANGELOG.md). Bump the asset query string when JavaScript changes. Verify that `broker_version` on `/api/v1/health`, `/api/v1/ready`, `/api/v1/status` and `/api/v1/lsst/status` matches `info.version` in `/openapi.json`. The [operations guide](operations_security_scaling.md) covers deployment and rollback.
 
@@ -18,7 +18,7 @@ Current `main` also packages the broker and later pipelines. The version string 
 
 ## Verify the release
 
-[Tests](../.github/workflows/tests.yml) run on pushes and pull requests. Python 3.10 and 3.11 run pytest with the `dev,broker,onnx` extras. Python 3.11 also builds and checks distributions. Python 3.12 and 3.14 run the paper dependency preflight. The separate [paper build](../.github/workflows/paper-build.yml) checks a clean Git archive on matching changes and manual dispatch.
+[Tests](../.github/workflows/tests.yml) run on pushes and pull requests. Python 3.10 and 3.11 run pytest with the `dev,broker,onnx` extras plus the ONNX exporter. Python 3.11 also runs the dashboard tests and checks the distributions. Python 3.12 and 3.14 run the paper dependency preflight. The separate [paper build](../.github/workflows/paper-build.yml) checks a clean Git archive on matching changes and manual dispatch.
 
 For a local release check with the test dependencies installed, run these commands from a clean checkout. The Node test is an additional dashboard check.
 
@@ -41,6 +41,6 @@ Configure Trusted Publishing for project `binml` on [TestPyPI](https://test.pypi
 | GitHub Release `published` | Uploads to PyPI after verification. The tag must exactly equal `v<project.version>`, currently `v1.0.0`. |
 | Branch or tag push alone | No upload. |
 
-Both paths require `binml.__version__` to match `pyproject.toml`. A published broker release tagged `v2.43.2` will trigger the workflow and fail the package tag check. The guard checks versions only, so verify the intended source commit separately.
+Both paths require `binml.__version__` to match `pyproject.toml`. A published broker release tagged `v2.43.3` will trigger the workflow and fail the package tag check. The guard checks versions only, so verify the intended source commit separately.
 
 The build job installs NumPy because the version check imports `binml`. It then builds both distributions, runs strict Twine checks, installs the wheel in a virtual environment and runs a classifier prediction and package API tests before upload.

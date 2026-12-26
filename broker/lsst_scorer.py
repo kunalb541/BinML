@@ -1114,7 +1114,13 @@ class OnnxLSSTEnsembleScorer:
         g_sep = _f(gaia.get("sep_arcsec")) if isinstance(gaia, dict) else None
         has_g = 1.0 if (isinstance(gaia, dict) and g_sep is not None and 0.0 <= g_sep <= 2.0) else 0.0
         g_mag_v = _f(gaia.get("g_mag") if gaia.get("g_mag") is not None else gaia.get("mag_g")) if has_g > 0.5 else None
-        plx_v = _f(gaia.get("plx") if gaia.get("plx") is not None else gaia.get("parallax")) if has_g > 0.5 else None
+        # Training used plx. Both direct and ANTARES matches publish parallax_mas.
+        plx_v = None
+        if has_g > 0.5:
+            for key in ("plx", "parallax", "parallax_mas"):
+                if gaia.get(key) is not None:
+                    plx_v = _f(gaia[key])
+                    break
         plx_snr_v = _f(gaia.get("plx_snr") if gaia.get("plx_snr") is not None else gaia.get("parallax_snr")) if has_g > 0.5 else None
         has_mg_gaia = 0.0
         M_G_norm = 0.0

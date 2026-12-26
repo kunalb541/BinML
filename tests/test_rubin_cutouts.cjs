@@ -715,7 +715,7 @@ test('a Flat display has no probability bars or confidence claims and clears whe
     assert.equal(fields.lsstProbCurveSection.hidden, true);
     assert.equal(fields.lsstInspProbBars.innerHTML, '');
     assert.equal(fields.lsstInspDiagnostics.innerHTML, '');
-    assert.match(ctx.rubinReportScore(item, crossMatch.v91_physics_refined), /^Flat/);
+    assert.match(ctx.rubinReportScore(item), /^Flat/);
     assert.doesNotMatch(ctx.rubinReportScore(item), /%|RRL/);
   }
   lsst.currentItem = active;
@@ -729,6 +729,97 @@ test('a Flat display has no probability bars or confidence claims and clears whe
   assert.match(text.lsstVerdictHeadline, /earlier score withheld/);
   assert.equal(fields.lsstInspProbBars.innerHTML, '');
   assert.doesNotMatch(ctx.rubinReportScore(newer), /RRL/);
+});
+
+function predictionFixture() {
+  const { ctx } = fixture();
+  const lsst = vm.runInNewContext('state.lsst', ctx);
+  const fields = { lsstVerdictCard: {}, lsstInspDiagnostics: {} };
+  const text = {};
+  ctx.document.getElementById = id => fields[id] ?? null;
+  ctx.setText = (id, value) => { text[id] = value; };
+  ctx.renderLsstCoordinates = ctx.renderLsstKnownCatalogs = ctx.renderLsstLocalTns =
+    ctx.renderLsstCutout = ctx.renderLsstActiveGraph = () => {};
+  lsst.status = { model: { is_v2: true, ens_maha_thresholds: [.96684579, 1.24233166] } };
+  const item = { dia_object_id: oid, model_stage: 'v9.1', n_valid_obs: 20, top_class: 'AGN',
+    top_prob: .93844, conformal_set_95: ['SNII'], probabilities: { AGN: .93844, SNII: .06156 },
+    top_class_plasticc: 'SNII', top_prob_plasticc: .99995, conformal_set_95_plasticc: ['SNII'],
+    probabilities_plasticc: { SNII: .99995, AGN: .00005 }, is_ood_95: false, is_ood_99: false };
+  return { ctx, lsst, fields, text, item };
+}
+
+test('a top class excluded by its prediction set always requires review, even with one alternative', () => {
+  const { ctx, fields, text, item } = predictionFixture();
+  for (const cset of [['SNII'], ['SNII', 'SNIa']]) {
+    const row = { ...item, conformal_set_95: cset };
+    ctx.renderLsstInspector(row);
+    assert.match(fields.lsstVerdictCard.className, /verdict-ambiguous/);
+    assert.match(text.lsstVerdictHeadline, /Review.*AGN.*93\.8%/);
+    assert.match(text.lsstVerdictDetail, /Nominal 95% set.*SNII.*AGN is outside/);
+    assert.match(ctx.rubinReportScore(row), /sky-rate.*AGN.*93\.8%.*SNII.*AGN is outside/);
+  }
+});
+
+test('switching prior keeps the headline, report and selected prediction set together', () => {
+  const { ctx, lsst, fields, text, item } = predictionFixture();
+  lsst.priorMode = 'plasticc';
+  ctx.renderLsstInspector(item);
+  assert.match(text.lsstInspPriorLabel, /v9\.1.*Balanced/);
+  assert.match(text.lsstVerdictHeadline, /SNII.*>99\.9%/);
+  assert.match(ctx.rubinReportScore(item), /v9\.1.*Balanced.*SNII.*>99\.9%.*Nominal 95% set · SNII/);
+  assert.doesNotMatch(ctx.rubinReportScore(item), /AGN|Review/);
+  assert.doesNotMatch(fields.lsstInspDiagnostics.innerHTML, /100%/);
+});
+
+test('empty and missing prediction sets are distinct and neither implies a distance outlier', () => {
+  const { ctx, fields, text, item, lsst } = predictionFixture();
+  lsst.status = null;
+  for (const value of [[], undefined]) {
+    const row = { ...item, conformal_set_95: value };
+    ctx.renderLsstInspector(row);
+    assert.match(text.lsstVerdictDetail, value ? /set is empty/ : /set unavailable/);
+    assert.doesNotMatch(fields.lsstVerdictCard.className, /confident|unusual/);
+    assert.doesNotMatch(fields.lsstInspDiagnostics.innerHTML, /current 95th|in-dist|NaN|0\.0000/);
+    assert.doesNotMatch(text.lsstVerdictDetail, /99th|rarer|training data/);
+  }
+});
+
+test('base distance cutoffs come from model metadata while saved flags determine the warning', () => {
+  const { ctx, fields, text, item } = predictionFixture();
+  const row = { ...item, is_class99_anomaly_candidate: true, is_ood_95: true, is_ood_99: false,
+    mahalanobis_norm_score: 1.2423, epistemic_jsd: .09, conformal_set_95: ['AGN'] };
+  ctx.renderLsstInspector(row);
+  assert.match(fields.lsstInspDiagnostics.innerHTML, /0\.967 \/ 1\.242.*1\.242 · above 95th/);
+  assert.match(text.lsstVerdictDetail, /flagged.*review/);
+  assert.doesNotMatch(text.lsstVerdictDetail, /99th/);
+  ctx.renderLsstInspector({ ...row, is_ood_99: true });
+  assert.match(text.lsstVerdictDetail, /99th percentile cutoff/);
+  assert.match(fields.lsstVerdictCard.className, /verdict-unusual/);
+  assert.doesNotMatch(fields.lsstInspDiagnostics.innerHTML, /1\.38|1\.40/);
+});
+
+test('Rubin previews and uploads label the base model and omit sparse or deferred scores', () => {
+  const { ctx } = fixture();
+  const fields = {};
+  const section = { classList: { toggle(k, value) { section[k] = value; } } };
+  ctx.document.getElementById = id => fields[id] ??= {
+    style: {}, classList: { add() {}, remove() {}, toggle() {} }, closest: () => section,
+  };
+  ctx.Plotly = ctx.window.Plotly = { react(el, traces) { el.traces = traces; } };
+  const score = { top_class: 'AGN', top_prob: .99999, probabilities: { AGN: .99999 },
+    conformal_set_95: ['AGN'], n_valid_obs: 3 };
+  ctx.renderSimLsstResults({ score });
+  assert.equal(fields.simVerdictLabel.textContent, 'Flat');
+  assert.equal(fields.simProbBars.innerHTML, '');
+  assert.equal(section.hidden, true);
+  const evolution = [3, 4, 5, 6].map(n => ({ mjd: 61000 + n, n_valid_obs: n,
+    top_class: n === 5 ? 'Flat' : 'AGN', probs: { AGN: n === 5 ? 0 : .9 } }));
+  ctx.renderSimLsstResults({ score: { ...score, n_valid_obs: 6 }, evolution });
+  assert.match(fields.simVerdictLabel.textContent, /Base model.*AGN >99\.9%/);
+  assert.match(fields.simProbBars.innerHTML, /&gt;99\.9%/);
+  assert.equal(section.hidden, false);
+  assert.deepEqual([...fields.simEvoPlot.traces[0].y], [null, .9, null, .9]);
+  assert.equal(fields.simEvoPlot.traces[0].connectgaps, false);
 });
 
 test('UTC milestones place an earlier TNS receipt first and never conflate two distinct replay samples', () => {
