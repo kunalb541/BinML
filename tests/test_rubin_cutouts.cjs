@@ -942,3 +942,88 @@ test('host comparison never exposes sparse or deferred scores', () => {
   assert.equal(ctx.rubinHostNote({ ...sc, n_valid_obs: 3 }), '');
   assert.doesNotMatch(ctx.rubinHostNote({ ...sc, without_host: { deferred: true } }), /%/);
 });
+
+function visitFixture() {
+  const env = curveFixture();
+  const { ctx, lsst, item } = env;
+  const time = 61095.10417082596, id = '170050489379455040', id2 = '170050489509478420';
+  lsst.currentItem = item;
+  const curve = {
+    dia_object_id: oid, mjd: [time, 61095.1046373645, time + 1, time + 100],
+    band: ['i', 'i', 'r', 'g'], dia_source_id: [id, id2, '99', '100'],
+    mag: [21, 22, null, 24], mag_err: [.12, .2, null, .04], mag_lim: [null, null, 23, null],
+    is_negative: [true, false, false, false], is_upper_limit: [false, false, true, false],
+    flux_njy: [-805, 516, null, null], flux_err_njy: [100, 100, null, null],
+  };
+  ctx.apiJson = async () => curve;
+  return { ...env, curve };
+}
+
+test('signed flux uses raw measurements, preserves sign and uncertainties, and never invents limits', async () => {
+  const { ctx, item, lsst, fields } = visitFixture();
+  lsst.graphUnit = 'flux';
+  await ctx.renderLsstAntaresGraph(item);
+  const { layout, traces } = fields.lsstLcPlot;
+  assert.equal(layout.yaxis.autorange, true);
+  assert.equal(layout.yaxis.zeroline, true);
+  assert.match(layout.yaxis.title.text, /nJy/);
+  assert.equal(traces.length, 1);
+  assert.deepEqual([...traces[0].y], [-805, 516]);
+  assert.deepEqual([...traces[0].error_y.array], [100, 100]);
+  assert.equal(lsst.epochPoints[0].dsid, '170050489379455040');
+  assert.match(fields.lsstNegativeFluxNote.textContent, /2 limits/);
+  lsst.graphUnit = 'mag';
+  await ctx.renderLsstAntaresGraph(item);
+  assert.equal(fields.lsstLcPlot.layout.yaxis.autorange, 'reversed');
+  assert.equal(fields.lsstLcPlot.traces.reduce((n, t) => n + t.x.length, 0), 4);
+});
+
+test('comparison requires unique exact IDs, distinct times and measured same-band 5 sigma detections', () => {
+  const { ctx } = fixture();
+  const a = { ...point, flux: 10, fluxErr: 2 };
+  const b = { ...a, flux: -15, mjd: a.mjd + 60 / 86400, dsid: '999' };
+  const pair = ctx.lsstReviewPairs([b, a])[0];
+  assert.equal(pair.first.idx, 1);
+  assert.equal(pair.second.idx, 0);
+  assert.equal(pair.strength, 5);
+  for (const changes of [{ band: 'i' }, { flux: -9.99 }, { flux: 15 }, { flux: null },
+    { fluxErr: 0 }, { fluxErr: NaN }, { mjd: a.mjd }, { mjd: a.mjd + 60.001 / 86400 },
+    { dsid: null }, { dsid: a.dsid }, { dsid: Number(a.dsid) }]) {
+    assert.equal(ctx.lsstReviewPairs([a, { ...b, ...changes }]).length, 0);
+  }
+  assert.equal(ctx.lsstReviewPairs([a, b, { ...b, band: 'z' }]).length, 0);
+});
+
+test('pair images load only on request, link to the right points and clear on range changes', async () => {
+  const { ctx, item, fields, lsst } = visitFixture();
+  const calls = [];
+  ctx.loadLsstStamp = (img, kind, id, signal, p) => calls.push({ id, kind, signal, p });
+  let selected;
+  ctx.renderLsstEpochCutout = i => { selected = i; };
+  await ctx.renderLsstAntaresGraph(item);
+  assert.equal(calls.length, 0);
+  assert.match(fields.lsstPairSummary.textContent, /40.3 s apart/);
+  fields.lsstPairReview.open = true;
+  fields.lsstPairReview.ontoggle();
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].kind, 'difference');
+  assert.equal(calls[0].id, oid);
+  assert.equal(calls[1].p.dsid, '170050489509478420');
+  fields.lsstPairOpenSecond.onclick();
+  assert.equal(selected, 1);
+  lsst.rangeMode = '30d';
+  await ctx.renderLsstAntaresGraph(item);
+  assert.equal(calls[0].signal.aborted, true);
+  assert.equal(fields.lsstPairReview.open, false);
+  assert.equal(fields.lsstPairReview.ontoggle, null);
+  assert.equal(fields.lsstPairOpenSecond.onclick, null);
+});
+
+test('a nearby visit cannot substitute for the requested difference image', async () => {
+  const { ctx, headers, img, link } = fixture();
+  headers['X-Cutout-Kind'] = 'difference';
+  headers['X-Mjd-Tai'] = String(point.mjd + 40 / 86400);
+  await ctx.loadLsstStamp(img, 'difference', oid, {}, point);
+  assert.equal(link.href, undefined);
+  assert.equal(img.src, '');
+});

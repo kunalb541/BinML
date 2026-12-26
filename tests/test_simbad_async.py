@@ -178,5 +178,7 @@ def test_sync_bad_or_incomplete_results_are_retryable(response):
                 assert issue.get("reason")
             assert await query_simbad_sync(cli, [(0, 1)] * 27) == []
             assert await query_simbad_sync(cli, [(0, 91)]) == []
+            assert await query_simbad_sync(cli, POINTS, mirror="https://invalid.test/") == []
+            assert await query_simbad_sync(cli, POINTS, mirror=[]) == []
     asyncio.run(run())
     assert calls == ["simbad.cfa.harvard.edu"]

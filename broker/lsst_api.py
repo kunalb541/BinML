@@ -1031,6 +1031,7 @@ def build_lsst_router(
     def _fluxcal_to_ab_mag_lc(dia_object_id: str, phot: Dict[str, Any]) -> Dict[str, Any]:
         """Display |difference flux| at ZP 27.5 with separate sign and 5σ limit flags."""
         from .ingest.antares_lsst import _exact_rubin_id
+        from pipeline.lsst.features_lsst import NJY_TO_FLUXCAL
         mjds = phot.get("mjd") or []
         bands = phot.get("band") or []
         fluxes = phot.get("flux_fluxcal") or phot.get("flux") or []
@@ -1060,17 +1061,21 @@ def build_lsst_router(
             if fl != 0.0 and is_det:
                 mag = 27.5 - 2.5 * math.log10(abs(fl))
                 m_err = min(5.0, 1.0857362047581294 * fe / abs(fl)) if fe > 0.0 else None
-                rows.append((mjd, b, mag, m_err, None, False, fl < 0.0, dsid))
+                flux_njy = fl / NJY_TO_FLUXCAL
+                error_njy = fe / NJY_TO_FLUXCAL
+                rows.append((mjd, b, mag, m_err, None, False, fl < 0.0, dsid,
+                             flux_njy if math.isfinite(flux_njy) else None,
+                             error_njy if 0 < error_njy < math.inf else None))
             elif fe > 0.0:
                 m_lim = 27.5 - 2.5 * math.log10(5.0 * fe)
-                rows.append((mjd, b, None, None, m_lim, True, False, dsid))
+                rows.append((mjd, b, None, None, m_lim, True, False, dsid, None, None))
         rows.sort(key=lambda x: x[0])
         return {
             "source": "rubin_converted",
             "antares_locus_id": None,
             "portal_url": f"https://lsst.fink-portal.org/{quote(str(dia_object_id), safe='')}",
             "n_points": len(rows),
-            "mjd": [round(r[0], 6) for r in rows],
+            "mjd": [r[0] for r in rows],
             "band": [r[1] for r in rows],
             "mag": [round(r[2], 4) if r[2] is not None else None for r in rows],
             "mag_err": [round(r[3], 4) if r[3] is not None else None for r in rows],
@@ -1078,6 +1083,8 @@ def build_lsst_router(
             "is_upper_limit": [r[5] for r in rows],
             "survey": ["LSST"] * len(rows),
             "is_negative": [r[6] for r in rows],
+            "flux_njy": [r[8] for r in rows],
+            "flux_err_njy": [r[9] for r in rows],
             "dia_source_id": [r[7] for r in rows],
         }
 
@@ -1086,7 +1093,7 @@ def build_lsst_router(
         dia_object_id: str,
         refresh: bool = Query(default=False, description="Bypass server cache and re-fetch live photometry from ANTARES v2"),
     ):
-        """Rubin difference photometry. Magnitudes use absolute flux, is_negative records sign."""
+        """Rubin DIA photometry. flux_njy is signed, with nulls for limits and unavailable measurements."""
         if not _is_safe_oid(dia_object_id):
             raise HTTPException(status_code=400, detail="Invalid dia_object_id format")
         ev = store.get_alert(dia_object_id)

@@ -127,7 +127,7 @@ class RubinStamps:
             key = (point.band, round(point.mjd, 6))
             by_time[key] = point if key not in by_time else None
         for i in missing:
-            point = by_time.get((curve["band"][i], curve["mjd"][i]))
+            point = by_time.get((curve["band"][i], round(curve["mjd"][i], 6)))
             if point is None or point.flux is None:
                 continue
             if ((point.flux < 0) == curve["is_negative"][i] and

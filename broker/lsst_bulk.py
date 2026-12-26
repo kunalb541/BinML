@@ -11,7 +11,7 @@ import httpx
 from .catalogs import capture_failure, summarize_xmatch
 from .gaia_async import query_gaia_async
 from .lsst_retries import _current, _save, pause_vsx
-from .simbad_async import SYNC_LIMIT, submit_simbad, poll_simbad, delete_simbad, query_simbad_sync
+from .simbad_async import SYNC_LIMIT, SYNC_MIRRORS, submit_simbad, poll_simbad, delete_simbad, query_simbad_sync
 from .vsx_archive import fetch_tile, match_tile
 
 LOG = logging.getLogger(__name__)
@@ -117,14 +117,23 @@ def _simbad_pause(now, issue, operation):
     return pause
 
 
-def _simbad_backoff(store, jobs, now, size, issue, operation):
+def _simbad_backoff(store, jobs, now, size, issue, operation, *, mirror=None):
     # A dense field, bad query or expired job must not monopolize the queue.
     # A failed submission can also be service-wide, so pause the provider.
     if issue:
         now = max(now, int(time.time()))
     counts = store._exec_write(lambda c: _save(c, jobs, {}, now, bulk=True))
     next_size = max(10, size // 2)
-    store.set_state(_SIM_JOB, dict(_simbad_pause(now, issue, operation), size=next_size))
+    state = dict(_simbad_pause(now, issue, operation), size=next_size)
+    if mirror is not None:
+        # Keep the shared pause. Only a service outage changes the next
+        # endpoint. After all sync mirrors fail, resume Harvard job creation.
+        reason = issue.get("reason", "")
+        if reason in ("timeout", "network") or reason.startswith("http_5"):
+            mirror = {"Harvard": "IDIA", "IDIA": "CDS"}.get(mirror)
+        if mirror is not None:
+            state.update(mode="sync", mirror=mirror)
+    store.set_state(_SIM_JOB, state)
     return counts["failed"]
 
 
@@ -132,6 +141,7 @@ async def _simbad(store, client, live, now):
     state = store.get_state(_SIM_JOB, {})
     job = state.get("id")
     size = min(80, max(10, int(state.get("size", 80))))
+    mirror = None
     outcome, repaired, rotated = "idle", 0, 0
     if now < state.get("until", 0):
         outcome = "cooldown"
@@ -168,14 +178,15 @@ async def _simbad(store, client, live, now):
         size = min(size, SYNC_LIMIT)
         jobs = _due(store, "SIMBAD", size)
         if jobs:
+            mirror = next((m for m in SYNC_MIRRORS if m == state.get("mirror")), "Harvard")
             with capture_failure() as issue:
-                answers = await query_simbad_sync(client, [_coords(j) for j in jobs])
+                answers = await query_simbad_sync(client, [_coords(j) for j in jobs], mirror=mirror)
             if len(answers) == len(jobs):
                 repaired = _apply(store, jobs, answers)
-                store.set_state(_SIM_JOB, dict(mode="sync", size=min(SYNC_LIMIT, size * 2)))
+                store.set_state(_SIM_JOB, dict(mode="sync", mirror=mirror, size=min(SYNC_LIMIT, size * 2)))
                 outcome = "completed"
             else:
-                rotated = _simbad_backoff(store, jobs, now, size, issue, "sync")
+                rotated = _simbad_backoff(store, jobs, now, size, issue, "sync", mirror=mirror)
                 outcome = "failed"
     else:
         jobs = _due(store, "SIMBAD", size)
@@ -190,6 +201,8 @@ async def _simbad(store, client, live, now):
                 rotated = _simbad_backoff(store, jobs, now, size, issue, "submit")
                 outcome = "failed"
     stats = dict(state=outcome, repaired=repaired, rotated=rotated, batch_limit=size)
+    if mirror is not None:
+        stats["mirror"] = mirror
     current = store.get_state(_SIM_JOB, {})
     remaining = current.get("until", 0) - max(now, int(time.time()))
     if remaining > 0:

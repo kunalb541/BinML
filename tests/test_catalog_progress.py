@@ -375,6 +375,89 @@ def test_sync_simbad_keeps_failure_retryable_and_limits_next_query(store, monkey
     asyncio.run(run())
 
 
+def test_simbad_rotates_after_sync_outage_and_persists_working_mirror(tmp_path, monkeypatch):
+    path = tmp_path / "mirrors.db"
+    now = 1900000000
+    monkeypatch.setattr(time, "time", lambda: now)
+    calls = []
+    metadata = [{"name": n} for n in ("main_id", "otype", "ra", "dec")]
+
+    def respond(req):
+        calls.append(req.url.host)
+        assert req.method == "GET" and req.url.scheme == "https"
+        assert req.url.path == "/simbad/sim-tap/sync"
+        if len(calls) == 1:
+            raise httpx.ConnectTimeout("private")
+        if len(calls) == 2:
+            return httpx.Response(503, headers={"Retry-After": "800"})
+        assert req.url.host == "simbad.cds.unistra.fr"
+        return httpx.Response(200, json={"metadata": metadata,
+                                        "data": [["RR TEST", "RR*", 11, 22]] if len(calls) == 3 else []})
+
+    async def run():
+        nonlocal now
+        with closing(LSSTAlertStore(path)) as db:
+            # Old sync state, including an untrusted mirror value, must
+            # still resolve to a fixed endpoint without exposing that value.
+            db.set_state(bulk._SIM_JOB, dict(mode="sync", mirror="https://invalid.test/private"))
+            for i in (1, 2):
+                _queue(db, i, "SIMBAD")
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            for i, (mirror, delay) in enumerate((("Harvard", 300), ("IDIA", 800)), 1):
+                with closing(LSSTAlertStore(path)) as db:
+                    _, stats = await bulk._simbad(db, client, [], now)
+                    assert stats["mirror"] == mirror and stats["rotated"] == 2
+                    assert stats["retry_after_seconds"] == delay and "private" not in str(stats)
+                    assert len(calls) == i
+                now += delay - 1
+                with closing(LSSTAlertStore(path)) as db:
+                    assert (await bulk._simbad(db, client, [], now))[1]["state"] == "cooldown"
+                    assert len(calls) == i
+                now += 1
+            with closing(LSSTAlertStore(path)) as db:
+                _, stats = await bulk._simbad(db, client, [], now)
+                assert stats["mirror"] == "CDS" and stats["repaired"] == 2
+                hit, miss = [db.get_enrich_payload(k)["matches"][0] for k in ("1", "2")]
+                assert hit["matched"] and hit["match_name"] == "RR TEST" and not miss["matched"]
+                for row in (hit, miss):
+                    assert row["post_score"] and row["provider"] == "SIMBAD CDS"
+                    assert row["raw"]["mirror"] == "https://simbad.cds.unistra.fr/simbad/sim-tap/sync"
+                assert db.get_alert("1")["probabilities"] == _SCORE["probabilities"]
+            with closing(LSSTAlertStore(path)) as db:
+                _queue(db, 3, "SIMBAD")
+                assert (await bulk._simbad(db, client, [], now))[1]["repaired"] == 1
+        assert calls == ["simbad.cfa.harvard.edu", "simbad.idia.ac.za",
+                         "simbad.cds.unistra.fr", "simbad.cds.unistra.fr"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("status", [200, 302, 429, 502])
+def test_last_simbad_mirror_only_returns_to_async_on_outage(store, status):
+    store.set_state(bulk._SIM_JOB, dict(mode="sync", mirror="CDS"))
+    _queue(store, 1, "SIMBAD")
+    calls = []
+
+    def respond(req):
+        calls.append(req.url.host)
+        return httpx.Response(status, text="invalid", headers={"Location": "https://invalid.test/"})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond), follow_redirects=True) as client:
+            _, stats = await bulk._simbad(store, client, [], int(time.time()))
+            assert stats["state"] == "failed" and stats["mirror"] == "CDS"
+            assert calls == ["simbad.cds.unistra.fr"]
+            saved = store.get_state(bulk._SIM_JOB)
+            assert saved["until"] > time.time()
+            if status == 502:
+                assert "mode" not in saved and "mirror" not in saved
+            else:
+                assert saved["mode"] == "sync" and saved["mirror"] == "CDS"
+            assert store.get_enrich_payload("1")["matches"][0]["status"] == "error"
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("failure,delay,host", [
     (httpx.ReadTimeout("private"), 300, "vizier.idia.ac.za"),
     (httpx.Response(503, headers={"Retry-After": "900"}), 900, "vizier.idia.ac.za"),

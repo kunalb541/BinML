@@ -1,4 +1,4 @@
-"""One step at a time for an independently scheduled Harvard SIMBAD TAP job."""
+"""Harvard SIMBAD jobs and bounded synchronous queries on known TAP mirrors."""
 from __future__ import annotations
 
 import asyncio
@@ -9,11 +9,12 @@ from typing import Optional, Sequence
 
 import httpx
 
-from .catalogs import _check_status, record_failure
+from .catalogs import SIMBAD_TAP_URLS, _check_status, record_failure
 from .db import angular_sep_deg
 
 _BASE = "https://simbad.cfa.harvard.edu/simbad/sim-tap/async"
-_SYNC = "https://simbad.cfa.harvard.edu/simbad/sim-tap/sync"
+# A persisted name can select a service but can never supply a request URL.
+SYNC_MIRRORS = {"Harvard": SIMBAD_TAP_URLS[0], "IDIA": SIMBAD_TAP_URLS[1], "CDS": SIMBAD_TAP_URLS[2]}
 # Stay below a 4 KiB query URL while allowing a backlog to shrink during
 # full 20-object scoring cycles.
 SYNC_LIMIT = 26
@@ -94,7 +95,7 @@ async def submit_simbad(client: httpx.AsyncClient, coords: _COORDS) -> Optional[
     return match.group(1) if match else None
 
 
-def _matches(payload, targets, mirror=_BASE):
+def _matches(payload, targets, mirror=_BASE, provider="SIMBAD Harvard"):
     _check_status(payload)
     rows = payload["data"]
     if not isinstance(rows, list) or len(rows) > _LIMIT:
@@ -124,7 +125,7 @@ def _matches(payload, targets, mirror=_BASE):
 
     output = []
     for group in groups:
-        match = dict(catalog="SIMBAD", provider="SIMBAD Harvard", status="ok",
+        match = dict(catalog="SIMBAD", provider=provider, status="ok",
                      matched=bool(group), raw={"mirror": mirror})
         if group:
             sep, name, otype, ra, dec = min(group)
@@ -136,10 +137,11 @@ def _matches(payload, targets, mirror=_BASE):
     return output
 
 
-async def query_simbad_sync(client: httpx.AsyncClient, coords: _COORDS) -> list[dict]:
+async def query_simbad_sync(client: httpx.AsyncClient, coords: _COORDS, *, mirror="Harvard") -> list[dict]:
     """One small TAP query instead of a new async job, after the scheduler's pause."""
     async def read(targets):
-        async with client.stream("GET", _SYNC, params=_params(targets), timeout=_SYNC_TIMEOUT,
+        endpoint = SYNC_MIRRORS[mirror]
+        async with client.stream("GET", endpoint, params=_params(targets), timeout=_SYNC_TIMEOUT,
                                  follow_redirects=False) as resp:
             if resp.status_code != 200:
                 record_failure(response=resp)
@@ -154,7 +156,7 @@ async def query_simbad_sync(client: httpx.AsyncClient, coords: _COORDS) -> list[
             payload = json.loads(body)
             if not isinstance(payload, dict) or not payload.get("metadata"):
                 raise ValueError("Missing SIMBAD projection")
-            return _matches(payload, targets, _SYNC)
+            return _matches(payload, targets, endpoint, "SIMBAD " + mirror)
 
     try:
         if len(coords) > SYNC_LIMIT:

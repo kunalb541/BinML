@@ -2592,3 +2592,21 @@ a.epoch-stamp-frame[href]:hover {
   .meta-chip { border-right: none; border-bottom: 1px solid var(--border); flex: 1 1 50%; padding-left: 14px; }
   .search-wrap input[type="text"] { width: 200px; }
 }
+
+/* Side-by-side Rubin difference images, requested only when opened. */
+.visit-review {
+  margin: 10px 0;
+  border: 1px solid rgba(148,163,184,.22);
+  border-radius: 8px;
+  font-size: 12px;
+}
+.visit-review summary { padding: 10px 12px; cursor: pointer; color: var(--text-muted); }
+.visit-review summary:hover, .visit-review[open] summary { color: var(--text); }
+.visit-body { padding: 2px 12px 12px; }
+.visit-header { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.visit-header select { max-width: 100%; font-size: 12px; }
+.visit-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; max-width: 480px; margin: 12px auto; }
+.visit-grid > div { text-align: center; }
+.visit-grid .epoch-stamp-frame { max-width: 156px; margin: 0 auto 6px; }
+.visit-grid .btn { max-width: 100%; padding: 5px; white-space: normal; font-size: 11px; overflow-wrap: anywhere; }
+.visit-body p { margin: 0; font-size: 12px; }

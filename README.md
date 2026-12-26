@@ -207,7 +207,9 @@ out of the public tree; the `pipeline` modules underneath them are what run. See
 
 ## Bramhaand and the research pipelines
 
-### 1. [Bramhaand](https://www.bramhaand.com/) · Broker v2.43.4 · Dashboard v5.13.6
+### 1. [Bramhaand](https://www.bramhaand.com/) · Broker v2.43.5 · Dashboard v5.14.0
+
+In the Rubin light curve, **Signed flux** shows which detections are brighter or fainter than the template. Expand **Compare** when available to inspect opposite residuals in the same band within a minute. The comparison leaves model scores unchanged.
 
 | Track | Data on the public site | Where to check |
 | --- | --- | --- |

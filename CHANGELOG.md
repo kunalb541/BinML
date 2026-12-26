@@ -1,5 +1,11 @@
 # Changelog
 
+## Bramhaand v2.43.5 · 26 December 2026
+
+- Inspect signed Rubin difference flux and its uncertainty in nJy. AB magnitude remains the default view.
+- Compare exact visits with opposite residuals on demand. Verify image times within 0.1 seconds and keep the selected source ID through view changes.
+- Retry SIMBAD through a known mirror on a later cycle after a service outage and cooldown. Keep incomplete responses queued.
+
 ## Bramhaand v2.43.4 · 26 December 2026
 
 - Show when the leading class and combined Galactic or extragalactic scores disagree. Flag close conflicting stellar or active nucleus evidence on current objects.

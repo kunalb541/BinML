@@ -145,3 +145,33 @@ def test_tokenizer_preserves_signed_flux_and_source_provenance(route):
     assert data["dia_source_id"] == [str(SID)]
     assert data["is_negative"] == [True]
     assert data["is_upper_limit"] == [False]
+
+
+def test_native_signed_njy_sorted_and_magnitude_only_is_not_assumed_positive():
+    mag_only = alert(mjd=61092.0, flux=None, sid=SID+1)
+    limit = alert(mjd=61093.0, flux=None, sid=SID+2)
+    limit["properties"].update(ant_mag=None, ant_maglim=24.1)
+    first = alert()
+    missing_err = alert(mjd=61091.0, flux=750.0, sid=SID+3)
+    missing_err["properties"].pop("lsst_diaSource_psfFluxErr")
+    data = fetch([limit, mag_only, first, missing_err], dia_object_id=str(OID))
+    assert data["mjd"][0] == first["mjd"]
+    assert data["flux_njy"] == [-205074.53125, 750.0, None, None]
+    assert data["flux_err_njy"] == [1000.173828125, None, None, None]
+    assert data["is_upper_limit"] == [False, False, False, True]
+
+
+def test_local_flux_in_njy_preserves_exact_visit_time_and_skips_limits(route):
+    from pipeline.lsst.features_lsst import NJY_TO_FLUXCAL
+    client, _, phot, _, _ = route
+    phot.update(
+        mjd=[61095.1046373645, 61095.10417082596, 61096], band=["i"]*3,
+        flux_fluxcal=[107.3147, -164.5684, 42], flux_err_fluxcal=[20.8145, 20.4409, 3],
+        detected=[True, True, False], dia_source_id=[SID+1, SID, None], point_dia_object_id=[OID]*3,
+    )
+    data = client.get(PATH).json()
+    assert data["mjd"] == sorted(phot["mjd"])
+    assert data["dia_source_id"] == [str(SID), str(SID+1), None]
+    assert data["flux_njy"][:2] == pytest.approx([-164.5684/NJY_TO_FLUXCAL, 107.3147/NJY_TO_FLUXCAL])
+    assert data["flux_err_njy"][:2] == pytest.approx([20.4409/NJY_TO_FLUXCAL, 20.8145/NJY_TO_FLUXCAL])
+    assert data["flux_njy"][2] is data["flux_err_njy"][2] is None

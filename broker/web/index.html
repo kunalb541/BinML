@@ -19,7 +19,7 @@
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" defer></script>
   <script src="https://aladin.cds.unistra.fr/AladinLite/api/v3/latest/aladin.js" defer></script>
-  <link rel="stylesheet" href="/static/styles.css?v=4.9" />
+  <link rel="stylesheet" href="/static/styles.css?v=4.10" />
 </head>
 <body>
   <div class="sky-backdrop" aria-hidden="true"></div>
@@ -318,13 +318,17 @@
                 <span class="graph-source-note" id="lsstGraphSourceNote">From ANTARES</span>
                 <span class="domain-pill hidden" id="lsstGraphDomainBadge">—</span>
                 <span class="obs-count-pill mono" id="lsstObsCountBadge">—</span>
+                <div class="seg-group" id="lsstUnits" role="group" aria-label="Light curve units">
+                  <button type="button" class="seg-btn active" data-lsst-unit="mag" aria-pressed="true">AB mag</button>
+                  <button type="button" class="seg-btn" data-lsst-unit="flux" aria-pressed="false" title="Plot measured difference flux in nanojanskys">Signed flux</button>
+                </div>
                 <div class="seg-group" id="lsstRangeTabs">
                   <button class="seg-btn active" data-lsst-range="full">Full history</button>
                   <button class="seg-btn" data-lsst-range="30d">Last 30d</button>
                 </div>
               </div>
               <div class="plot-tools" id="lsstAntaresPlotTools">
-                <button class="chip-toggle active" id="btnLsstAntaresErrBars" title="Toggle ±1σ magnitude error bars">±1σ</button>
+                <button class="chip-toggle active" id="btnLsstAntaresErrBars" title="Toggle ±1σ measurement errors">±1σ</button>
                 <button class="chip-toggle chip-icon-btn" id="btnLsstGraphRefresh" aria-label="Refresh light curve from ANTARES" title="Refresh light curve from ANTARES">
                   <svg class="ico ico-xs" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7M13.5 2.5v2.6h-2.6"/>
@@ -335,6 +339,32 @@
 
             <div id="lsstLcPlot" class="plot-box plot-box-lg"></div>
             <p class="muted hidden" id="lsstNegativeFluxNote">Diamonds mark negative difference flux. Open triangles mark upper limits.</p>
+            <details id="lsstPairReview" class="visit-review hidden">
+              <summary id="lsstPairSummary">Compare visits</summary>
+              <div class="visit-body">
+                <div class="visit-header">
+                  <span id="lsstPairTitle" class="mono"></span>
+                  <select id="lsstPairSelect" class="hidden" aria-label="Choose visit pair"></select>
+                </div>
+                <div class="visit-grid">
+                  <div>
+                    <a class="epoch-stamp-frame" target="_blank" rel="noopener">
+                      <img id="lsstPairFirst" class="pixelated-stamp" alt="Earlier difference image" />
+                      <span class="obs-cutout-fallback">Loading…</span>
+                    </a>
+                    <button type="button" class="btn btn-ghost btn-sm mono" id="lsstPairOpenFirst"></button>
+                  </div>
+                  <div>
+                    <a class="epoch-stamp-frame" target="_blank" rel="noopener">
+                      <img id="lsstPairSecond" class="pixelated-stamp" alt="Later difference image" />
+                      <span class="obs-cutout-fallback">Loading…</span>
+                    </a>
+                    <button type="button" class="btn btn-ghost btn-sm mono" id="lsstPairOpenSecond"></button>
+                  </div>
+                </div>
+                <p class="muted">Both detections are at least 5σ from zero in the same band. Opposite signs can come from subtraction errors. Each image has its own brightness scale.</p>
+              </div>
+            </details>
 
             <!-- In-Flow Per-Epoch Rubin Cutout Strip (click button below graph OR any point on graph; zero floating elements) -->
             <div class="epoch-cutout-hint hidden" id="lsstEpochCutoutHint">
@@ -1030,6 +1060,6 @@
   </div>
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=5.13.6" defer></script>
+  <script src="/static/app.js?v=5.14.0" defer></script>
 </body>
 </html>

@@ -803,7 +803,9 @@ def fetch_antares_magnitude_lightcurve(
                 if mag_lim is None:
                     continue
             object_ids.add(oid)
-            rows.append((mjd, band, mag, mag_err, mag_lim, mag is None, negative, dsid))
+            # Preserve the measured PSF flux. ant_mag alone loses the residual sign.
+            rows.append((mjd, band, mag, mag_err, mag_lim, mag is None, negative, dsid,
+                         flux if mag is not None else None, err if flux is not None and mag is not None else None))
         if len(object_ids) > 1:
             raise ValueError("Select a specific Rubin diaObjectId for this mixed ANTARES locus")
         rows.sort(key=lambda x: x[0])
@@ -813,13 +815,15 @@ def fetch_antares_magnitude_lightcurve(
             "antares_locus_id": lid,
             "portal_url": f"https://antares.noirlab.edu/loci/{lid_q}",
             "n_points": len(rows),
-            "mjd": [round(r[0], 6) for r in rows],
+            "mjd": [r[0] for r in rows],
             "band": [r[1] for r in rows],
             "mag": [round(r[2], 4) if r[2] is not None else None for r in rows],
             "mag_err": [round(r[3], 4) if r[3] is not None else None for r in rows],
             "mag_lim": [round(r[4], 4) if r[4] is not None else None for r in rows],
             "is_upper_limit": [r[5] for r in rows],
             "is_negative": [r[6] for r in rows],
+            "flux_njy": [r[8] for r in rows],
+            "flux_err_njy": [r[9] for r in rows],
             "survey": ["LSST"] * len(rows),
             "dia_source_id": [r[7] for r in rows],
         }

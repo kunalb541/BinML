@@ -266,6 +266,7 @@ const state = {
     rangeMode: 'full',
     graphSource: 'antares',
     antaresShowErr: true,
+    graphUnit: 'mag',
     antaresCache: {},
     cutoutMode: 'sky',
     previewVisit: null,
@@ -3344,7 +3345,7 @@ async function loadLsstStamp(img, kind, oid, signal, point = null, preview = nul
     if (res.headers.get('X-Cutout-Kind') !== kind ||
         !source || !/^[ugrizy]$/.test(band) || !Number.isFinite(mjd) || mjd <= 0 ||
         (expected && (id !== source || band !== expected.band || !Number.isFinite(expected.mjd) ||
-          Math.abs(mjd - expected.mjd) > 60 / 86400))) {
+          Math.abs(mjd - expected.mjd) > 0.1 / 86400))) {
       throw Error();
     }
     const blob = await res.blob();
@@ -3716,7 +3717,9 @@ function renderLsstEpochCutout(epochIdx, { reuseStamps = false } = {}) {
   const magTxt = Number.isFinite(pt.mag)
     ? `AB mag of |ΔF| ${pt.mag.toFixed(3)}${Number.isFinite(pt.err) && pt.err > 0 ? ` ± ${pt.err.toFixed(3)}` : ''}`
     : 'Detection';
-  setText('lsstEpochMag', pt.negative ? `${magTxt} · Negative residual` : magTxt);
+  const fluxText = Number.isFinite(pt.flux) ? ' · ' + pt.flux.toFixed(2) +
+    (pt.fluxErr > 0 ? ' ± ' + pt.fluxErr.toFixed(2) : '') + ' nJy' : '';
+  setText('lsstEpochMag', magTxt + fluxText + (pt.negative ? ' · Negative residual' : ''));
   setText('lsstEpochSourceId', pt.dsid ? `diaSourceId ${pt.dsid}` : '');
   setText('lsstEpochCounter', `${epochIdx + 1} / ${pts.length}`);
 
@@ -4016,12 +4019,95 @@ async function renderLsstProbCurve(item) {
 
 }
 
+// For each detection, compare the nearest earlier opposite sign in its own band.
+// No magnitude inversion or estimated error enters the 5-sigma check.
+function lsstReviewPairs(points) {
+  const seen = new Set(), repeated = new Set(), last = new Map(), pairs = [];
+  for (const p of points) {
+    if (seen.has(p.dsid)) repeated.add(p.dsid);
+    seen.add(p.dsid);
+  }
+  const sorted = points.map((p, idx) => ({ ...p, idx })).sort((a, b) => a.mjd - b.mjd);
+  for (const p of sorted) {
+    if (!lsstSourceId(p.dsid) || repeated.has(p.dsid) || !/^[ugrizy]$/.test(p.band) ||
+        !Number.isFinite(p.mjd) || !Number.isFinite(p.flux) ||
+        !Number.isFinite(p.fluxErr) || p.fluxErr <= 0) continue;
+    const snr = p.flux / p.fluxErr;
+    if (!Number.isFinite(snr) || Math.abs(snr) < 5) continue;
+    const other = last.get(p.band + (snr < 0 ? '+' : '-'));
+    const current = { ...p, snr };
+    if (other && p.mjd > other.mjd && p.mjd <= other.mjd + 60 / 86400) {
+      pairs.push({ first: other, second: current, seconds: 86400 * (p.mjd - other.mjd),
+        strength: Math.min(Math.abs(snr), Math.abs(other.snr)) });
+    }
+    last.set(p.band + (snr < 0 ? '-' : '+'), current);
+  }
+  return pairs.sort((a, b) => b.strength - a.strength);
+}
+
+function clearLsstVisitReview() {
+  const panel = document.getElementById('lsstPairReview');
+  if (!panel) return;
+  state.lsst.pairAbort?.abort();
+  state.lsst.pairAbort = null;
+  panel.ontoggle = null;
+  panel.open = false;
+  panel.classList.add('hidden');
+  for (const suffix of ['First', 'Second']) {
+    const img = document.getElementById('lsstPair' + suffix);
+    if (img?.parentElement) clearLsstImage(img, '');
+    const button = document.getElementById('lsstPairOpen' + suffix);
+    if (button) button.onclick = null;
+  }
+  const select = document.getElementById('lsstPairSelect');
+  if (select) select.onchange = null;
+}
+
+function showLsstVisitReview(oid, points) {
+  const panel = document.getElementById('lsstPairReview');
+  const select = document.getElementById('lsstPairSelect');
+  if (!panel || !select || !lsstSourceId(oid)) return;
+  const pairs = lsstReviewPairs(points);
+  if (!pairs.length) return;
+  const describe = pair => pair.first.band + ' band · ' + pair.seconds.toFixed(1) + ' s apart';
+  setText('lsstPairSummary', pairs.length === 1
+    ? 'Compare opposite signs · ' + describe(pairs[0])
+    : 'Compare ' + pairs.length + ' visit pairs with opposite signs');
+  select.innerHTML = pairs.map((p, i) => '<option value="' + i + '">' + (i + 1) +
+    ' · MJD ' + p.first.mjd.toFixed(5) + ' · ' + p.first.band + '</option>').join('');
+  select.value = '0';
+  select.classList.toggle('hidden', pairs.length === 1);
+  const current = () => state.lsst.selectedOid === oid && state.lsst.epochPoints === points;
+  const load = () => {
+    state.lsst.pairAbort?.abort();
+    const pair = pairs[Number(select.value)];
+    if (!panel.open || !current() || !pair) return;
+    const ctrl = new AbortController();
+    state.lsst.pairAbort = ctrl;
+    setText('lsstPairTitle', 'Difference images · ' + describe(pair));
+    for (const [suffix, pt] of [['First', pair.first], ['Second', pair.second]]) {
+      const button = document.getElementById('lsstPairOpen' + suffix);
+      button.textContent = (pt.snr > 0 ? '+' : '') + pt.snr.toFixed(2) + 'σ · MJD ' + pt.mjd.toFixed(6);
+      button.title = 'Inspect observation ' + pt.dsid;
+      button.onclick = () => {
+        if (!current() || ctrl.signal.aborted) return;
+        renderLsstEpochCutout(pt.idx);
+      };
+      const img = document.getElementById('lsstPair' + suffix);
+      loadLsstStamp(img, 'difference', oid, ctrl.signal, pt);
+    }
+  };
+  panel.ontoggle = select.onchange = load;
+  panel.classList.remove('hidden');
+}
+
 async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
   const plotEl = document.getElementById('lsstLcPlot');
   if (!item || !plotEl) return;
 
   const oid = String(item.dia_object_id || '');
   const refBtn = document.getElementById('btnLsstGraphRefresh');
+  clearLsstVisitReview();
   document.getElementById('lsstNegativeFluxNote')?.classList.add('hidden');
   setText('lsstGraphSourceNote', '');
   setText('lsstObsCountBadge', '');
@@ -4097,6 +4183,8 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
   const isUls = data.is_upper_limit || [];
   const dsids = data.dia_source_id || [];
   const negatives = data.is_negative || [];
+  const fluxMode = state.lsst.graphUnit === 'flux';
+  const fluxes = data.flux_njy || [], fluxErrors = data.flux_err_njy || [];
   const source = data.source === 'rubin_converted' ? 'Stored photometry' : 'ANTARES';
   setText('lsstGraphSourceNote', source);
 
@@ -4112,26 +4200,29 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
   const byBand = {};
   const visMjds = [];
   const epochPts = [];
-  let visPts = 0;
+  let visPts = 0, omitted = 0;
   for (let i = 0; i < mjds.length; i++) {
     const m = Number(mjds[i]);
-    if (!Number.isFinite(m) || m < minWindowMjd) continue;
+    if (mjds[i] == null || !Number.isFinite(m) || m < minWindowMjd) continue;
     const b = String(bands[i] || '').toLowerCase();
+    if (!/^[ugrizy]$/.test(b)) continue;
+    const flux = fluxes[i], fluxErr = fluxErrors[i];
+    if (fluxMode && (isUls[i] || !Number.isFinite(flux))) { omitted++; continue; }
     if (!byBand[b]) byBand[b] = { dx: [], dy: [], de: [], du: [], symbol: [], ux: [], uy: [], uu: [] };
     const taiDate = mjdToIso(m).slice(0, 10);  // Keep the Rubin MJD time scale.
     if (!isUls[i] && mags[i] != null && Number.isFinite(Number(mags[i]))) {
       const magV = Number(mags[i]);
       const errV = Number(errs[i] ?? 0);
       const dsidV = lsstSourceId(dsids[i]);
-      const negative = negatives[i] === true;
+      const negative = Number.isFinite(flux) ? flux < 0 : negatives[i] === true;
       const epIdx = epochPts.length;
-      epochPts.push({ mjd: m, taiDate, band: b, mag: magV, err: errV, dsid: dsidV, negative });
+      epochPts.push({ mjd: m, taiDate, band: b, mag: magV, err: errV, dsid: dsidV, negative, flux, fluxErr });
       byBand[b].dx.push(m);
-      byBand[b].dy.push(magV);
-      byBand[b].de.push(errV);
+      byBand[b].dy.push(fluxMode ? flux : magV);
+      byBand[b].de.push(fluxMode ? (Number.isFinite(fluxErr) && fluxErr > 0 ? fluxErr : null) : errV);
       byBand[b].symbol.push(negative ? 'diamond' : 'circle');
       byBand[b].du.push([taiDate, epIdx, dsidV ? 'Check images' : 'No source ID',
-        negative ? 'Negative residual · AB mag of |ΔF|' : 'AB mag of |ΔF|']);
+        fluxMode ? 'ΔF (nJy)' : negative ? 'Negative residual · AB mag of |ΔF|' : 'AB mag of |ΔF|']);
       visMjds.push(m);
       visPts += 1;
     } else if (lims[i] != null && Number.isFinite(Number(lims[i]))) {
@@ -4143,13 +4234,21 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
     }
   }
   state.lsst.epochPoints = epochPts;
+  showLsstVisitReview(oid, epochPts);
   // A range change reindexes detections. Only restore the same verified observation.
   const selected = state.lsst.selectedEpoch;
   const restoreIdx = selected?.oid === oid ? epochPts.findIndex(pt =>
     pt.dsid === selected.dsid && pt.band === selected.band && pt.mjd === selected.mjd) : -1;
   if (restoreIdx < 0) resetLsstEpochCutout();
   const hasNegative = epochPts.some(pt => pt.negative);
-  document.getElementById('lsstNegativeFluxNote')?.classList.toggle('hidden', !hasNegative);
+  const note = document.getElementById('lsstNegativeFluxNote');
+  if (note) {
+    note.textContent = fluxMode
+      ? 'Values below zero are fainter than the template.' +
+        (omitted ? ' ' + omitted + ' limits or points without signed flux are available in AB mag.' : '')
+      : 'Diamonds mark negative difference flux. Open triangles mark upper limits.';
+    note.classList.toggle('hidden', !hasNegative && !(fluxMode && omitted));
+  }
 
   // Detect authentic Rubin seasonal gaps (>= 60 days between consecutive epochs)
   const gapShapes = [];
@@ -4208,7 +4307,8 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
   if (!traces.length) {
     Plotly.react(plotEl, [], {
       paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)', font: PLOTLY_FONT,
-      annotations: [{ text: rangeMode === '30d' ? 'No observations in the last 30 days — switch to Full history' : 'No photometry available for this object', showarrow: false, font: { color: '#9CA3B2', size: 12 } }],
+      annotations: [{ text: fluxMode && omitted ? 'No signed flux in this range · switch to AB mag' :
+        rangeMode === '30d' ? 'No observations in the last 30 days — switch to Full history' : 'No photometry available for this object', showarrow: false, font: { color: '#9CA3B2', size: 12 } }],
     }, { displayModeBar: false, responsive: true });
     return;
   }
@@ -4220,7 +4320,9 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
     font: PLOTLY_FONT,
     hoverlabel: PLOTLY_HOVERLABEL,
     xaxis: makeObsidianAxis('MJD (TAI)', { tickformat: '.1f', separatethousands: false }),
-    yaxis: makeObsidianAxis('AB magnitude of |ΔF|', { autorange: 'reversed' }),
+    yaxis: fluxMode
+      ? makeObsidianAxis('Difference flux (nJy)', { autorange: true, zeroline: true, zerolinecolor: '#708198' })
+      : makeObsidianAxis('AB magnitude of |ΔF|', { autorange: 'reversed' }),
     shapes: gapShapes,
     annotations: gapAnnots,
     legend: {
@@ -5171,6 +5273,17 @@ function wireEvents() {
   });
 
   // ANTARES Light Curve controls (Full history / Last 30d, ±1σ, Refresh)
+  document.querySelectorAll('#lsstUnits .seg-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.lsst.graphUnit = b.dataset.lsstUnit;
+      document.querySelectorAll('#lsstUnits .seg-btn').forEach((x) => {
+        const active = x.dataset.lsstUnit === state.lsst.graphUnit;
+        x.classList.toggle('active', active);
+        x.setAttribute('aria-pressed', String(active));
+      });
+      renderLsstActiveGraph();
+    });
+  });
   document.querySelectorAll('#lsstRangeTabs .seg-btn').forEach((b) => {
     b.addEventListener('click', () => {
       state.lsst.rangeMode = b.dataset.lsstRange || 'full';
