@@ -214,6 +214,13 @@ def _run_ingest_daemon(args: argparse.Namespace) -> int:
     raw_max_obj = int(os.environ.get("BINML_LSST_MAX_OBJECTS", "250000"))
     max_obj = 0 if raw_max_obj <= 0 else max(500, raw_max_obj)
     poll_s = max(10, int(getattr(args, "poll_seconds", 60)))
+    second_opinion = None
+    if os.environ.get("BINML_LSST_SECOND_OPINION") == "1" and lsst_scorer is not None:
+        try:
+            from .second_opinion.worker import SecondOpinionWorker
+            second_opinion = SecondOpinionWorker(lsst_store)
+        except Exception:
+            log.exception("Optional second opinion unavailable")
     guest = os.environ.get("BINML_TNS_GUEST_NAME", "").strip()
     tns_thread = None
     if guest and lsst_store.db_path != ":memory:":
@@ -273,8 +280,18 @@ def _run_ingest_daemon(args: argparse.Namespace) -> int:
                         audit_during_idle(lsst_store, stop_evt, budget_s=spare)
                     except Exception:
                         log.exception("Rubin history audit failed")
+                if second_opinion is not None and not stop_evt.is_set():
+                    try:
+                        second_opinion.run(stop_evt, budget_s=deadline - time.monotonic() - 1)
+                    except Exception:
+                        log.exception("Second opinion pass failed")
             stop_evt.wait(max(0.0, deadline - time.monotonic()))
     finally:
+        if second_opinion is not None:
+            try:
+                second_opinion.close()
+            except Exception:
+                log.warning("Second opinion cleanup failed")
         if tns_thread is not None:
             stop_evt.set()
             tns_thread.join(timeout=12)

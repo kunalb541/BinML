@@ -1,12 +1,16 @@
-"""Nearest Gaia DR4 source for the second opinion, asked as one temporary ESA job.
+"""Separate, resumable ESA DR4 cone queries for Rubin second opinions.
 
-The DR3 lookup of the live models (gaia_batch.py, gaia_async.py) is separate and unchanged.
+The DR3 lookup used in the primary score is unchanged. Only the ingestor holds the
+temporary job address. A restart drops it and the archive expires abandoned jobs.
 """
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
+import math
 import time
-from typing import Optional, Sequence
+from typing import Optional
 
 import httpx
 
@@ -16,73 +20,125 @@ from .gaia_batch import _point
 
 COLUMNS = ("source_id", "ra", "dec", "parallax", "parallax_error", "pmra", "pmra_error", "pmdec", "pmdec_error",
            "phot_g_mean_mag", "bp_rp", "classprob_dsc_combmod_quasar", "classprob_dsc_combmod_galaxy")
-RADIUS = 1.5  # arcsec, as in the evaluation. The check uses a source only within 0.7
-LIMIT = 500   # rows of a complete reply
-POLL = 3.0
+RADIUS = 1.5  # arcseconds searched. The scoring rule uses 0.7 arcseconds.
+LIMIT = 500
+MAX_AGE = 300.0
+MAX_REPLY_BYTES = 1_048_576
 
 
 class Unavailable(RuntimeError):
-    """No complete answer. Ask again later. This never means "no source there"."""
+    """Retry the entire lookup. This never means a successful empty cone."""
 
 
-def _query(targets) -> str:
+def _query(targets):
     cones = " OR ".join(f"1=CONTAINS(POINT('ICRS', ra, dec), CIRCLE('ICRS', {ra:.12f}, {dec:.12f}, {RADIUS / 3600:.12f}))"
                         for ra, dec in targets)
-    # One row more than LIMIT shows that a reply was cut off.
+    # The extra row detects truncation even if TAP omits its overflow flag.
     return f"SELECT TOP {LIMIT + 1} {', '.join(COLUMNS)} FROM gaiadr4.gaia_source WHERE {cones}"
 
 
 def _nearest(payload, targets) -> list[Optional[dict]]:
-    """The archive's own values plus `sep`. None: DR4 has no source within RADIUS."""
-    rows = payload["data"]
-    if tuple(c["name"].lower() for c in payload["metadata"]) != COLUMNS or len(rows) > LIMIT:
-        raise ValueError("Cut off or unexpected Gaia reply")
-    best: list[Optional[dict]] = [None] * len(targets)
-    for row in rows:
-        if len(row) != len(COLUMNS):
-            raise ValueError("Unexpected Gaia row")
-        source = {**dict(zip(COLUMNS, row)), "source_id": str(row[0])}
-        for i, target in enumerate(targets):
-            sep = angular_sep_deg(*target, *_point(source["ra"], source["dec"])) * 3600
-            if sep <= RADIUS and (best[i] is None or sep < best[i]["sep"]):
+    """Validate every row before allowing even one target to count as unmatched."""
+    if (not isinstance(payload, dict) or not isinstance(payload.get("data"), list)
+            or len(payload["data"]) > LIMIT or payload.get("overflow") or payload.get("error") or payload.get("errors")
+            or any(str(payload.get(k, "OK")).upper() != "OK" for k in ("status", "QUERY_STATUS", "query_status"))
+            or not isinstance(payload.get("metadata"), list)
+            or tuple(c["name"].lower() for c in payload["metadata"]) != COLUMNS):
+        raise ValueError("Incomplete DR4 result")
+    best = [None] * len(targets)
+    seen = set()
+    for row in payload["data"]:
+        if not isinstance(row, list) or len(row) != len(COLUMNS):
+            raise ValueError("Invalid DR4 row")
+        sid = str(row[0])
+        if not sid.isascii() or not sid.isdecimal() or not 0 < int(sid) < 2**63 or int(sid) in seen:
+            raise ValueError("Invalid or duplicate DR4 source ID")
+        seen.add(int(sid))
+        pos = _point(row[1], row[2])
+        if any(v is not None and (isinstance(v, bool) or not math.isfinite(float(v))) for v in row[3:]):
+            raise ValueError("Invalid DR4 measurement")
+        source = {**dict(zip(COLUMNS, row)), "source_id": sid}
+        for key in ("parallax_error", "pmra_error", "pmdec_error"):
+            if source[key] is not None and float(source[key]) <= 0:
+                raise ValueError("Invalid DR4 uncertainty")
+        for key in ("classprob_dsc_combmod_quasar", "classprob_dsc_combmod_galaxy"):
+            if source[key] is not None and not 0 <= float(source[key]) <= 1:
+                raise ValueError("Invalid DR4 probability")
+        distances = [angular_sep_deg(*target, *pos) * 3600 for target in targets]
+        if min(distances) > RADIUS + 1e-7:
+            raise ValueError("Unexpected DR4 position")
+        for i, sep in enumerate(distances):
+            prior = best[i]
+            if sep <= RADIUS + 1e-7 and (prior is None or (sep, int(sid)) < (prior["sep"], int(prior["source_id"]))):
                 best[i] = {**source, "sep": sep}
     return best
 
 
-def nearest_dr4(client: httpx.Client, coords: Sequence[tuple[float, float]], timeout_s: float,
-                wait=time.sleep) -> list[Optional[dict]]:
-    """One answer per position, in order. Raises Unavailable unless the whole reply is complete."""
-    if not 1 <= len(coords) <= 100:
-        raise ValueError("Ask for 1 to 100 positions")
-    targets = [_point(*pair) for pair in coords]
-    deadline, job = time.monotonic() + timeout_s, None
-    # HTTPX logs request addresses, and these hold the private job name.
-    logger, private = logging.getLogger("httpx"), lambda record: _ASYNC_URL + "/" not in record.getMessage()
-    logger.addFilter(private)
-    try:
-        r = client.post(_ASYNC_URL, follow_redirects=False, data={
-            "REQUEST": "doQuery", "LANG": "ADQL", "FORMAT": "json", "PHASE": "RUN", "MAXREC": str(LIMIT + 1), "QUERY": _query(targets)})
-        if r.status_code != 303 or not _JOB.fullmatch(r.headers.get("Location", "")):
-            raise Unavailable(f"job refused ({r.status_code})")
-        job, phase = r.headers["Location"], ""
-        while phase != "COMPLETED":
-            if time.monotonic() + POLL > deadline:
-                raise Unavailable("job did not finish in time")
-            wait(POLL)
-            r = client.get(job + "/phase", follow_redirects=False)
-            phase = r.text.strip().upper()
-            if r.status_code != 200 or phase not in ("PENDING", "QUEUED", "EXECUTING", "COMPLETED"):
-                raise Unavailable("job failed")
-        r = client.get(job + "/results/result", follow_redirects=False)
-        if r.status_code != 200:
-            raise Unavailable(f"result answered {r.status_code}")
-        return _nearest(r.json(), targets)
-    except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError) as exc:
-        raise Unavailable(f"no complete reply ({type(exc).__name__})") from exc
-    finally:
-        if job:
+class GaiaLookup:
+    """Submit once, then check the phase at most once per idle pass. The caller bounds each pass."""
+
+    def __init__(self, coords):
+        if not 1 <= len(coords) <= 100:
+            raise ValueError("Ask for 1 to 100 positions")
+        self.targets = [_point(*pair) for pair in coords]
+        self._url = None
+        self._expires = time.monotonic() + MAX_AGE
+        self._next = 0.0
+
+    async def _request(self, client, method, url, **kwargs):
+        delay = self._next - time.monotonic()
+        if delay > 0:
+            await asyncio.sleep(delay)
+        self._next = time.monotonic() + 1
+        # HTTPX logs request addresses at INFO, including the private job identifier.
+        logger = logging.getLogger("httpx")
+        def hide_job(record):
+            return _ASYNC_URL + "/" not in record.getMessage()
+        logger.addFilter(hide_job)
+        try:
+            async with client.stream(method, url, follow_redirects=False, **kwargs) as reply:
+                body = bytearray()
+                async for chunk in reply.aiter_bytes():
+                    if len(body) + len(chunk) > MAX_REPLY_BYTES:
+                        raise Unavailable("Oversized DR4 reply")
+                    body.extend(chunk)
+                return reply.status_code, reply.headers.get("Location", ""), body
+        finally:
+            logger.removeFilter(hide_job)
+
+    async def advance(self, client: httpx.AsyncClient) -> Optional[list[Optional[dict]]]:
+        """None while pending. A completed list contains None at each position with no match."""
+        if time.monotonic() >= self._expires:
+            raise Unavailable("DR4 job expired")
+        try:
+            if self._url is None:
+                status, location, _ = await self._request(client, "POST", _ASYNC_URL, data={
+                    "REQUEST": "doQuery", "LANG": "ADQL", "FORMAT": "json", "PHASE": "RUN",
+                    "MAXREC": str(LIMIT + 1), "QUERY": _query(self.targets)})
+                if status != 303 or not _JOB.fullmatch(location):
+                    raise Unavailable("DR4 job refused")
+                self._url = location
+                return None
+            status, _, phase = await self._request(client, "GET", self._url + "/phase")
+            state = phase.decode().strip().upper()
+            if status != 200:
+                raise Unavailable("Missing DR4 job status")
+            if state in ("PENDING", "QUEUED", "EXECUTING"):
+                return None
+            if state != "COMPLETED":
+                raise Unavailable("DR4 job failed")
+            status, _, response = await self._request(client, "GET", self._url + "/results/result")
+            if status != 200:
+                raise Unavailable("Missing DR4 result")
+            return _nearest(json.loads(response), self.targets)
+        except (httpx.HTTPError, httpx.InvalidURL, TypeError, ValueError, KeyError, AttributeError, OverflowError):
+            raise Unavailable("Invalid DR4 reply") from None
+
+    async def close(self, client: httpx.AsyncClient):
+        """Cleanup failures do not invalidate a complete result."""
+        if self._url:
+            url, self._url = self._url, None
             try:
-                client.delete(job, follow_redirects=False)
-            except httpx.HTTPError:
-                pass  # the archive removes old jobs itself
-        logger.removeFilter(private)
+                await self._request(client, "DELETE", url, timeout=1.0)
+            except (httpx.HTTPError, Unavailable):
+                pass
