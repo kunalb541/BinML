@@ -1,0 +1,1280 @@
+{
+ "site": {
+  "objects": 17756,
+  "classes": {
+   "AGN": 5372,
+   "SNIa": 4283,
+   "Flat": 1868,
+   "SNII": 1821,
+   "RRL": 1647,
+   "Dwarf-Nova": 1170,
+   "EB": 641,
+   "Delta-Scuti": 610,
+   "SNIbc": 178,
+   "SLSN-I": 60,
+   "SNIa-91bg": 59,
+   "TDE": 20,
+   "uLens-Single": 8,
+   "Cepheid": 7,
+   "ILOT": 5,
+   "SNIax": 4,
+   "PISN": 2,
+   "M-dwarf": 1
+  },
+  "contradictions": {
+   "supernova_calls": 6405,
+   "on_milky_way_star": {
+    "n": 6405,
+    "rate": 0.2819672131147541,
+    "interval_95": [
+     0.003020656854106812,
+     0.4895109139002756
+    ]
+   },
+   "both_signs": {
+    "n": 6405,
+    "rate": 0.19875097580015613,
+    "interval_95": [
+     0.0025632296117364477,
+     0.3440692087732433
+    ]
+   },
+   "any": {
+    "n": 6405,
+    "rate": 0.30866510538641684,
+    "interval_95": [
+     0.005320318960454714,
+     0.5281327306643904
+    ]
+   },
+   "long_history_warning": {
+    "n": 6405,
+    "rate": 0.08477751756440281,
+    "interval_95": [
+     0.00028389794977149807,
+     0.14668198274428512
+    ]
+   },
+   "high_score": {
+    "supernova_calls": 717,
+    "any": {
+     "n": 717,
+     "rate": 0.1087866108786611,
+     "interval_95": [
+      0.002287810623868159,
+      0.2565013171974168
+     ]
+    }
+   }
+  },
+  "references": {
+   "static": {
+    "called_transient": {
+     "n": 2999,
+     "rate": 0.5978659553184394,
+     "interval_95": [
+      0.06602473978784616,
+      0.746577625583371
+     ]
+    },
+    "recognised": {
+     "n": 2999,
+     "rate": 0.0,
+     "interval_95": [
+      0.0,
+      0.0
+     ]
+    },
+    "deferred": {
+     "n": 2999,
+     "rate": 0.012337445815271757,
+     "interval_95": [
+      0.003982540799793727,
+      0.32377450980392136
+     ]
+    }
+   },
+   "agn": {
+    "recall": {
+     "n": 1760,
+     "rate": 0.7534090909090909,
+     "interval_95": [
+      0.5514690623512613,
+      0.827953689965172
+     ]
+    },
+    "called_transient": {
+     "n": 1760,
+     "rate": 0.05738636363636364,
+     "interval_95": [
+      0.044455008888834927,
+      0.08632610321178628
+     ]
+    }
+   },
+   "variable": {
+    "exact": {
+     "n": 558,
+     "rate": 0.8261648745519713,
+     "interval_95": [
+      0.7692123287671233,
+      0.8823556848112379
+     ]
+    },
+    "by_class": {
+     "Cepheid": {
+      "n": 2,
+      "rate": 0.0,
+      "interval_95": null
+     },
+     "Delta-Scuti": {
+      "n": 15,
+      "rate": 0.3333333333333333,
+      "interval_95": [
+       0.15277777777777785,
+       0.5333333333333333
+      ]
+     },
+     "Dwarf-Nova": {
+      "n": 12,
+      "rate": 0.4166666666666667,
+      "interval_95": [
+       0.15384615384615385,
+       0.7
+      ]
+     },
+     "EB": {
+      "n": 118,
+      "rate": 0.6864406779661016,
+      "interval_95": [
+       0.5310161964472309,
+       0.8415841584158416
+      ]
+     },
+     "RRL": {
+      "n": 411,
+      "rate": 0.9002433090024331,
+      "interval_95": [
+       0.8633603713428357,
+       0.9348600201621372
+      ]
+     }
+    }
+   },
+   "transient": {
+    "kept_as_transient": {
+     "n": 52,
+     "rate": 0.9615384615384616,
+     "interval_95": [
+      0.8863636363636364,
+      1.0
+     ]
+    },
+    "family": {
+     "n": 52,
+     "rate": 0.8269230769230769,
+     "interval_95": [
+      0.6578759398496241,
+      0.9242495711835333
+     ]
+    },
+    "rejected": 0
+   },
+   "by_called_class": {
+    "AGN": {
+     "referenced": 1694,
+     "agree": 1326
+    },
+    "Cepheid": {
+     "referenced": 4,
+     "agree": 0
+    },
+    "Delta-Scuti": {
+     "referenced": 436,
+     "agree": 5
+    },
+    "Dwarf-Nova": {
+     "referenced": 326,
+     "agree": 5
+    },
+    "EB": {
+     "referenced": 390,
+     "agree": 81
+    },
+    "Flat": {
+     "referenced": 138,
+     "agree": 0
+    },
+    "RRL": {
+     "referenced": 527,
+     "agree": 370
+    },
+    "SLSN-I": {
+     "referenced": 5,
+     "agree": 2
+    },
+    "SNII": {
+     "referenced": 282,
+     "agree": 12
+    },
+    "SNIa": {
+     "referenced": 1627,
+     "agree": 27
+    },
+    "SNIa-91bg": {
+     "referenced": 12,
+     "agree": 0
+    },
+    "SNIbc": {
+     "referenced": 17,
+     "agree": 1
+    },
+    "TDE": {
+     "referenced": 10,
+     "agree": 1
+    },
+    "uLens-Single": {
+     "referenced": 3,
+     "agree": 0
+    }
+   }
+  },
+  "typed_transients_outside_development": 4,
+  "gates": [
+   {
+    "gate": "supernova calls on a Milky Way star",
+    "value": 0.2819672131147541,
+    "limit": 0.02,
+    "kind": "max",
+    "passed": false
+   },
+   {
+    "gate": "supernova calls contradicted by any check",
+    "value": 0.30866510538641684,
+    "limit": 0.05,
+    "kind": "max",
+    "passed": false
+   },
+   {
+    "gate": "static stars called transients",
+    "value": 0.5978659553184394,
+    "limit": 0.05,
+    "kind": "max",
+    "passed": false
+   },
+   {
+    "gate": "typed transients kept as transients",
+    "value": 0.9615384615384616,
+    "limit": 0.9,
+    "kind": "min",
+    "passed": true
+   },
+   {
+    "gate": "typed transients rejected as residuals",
+    "value": 0,
+    "limit": 0,
+    "kind": "max",
+    "passed": true
+   },
+   {
+    "gate": "AGN recall",
+    "value": 0.7534090909090909,
+    "limit": 0.8,
+    "kind": "min",
+    "passed": false
+   },
+   {
+    "gate": "RR Lyrae recall",
+    "value": 0.9002433090024331,
+    "limit": 0.9,
+    "kind": "min",
+    "passed": true
+   },
+   {
+    "gate": "eclipsing binary recall",
+    "value": 0.6864406779661016,
+    "limit": 0.75,
+    "kind": "min",
+    "passed": false
+   }
+  ],
+  "contradicted_by_field": {
+   "COSMOS": {
+    "n": 2619,
+    "rate": 0.7166857579228714,
+    "interval_95": null
+   },
+   "all other fields": {
+    "n": 3786,
+    "rate": 0.02641310089804543,
+    "interval_95": [
+     0.003682866350087415,
+     0.049783278489321646
+    ]
+   }
+  },
+  "sets_95": {
+   "mean_size": 2.0944767441860463,
+   "holds_truth": {
+    "AGN": {
+     "n": 1665,
+     "rate": 0.572972972972973,
+     "interval_95": [
+      0.3742884125925102,
+      0.6277423285600304
+     ]
+    },
+    "Other star": {
+     "n": 99,
+     "rate": 0.0,
+     "interval_95": [
+      0.0,
+      0.0
+     ]
+    },
+    "Residual": {
+     "n": 2947,
+     "rate": 0.0,
+     "interval_95": [
+      0.0,
+      0.0
+     ]
+    },
+    "Transient": {
+     "n": 1169,
+     "rate": 0.998289136013687,
+     "interval_95": [
+      0.9951289992196645,
+      1.0
+     ]
+    },
+    "Variable star": {
+     "n": 551,
+     "rate": 0.9346642468239564,
+     "interval_95": [
+      0.8899209042920614,
+      0.9763043805132318
+     ]
+    }
+   }
+  }
+ },
+ "stage": {
+  "objects": 17756,
+  "classes": {
+   "AGN": 6244,
+   "Residual": 4111,
+   "SNIa": 2101,
+   "Flat": 1868,
+   "RRL": 1576,
+   "SNII": 1030,
+   "Dwarf-Nova": 289,
+   "EB": 285,
+   "SNIbc": 133,
+   "SLSN-I": 33,
+   "Other star": 24,
+   "Delta-Scuti": 22,
+   "SNIa-91bg": 22,
+   "Cepheid": 5,
+   "SNIax": 4,
+   "TDE": 3,
+   "uLens-Single": 3,
+   "PISN": 1,
+   "M-dwarf": 1,
+   "ILOT": 1
+  },
+  "contradictions": {
+   "supernova_calls": 3323,
+   "on_milky_way_star": {
+    "n": 3323,
+    "rate": 0.0009027986758952753,
+    "interval_95": [
+     0.0,
+     0.0018592791821281742
+    ]
+   },
+   "both_signs": {
+    "n": 3323,
+    "rate": 0.011134517002708396,
+    "interval_95": [
+     0.0,
+     0.02292943007044073
+    ]
+   },
+   "any": {
+    "n": 3323,
+    "rate": 0.012037315678603671,
+    "interval_95": [
+     0.0007401234361950355,
+     0.023536863160917493
+    ]
+   },
+   "long_history_warning": {
+    "n": 3323,
+    "rate": 0.003009328919650918,
+    "interval_95": [
+     0.00041743077205208144,
+     0.005065770890047815
+    ]
+   },
+   "high_score": {
+    "supernova_calls": 521,
+    "any": {
+     "n": 521,
+     "rate": 0.0,
+     "interval_95": [
+      0.0,
+      0.0
+     ]
+    }
+   }
+  },
+  "references": {
+   "static": {
+    "called_transient": {
+     "n": 2999,
+     "rate": 0.0010003334444814939,
+     "interval_95": [
+      0.0,
+      0.0016012810248198558
+     ]
+    },
+    "recognised": {
+     "n": 2999,
+     "rate": 0.9713237745915305,
+     "interval_95": [
+      0.5,
+      0.9849471334504819
+     ]
+    },
+    "deferred": {
+     "n": 2999,
+     "rate": 0.012337445815271757,
+     "interval_95": [
+      0.003982540799793727,
+      0.32377450980392136
+     ]
+    }
+   },
+   "agn": {
+    "recall": {
+     "n": 1760,
+     "rate": 0.8948863636363636,
+     "interval_95": [
+      0.7795364411161795,
+      0.9284988688447525
+     ]
+    },
+    "called_transient": {
+     "n": 1760,
+     "rate": 0.0125,
+     "interval_95": [
+      0.00823296468846606,
+      0.02578926130768604
+     ]
+    }
+   },
+   "variable": {
+    "exact": {
+     "n": 558,
+     "rate": 0.8781362007168458,
+     "interval_95": [
+      0.8138543786286333,
+      0.9323206949551828
+     ]
+    },
+    "by_class": {
+     "Cepheid": {
+      "n": 2,
+      "rate": 0.0,
+      "interval_95": null
+     },
+     "Delta-Scuti": {
+      "n": 15,
+      "rate": 0.26666666666666666,
+      "interval_95": [
+       0.0,
+       0.4117647058823529
+      ]
+     },
+     "Dwarf-Nova": {
+      "n": 12,
+      "rate": 0.5833333333333334,
+      "interval_95": [
+       0.3333333333333333,
+       0.8181818181818182
+      ]
+     },
+     "EB": {
+      "n": 118,
+      "rate": 0.711864406779661,
+      "interval_95": [
+       0.5377259122827213,
+       0.8715791528401328
+      ]
+     },
+     "RRL": {
+      "n": 411,
+      "rate": 0.9610705596107056,
+      "interval_95": [
+       0.9285549247425403,
+       0.9888925438596492
+      ]
+     }
+    }
+   },
+   "transient": {
+    "kept_as_transient": {
+     "n": 52,
+     "rate": 0.9615384615384616,
+     "interval_95": [
+      0.9073966408268734,
+      1.0
+     ]
+    },
+    "family": {
+     "n": 52,
+     "rate": 0.8269230769230769,
+     "interval_95": [
+      0.6998076923076922,
+      0.9111111111111111
+     ]
+    },
+    "rejected": 1
+   },
+   "by_called_class": {
+    "AGN": {
+     "referenced": 1579,
+     "agree": 1575
+    },
+    "Cepheid": {
+     "referenced": 2,
+     "agree": 0
+    },
+    "Delta-Scuti": {
+     "referenced": 14,
+     "agree": 4
+    },
+    "Dwarf-Nova": {
+     "referenced": 30,
+     "agree": 7
+    },
+    "EB": {
+     "referenced": 122,
+     "agree": 84
+    },
+    "Flat": {
+     "referenced": 138,
+     "agree": 0
+    },
+    "Other star": {
+     "referenced": 18,
+     "agree": 0
+    },
+    "RRL": {
+     "referenced": 466,
+     "agree": 395
+    },
+    "Residual": {
+     "referenced": 3024,
+     "agree": 0
+    },
+    "SLSN-I": {
+     "referenced": 2,
+     "agree": 2
+    },
+    "SNII": {
+     "referenced": 33,
+     "agree": 13
+    },
+    "SNIa": {
+     "referenced": 39,
+     "agree": 27
+    },
+    "SNIbc": {
+     "referenced": 2,
+     "agree": 1
+    },
+    "uLens-Single": {
+     "referenced": 2,
+     "agree": 0
+    }
+   }
+  },
+  "typed_transients_outside_development": 4,
+  "gates": [
+   {
+    "gate": "supernova calls on a Milky Way star",
+    "value": 0.0009027986758952753,
+    "limit": 0.02,
+    "kind": "max",
+    "passed": true
+   },
+   {
+    "gate": "supernova calls contradicted by any check",
+    "value": 0.012037315678603671,
+    "limit": 0.05,
+    "kind": "max",
+    "passed": true
+   },
+   {
+    "gate": "static stars called transients",
+    "value": 0.0010003334444814939,
+    "limit": 0.05,
+    "kind": "max",
+    "passed": true
+   },
+   {
+    "gate": "typed transients kept as transients",
+    "value": 0.9615384615384616,
+    "limit": 0.9,
+    "kind": "min",
+    "passed": true
+   },
+   {
+    "gate": "typed transients rejected as residuals",
+    "value": 1,
+    "limit": 0,
+    "kind": "max",
+    "passed": false
+   },
+   {
+    "gate": "AGN recall",
+    "value": 0.8948863636363636,
+    "limit": 0.8,
+    "kind": "min",
+    "passed": true
+   },
+   {
+    "gate": "RR Lyrae recall",
+    "value": 0.9610705596107056,
+    "limit": 0.9,
+    "kind": "min",
+    "passed": true
+   },
+   {
+    "gate": "eclipsing binary recall",
+    "value": 0.711864406779661,
+    "limit": 0.75,
+    "kind": "min",
+    "passed": false
+   }
+  ],
+  "contradicted_by_field": {
+   "COSMOS": {
+    "n": 513,
+    "rate": 0.003898635477582846,
+    "interval_95": null
+   },
+   "all other fields": {
+    "n": 2810,
+    "rate": 0.013523131672597865,
+    "interval_95": [
+     0.0,
+     0.025196172628387067
+    ]
+   }
+  },
+  "sets_95": {
+   "mean_size": 1.426314459049545,
+   "holds_truth": {
+    "AGN": {
+     "n": 1665,
+     "rate": 0.9903903903903903,
+     "interval_95": [
+      0.9854410391144267,
+      0.9984018902439024
+     ]
+    },
+    "Other star": {
+     "n": 99,
+     "rate": 0.5555555555555556,
+     "interval_95": [
+      0.3666614906832298,
+      0.8365552325581396
+     ]
+    },
+    "Residual": {
+     "n": 2947,
+     "rate": 0.9949100780454699,
+     "interval_95": [
+      0.7380952380952381,
+      0.9976205883821635
+     ]
+    },
+    "Transient": {
+     "n": 1169,
+     "rate": 0.960650128314799,
+     "interval_95": [
+      0.9446861777298419,
+      0.9800039682539682
+     ]
+    },
+    "Variable star": {
+     "n": 551,
+     "rate": 0.9546279491833031,
+     "interval_95": [
+      0.925917821541454,
+      0.9786011922046244
+     ]
+    }
+   }
+  },
+  "differences": {
+   "AGN found": {
+    "site": 75.3409090909091,
+    "stage": 89.48863636363636,
+    "n": 1760,
+    "points": 14.147727272727273,
+    "interval": [
+     8.712645399812953,
+     24.888003422131067
+    ]
+   },
+   "AGN called transients": {
+    "site": 5.738636363636364,
+    "stage": 1.25,
+    "n": 1760,
+    "points": -4.488636363636363,
+    "interval": [
+     -6.412289262206112,
+     -3.389830508474576
+    ]
+   },
+   "confirmed transients kept": {
+    "site": 96.15384615384616,
+    "stage": 96.15384615384616,
+    "n": 52,
+    "points": 0.0,
+    "interval": [
+     -4.411764705882353,
+     6.976744186046512
+    ]
+   },
+   "reported transients kept": {
+    "site": 87.00854700854701,
+    "stage": 86.75213675213675,
+    "n": 1170,
+    "points": -0.2564102564102564,
+    "interval": [
+     -1.2890234164358851,
+     0.8282552315802336
+    ]
+   },
+   "RRL found": {
+    "site": 90.02433090024331,
+    "stage": 96.10705596107056,
+    "n": 411,
+    "points": 6.082725060827251,
+    "interval": [
+     3.3673143075300302,
+     9.872631621381922
+    ]
+   },
+   "EB found": {
+    "site": 68.64406779661016,
+    "stage": 71.1864406779661,
+    "n": 118,
+    "points": 2.542372881355932,
+    "interval": [
+     -3.03088133240805,
+     8.974719101123597
+    ]
+   },
+   "reported transients kept, both sides vote as a family": {
+    "n": 1170,
+    "points": -1.452991452991453,
+    "interval": [
+     -2.3407620612543596,
+     -0.5840866052696111
+    ]
+   }
+  },
+  "warnings": {
+   "supernova_calls_without_contradiction": 4428,
+   "of_these_changed": 1262,
+   "changed_agn": 67,
+   "changed_real_transients": 20,
+   "residual_without_gaia_match": 754,
+   "of_these_with_a_label": 2,
+   "other_star": 102,
+   "other_star_found": 14,
+   "sdss_quasars": 192,
+   "sdss_quasars_found": {
+    "site": 174,
+    "stage": 166
+   },
+   "stated_against_right": {
+    "all": [
+     6431,
+     0.9562344693181478,
+     0.9407557145078526
+    ],
+    "stated_90_to_97": [
+     841,
+     0.9444317891399499,
+     0.906064209274673
+    ]
+   }
+  }
+ },
+ "stage_without_gaia": {
+  "objects": 17756,
+  "classes": {
+   "AGN": 6237,
+   "Residual": 4114,
+   "SNIa": 2105,
+   "Flat": 1868,
+   "RRL": 1581,
+   "SNII": 1032,
+   "Dwarf-Nova": 292,
+   "EB": 291,
+   "SNIbc": 133,
+   "SLSN-I": 33,
+   "SNIa-91bg": 22,
+   "Delta-Scuti": 20,
+   "Other star": 9,
+   "Cepheid": 6,
+   "SNIax": 4,
+   "TDE": 3,
+   "uLens-Single": 3,
+   "PISN": 1,
+   "M-dwarf": 1,
+   "ILOT": 1
+  },
+  "contradictions": {
+   "supernova_calls": 3329,
+   "on_milky_way_star": {
+    "n": 3329,
+    "rate": 0.0027035145689396217,
+    "interval_95": [
+     0.0010065298686937933,
+     0.004862040972690953
+    ]
+   },
+   "both_signs": {
+    "n": 3329,
+    "rate": 0.011114448783418444,
+    "interval_95": [
+     0.0,
+     0.022911498818156403
+    ]
+   },
+   "any": {
+    "n": 3329,
+    "rate": 0.013817963352358065,
+    "interval_95": [
+     0.002693573192166053,
+     0.025201400462340734
+    ]
+   },
+   "long_history_warning": {
+    "n": 3329,
+    "rate": 0.0030039050765995794,
+    "interval_95": [
+     0.00041640434606011377,
+     0.00505495335705295
+    ]
+   },
+   "high_score": {
+    "supernova_calls": 521,
+    "any": {
+     "n": 521,
+     "rate": 0.0,
+     "interval_95": [
+      0.0,
+      0.0
+     ]
+    }
+   }
+  },
+  "references": {
+   "static": {
+    "called_transient": {
+     "n": 2999,
+     "rate": 0.0016672224074691564,
+     "interval_95": [
+      0.0,
+      0.021739130434782608
+     ]
+    },
+    "recognised": {
+     "n": 2999,
+     "rate": 0.9699899966655552,
+     "interval_95": [
+      0.4513985300122499,
+      0.9846742044723773
+     ]
+    },
+    "deferred": {
+     "n": 2999,
+     "rate": 0.012337445815271757,
+     "interval_95": [
+      0.003982540799793727,
+      0.32377450980392136
+     ]
+    }
+   },
+   "agn": {
+    "recall": {
+     "n": 1760,
+     "rate": 0.8732954545454545,
+     "interval_95": [
+      0.7453591993806615,
+      0.9145982653371236
+     ]
+    },
+    "called_transient": {
+     "n": 1760,
+     "rate": 0.0125,
+     "interval_95": [
+      0.00823296468846606,
+      0.02578926130768604
+     ]
+    }
+   },
+   "variable": {
+    "exact": {
+     "n": 558,
+     "rate": 0.8405017921146953,
+     "interval_95": [
+      0.7757097423153162,
+      0.8996756997778782
+     ]
+    },
+    "by_class": {
+     "Cepheid": {
+      "n": 2,
+      "rate": 0.0,
+      "interval_95": null
+     },
+     "Delta-Scuti": {
+      "n": 15,
+      "rate": 0.2,
+      "interval_95": [
+       0.0,
+       0.38095238095238093
+      ]
+     },
+     "Dwarf-Nova": {
+      "n": 12,
+      "rate": 0.3333333333333333,
+      "interval_95": [
+       0.09090909090909091,
+       0.6
+      ]
+     },
+     "EB": {
+      "n": 118,
+      "rate": 0.6610169491525424,
+      "interval_95": [
+       0.48570910973084885,
+       0.8285763209393346
+      ]
+     },
+     "RRL": {
+      "n": 411,
+      "rate": 0.9343065693430657,
+      "interval_95": [
+       0.8971724954162609,
+       0.967816091954023
+      ]
+     }
+    }
+   },
+   "transient": {
+    "kept_as_transient": {
+     "n": 52,
+     "rate": 0.9615384615384616,
+     "interval_95": [
+      0.9073966408268734,
+      1.0
+     ]
+    },
+    "family": {
+     "n": 52,
+     "rate": 0.8269230769230769,
+     "interval_95": [
+      0.6998076923076922,
+      0.9111111111111111
+     ]
+    },
+    "rejected": 1
+   },
+   "by_called_class": {
+    "AGN": {
+     "referenced": 1570,
+     "agree": 1537
+    },
+    "Cepheid": {
+     "referenced": 3,
+     "agree": 0
+    },
+    "Delta-Scuti": {
+     "referenced": 15,
+     "agree": 3
+    },
+    "Dwarf-Nova": {
+     "referenced": 41,
+     "agree": 4
+    },
+    "EB": {
+     "referenced": 124,
+     "agree": 78
+    },
+    "Flat": {
+     "referenced": 138,
+     "agree": 0
+    },
+    "Other star": {
+     "referenced": 4,
+     "agree": 0
+    },
+    "RRL": {
+     "referenced": 470,
+     "agree": 384
+    },
+    "Residual": {
+     "referenced": 3026,
+     "agree": 0
+    },
+    "SLSN-I": {
+     "referenced": 2,
+     "agree": 2
+    },
+    "SNII": {
+     "referenced": 34,
+     "agree": 13
+    },
+    "SNIa": {
+     "referenced": 40,
+     "agree": 27
+    },
+    "SNIbc": {
+     "referenced": 2,
+     "agree": 1
+    },
+    "uLens-Single": {
+     "referenced": 2,
+     "agree": 0
+    }
+   }
+  },
+  "typed_transients_outside_development": 4,
+  "gates": [
+   {
+    "gate": "supernova calls on a Milky Way star",
+    "value": 0.0027035145689396217,
+    "limit": 0.02,
+    "kind": "max",
+    "passed": true
+   },
+   {
+    "gate": "supernova calls contradicted by any check",
+    "value": 0.013817963352358065,
+    "limit": 0.05,
+    "kind": "max",
+    "passed": true
+   },
+   {
+    "gate": "static stars called transients",
+    "value": 0.0016672224074691564,
+    "limit": 0.05,
+    "kind": "max",
+    "passed": true
+   },
+   {
+    "gate": "typed transients kept as transients",
+    "value": 0.9615384615384616,
+    "limit": 0.9,
+    "kind": "min",
+    "passed": true
+   },
+   {
+    "gate": "typed transients rejected as residuals",
+    "value": 1,
+    "limit": 0,
+    "kind": "max",
+    "passed": false
+   },
+   {
+    "gate": "AGN recall",
+    "value": 0.8732954545454545,
+    "limit": 0.8,
+    "kind": "min",
+    "passed": true
+   },
+   {
+    "gate": "RR Lyrae recall",
+    "value": 0.9343065693430657,
+    "limit": 0.9,
+    "kind": "min",
+    "passed": true
+   },
+   {
+    "gate": "eclipsing binary recall",
+    "value": 0.6610169491525424,
+    "limit": 0.75,
+    "kind": "min",
+    "passed": false
+   }
+  ],
+  "contradicted_by_field": {
+   "COSMOS": {
+    "n": 513,
+    "rate": 0.003898635477582846,
+    "interval_95": null
+   },
+   "all other fields": {
+    "n": 2816,
+    "rate": 0.015625,
+    "interval_95": [
+     0.002135378831795484,
+     0.02691560874907273
+    ]
+   }
+  },
+  "sets_95": {
+   "mean_size": 1.4751011122345803,
+   "holds_truth": {
+    "AGN": {
+     "n": 1665,
+     "rate": 0.9735735735735735,
+     "interval_95": [
+      0.9473632711916777,
+      0.9827615729806329
+     ]
+    },
+    "Other star": {
+     "n": 99,
+     "rate": 0.37373737373737376,
+     "interval_95": [
+      0.1896551724137931,
+      0.6575342465753424
+     ]
+    },
+    "Residual": {
+     "n": 2947,
+     "rate": 0.9945707499151679,
+     "interval_95": [
+      0.7380952380952381,
+      0.9972383925120303
+     ]
+    },
+    "Transient": {
+     "n": 1169,
+     "rate": 0.960650128314799,
+     "interval_95": [
+      0.9446861777298419,
+      0.9800039682539682
+     ]
+    },
+    "Variable star": {
+     "n": 551,
+     "rate": 0.9328493647912885,
+     "interval_95": [
+      0.8972936623332194,
+      0.9655188030984508
+     ]
+    }
+   }
+  },
+  "differences": {
+   "AGN found": {
+    "site": 75.3409090909091,
+    "stage": 87.32954545454545,
+    "n": 1760,
+    "points": 11.988636363636363,
+    "interval": [
+     7.836275357650013,
+     21.56474005759851
+    ]
+   },
+   "AGN called transients": {
+    "site": 5.738636363636364,
+    "stage": 1.25,
+    "n": 1760,
+    "points": -4.488636363636363,
+    "interval": [
+     -6.412289262206112,
+     -3.389830508474576
+    ]
+   },
+   "confirmed transients kept": {
+    "site": 96.15384615384616,
+    "stage": 96.15384615384616,
+    "n": 52,
+    "points": 0.0,
+    "interval": [
+     -4.411764705882353,
+     6.976744186046512
+    ]
+   },
+   "reported transients kept": {
+    "site": 87.00854700854701,
+    "stage": 86.75213675213675,
+    "n": 1170,
+    "points": -0.2564102564102564,
+    "interval": [
+     -1.2890234164358851,
+     0.8282552315802336
+    ]
+   },
+   "RRL found": {
+    "site": 90.02433090024331,
+    "stage": 93.43065693430657,
+    "n": 411,
+    "points": 3.40632603406326,
+    "interval": [
+     1.1951005501802316,
+     6.470635827146393
+    ]
+   },
+   "EB found": {
+    "site": 68.64406779661016,
+    "stage": 66.10169491525424,
+    "n": 118,
+    "points": -2.542372881355932,
+    "interval": [
+     -6.667785234899329,
+     2.198412698412701
+    ]
+   },
+   "reported transients kept, both sides vote as a family": {
+    "n": 1170,
+    "points": -1.452991452991453,
+    "interval": [
+     -2.3407620612543596,
+     -0.5840866052696111
+    ]
+   }
+  },
+  "warnings": {
+   "supernova_calls_without_contradiction": 4428,
+   "of_these_changed": 1262,
+   "changed_agn": 67,
+   "changed_real_transients": 20,
+   "residual_without_gaia_match": 754,
+   "of_these_with_a_label": 2,
+   "other_star": 102,
+   "other_star_found": 1,
+   "sdss_quasars": 192,
+   "sdss_quasars_found": {
+    "site": 174,
+    "stage": 166
+   },
+   "stated_against_right": {
+    "all": [
+     6431,
+     0.9478123543839704,
+     0.9295599440211476
+    ],
+    "stated_90_to_97": [
+     951,
+     0.9450625262211464,
+     0.9085173501577287
+    ]
+   }
+  }
+ }
+}
