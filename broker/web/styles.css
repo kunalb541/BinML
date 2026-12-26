@@ -80,6 +80,19 @@ html, body {
   outline-offset: 2px;
 }
 
+.skip-link {
+  position: absolute;
+  z-index: 100;
+  left: 8px;
+  top: 8px;
+  padding: 10px 16px;
+  background: var(--surface);
+  color: #9ee0ff;
+  transform: translateY(-140%);
+}
+.skip-link:focus { transform: none; }
+#dashboard:focus { outline: none; }
+
 /* Whisper-Quiet Deep-Space Canvas */
 .sky-backdrop {
   position: fixed;
@@ -367,7 +380,7 @@ html, body {
 .topbar-lookup input[type="text"] {
   min-height: 32px;
   height: 32px;
-  width: 158px;
+  width: 164px;
   padding: 0 12px 0 30px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.06);
@@ -1954,8 +1967,42 @@ input[type="range"]::-webkit-slider-thumb {
 .sky-foot { border-top: 1px solid var(--border); min-height: 46px; }
 #skyScale { gap: 6px; }
 #skyScale i { width: 94px; height: 7px; border-radius: 4px; background: linear-gradient(90deg,hsl(260 85% 66%),hsl(213 85% 66%),hsl(165 85% 66%)); }
+.sky-compact-filter { display: none; }
+#skyOverlap {
+  width: min(412px, calc(100vw - 24px));
+  max-height: 75dvh;
+  background: var(--surface);
+  color: var(--text);
+  padding: 0;
+  border: 1px solid var(--border-hi);
+  border-radius: 10px;
+  overscroll-behavior: contain;
+}
+#skyOverlap::backdrop { background: #03060bbc; }
+#skyOverlap form, #skyChoices button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 12px 14px;
+}
+#skyOverlap form { background: var(--surface); position: sticky; top: 0; }
+#skyChoiceTitle { margin: 0; font-size: 15px; }
+#skyChoices button {
+  background: none;
+  border: 0;
+  border-top: 1px solid var(--border);
+  cursor: pointer;
+  color: var(--text);
+  min-height: 48px;
+  width: 100%;
+  font-size: 13px;
+}
+#skyChoices button:hover, #skyChoices button:focus-visible { background: var(--surface-3); }
+#skyChoices .mono { color: #9ee0ff; overflow-wrap: anywhere; }
 .sky-rail { min-height: 0; position: relative; border-left: 1px solid var(--border); }
-.sky-rail h3 {
+.sky-rail > h3 {
   margin: 0; padding: 20px 20px 10px; text-transform: uppercase;
   letter-spacing: .07em; font-size: 11px; font-weight: 600; color: var(--text-dim);
 }
@@ -1978,13 +2025,30 @@ input[type="range"]::-webkit-slider-thumb {
   #view-skymap { padding: 12px 10px 24px; }
   .sky-body { display: flex; flex-direction: column; }
   .sky-rail { order: -1; border: 0; border-bottom: 1px solid var(--border); }
-  .sky-rail h3 { display: none; }
-  #skymapClassLegend { position: static; padding: 10px 12px; flex-direction: row; overflow-x: auto; gap: 7px; }
-  #skymapClassLegend button { border-color: var(--border-hi); padding: 7px 9px; font-size: 12px; }
-  #skymapClassLegend button:nth-child(2) { margin: 0; }
+  .sky-rail > h3, #skymapClassLegend { display: none; }
+  .sky-compact-filter {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 12px;
+    align-items: center;
+    color: var(--text-dim);
+    font-size: 13px;
+    padding: 10px 12px;
+  }
+  #skyClassSelect {
+    min-width: 0;
+    min-height: 44px;
+    width: 100%;
+    padding: 0 30px 0 10px;
+    border-radius: 6px;
+    font-size: 16px;
+    background-color: var(--surface-2);
+    border: 1px solid var(--border-hi);
+    color: var(--text-bright);
+  }
   .sky-head, .sky-foot { padding: 12px; gap: 8px; }
   .sky-nav { padding: 10px 12px 0; }
-  .sky-nav, .sky-foot { font-size: 11px; gap: 6px; }
+  .sky-nav, .sky-foot { font-size: 12px; gap: 6px; }
   .sky-nav > div { gap: 6px; }
   .sky-nav span { padding-left: 6px; }
   .sky-field { height: clamp(330px, 54dvh, 650px); }
@@ -2587,6 +2651,13 @@ a.epoch-stamp-frame[href]:hover {
 /* ==========================================================================
    Responsive Breakpoints
    ========================================================================== */
+@media (min-width: 861px) {
+  .topbar-inner { flex-wrap: wrap; row-gap: 6px; }
+  .topbar-left, .topbar-right { flex-shrink: 0; max-width: 100%; }
+}
+@media (min-width: 861px) and (max-width: 1510px) {
+  .brand-byline { display: none; }
+}
 @media (max-width: 1280px) {
   .topbar-inner { flex-wrap: wrap; padding: 8px var(--gutter); }
 }
@@ -2655,7 +2726,7 @@ a.epoch-stamp-frame[href]:hover {
 #lsstProbCurveSection [hidden] { display: none; }
 #lsstProbCurveSection .section-head { gap: 10px 16px; margin-bottom: 10px; }
 #lsstProbCurveSection .section-title-group { gap: 5px 12px; }
-#lsstProbCurveMeta { font-size: 11px; font-variant-numeric: tabular-nums; }
+#lsstProbCurveMeta { font-size: 12px; font-variant-numeric: tabular-nums; }
 #lsstReplayModes .seg-btn { white-space: nowrap; }
 #lsstReplayProgress {
   display: block;
@@ -2672,8 +2743,21 @@ a.epoch-stamp-frame[href]:hover {
 #lsstReplayProgress::-webkit-progress-value { background: var(--c-pspl); border-radius: 4px; }
 #lsstReplayProgress::-moz-progress-bar { background: var(--c-pspl); }
 #lsstProbCurvePlot { width: 100%; height: 282px; margin-top: 6px; }
-#lsstReplayNote { font-size: 11px; text-align: center; margin-top: 4px; }
-#lsstReplayNote:empty { display: none; }
+#lsstReplayNote { font-size: 12px; text-align: center; margin-top: 4px; }
+#lsstReplayNote:empty, #lsstCountNote:empty { display: none; }
+#lsstCountNote, #lsstNegativeFluxNote { margin: 6px 0 0; line-height: 1.55; }
+#view-lsst :is(.q-line-2, .lsst-xm-sub, .lsst-xm-cat, .lsst-xm-sep, .badge, .epoch-cutout-hint-note,
+  .graph-source-note, .domain-pill, .obs-count-pill, .legend-code, .legend-fullname, .legend-desc) {
+  font-size: 12px;
+}
+#view-lsst :is(.q-sub-left span, .legend-fullname, .lsst-xm-name, .lsst-xm-sub, .badge) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#view-lsst .legend-item-top { align-items: baseline; flex-wrap: wrap; }
+#view-lsst .legend-fullname { color: var(--text-dim); }
+#view-lsst .legend-desc { line-height: 1.5; }
+#view-lsst .q-id { overflow: visible; }
 #lsstProbCurveSection details { margin-top: 14px; line-height: 1.6; }
 #lsstProbCurveSection summary { cursor: pointer; }
 @container (max-width: 475px) {
@@ -2696,7 +2780,7 @@ a.epoch-stamp-frame[href]:hover {
   .topbar .tab.active { color: #95deff; background: #38bdf816; }
   .topbar .wide-survey-name { display: none; }
   #lsstHeaderStatus { border-top: 1px solid var(--border); padding-top: 3px; }
-  #lsstHeaderSync { font-size: clamp(10px, 3vw, 12px); }
+  #lsstHeaderSync { font-size: 12px; }
   #btnLsstPoll { min-height: 37px; color: #a4dffb; }
   body:has(#view-lsst.phone-detail:not(.hidden)) #lsstHeaderStatus { display: none; }
   .page-shell { padding-block: 12px 28px; }
@@ -2742,7 +2826,6 @@ a.epoch-stamp-frame[href]:hover {
   #view-lsst.phone-detail :is(.triage-bar, .queue-panel, #lsstClassLegendPanel) { display: none; }
   .master-detail, .dossier-hero, .sim-grid { grid-template-columns: minmax(0, 1fr); gap: 14px; }
   #view-lsst .queue-list { max-height: none; overflow: visible; }
-  #view-lsst .q-sub-left span { white-space: normal; overflow-wrap: anywhere; }
   #view-lsst .queue-header { padding: 13px; background: var(--surface-2); }
   #view-lsst .queue-meta { color: var(--text-dim); }
   #view-lsst .queue-row { padding: 14px 12px; border-bottom-color: var(--border); }
@@ -2750,7 +2833,7 @@ a.epoch-stamp-frame[href]:hover {
     background: #38bdf810; box-shadow: inset 2px 0 0 var(--c-pspl);
   }
   #view-lsst .q-line-1 { gap: 5px; flex-wrap: wrap; }
-  #view-lsst .q-line-2 { align-items: baseline; gap: 6px; font-size: 11.5px; color: var(--text-dim); }
+  #view-lsst .q-line-2 { align-items: baseline; gap: 6px; color: var(--text-dim); }
   #view-lsst .q-class { font-size: 12px; }
   #view-lsst .q-id { font-size: 13px; }
   .queue-footer, .queue-footer-actions { flex-wrap: wrap; }
@@ -2766,7 +2849,7 @@ a.epoch-stamp-frame[href]:hover {
   .phone-object-nav span { font-size: 20px; line-height: 1; }
   #phoneRubinCurve span { font-size: 15px; }
   #lsstInspectorPanel .dossier-head, .dossier-title-row, .section-title-group, .section-head { min-width: 0; gap: 8px; }
-  #lsstInspectorPanel .dossier-sub-row { white-space: normal; font-size: 11.5px; gap: 0; }
+  #lsstInspectorPanel .dossier-sub-row { white-space: normal; font-size: 12px; gap: 0; }
   .dossier-title-row .badge { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
   #lsstInspOid { font-size: clamp(18px, 5.4vw, 22px); }
   #btnLsstCopyCoords { min-height: 35px; color: #8dd9fb; }
@@ -2789,12 +2872,15 @@ a.epoch-stamp-frame[href]:hover {
   .dossier-hero { margin-bottom: 17px; }
   #lsstInspectorPanel .dossier-section { scroll-margin-top: 49px; }
   #rubinLightCurve { padding-top: 16px; }
-  #rubinLightCurve .section-head { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; }
+  #rubinLightCurve .section-head { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 8px; }
   #rubinLightCurve .section-title-group { display: contents; }
   #rubinLightCurve h2 { grid-area: 1/1; }
-  #lsstGraphSourceNote { grid-area: 1/2; justify-self: end; }
+  #lsstGraphSourceNote { grid-area: 1/2; justify-self: end; text-align: right; }
   #lsstGraphDomainBadge { grid-area: 2/1; justify-self: start; }
-  #lsstObsCountBadge { grid-area: 2/2; justify-self: end; }
+  #lsstObsCountBadge { grid-area: 2/2; justify-self: end; text-align: right; }
+  #lsstObsCountBadge, #lsstGraphDomainBadge {
+    min-width: 0; max-width: 100%; white-space: normal; line-height: 1.35; padding-block: 3px;
+  }
   #lsstUnits { grid-area: 3 / 1 / 4 / -1; }
   #lsstRangeTabs { grid-area: 4 / 1; }
   #lsstAntaresPlotTools { grid-area: 4 / 2; justify-self: end; gap: 5px; }
@@ -2814,7 +2900,7 @@ a.epoch-stamp-frame[href]:hover {
   .replay-event { grid-column: 1; gap: 2px; padding: 0 0 18px 22px; }
   .replay-key::before { position: absolute; top: 5px; left: 0; }
   .replay-event:not(:last-child) .replay-key::after { position: absolute; left: 3.5px; top: 18px; bottom: 0; height: auto; width: 1px; margin: 0; }
-  .sky-zoom button, #skymapClassLegend button, .sky-tools .btn, .sky-tools .seg-btn { min-width: 40px; min-height: 40px; }
+  .sky-zoom button, .sky-tools .btn, .sky-tools .seg-btn { min-width: 40px; min-height: 40px; }
   .sim-grid > *, .api-grid > *, .sim-grid input, .sim-grid select { min-width: 0; max-width: 100%; }
   .sim-grid .seg-group { flex-wrap: wrap; }
   .sim-grid .seg-btn { min-height: 38px; white-space: normal; }
@@ -2828,8 +2914,8 @@ a.epoch-stamp-frame[href]:hover {
   .topbar .nav-tabs .tab { padding-inline: 4px; font-size: 11px; }
   .brand-wordmark { font-size: 13px; }
   #view-lsst .q-id { font-size: 11.5px; }
-  #view-lsst .q-class { font-size: 11px; }
-  #view-lsst .q-line-2 { font-size: 10.5px; }
+  #view-lsst .q-line-2 { flex-wrap: wrap; }
+  #view-lsst .q-sub-right { margin-left: auto; }
   .sky-nav { padding-inline: 7px; }
   .sky-nav .sky-zoom button { min-width: 35px; }
 }

@@ -1448,7 +1448,7 @@ function skyDraw() {
   const x = a => left + pw * (.5 - (a - ra) / width);
   const y = d => top + ph * (.5 - (d - dec) / height);
   ctx.lineWidth = 1;
-  ctx.font = '11px "JetBrains Mono", monospace';
+  ctx.font = '12px "JetBrains Mono", monospace';
   ctx.fillStyle = '#9aa9bd';
   ctx.strokeStyle = 'rgba(157,187,226,.12)';
   ctx.beginPath();
@@ -1529,6 +1529,8 @@ function skyNearest(x, y, radius = 9) {
 
 function skySelect(filter, fit = true) {
   skyMap.filter = filter;
+  const select = document.getElementById('skyClassSelect');
+  if (select) select.value = filter;
   skyMap.visible = skyMap.points.filter(p => filter === '*' || (filter === '+' ? skyScored(p) : p.label === filter));
   if (fit || !skyMap.view) { skyMap.view = skyFit(skyMap.visible); skyMap.moved = false; }
   document.querySelectorAll('[data-sky-filter]').forEach(btn =>
@@ -1551,6 +1553,13 @@ function skyLegend() {
   document.getElementById('skymapClassLegend').innerHTML =
     button('*', 'All objects', skyMap.points.length) + button('+', 'Scored only', scored)
     + ordered.map(([label, n]) => button(label, label, n, label === 'Flat' ? '#8c9fb9' : LSST_CLASS_COLORS[label] || '#8c9fb9')).join('');
+  const select = document.getElementById('skyClassSelect');
+  if (select) {
+    const options = [['*', 'All objects', skyMap.points.length], ['+', 'Scored only', scored],
+      ...ordered.map(([label, n]) => [label, label, n])];
+    select.innerHTML = options.map(([key, text, n]) =>
+      `<option value="${esc(key)}" ${n ? '' : 'disabled'}>${esc(text)} (${n.toLocaleString()})</option>`).join('');
+  }
   if (skyMap.filter === '+' ? !scored : !counts.has(skyMap.filter)) skyMap.filter = '*';
 }
 
@@ -1608,9 +1617,42 @@ function skyOpen(hit) {
   selectLsstObject(hit.p.id, { openDetail: true });
 }
 
+// A tap covers more than one marker on a phone. Separate a dense patch first,
+// then let the observer choose among IDs that still occupy the same pixels.
+function skyPick(x, y, touch) {
+  const hit = skyNearest(x, y, touch ? 16 : 9);
+  if (!hit) return;
+  const radius = touch ? 8 : 1.5;
+  const near = skyMap.hits.filter(h => (hit.x - h.x) ** 2 + (hit.y - h.y) ** 2 <= radius ** 2);
+  if (near.length === 1) return skyOpen(hit);
+  const { width, height } = skyMap.view;
+  if (near.length > 3 && Math.max(width, height) > .002 &&
+      near.some(h => h.p.ra !== hit.p.ra || h.p.dec !== hit.p.dec)) {
+    skyMap.view = { ra: hit.p.ra, dec: hit.p.dec, width: Math.max(.002, width / 6), height: Math.max(.002, height / 6) };
+    skyMap.moved = true;
+    skyDraw();
+    return;
+  }
+  const dialog = document.getElementById('skyOverlap');
+  const choices = document.getElementById('skyChoices');
+  if (!dialog?.showModal || !choices) return skyOpen(hit);
+  setText('skyChoiceTitle', `${near.length.toLocaleString()} nearby objects`);
+  choices.innerHTML = near.map(({ p }) =>
+    `<button type="button" data-oid="${esc(p.id)}"><span class="mono">${esc(p.id)}</span><span>${esc(p.label)}</span></button>`
+  ).join('');
+  choices.onclick = e => {
+    const id = e.target.closest('button')?.dataset.oid;
+    const selected = near.find(h => h.p.id === id);
+    if (selected) { dialog.close(); skyOpen(selected); }
+  };
+  dialog.onclose = () => { choices.onclick = null; choices.innerHTML = ''; };
+  dialog.showModal();
+}
+
 function wireSkyMap() {
   const canvas = document.getElementById('skymapPlot');
   if (!canvas?.getContext) return;
+  document.getElementById('skyClassSelect')?.addEventListener('change', e => skySelect(e.target.value));
   document.getElementById('skymapClassLegend').addEventListener('click', e => {
     const btn = e.target.closest('[data-sky-filter]');
     if (btn) skySelect(btn.dataset.skyFilter);
@@ -1655,7 +1697,7 @@ function wireSkyMap() {
   });
   canvas.addEventListener('pointerup', e => {
     if (!e.isPrimary || !drag) return;
-    if (!drag.moved) skyOpen(skyNearest(e.offsetX, e.offsetY, e.pointerType === 'touch' ? 16 : 9));
+    if (!drag.moved) skyPick(e.offsetX, e.offsetY, e.pointerType === 'touch');
     drag = null;
   });
   canvas.addEventListener('lostpointercapture', () => { drag = null; });
@@ -2954,7 +2996,7 @@ function rubinCategorySummary(cls, prob, probs) {
     Object.keys(probs).some(c => c !== cls && rubinCategory(c) === category);
   const label = grouped ? `${category} (${rubinScoreLabel(Math.min(1, score))})`
     : `${category === cls ? '' : category + ' · '}${cls} (${rubinScoreLabel(prob)})`;
-  return { label, note, grouped };
+  return { label, note, grouped, score: Math.min(1, score) };
 }
 
 function renderRubinOpinion(item, cls) {
@@ -3139,8 +3181,15 @@ function renderLsstTable() {
     const col = label ? LSST_CLASS_COLORS.Flat : (LSST_CLASS_COLORS[cls] || '#38BDF8');
     const isSel = ev.dia_object_id === state.lsst.selectedOid;
     const category = rubinCategory(cls);
-    const grouped = category !== cls && Number.isFinite(ev.display_category_prob);
-    const score = grouped ? ev.display_category_prob : prob;
+    // Direct lookups can prepend a detail record instead of a compact queue row.
+    const probs = usePl ? ev.probabilities_plasticc : ev.probabilities;
+    let combined = ev.display_category_prob;
+    if (category !== cls && !Number.isFinite(combined) && probs) {
+      const summary = rubinCategorySummary(cls, prob, probs);
+      if (summary.grouped) combined = summary.score;
+    }
+    const grouped = category !== cls && Number.isFinite(combined);
+    const score = grouped ? combined : prob;
     const result = label || `${grouped ? category : cls} ${rubinScoreLabel(score, 0)}`;
     const other = !label && !usePl && ev.second_opinion_category;
     const difference = other && other !== category
@@ -3312,7 +3361,7 @@ function wireRubinPhone() {
   const input = document.getElementById('globalLookupInput');
   const placeholder = input?.placeholder;
   function adaptWidth() {
-    if (input) input.placeholder = rubinPhone() ? 'ID, TNS or RA, Dec' : placeholder;
+    if (input) input.placeholder = rubinPhone() ? 'ID, TNS, RA/Dec' : placeholder;
     if (state.activeView !== 'lsst' || !state.lsst.loaded) return;
     if (rubinPhoneList()) {
       state.lsst.antaresAbort?.abort();
@@ -4020,7 +4069,7 @@ function renderLsstEpochCutout(epochIdx, { reuseStamps = false } = {}) {
     : 'Detection';
   const fluxText = Number.isFinite(pt.flux) ? ' · ' + pt.flux.toFixed(2) +
     (pt.fluxErr > 0 ? ' ± ' + pt.fluxErr.toFixed(2) : '') + ' nJy' : '';
-  setText('lsstEpochMag', magTxt + fluxText + (pt.negative ? ' · Negative residual' : ''));
+  setText('lsstEpochMag', magTxt + fluxText + (pt.negative ? ' · Fainter than reference' : ''));
   setText('lsstEpochSourceId', pt.dsid ? `diaSourceId ${pt.dsid}` : '');
   setText('lsstEpochCounter', `${epochIdx + 1} / ${pts.length}`);
 
@@ -4427,7 +4476,8 @@ function drawLsstReplay(data, plotEl, metaEl, view = 'calendar') {
   if (timeline) timeline.innerHTML = rubinTimeline(ms, tnsRep);
   setText('lsstReplayNote', early ? 'First 20 observation times, equally spaced.' :
     numbered ? 'Simultaneous measurements share one score.' :
-    partial ? 'Blue shading marks scores still loading.' : '');
+    partial ? 'Blue shading marks scores still loading.' :
+    last?.n_obs > pts.length ? 'Simultaneous measurements share one replay epoch.' : '');
   if (!scored.length || !tracked.length) {
     if (metaEl) metaEl.textContent = partial ? progress : 'No class scores yet';
     // A cached empty history may follow a different object's populated chart.
@@ -4713,6 +4763,7 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
   clearLsstVisitReview();
   document.getElementById('lsstNegativeFluxNote')?.classList.add('hidden');
   setText('lsstGraphSourceNote', '');
+  setText('lsstCountNote', '');
   setText('lsstObsCountBadge', '');
 
   if (state.lsst.antaresAbort) state.lsst.antaresAbort.abort();
@@ -4824,7 +4875,7 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
       byBand[b].de.push(fluxMode ? (Number.isFinite(fluxErr) && fluxErr > 0 ? fluxErr : null) : errV);
       byBand[b].symbol.push(negative ? 'diamond' : 'circle');
       byBand[b].du.push([taiDate, epIdx, dsidV ? 'Check images' : 'No source ID',
-        fluxMode ? 'ΔF (nJy)' : negative ? 'Negative residual · AB mag of |ΔF|' : 'AB mag of |ΔF|']);
+        fluxMode ? 'ΔF (nJy)' : negative ? 'Fainter than reference · AB mag of |ΔF|' : 'AB mag of |ΔF|']);
       visMjds.push(m);
       visPts += 1;
     } else if (lims[i] != null && Number.isFinite(Number(lims[i]))) {
@@ -4843,13 +4894,28 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
     pt.dsid === selected.dsid && pt.band === selected.band && pt.mjd === selected.mjd) : -1;
   if (restoreIdx < 0) resetLsstEpochCutout();
   const hasNegative = epochPts.some(pt => pt.negative);
+  const limits = visPts - epochPts.length;
+  const stored = item.n_dia_sources;
+  if (visPts && (limits || (Number.isSafeInteger(stored) && stored !== epochPts.length))) {
+    const shown = epochPts.length.toLocaleString() + (epochPts.length === 1 ? ' detection' : ' detections');
+    const extra = limits ? ` and ${limits.toLocaleString()} upper limit${limits === 1 ? '' : 's'}` : '';
+    const archive = Number.isSafeInteger(stored) && stored !== epochPts.length
+      ? ` The archive holds ${stored.toLocaleString()} detection${stored === 1 ? '' : 's'} across all dates.` : '';
+    setText('lsstCountNote', `Showing ${shown}${extra}.${archive}`);
+  }
   const note = document.getElementById('lsstNegativeFluxNote');
   if (note) {
-    note.textContent = fluxMode
-      ? 'Values below zero are fainter than the template.' +
-        (omitted ? ' ' + omitted + ' limits or points without signed flux are available in AB mag.' : '')
-      : 'Diamonds mark negative difference flux. Open triangles mark upper limits.';
-    note.classList.toggle('hidden', !hasNegative && !(fluxMode && omitted));
+    const hints = [];
+    if (hasNegative) {
+      hints.push(epochPts.every(pt => pt.negative)
+        ? 'Every detection is fainter than the reference image. Diamonds mark these measurements.'
+        : 'Diamonds mark measurements fainter than the reference image.');
+      if (!fluxMode) hints.push('AB magnitude shows the size of the change.');
+    }
+    if (limits) hints.push('Open triangles mark upper limits.');
+    if (fluxMode && omitted) hints.push(omitted + ' limits or points without signed flux are available in AB mag.');
+    note.textContent = hints.join(' ');
+    note.classList.toggle('hidden', !hints.length);
   }
 
   // Detect authentic Rubin seasonal gaps (>= 60 days between consecutive epochs)
@@ -4905,7 +4971,7 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
     }
   }
 
-  setText('lsstObsCountBadge', `${visPts.toLocaleString()} obs · ${sortedBands.length} band${sortedBands.length === 1 ? '' : 's'}`);
+  setText('lsstObsCountBadge', `${visPts.toLocaleString()} plotted · ${sortedBands.length} band${sortedBands.length === 1 ? '' : 's'}`);
   if (!traces.length) {
     Plotly.react(plotEl, [], {
       paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)', font: PLOTLY_FONT,
@@ -4921,7 +4987,18 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
     margin: phone ? { l: 53, r: 12, t: 64, b: 42 } : { l: 58, r: 16, t: 24, b: 42 },
     font: PLOTLY_FONT,
     hoverlabel: PLOTLY_HOVERLABEL,
-    xaxis: makeObsidianAxis('MJD (TAI)', { tickformat: '.1f', separatethousands: false, ...(phone ? { nticks: 4 } : {}) }),
+    // Preserve distinct times on a single night and while zooming into a longer series.
+    xaxis: makeObsidianAxis('MJD (TAI)', {
+      separatethousands: false, automargin: true, nticks: phone ? 3 : 8,
+      tickformatstops: [
+        { dtickrange: [null, .000001], value: '.9f' },
+        { dtickrange: [.000001, .0001], value: '.6f' },
+        { dtickrange: [.0001, .001], value: '.4f' },
+        { dtickrange: [.001, .01], value: '.3f' },
+        { dtickrange: [.01, .1], value: '.2f' },
+        { dtickrange: [.1, null], value: '.1f' },
+      ],
+    }),
     yaxis: fluxMode
       ? makeObsidianAxis('Difference flux (nJy)', { autorange: true, zeroline: true, zerolinecolor: '#708198' })
       : makeObsidianAxis('AB magnitude of |ΔF|', { autorange: 'reversed' }),

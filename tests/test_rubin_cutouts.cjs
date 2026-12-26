@@ -1774,6 +1774,9 @@ test('Rubin agreement filter is limited to sky and compact rows keep the selecte
   ctx.renderLsstTable();
   assert.match(queue.innerHTML, /Supernova 93%/);
   assert.match(queue.innerHTML, /Second opinion · AGN/);
+  lsst.alerts = [{ ...row, display_category_prob: undefined, probabilities: { SNIa: .5, SNII: .41 } }];
+  ctx.renderLsstTable();
+  assert.match(queue.innerHTML, /Supernova 91%/);
   lsst.alerts = [{ ...row, n_valid_obs: 3 }];
   ctx.renderLsstTable();
   assert.doesNotMatch(queue.innerHTML, /Supernova|%|Second opinion/);
@@ -1783,4 +1786,72 @@ test('Rubin agreement filter is limited to sky and compact rows keep the selecte
   const alt = ctx.buildLsstQueryParams();
   assert.equal(alt.has('sn_agreement'), false);
   assert.equal(alt.get('sn_only'), 'true');
+});
+
+test('single-night light curves keep MJD ticks distinct and explain the plotted data', async () => {
+  const { ctx, fields, item, curve } = visitFixture();
+  curve.mjd = [61400.21001, 61400.21021, 61400.21051, 61400.21091];
+  curve.flux_njy = [-805, -510, null, -52];
+  await ctx.renderLsstAntaresGraph({ ...item, n_dia_sources: 6 });
+  const { xaxis } = fields.lsstLcPlot.layout;
+  for (const step of [.0000001, .000001, .0002, .004, .05, .1, 2]) {
+    const stop = xaxis.tickformatstops.find(({ dtickrange: [lo, hi] }) =>
+      (lo == null || step >= lo) && (hi == null || step < hi));
+    const digits = Number(stop.value.match(/\d+/)[0]);
+    const labels = [0, 1, 2].map(k => (61400.21 + k * step).toFixed(digits));
+    assert.equal(new Set(labels).size, 3);
+  }
+  assert.match(fields.lsstObsCountBadge.textContent, /4 plotted/);
+  assert.match(fields.lsstCountNote.textContent, /3 detections and 1 upper limit.*6 detections/);
+  assert.match(fields.lsstNegativeFluxNote.textContent, /Every detection is fainter.*Diamonds.*triangles/);
+  curve.flux_njy[0] = 200;
+  await ctx.renderLsstAntaresGraph({ ...item, n_dia_sources: 3 }, { forceRefresh: true });
+  assert.doesNotMatch(fields.lsstNegativeFluxNote.textContent, /Every detection/);
+  assert.doesNotMatch(fields.lsstCountNote.textContent, /archive/);
+});
+
+test('phone class picker mirrors map filters and resets with the available sky', () => {
+  const { ctx, fields, map } = skyFixture();
+  map.points = [{ id: oid, label: 'AGN', score: .92 }, { id: sibling, label: 'Flat' }];
+  ctx.skyDraw = () => {};
+  ctx.skyLegend();
+  assert.match(fields.skyClassSelect.innerHTML, /All objects \(2\).*Scored only \(1\).*AGN \(1\)/s);
+  ctx.skySelect('AGN');
+  assert.equal(fields.skyClassSelect.value, 'AGN');
+  assert.equal(map.visible[0].id, oid);
+  map.points = map.points.slice(1);
+  ctx.skyLegend();
+  ctx.skySelect(map.filter);
+  assert.equal(fields.skyClassSelect.value, '*');
+  assert.equal(map.visible[0].id, sibling);
+});
+
+test('touch zooms crowded fields and shared coordinates retain exact selectable IDs', () => {
+  const { ctx, fields, map } = skyFixture();
+  const ids = [oid, sibling, '102', '103'];
+  const opened = [];
+  let draws = 0, offered = 0;
+  ctx.skyDraw = () => draws++;
+  ctx.skyOpen = hit => opened.push(hit.p.id);
+  fields.skyOverlap = { showModal() { offered++; }, close() {} };
+  fields.skyChoices = {};
+  map.view = { width: 12, height: 6 };
+  map.hits = ids.map((id, i) => ({ x: 21 + i * 2, y: 24, p: { id, ra: 140 + i, dec: 20, label: 'AGN' } }));
+  ctx.skyPick(21, 24, false);
+  assert.deepEqual(opened, [oid]);
+  ctx.skyPick(21, 24, true);
+  assert.equal(draws, 1);
+  assert.equal(map.view.width, 2);
+  assert.equal(map.view.ra, 140);
+  for (const h of map.hits) { h.p.ra = 140; h.x = 21; }
+  ctx.skyPick(21, 24, true);
+  assert.equal(offered, 1);
+  assert.ok(fields.skyChoices.innerHTML.includes(sibling));
+  fields.skyChoices.onclick({ target: { closest: () => ({ dataset: { oid: sibling } }) } });
+  assert.deepEqual(opened, [oid, sibling]);
+  map.hits[0].p.ra = 140.000001;
+  map.view.width = map.view.height = .002;
+  ctx.skyPick(21, 24, true);
+  assert.equal(offered, 2);
+  assert.equal(draws, 1);
 });
