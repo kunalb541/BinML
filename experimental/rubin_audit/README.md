@@ -51,3 +51,42 @@ Among the 132 filtered test objects with four or more inputs, 74 frozen scores r
 Each cohort now includes a `domains` table for the leading class and the sum of scores by domain. Each contaminant count is divided by the number of objects **selected** for that list. An empty list has no rate. Ties within rounding precision are flagged and retain the leading domain for the audit.
 
 Among the 132 filtered objects with at least four inputs, three of 58 selected extragalactic objects had Galactic references, and three of 74 selected Galactic objects had extragalactic references. All six had four to nine inputs. Using group sums reduced these counts to two in each list but left the exact label count unchanged when selecting the strongest class within the favored group. The archived class mix and metadata completeness affect these fractions. They cannot estimate survey-wide contamination.
+
+## Periodic stars on matched Rubin schedules
+
+The [periodic trial](periodic_trial.py) asks whether simulated curves help distinguish RR Lyrae, eclipsing binaries and Delta Scuti stars. This is a retrospective experiment. Production weights, dashboards and broker data are unchanged.
+
+**The extra examples recovered one true RR Lyrae. All eleven false RR Lyrae calls remained.** On the 132 rechecked test objects with at least four inputs, the three-class specialist changed no leading labels at a fixed 25% weight in any of the five training runs. Selecting the weight and training set on a separate tuning split favored 50% with the expanded real sample. The selected setting changed one four-input Delta Scuti prediction to RR Lyrae. Both 74-object review lists contained six errors. The result provides little support for deployment.
+
+| Training set for the specialist | Weight | Correct of 132 | Mean log loss | TNS in first 74 |
+| --- | ---: | ---: | ---: | ---: |
+| Frozen v9.1 | 0% | 108 | 0.7543 | 10 |
+| Original real | 25% | 108 | 0.7506 | 11 |
+| Synthetic | 25% | 108 | 0.7975 | 11 |
+| Synthetic then original real | 25% | 108 | 0.7495 | 11 |
+| Expanded real | 25% | 108 | 0.7495 | 10 |
+| Synthetic then expanded real | 25% | 108 | 0.7518 | 11 |
+| Expanded real, selected on validation | 50% | 109 | 0.7526 | 11 |
+
+The 95% paired interval for the selected log loss change spans −0.0314 to +0.0261, conditional on the observed class counts and fitted models. Matches for eclipsing binaries remained 2/6 and Delta Scuti remained 0/3. The specialist can only redistribute the existing probability of these three periodic classes when one already leads. It cannot recover the two Type Ia and two dwarf nova references incorrectly called RR Lyrae. Scores for the other 17 classes stay fixed, but their position in a ranking can change.
+
+### Experimental design
+
+The original training set contains 325 RR Lyrae, 59 eclipsing binaries and five Delta Scuti stars. The second training set adds 97, 27 and two respectively from additional historical v2.3 training IDs with consistent VSX and Gaia matches. These additional rows have at least four inputs, unique catalog matches within one arcsecond and no other selected or original training or evaluation positions within five arcseconds. The reference labels and paths to catalog inclusion can still be biased.
+
+For each of 389 training schedules, four draws of three waveforms produced 4,668 curves. Each triplet shares visit times, filters, measurement errors, a brightness scale and noise. The [simulator](periodic.py) uses the existing periodic generator for the phase profiles, converts magnitudes to signed residuals and varies template offsets by band. It conditions on recorded visits. In particular, simulated measurements at real detection times can fall below the discovery threshold. The simulation does not reproduce the full survey alert selection.
+
+Each specialist uses 34 photometry features, a hidden layer with 24 units and three seeds. There are 320 updates of 48 examples per seed, with sampling weights inversely proportional to the square root of class frequency. Pretraining uses the first half of that budget. The calibration subset fits one temperature per three-seed ensemble. It contains only one Delta Scuti. Selection uses 20-class log loss on 179 validation objects. The trial records the settings before scoring the 132 historical test objects. Those objects have informed prior research. No new independent accuracy measurement is available.
+
+### Reproduce with the private archives
+
+The original score cache, strict manifest and additional training list are private. The runner pins their hashes and refuses to overwrite an existing output folder. The expansion CSV contains string IDs in `oid`, canonical class in `label` and catalog type in `subtype`. The original run used NumPy 2.2.6, SciPy 1.16.0 and scikit-learn 1.7.1. Use the repository root as the working directory.
+
+~~~sh
+python3 -m experimental.rubin_audit.periodic_trial \
+  --strict /path/to/strict/real_rubin_v21_corpus.npz \
+  --expansion /path/to/more_real/training.csv \
+  --output tmp/periodic-trial
+~~~
+
+The [in-memory tests](../../tests/test_rubin_periodic.py) need no private inputs. The model files, raw records and predictions remain outside the repository.
