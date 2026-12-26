@@ -1,14 +1,14 @@
 # Rubin physics stage
 
 One small step after the live Rubin score. It uses numbers that the alerts already carry (brightness before and after,
-shape, repeat history) to fix the largest errors of the live list.
+shape, repeat history) to check the original prediction.
 
-Status: tested offline, **not connected to the site**. The code that scores one object now lives in
-`broker/second_opinion/`, ready for a second opinion beside the live class.
+This branch includes an [opt-in broker preview](../../docs/rubin_second_opinion.md). It is disabled by default.
+The experimental result sits beside the stored score. The figures below describe an offline replay.
 
 ## Result
 
-17,756 objects from the site on 26 December 2026. The stage was fitted on four fifths of the sky and judged on the
+The audit used 17,756 objects from the site on 26 December 2026. The stage was fitted on four fifths of the sky and judged on the
 last fifth, five times. Both columns are counted the same way. Intervals are 95% and come from resampling sky areas.
 
 | | Site now | With the stage | Change in points |
@@ -34,17 +34,23 @@ reference image on some visits and clearly fainter on others. The stage uses bot
 depend on that: with Gaia hidden the share over all fields is 1.4% instead of 1.2%, and a stage fitted without the second
 fact does as well on it.
 
-"Supernova" is therefore shown as one category first, with the type as a best guess below it. As a category it holds up
-well. These are the supernova calls whose true answer is known:
+"Supernova" is therefore shown as one category first, with the type as a best guess below it. The table includes only calls with a reference, which can be an untyped report. The two lists have different denominators.
 
 | | Site now (2,966) | With the stage (1,091) |
 |---|---|---|
-| Real transients | 35.9% (16.9 to 93.7) | 97.5% (96.2 to 98.7) |
+| Typed or reported transients | 35.9% (16.9 to 93.7) | 97.5% (96.2 to 98.7) |
 | Unchanged stars | 60.5% | 0.3% |
 | AGN | 3.1% | 2.0% |
 
-Both find nearly all 50 confirmed supernovae (98.0% and 100.0%) and the same share of the 1,170 reported transients
-(86.9% and 86.7%). With Gaia hidden from the stage, 97.0% of its supernova calls are real transients.
+Of 3,325 stage calls, 2,234 had no reference. The other 1,091 included 50 confirmed supernovae and
+1,014 untyped reports, giving 1,064/1,091 (97.5%) with a transient reference. For the original 6,405 calls,
+the corresponding fraction was (49 + 1,017)/2,966 (35.9%). The labeled subsets are highly selected.
+**Neither fraction measures supernova precision.** With Gaia hidden from the stage, 97.0% of its calls
+with a reference coincided with a typed or reported transient.
+
+Of the 50 confirmed supernovae in the audit, the original model selected 49 and the stage selected all 50.
+Of the 1,170 untyped reports, they selected 86.9% and 86.7%, respectively. These are retrospective recovery
+fractions. The overlap with model development limits generalization.
 
 95% sets, with all transient classes counted as one answer on both sides:
 
@@ -56,7 +62,8 @@ Both find nearly all 50 confirmed supernovae (98.0% and 100.0%) and the same sha
 | Mean size, all objects | 2.09 | 1.43 |
 
 For other variable stars, which the live score has no class for, the sets hold the truth in only 56% of 99 cases.
-The stage passes 6 of the 8 checks in `scorecard.py`, the site 3.
+The stage passes 6 of the 8 checks in `scorecard.py`, the site 3. It misses the eclipsing binary recall goal and
+rejects one typed transient as a residual.
 
 ## How far to trust this
 
@@ -121,28 +128,11 @@ The answer names the category first ("Supernova", "Microlensing", "AGN", ...) an
 best guess. It needs only NumPy and pandas and takes about 85 ms per object. It returns `None` when the live model gave no class or
 when there are fewer than 3 detections. Missing input raises an error.
 
-## To connect it
+## Broker integration
 
-**The simple way** is a second opinion: keep the live class, store the answer of the stage in a field of its own and
-show it beside the class. No stored class changes, and new alerts show how good the stage really is.
-
-1. Look up the nearest source in `gaiadr4.gaia_source` with the columns in `score.GAIA_COLUMNS` and its distance `sep`
-   in arcsec. Leave the DR3 lookup alone, because the live models were trained on it.
-2. Also request `r:glint_trail` from Fink. Training dropped those rows.
-3. Call the stage with the stored v9.1 probabilities. If Fink or Gaia did not answer, do not score, and try again later.
-4. Score the stored objects once, in small batches, because each needs a request to Fink. Refit the stage when the live
-   model changes.
-
-**Replacing the class** also needs all of this:
-
-- *Database*: a stage name that starts with `v9`, known to the two guards in `lsst_db.py` that protect `v9.1` and
-  counted in `summary_stats`. Otherwise the old class returns on the next visit.
-- *Probabilities*: keep the v9.1 answer as well, because the stage must never score its own.
-- *95% set*: store `set_95` as `conformal_set_95`. Otherwise the old set stays beside the new class, without an error.
-- *Class lists*: `_derive_plasticc_and_superclass`, the superclasses, `domain_scores`, `lsst_agreement.py` and the TNS
-  counter in `lsst_db.py` must know "Residual", "Other star", and "Transient" inside a set.
-- *Page*: the same names, the note under the set, and the card that shows the v9.1 class.
-- *Stored objects*: set `enriched_mjd` to NULL in batches, or the worker never picks them up.
+The [preview](../../docs/rubin_second_opinion.md) requires four valid model inputs and four usable Fink detections.
+It keeps the existing DR3 inputs for the primary model. The optional stage uses a separate DR4 match.
+The frozen primary result is never replaced. Both scores need independent checks on later data.
 
 ## Tried and dropped: a retrained network
 
@@ -160,14 +150,23 @@ flare stars, most binary lenses looked like single ones, type IIb had the wrong 
 fast. They are fixed. The run was not repeated, because this test cannot show a small gain. It makes sense again
 with about a thousand confirmed transients outside the training set.
 
+The experimental simulator now models noise by band, two reference epochs and an empirical alert selection.
+The earlier simulation files and checkpoints predate these fixes. Exclude them from new training.
+See the [prospective evaluation protocol](lens_protocol.md) for the data and evidence needed before a fine-tune.
+
 ## Run it again
 
 The four tables in DIR, the visit tables and the training data are not in this repository.
 
 ```bash
-# scorecard and fitted stage, under a minute
-python -m experimental.rubin_dr4.evaluate --data DIR --out experimental/rubin_dr4/results.json \
-    --model broker/second_opinion/stage.json.gz
+# Recompute the scorecard in a fresh directory, leaving the frozen artifacts alone.
+out=$(mktemp -d)
+python -m experimental.rubin_dr4.evaluate --data DIR --out "$out/results.json"
+```
+
+The following cloud commands are historical examples. They incur charges and are unnecessary for the preview.
+
+```bash
 
 # simulate on AWS spot machines, results go to a private S3 bucket
 export BINML_V2_BUCKET=<your private bucket>
