@@ -81,3 +81,49 @@ def test_roman_first_exposure_and_uncertainty_note(archive):
     assert round(median(offsets), 3) == 0.112
     assert round(median(scatter), 4) == 0.0190
     assert round(median(errors), 4) == 0.0021
+
+
+def test_roman_full_field_pages_and_masks(archive):
+    import hashlib
+    root = Path(__file__).resolve().parents[1] / "broker/web/roman-field"
+    manifest = json.loads((root / "index.json").read_text())
+    assert manifest["exposures"] == archive["exposures"]
+    index = manifest["index"]
+    assert len(index) == manifest["eligible"] == 9839 and manifest["page_size"] == 128
+    labels = ",".join(str(s[0]) for s in index)
+    assert hashlib.sha256(labels.encode()).hexdigest() == "02bba2cbc9970fcf26624d994569a2393a9f69b509c991ae352069e44c2c8397"
+    sample = {star["label"]: star for star in archive["sources"]}
+    seen = [set() for _ in range(45)]
+    offsets, masks = [], 0
+    for start in range(0, len(index), 128):
+        batch = json.loads((root / f"{start // 128}.json").read_text())
+        assert len(batch) == min(len(index) - start, 128)
+        for i, (label, rows) in enumerate(batch):
+            ref, ra, dec, mag = index[start + i]
+            assert ref == label and rows[0][:2] == [0, label]
+            if label in sample:
+                original = sample.pop(label)
+                assert (original["ra"], original["dec"]) == (ra, dec)
+                assert [r[:4] for r in rows] == original["points"]
+            if label == 21:
+                assert rows[0] == [0, 21, 765388.75, 1051.51, 4102]
+            if label == 29206:
+                assert [35, 28388, 37293.137, 276.691, 0] in rows
+            mags = []
+            prev = -1
+            for k, lid, value, error, flags in rows:
+                assert prev < k < 45 and lid not in seen[k]
+                prev = k
+                seen[k].add(lid)
+                assert type(flags) is int and flags >= 0
+                masks += flags != 0
+                assert 0 < value < math.inf and 0 < error < math.inf
+                if k < 35:
+                    mags.append(31.4 - 2.5 * math.log10(value))
+            assert abs(mag - median(mags)) < 0.000501
+            assert len(mags) >= 28 and sum(35 <= r[0] < 40 for r in rows) >= 2
+            assert sum(r[0] >= 40 for r in rows) >= 2
+            offsets.append(mags[0] - median(mags[1:]))
+    assert not sample and masks == 411393
+    assert [sum(map(len, group)) for group in (seen[:35], seen[35:40], seen[40:])] == [330782, 45260, 48298]
+    assert round(median(offsets), 3) == 0.103 and sum(x > 0 for x in offsets) == 8443

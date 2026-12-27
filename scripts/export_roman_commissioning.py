@@ -20,7 +20,7 @@ from scipy.spatial import cKDTree
 
 URL = "https://stpubdata.s3.us-east-1.amazonaws.com/roman/public/1054/L4/"
 FILE = re.compile(r"r0105402002\d{6}(\d{3})_\d{4}_wfi01_(f146|f087|f213)_cat\.parquet")
-COLUMNS = ["label", "ra_psf", "dec_psf", "psf_flux", "psf_flux_err", "psf_flags", "warning_flags", "nn_distance"]
+COLUMNS = ["label", "ra_psf", "dec_psf", "psf_flux", "psf_flux_err", "psf_flags", "warning_flags", "nn_distance", "image_flags"]
 DEFAULT = Path(__file__).resolve().parents[1] / "broker/web/roman-1054.json"
 EPOCH = datetime(1858, 11, 17, tzinfo=timezone.utc)
 
@@ -97,7 +97,7 @@ def unique_matches(ref, points):
     return i, j[i]
 
 
-def build(cache):
+def build(cache, field_dir=None):
     paths = sorted(p for p in cache.glob("*.parquet") if field_one(p.name))
     if len(paths) != 45:
         raise ValueError(f"Expected 45 catalogs, found {len(paths)}")
@@ -124,8 +124,7 @@ def build(cache):
     if len(pool) < 128:
         raise ValueError(f"Insufficient three-filter coverage: {len(pool)}")
     selected = np.random.default_rng(1054).choice(pool, 128, replace=False)
-    sources = []
-    for i in selected:
+    def source(i, flags=False):
         # Each tuple identifies a specific referenceable catalog row. Tabulated
         # flux and reported uncertainty are in nJy, without any renormalization.
         rows = []
@@ -135,10 +134,36 @@ def build(cache):
             cat = observations[k][1]
             rows.append([k, int(cat["label"][idx]), round(float(cat["psf_flux"][idx]), 3),
                          round(float(cat["psf_flux_err"][idx]), 3)])
-        sources.append({"label": int(ref["label"][i]), "ra": round(float(ref["ra_psf"][i]), 8),
-                        "dec": round(float(ref["dec_psf"][i]), 8), "points": rows})
+            if flags:
+                rows[-1].append(int(cat["image_flags"][idx]))
+        return {"label": int(ref["label"][i]), "ra": round(float(ref["ra_psf"][i]), 8),
+                "dec": round(float(ref["dec_psf"][i]), 8), "points": rows}
+
+    sources = [source(i) for i in selected]
+    if field_dir is not None:
+        # Keep the original sample byte-identical. Publish a compact index and
+        # individually addressable pages for the full three-filter selection.
+        if meta != json.loads(DEFAULT.read_text())["exposures"]:
+            raise ValueError("Input exposure manifest differs from the published sample")
+        field_dir.mkdir(parents=True, exist_ok=False)
+        index = []
+        size = 128
+        for start in range(0, len(pool), size):
+            page = []
+            for i in pool[start:start + size]:
+                star = source(i, flags=True)
+                mags = [31.4 - 2.5 * np.log10(r[2]) for r in star["points"] if meta[r[0]]["filter"] == "F146"]
+                index.append([star["label"], star["ra"], star["dec"], round(float(np.median(mags)), 3)])
+                page.append([star["label"], star["points"]])
+            write_json(field_dir / f"{start // size}.json", page)
+        write_json(field_dir / "index.json", {"program": 1054, "detector": "WFI01", "field": 1,
+                   "eligible": len(pool), "exposures": meta, "page_size": size, "index": index})
     return {"program": 1054, "detector": "WFI01", "field": 1, "eligible": len(pool),
             "exposures": meta, "sources": sorted(sources, key=lambda row: row["label"])}
+
+
+def write_json(path, data):
+    path.write_text(json.dumps(data, allow_nan=False, separators=(",", ":")) + "\n")
 
 
 def main():
@@ -146,11 +171,12 @@ def main():
     parser.add_argument("cache", type=Path)
     parser.add_argument("--download", action="store_true")
     parser.add_argument("--output", type=Path, default=DEFAULT)
+    parser.add_argument("--field-dir", type=Path, help="New directory for the complete field index and pages")
     opts = parser.parse_args()
     if opts.download:
         download(opts.cache)
-    sample = build(opts.cache)
-    opts.output.write_text(json.dumps(sample, allow_nan=False, separators=(",", ":")) + "\n")
+    sample = build(opts.cache, opts.field_dir)
+    write_json(opts.output, sample)
     print("Eligible", sample["eligible"], "sampled", len(sample["sources"]))
 
 

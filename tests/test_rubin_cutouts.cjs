@@ -2059,3 +2059,33 @@ test('first graph load with missing optional revision fields has no cache entry'
   await ctx.renderLsstAntaresGraph({ dia_object_id: oid });
   assert.equal(lsst.epochPoints[0].dsid, point.dsid);
 });
+
+test('Roman field lookup returns the exact label first and rejects distant or malformed coordinates', () => {
+  const module = readFileSync(require.resolve('../broker/web/roman-archive.js'), 'utf8');
+  const ctx = {};
+  vm.runInNewContext(module.replace('export async function openArchive', 'async function openArchive'), ctx);
+  const stars = [{ label: 121, ra: 268.479, dec: -28.64165 }, { label: 21, ra: 268.47746864, dec: -28.64164785 }];
+  assert.equal(ctx.searchField(stars, '21')[0].label, 21);
+  const hits = ctx.searchField(stars, '268.47746864, -28.64164785');
+  assert.equal(hits[0].label, 21);
+  assert.equal(hits.length, 2);
+  for (const q of ['0,0', '268,', '268, 91', 'Infinity,0', '2e2,0']) assert.equal(ctx.searchField(stars, q).length, 0);
+});
+
+test('Roman field pages validate every source against the compact index, keeping original masks', () => {
+  const ctx = {};
+  const module = readFileSync(require.resolve('../broker/web/roman-archive.js'), 'utf8');
+  vm.runInNewContext(module.replace('export async function openArchive', 'async function openArchive'), ctx);
+  const read = n => JSON.parse(readFileSync(require.resolve('../broker/web/roman-field/' + n + '.json')));
+  const data = read('index'), index = ctx.readIndex(data);
+  let count = 0;
+  for (let p = 0; p < Math.ceil(index.length / data.page_size); p++) {
+    for (const star of ctx.readPage(data, index, p, read(p))) count += star.rows.length;
+  }
+  assert.equal(count, 424340);
+  const page = read(0);
+  assert.equal(ctx.readPage(data, index, 0, page)[0].rows[0].flags, 4102);
+  assert.throws(() => ctx.readPage(data, index, 1, page));
+  page[0][1][0][4] = -1;
+  assert.throws(() => ctx.readPage(data, index, 0, page));
+});

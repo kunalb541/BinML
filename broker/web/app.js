@@ -5684,6 +5684,7 @@ function switchView(name, { skipLsstAutoSelect = false } = {}) {
   if (previous === 'roman' && name !== 'roman') {
     const url = new URL(location.href);
     url.searchParams.delete('star');
+    url.searchParams.delete('exp');
     url.searchParams.set('view', name);
     history.replaceState({}, '', url);
   }
@@ -5696,7 +5697,7 @@ function switchView(name, { skipLsstAutoSelect = false } = {}) {
     history.replaceState({}, '', url);
     // Browsers remember failed module downloads for the lifetime of this page.
     const retryQuery = romanImportAttempt ? '&retry=' + romanImportAttempt : '';
-    return import('/static/roman-archive.js?v=1' + retryQuery)
+    return import('/static/roman-archive.js?v=2' + retryQuery)
       .then(module => { if (state.activeView === 'roman') return module.openArchive(root); })
       .catch(() => {
         romanImportAttempt++;

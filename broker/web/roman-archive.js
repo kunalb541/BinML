@@ -1,5 +1,6 @@
-// The archive is a static sample of matched catalog rows, independent of the replay broker.
-const ARCHIVE = '/static/roman-1054.json';
+// The index contains positions and magnitudes only. Fetch one group of curves on demand.
+const ARCHIVE = '/static/roman-field/';
+const LIST_SIZE = 64;
 const PRODUCTS = 'https://stpubdata.s3.us-east-1.amazonaws.com/roman/public/1054/L4/';
 const BANDS = ['F146', 'F087', 'F213'];
 const views = new WeakMap();
@@ -15,12 +16,12 @@ function median(values) {
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
-function readSample({ program, detector, field, eligible, exposures, sources }) {
+function readIndex({ program, detector, field, eligible, exposures, index, page_size }) {
   function check(valid) {
     if (!valid) throw new Error('Unexpected commissioning data');
   }
   check(program === 1054 && field === 1 && detector === 'WFI01');
-  check(Array.isArray(sources) && sources.length && Number.isSafeInteger(eligible) && eligible >= sources.length);
+  check(Array.isArray(index) && index.length === eligible && eligible === 9839 && page_size === 128);
   check(Array.isArray(exposures) && exposures.length === 45);
   exposures.forEach(({ file, filter, mjd }, i) => {
     check(BANDS.includes(filter) && typeof file === 'string' &&
@@ -29,14 +30,27 @@ function readSample({ program, detector, field, eligible, exposures, sources }) 
     check(Number.isFinite(mjd) && mjd >= 61312 && mjd < 61314 && (!i || mjd > exposures[i - 1].mjd));
   });
 
-  const labels = new Set();
-  return sources.map(({ label, ra, dec, points }) => {
-    check(Number.isSafeInteger(label) && label >= 0 && !labels.has(label));
-    labels.add(label);
+  return index.map(([label, ra, dec, mag], i) => {
+    check(Number.isSafeInteger(label) && label > 0 && (!i || label > index[i - 1][0]));
     check(Number.isFinite(ra) && ra >= 0 && ra < 360 && Number.isFinite(dec) && Math.abs(dec) <= 90);
+    check(Number.isFinite(mag));
+    return { label, ra, dec, median: mag, page: Math.floor(i / page_size) };
+  });
+}
+
+function readPage(data, sources, page, payload) {
+  function check(valid) {
+    if (!valid) throw new Error('Unexpected Roman page');
+  }
+  const { exposures, page_size } = data;
+  const start = page * page_size;
+  check(Array.isArray(payload) && payload.length === Math.min(page_size, sources.length - start));
+  return payload.map(([label, points], j) => {
+    const entry = sources[start + j];
+    check(label === entry.label);
     check(Array.isArray(points) && points.length <= exposures.length);
     const bands = { F146: [], F087: [], F213: [] };
-    const rows = points.map(([index, id, flux, error], i) => {
+    const rows = points.map(([index, id, flux, error, flags], i) => {
       check(Number.isInteger(index) && exposures[index] && (i ? index > points[i - 1][0] : index === 0 && id === label));
       check(Number.isSafeInteger(id) && id >= 0 && Number.isFinite(flux) && flux > 0 && Number.isFinite(error) && error > 0);
       const { filter, mjd, file } = exposures[index];
@@ -44,20 +58,22 @@ function readSample({ program, detector, field, eligible, exposures, sources }) 
       const mag = 31.4 - 2.5 * Math.log10(flux);
       const sigma = (2.5 / Math.LN10) * (error / flux);
       check(Number.isFinite(sigma));
-      const row = { id, filter, mjd, file, flux, error, mag, sigma };
+      check(Number.isSafeInteger(flags) && flags >= 0);
+      const row = { index, id, filter, mjd, file, flux, error, mag, sigma, flags };
       bands[filter].push(row);
       return row;
     });
     check(BANDS.every(key => bands[key].length >= 2));
-    return { label, ra, dec, rows, bands, median: median(bands.F146.map(p => p.mag)) };
+    check(bands.F146.length >= 28 && Math.abs(median(bands.F146.map(p => p.mag)) - entry.median) <= 0.000501);
+    return { ...entry, rows, bands };
   });
 }
 
 function downloadCsv(source) {
-  const lines = ['reference_label,ra_deg,dec_deg,filter,mjd,midpoint_utc_assumed,psf_flux_njy,psf_flux_err_njy,ab_mag,ab_mag_err,catalog_label,catalog_url'];
+  const lines = ['reference_label,ra_deg,dec_deg,filter,mjd,midpoint_utc_assumed,psf_flux_njy,psf_flux_err_njy,ab_mag,ab_mag_err,catalog_label,catalog_url,image_flags'];
   for (const p of source.rows) {
     lines.push([source.label, source.ra, source.dec, p.filter, p.mjd, midpoint(p.mjd),
-      p.flux, p.error, p.mag.toFixed(6), p.sigma.toFixed(6), p.id, PRODUCTS + p.file].join(','));
+      p.flux, p.error, p.mag.toFixed(6), p.sigma.toFixed(6), p.id, PRODUCTS + p.file, p.flags].join(','));
   }
   const link = document.createElement('a');
   link.href = URL.createObjectURL(new Blob([lines.join('\r\n') + '\r\n'], { type: 'text/csv;charset=utf-8' }));
@@ -106,8 +122,59 @@ function chart(svg, points, selected) {
   return xy;
 }
 
+function searchField(sources, query) {
+  if (!query) return sources;
+  if (/^\d+$/.test(query)) {
+    const hits = sources.filter(s => String(s.label).includes(query));
+    const exact = hits.findIndex(s => String(s.label) === query);
+    if (exact > 0) hits.unshift(...hits.splice(exact, 1));
+    return hits;
+  }
+  const parts = query.split(',').map(x => x.trim());
+  if (parts.length !== 2 || !parts.every(x => /^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(x))) return [];
+  const [ra, dec] = parts.map(Number);
+  if (!(ra >= 0 && ra < 360 && Math.abs(dec) <= 90)) return [];
+  const rad = Math.PI / 180;
+  const limit = Math.sin(5 / 3600 * rad / 2) ** 2;
+  const pairs = [];
+  for (const s of sources) {
+    if (Math.abs(s.dec - dec) > 5 / 3600) continue;
+    const d = Math.sin((s.dec - dec) * rad / 2) ** 2 +
+      Math.cos(dec * rad) * Math.cos(s.dec * rad) * Math.sin((s.ra - ra) * rad / 2) ** 2;
+    if (d <= limit) pairs.push({ s, d });
+  }
+  return pairs.sort((a, b) => a.d - b.d).map(pair => pair.s);
+}
+
 function mount(root, data) {
-  const sources = readSample(data);
+  const sources = readIndex(data);
+  const byLabel = new Map(sources.map(s => [String(s.label), s]));
+  const pages = new Map();
+  let fetching, intent = 0;
+  async function load(entry) {
+    const n = entry.page;
+    if (fetching && fetching.page !== n) fetching.ctrl.abort();
+    if (!pages.has(n)) {
+      if (fetching?.page !== n || fetching.ctrl.signal.aborted) {
+        const ctrl = new AbortController();
+        const response = fetch(ARCHIVE + n + '.json', { signal: ctrl.signal }).then(r => {
+          if (!r.ok) throw new Error('Missing Roman measurements');
+          return r.json();
+        }).then(payload => readPage(data, sources, n, payload));
+        fetching = { page: n, response, ctrl };
+      }
+      const job = fetching;
+      try {
+        const curves = await job.response;
+        if (job.ctrl.signal.aborted) return;
+        pages.set(n, curves);
+        if (pages.size > 4) pages.delete(pages.keys().next().value);
+      } finally {
+        if (fetching === job) fetching = null;
+      }
+    }
+    return pages.get(n).find(s => s.label === entry.label);
+  }
   const part = key => root.querySelector(`[data-roman="${key}"]`);
   const text = (key, value) => { part(key).textContent = value; };
   root.innerHTML = `
@@ -121,13 +188,20 @@ function mount(root, data) {
     <div class="ra-layout">
       <aside aria-label="Source selection">
         <div class="ra-search">
-          <input type="search" inputmode="numeric" placeholder="Source #" aria-label="Find a Roman source by number" data-roman="search" maxlength="12">
+          <input type="search" placeholder="Source # or RA, Dec" aria-label="Source number or RA, Dec in degrees within 5 arcseconds" data-roman="search" maxlength="48">
           <select class="mono" data-roman="picker" aria-label="Source number and median F146 AB magnitude"></select>
+        </div>
+        <div class="ra-pages">
+          <button class="btn" type="button" data-roman="back" aria-label="Previous source list page">‹</button>
+          <span data-roman="range" role="status"></span>
+          <button class="btn" type="button" data-roman="forward" aria-label="Next source list page">›</button>
         </div>
         <div class="ra-columns"><span data-roman="count"></span><span>Median F146 · AB</span></div>
         <div class="ra-list" data-roman="list"></div>
       </aside>
       <article>
+        <div class="ra-load" data-roman="load" role="status"></div>
+        <div data-roman="detail" hidden>
         <div class="ra-title">
           <div class="ra-row">
             <button class="btn ra-arrow" type="button" data-roman="prev" aria-label="Previous source">‹</button>
@@ -161,16 +235,19 @@ function mount(root, data) {
           </div>
           <a data-roman="catalog" target="_blank" rel="noopener noreferrer">Catalog ↗</a>
         </div>
-        <p class="ra-caution">The first F146 exposure is fainter by a median 0.112 mag relative to each source’s later median. Catalog errors underestimate the scatter. Fluxes are unadjusted.</p>
+        <p class="ra-caution" data-roman="quality"></p>
+        <p class="ra-caution">The first F146 exposure is typically 0.103 mag fainter than later visits. Fluxes are unadjusted.</p>
         <details>
-          <summary>Sample and measurements</summary>
-          <p>${sources.length} sources sampled from ${data.eligible.toLocaleString('en-US')} with at least 28 F146 measurements and two each in F087 and F213. Source numbers and coordinates refer to the first F146 catalog. Each exposure has its own catalog labels.</p>
-          <p>Points show PSF fluxes converted from nJy to AB magnitudes. Bars show the catalog uncertainties propagated to magnitudes. Exposure midpoints assume UTC. The CSV includes all three filters, catalog labels and links.</p>
+          <summary>Field selection and measurements</summary>
+          <p>All ${data.eligible.toLocaleString('en-US')} selected sources have at least 28 F146 measurements and two each in F087 and F213. Source numbers and coordinates refer to the first F146 catalog. Each exposure has its own catalog labels.</p>
+          <p>Points show PSF fluxes converted from nJy to AB magnitudes. Bars show the catalog uncertainties propagated to magnitudes. Exposure midpoints assume UTC. Filters were observed in sequence. The CSV includes catalog labels, links and the raw image flag mask. The mask is shown for context and was not used for selection. Formal errors can be smaller than the observed scatter.</p>
+          <p>Search by source number or enter RA and Dec in decimal degrees, separated by a comma. Results within 5 arcseconds are ordered by separation.</p>
         </details>
+        </div>
       </article>
     </div>`;
 
-  let current = sources[0], filtered = sources, band = 'F146', selected = 0;
+  let current, cursor, offset = 0, filtered = sources, band = 'F146', selected = 0;
   let xy = [];
   const svg = part('chart');
   const buttons = root.querySelectorAll('[data-filter]');
@@ -180,16 +257,19 @@ function mount(root, data) {
     const url = new URL(location.pathname, location.origin);
     url.searchParams.set('view', 'roman');
     url.searchParams.set('star', current.label);
+    if (points()[selected].index) url.searchParams.set('exp', points()[selected].index + 1);
     return url.href;
   };
   function draw() {
-    if (visible()) xy = chart(svg, points(), selected);
+    if (current && visible() && !part('detail').hidden) xy = chart(svg, points(), selected);
   }
   function pick(index) {
     const rows = points();
     if (index < 0 || index >= rows.length) return;
     selected = index;
     const p = rows[selected];
+    text('quality', `Image flags ${p.flags} · Exposure ${p.index + 1} of 45`);
+    if (visible() && location.href !== address()) history.replaceState(history.state, '', address());
     const iso = midpoint(p.mjd);
     const date = `${iso.slice(8, 10)} Sep ${iso.slice(11, 19)} UTC`;
     text('index', `${index + 1} / ${rows.length}`);
@@ -207,7 +287,7 @@ function mount(root, data) {
     svg.setAttribute('aria-valuetext', `${band}, ${date}, ${part('mag').textContent}`);
     draw();
   }
-  function chooseBand(key) {
+  function chooseBand(key, index = 0) {
     band = key;
     root.dataset.band = band;
     for (const button of buttons) {
@@ -216,72 +296,102 @@ function mount(root, data) {
     }
     const days = [...new Set(points().map(p => midpoint(p.mjd).slice(8, 10)))];
     text('axis', `${days.join('–')} Sep 2026 · UTC assumed`);
-    pick(0);
+    pick(index);
   }
   function syncList() {
-    const n = filtered.indexOf(current);
+    const n = filtered.indexOf(cursor);
     part('prev').disabled = n <= 0;
-    part('next').disabled = n === -1 || n === filtered.length - 1;
-    part('picker').value = String(current.label);
-    const list = part('list');
-    const old = list.querySelector('[aria-current]');
-    if (old) {
-      old.removeAttribute('aria-current');
-      old.tabIndex = -1;
+    part('next').disabled = n < 0 || n === filtered.length - 1;
+    part('picker').value = cursor ? String(cursor.label) : '';
+    for (const row of part('list').querySelectorAll('[data-label]')) {
+      const active = row.dataset.label === String(cursor?.label);
+      if (active) row.setAttribute('aria-current', 'true');
+      else row.removeAttribute('aria-current');
+      row.tabIndex = active ? 0 : -1;
     }
-    const row = list.querySelector(`[data-label="${current.label}"]`);
-    if (!row) {
-      if (list.firstElementChild?.matches('button')) list.firstElementChild.tabIndex = 0;
-      return;
-    }
-    row.tabIndex = 0;
-    row.setAttribute('aria-current', 'true');
-    const delta = row.offsetTop - list.scrollTop;
-    if (delta < 0 || delta + row.offsetHeight > list.clientHeight) {
-      list.scrollTop = row.offsetTop - (list.clientHeight - row.offsetHeight) / 2;
+    const row = part('list').querySelector('[aria-current]');
+    if (row) {
+      const list = part('list');
+      const delta = row.offsetTop - list.scrollTop;
+      if (delta < 0 || delta + row.offsetHeight > list.clientHeight) {
+        list.scrollTop = row.offsetTop - (list.clientHeight - row.offsetHeight) / 2;
+      }
+    } else {
+      const first = part('list').querySelector('button');
+      if (first) first.tabIndex = 0;
+      part('picker').value = '';
     }
   }
-  function choose(source) {
-    if (!source) return;
-    current = source;
-    text('number', `#${source.label}`);
-    text('coords', `RA ${source.ra.toFixed(6)}°  ·  Dec ${source.dec.toFixed(6)}°`);
-    text('message', '');
+  function showList(start) {
+    offset = start;
+    const slice = filtered.slice(start, start + LIST_SIZE);
+    const total = filtered.length;
+    text('range', total ? `${(start + 1).toLocaleString('en-US')}–${(start + slice.length).toLocaleString('en-US')} of ${total.toLocaleString('en-US')}` : 'No matches');
+    text('count', 'Source');
+    part('back').disabled = start === 0;
+    part('forward').disabled = start + LIST_SIZE >= total;
+    part('list').innerHTML = slice.map(s => `
+      <button class="mono" type="button" tabindex="-1" data-label="${s.label}">
+        <span>#${s.label}</span><span>${s.median.toFixed(3)}</span>
+      </button>`).join('') || '<p>Use a source number or RA, Dec in degrees within 5″.</p>';
+    part('list').scrollTop = 0;
+    part('picker').innerHTML = '<option value="" disabled>' + (total ? 'Select source' : 'No matches') + '</option>' +
+      slice.map(s => `<option value="${s.label}">#${s.label} · ${s.median.toFixed(3)} AB</option>`).join('');
     syncList();
-    chooseBand(band);
-    if (visible() && location.href !== address()) history.replaceState(history.state, '', address());
+  }
+  async function choose(entry, exposure = null, message = '') {
+    if (!entry) return;
+    const id = ++intent;
+    cursor = entry;
+    const n = filtered.indexOf(cursor);
+    if (n >= 0 && (n < offset || n >= offset + LIST_SIZE)) showList(n - n % LIST_SIZE);
+    else syncList();
+    const loading = part('load');
+    text('load', `Loading source #${entry.label}…`);
+    if (!pages.has(entry.page)) part('detail').hidden = true;
+    try {
+      const next = await load(entry);
+      if (id !== intent || !next || !visible()) return;
+      current = next;
+      text('load', '');
+      part('detail').hidden = false;
+      text('number', `#${current.label}`);
+      text('coords', `RA ${current.ra.toFixed(6)}°  ·  Dec ${current.dec.toFixed(6)}°`);
+      const row = current.rows.find(p => p.index + 1 === exposure);
+      text('message', exposure != null && !row ? 'No measurement for this exposure. Showing the first F146 point.' : message);
+      chooseBand(row?.filter || (exposure == null ? band : 'F146'), row ? current.bands[row.filter].indexOf(row) : 0);
+    } catch (error) {
+      if (id !== intent || !visible() || error.name === 'AbortError') return;
+      part('detail').hidden = true;
+      text('load', `Source #${entry.label} could not be loaded. `);
+      const retry = document.createElement('button');
+      retry.className = 'btn';
+      retry.textContent = 'Retry';
+      retry.onclick = () => choose(entry, exposure, message);
+      loading.append(retry);
+    }
   }
   function filterList() {
     const query = part('search').value.trim().replace(/^#/, '');
-    filtered = sources.filter(s => String(s.label).includes(query));
-    text('count', `${filtered.length} source${filtered.length === 1 ? '' : 's'}`);
-    part('list').innerHTML = filtered.map(s => `
-      <button class="mono" type="button" tabindex="-1" data-label="${s.label}">
-        <span>#${s.label}</span><span>${s.median.toFixed(3)}</span>
-      </button>`).join('') || '<p>No matching sources</p>';
-    part('picker').innerHTML = filtered.map(s =>
-      `<option value="${s.label}">#${s.label} · ${s.median.toFixed(3)} AB</option>`).join('');
-    if (!filtered.includes(current)) {
-      part('picker').prepend(new Option(filtered.length ? 'Choose source' : 'No matches', ''));
-    }
-    syncList();
-    if (!filtered.includes(current)) part('picker').value = '';
+    filtered = searchField(sources, query);
+    showList(0);
   }
-  const find = label => sources.find(s => String(s.label) === label);
+  part('back').onclick = () => showList(offset - LIST_SIZE);
+  part('forward').onclick = () => showList(offset + LIST_SIZE);
   part('search').oninput = filterList;
   part('search').onkeydown = event => {
-    if (event.key === 'Enter') choose(find(event.target.value.trim().replace(/^#/, '')) || filtered[0]);
+    if (event.key === 'Enter') choose(filtered[0]);
   };
-  part('picker').onchange = event => choose(find(event.target.value));
-  part('list').onclick = event => choose(find(event.target.closest('[data-label]')?.dataset.label));
+  part('picker').onchange = event => choose(byLabel.get(event.target.value));
+  part('list').onclick = event => choose(byLabel.get(event.target.closest('[data-label]')?.dataset.label));
   part('list').onkeydown = event => {
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
     event.preventDefault();
     const row = event.key === 'ArrowDown' ? event.target.nextElementSibling : event.target.previousElementSibling;
     row?.focus();
   };
-  part('prev').onclick = () => choose(filtered[filtered.indexOf(current) - 1]);
-  part('next').onclick = () => choose(filtered[filtered.indexOf(current) + 1]);
+  part('prev').onclick = () => choose(filtered[filtered.indexOf(cursor) - 1]);
+  part('next').onclick = () => choose(filtered[filtered.indexOf(cursor) + 1]);
   part('earlier').onclick = () => pick(selected - 1);
   part('later').onclick = () => pick(selected + 1);
   part('csv').onclick = () => downloadCsv(current);
@@ -310,19 +420,21 @@ function mount(root, data) {
   new ResizeObserver(draw).observe(svg);
   return () => {
     if (!visible()) return;
-    const label = new URLSearchParams(location.search).get('star');
-    const target = find(label);
+    const params = new URLSearchParams(location.search);
+    const label = params.get('star');
+    const target = byLabel.get(label);
     part('search').value = '';
     filterList();
-    choose(target || current);
-    if (label && !target) text('message', 'That source is outside this sample. Showing the selected source instead.');
+    const exp = target && params.has('exp') ? Number(params.get('exp')) : null;
+    return choose(target || (label ? sources[0] : cursor || sources[0]), exp,
+      label && !target ? 'Source outside this selection. Showing the first available source.' : '');
   };
 }
 
 export async function openArchive(root) {
   if (!views.has(root)) {
     root.innerHTML = '<p role="status">Loading Roman commissioning observations…</p>';
-    const loaded = fetch(ARCHIVE).then(response => {
+    const loaded = fetch(ARCHIVE + 'index.json').then(response => {
       if (!response.ok) throw new Error('Archive unavailable');
       return response.json();
     }).then(data => mount(root, data));
@@ -330,7 +442,7 @@ export async function openArchive(root) {
   }
   try {
     const show = await views.get(root);
-    show();
+    await show();
   } catch {
     views.delete(root);
     root.innerHTML = '<p role="alert">Roman observations could not be loaded. <button type="button" class="btn">Retry</button></p>';
