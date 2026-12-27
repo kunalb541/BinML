@@ -1,5 +1,10 @@
 # Changelog
 
+## Bramhaand v2.47.1 · 27 December 2026
+
+- Show the first 20 epochs and a preview through the latest observation sooner on long Rubin histories. Fill several intervals at once and shade only the missing scores.
+- Score independent batches concurrently when the second compute slot is free. Return consecutive cached pages together. Keep all epochs, score thresholds, observation gaps and the original API order for existing clients.
+
 ## Bramhaand v2.47.0 · 27 December 2026
 
 - Show the supernova or microlensing category above the leading subtype. Keep class-based filters, raw scores and Flat deferrals intact.
