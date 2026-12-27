@@ -5,7 +5,7 @@
 | Artifact | Current version | Where to check |
 |---|---|---|
 | Python distribution and six-class API | `binml==1.0.0` | [pyproject.toml](../pyproject.toml), [binml.__version__](../binml/__init__.py), [CITATION.cff](../CITATION.cff) |
-| Bramhaand broker | `2.47.5` | [broker.__version__](../broker/__init__.py) and the shared `roman-binml:v2.47.5` image for web and worker in the [Lightsail manifest](../deploy/lightsail-streaming.yml) |
+| Bramhaand broker | `2.47.6` | [broker.__version__](../broker/__init__.py) and the shared `roman-binml:v2.47.6` image for web and worker in the [Lightsail manifest](../deploy/lightsail-streaming.yml) |
 | Dashboard JavaScript | `5.22.0` | [index.html](../broker/web/index.html) loads `/static/app.js?v=5.22.0` |
 | Dashboard CSS | `4.16` | [index.html](../broker/web/index.html) loads `/static/styles.css?v=4.16` |
 
@@ -42,6 +42,6 @@ Configure Trusted Publishing for project `binml` on [TestPyPI](https://test.pypi
 | GitHub Release `published` | Uploads to PyPI after verification. The tag must exactly equal `v<project.version>`, currently `v1.0.0`. |
 | Branch or tag push alone | No upload. |
 
-Both paths require `binml.__version__` to match `pyproject.toml`. A published broker release tagged `v2.47.5` will trigger the workflow and fail the package tag check. The guard checks versions only, so verify the intended source commit separately.
+Both paths require `binml.__version__` to match `pyproject.toml`. A published broker release tagged `v2.47.6` will trigger the workflow and fail the package tag check. The guard checks versions only, so verify the intended source commit separately.
 
 The build job installs NumPy because the version check imports `binml`. It then builds both distributions, runs strict Twine checks, installs the wheel in a virtual environment and runs a classifier prediction and package API tests before upload.

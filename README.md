@@ -207,9 +207,9 @@ out of the public tree; the `pipeline` modules underneath them are what run. See
 
 ## Bramhaand and the research pipelines
 
-### 1. [Bramhaand](https://www.bramhaand.com/) · Broker v2.47.5 · Dashboard v5.22.0
+### 1. [Bramhaand](https://www.bramhaand.com/) · Broker v2.47.6 · Dashboard v5.22.0
 
-**Opening a Rubin object.** The inspector shows stored photometry while ANTARES responds. Exact image cutouts can be reused. The [replay queue](docs/operations_security_scaling.md#rubin-replay-backfill) prepares plots for every stored history, including new and corrected observations. A long history still being calculated opens with a preview. The percentage refers to that object's epochs.
+**Opening a Rubin object.** The inspector shows stored photometry while ANTARES responds. Exact image cutouts can be reused. The [replay queue](docs/operations_security_scaling.md#rubin-replay-backfill) prepares plots for every stored history, including new and corrected observations. A prepared curve opens with every distinct observing time. When an observation arrives, the broker can reuse compatible portions of the previous curve. A history still being calculated opens with a preview. The percentage refers to that object's epochs.
 
 **Reading a Rubin prediction.** For a supernova or microlensing candidate, the dashboard shows the family of the leading BinML class first. Its score sums the subtypes in that family. The subtype below it is the model’s best guess. A catalog type and a model prediction represent different evidence. A high score alone cannot confirm a discovery. Objects with at most three valid model inputs stay Flat.
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## Bramhaand v2.47.6 · 27 December 2026
+
+- Check for new Rubin IDs and recent changes between full archive scans. Share the existing replay CPU budget by processing time so an expensive history cannot consume the short queue's turn.
+- Reuse compatible pages when observations extend a long history. Prepare short histories directly when every prefix already satisfies the existing Flat rule. Preserve the scorer, labels and archive format.
+
 ## Bramhaand v2.47.5 · 27 December 2026
 
 - Show stored Rubin measurements while ANTARES responds. Share pending lookups across chart controls and reuse exact image requests while checking each observation.

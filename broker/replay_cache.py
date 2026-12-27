@@ -22,6 +22,10 @@ _MAX_STORED = 1024 * 1024
 _ID = re.compile(r"[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,63}")
 
 
+class _V2Key(str):
+    """The on-disk key stays a digest. The in-process marker enables v2-only reuse."""
+
+
 def scorer_key(scorer, threads):
     """Invalidate derived points when the loaded model, scorer or input processing changes."""
     import numpy
@@ -40,11 +44,55 @@ def scorer_key(scorer, threads):
         with path.open("rb") as stream:
             for chunk in iter(lambda: stream.read(262144), b""):
                 digest.update(chunk)
+    from .lsst_scorer import OnnxLSSTEnsembleScorer
+    if (type(scorer) is OnnxLSSTEnsembleScorer and scorer.is_v2 and scorer.meta_dim == 15
+            and scorer.max_batch_size == 4):
+        return _V2Key(digest.hexdigest())
     return digest.hexdigest()
+
+
+def _decode(blob):
+    decoder = zlib.decompressobj()
+    raw = decoder.decompress(blob, _MAX_RAW + 1)
+    if len(raw) > _MAX_RAW or not decoder.eof:
+        raise ValueError("Invalid plot")
+    return json.loads(raw)
 
 
 class ReplayArchive(ReplayQueue):
     """Only complete, revision-matched, catalog-free curves can cross process boundaries."""
+
+    def prepared_part(self, store, job):
+        """Try deterministic shortcuts. Always recheck the source again at commit."""
+        from . import replay_reuse
+        from .replay_queue import snapshot, _source
+
+        if not isinstance(self.model, _V2Key) or not re.fullmatch(r"[0-9]{1,30}", job["oid"]):
+            return None
+        short = job["lane"] == 0 and not job["page"]
+        previous = None
+        if not short:
+            if job["lane"] != 2 or not job["page"]:
+                return None
+            with self.lock:
+                previous = self.db.execute("SELECT revision, data FROM plots WHERE oid=? AND model=?",
+                                           (job["oid"], self.model)).fetchone()
+            if previous is None or previous[0] == job["revision"]:
+                return None
+        row = snapshot(store, job["oid"])
+        if row is None or _source(row, self.model) != job["source"]:
+            return None
+        try:
+            if short:
+                return replay_reuse.short_flat(row)
+            old = _decode(previous[1])
+            if self._complete(old, job["oid"], previous[0], [p["mjd"] for p in old["points"]]):
+                return replay_reuse.continuation(row, job, old)
+        except (zlib.error, ValueError, KeyError, IndexError, TypeError, AttributeError,
+                RecursionError, OverflowError):
+            # Unfamiliar inputs and corrupt older plots use the normal replay endpoint.
+            return None
+        return None
 
     @staticmethod
     def _complete(data, oid, revision, times):
@@ -66,11 +114,7 @@ class ReplayArchive(ReplayQueue):
                                       (oid, self.model, revision)).fetchone()
             if row is None:
                 return None
-            decoder = zlib.decompressobj()
-            raw = decoder.decompress(row[0], _MAX_RAW + 1)
-            if len(raw) > _MAX_RAW or not decoder.eof:
-                raise ValueError("Invalid plot")
-            data = json.loads(raw)
+            data = _decode(row[0])
             archived_times = [p["mjd"] for p in data["points"]]
             if not self._complete(data, oid, revision, archived_times):
                 raise ValueError("Invalid epoch sequence")
