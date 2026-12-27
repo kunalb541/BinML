@@ -147,9 +147,9 @@ def star_trees(files: dict, live: dict, fold: int, gaia: bool) -> dict:
     a = (q.fold != fold).to_numpy()
     pick = q[a & q.new.to_numpy(bool)].sample(frac=1, random_state=1)
     pick = set(pick.index[pick.groupby("y").cumcount() < F.MORE_PER_CLASS])
-    a &= ~q.new.to_numpy(bool) | q.index.isin(pick)
+    a = a & (~q.new.to_numpy(bool) | q.index.isin(pick))
     if gaia:
-        a &= match  # as `rank_gaia` in fit.py
+        a = a & match  # as `rank_gaia` in fit.py
     test = ((q.fold == fold) & (q.row >= 0)).to_numpy()
     y = q.y.to_numpy()
     cols = photo + near if gaia else photo
@@ -203,7 +203,8 @@ def fetch(urls: list) -> dict:
 
 
 def _types_data(cfg: dict):
-    """Store and row lists. The ZTF test copies (at most 8 detections in 30 days) go at the end of the store."""
+    """Store and row lists. Two copies of every ZTF transient follow the job: "ztf short" has at most 8 detections in 30 days,
+    "ztf faint" is that copy at the brightness and with the noise of a randomly drawn confirmed Rubin transient."""
     import numpy as np
     from experimental.rubin_dr4 import finetune as T
     d = np.load("/data/job.npz")
@@ -212,7 +213,8 @@ def _types_data(cfg: dict):
     fold, mask, weight = d["fold"].astype(int), d["mask"], d["weight"]
     style = np.where(d["sim"], T.SURVEY, T.REAL)
     rng = np.random.default_rng(5)
-    short, parent = [], []
+    rubin = [(np.max(np.abs(f[det])), e[det]) for f, e, det in (store.photometry(i)[2:] for i in np.flatnonzero(group == "typed")) if det.any()]
+    short, parent, kind = [], [], []
     for i in np.flatnonzero(group == "ztf"):
         t, b, f, e, det = store.photometry(i)
         k = np.flatnonzero(det)
@@ -222,11 +224,22 @@ def _types_data(cfg: dict):
         k = np.sort(np.r_[k[0], rng.choice(k[1:], min(7, len(k) - 1), replace=False)])
         short.append(T.encode((t[k] - t[k[0]], b[k], f[k], e[k], det[k]), d["meta"][i]))
         parent.append(i)
+        kind.append("ztf short")
+        for _ in range(12):
+            peak, noise = rubin[rng.integers(len(rubin))]
+            e2 = rng.choice(noise, len(k))
+            f2 = f[k] * peak / np.max(np.abs(f[k])) + e2 * rng.standard_normal(len(k))
+            see = np.abs(f2) >= 5 * e2
+            if see.sum() >= 3:
+                short.append(T.encode((t[k][see] - t[k][see][0], b[k][see], f2[see], e2[see], see[see]), d["meta"][i]))
+                parent.append(i)
+                kind.append("ztf faint")
+                break
     parent = np.array(parent)
     parts, label = [store, T.Store.from_padded({c: np.stack([s[c] for s in short]) for c in ("obs_feats", "times", "bands", "valid", "band_stats")}
                                                | {"meta": d["meta"][parent]})], []
     fold, mask, weight = np.r_[fold, fold[parent]], np.r_[mask, mask[parent]], np.r_[weight, weight[parent]]
-    group, style = np.r_[group, np.full(len(parent), "ztf short")], np.r_[style, style[parent]]
+    group, style = np.r_[group, np.array(kind)], np.r_[style, style[parent]]
     if cfg["sims"] == "new":
         shards = [T.read_shard(str(f)) for f in sorted(Path("/data/hard").glob("*.npz"))]
         parts += [T.Store(s["obs"], s["t"], s["b"], s["n"], s["meta"], s["bs"]) for s in shards]
@@ -258,23 +271,24 @@ def type_network(cfg: dict) -> dict:
     t0 = time.time()
     store, group, fold, mask, weight, style = _types_data(cfg)
     y, k = _family(mask), cfg["fold"]
-    typed, ztf = np.isin(group, ("typed",)), group == "ztf short"
+    typed, ztf = group == "typed", np.isin(group, ("ztf short", "ztf faint"))
     use = (fold != k) & (fold != -2) & ~ztf
     t1 = time.time()
     scored = np.flatnonzero((typed | ztf | (group == "ztf")) & (fold == k) & (y >= 0))
     if cfg["name"] == "live":  # summaries for the trees: every typed transient, real and simulated
         sim = np.flatnonzero(np.char.startswith(group, "rubin ") & (y >= 0))
         sim = np.random.default_rng(0).permutation(sim)[:20000]
-        rows = np.r_[np.flatnonzero(np.isin(group, ("typed", "typed | derived", "ztf", "ztf short")) & (y >= 0)), sim]
+        rows = np.r_[np.flatnonzero(np.isin(group, ("typed", "typed | derived", "ztf", "ztf short", "ztf faint")) & (y >= 0)), sim]
         e, p = _summary(store, rows, members=(1,))
         flux = [store.obs[store.start[i]:store.start[i + 1], 0].astype("float32") if group[i] == "typed" else None for i in rows]
         return dict(cfg=cfg, rows=rows, emb=e, p=p[0], y=y[rows], fold=fold[rows], group=group[rows], n=store.n[rows], bs=store.bs[rows],
                     flux=flux, seconds=round(time.time() - t0))
     if cfg.get("types"):  # every type equally often, half real and half simulated
-        real = np.isin(group, ("typed", "typed | derived", "ztf", "ztf | derived"))
+        real = np.isin(group, ("typed", "typed | derived", "ztf", "ztf | derived", "ztf faint"))
+        use = (fold != k) & (fold != -2)
         groups = {f"{i}{r}": (1.0, np.flatnonzero(use & (y == i) & (real if r else np.char.startswith(group, "rubin ")))) for i in range(len(FAMILY)) for r in (0, 1)}
     else:
-        share = T.shares([n for n in np.unique(group) if n and n != "ztf short"])
+        share = T.shares([n for n in np.unique(group) if n and n not in ("ztf short", "ztf faint")])
         more = cfg.get("more", {})
         groups = {n: (w * more.get(n.split(" | ")[0], 1.0), np.flatnonzero(use & (group == n))) for n, w in share.items()}
     model = T.fit(_live(1), store, mask, weight, groups, style, steps=cfg["steps"], seed=100 + k, device="cuda", amp=True)

@@ -45,3 +45,9 @@ on ZTF and the share right on the Rubin objects does not fall. The Rubin set is 
 
 One network per fold here, not three. The sealed cells and the frozen forward predictions stay closed. A technique that wins becomes
 a candidate and is not switched on.
+
+**Change during the run** (27 December 2026, after the unchanged live network was scored, together with the simple trees and 3 of the 20 retrained
+networks). The live network calls 99% of the ZTF transients dwarf novae, because they are much brighter than what Rubin
+alerts on. A rise on ZTF would only show that a technique has seen ZTF. The rule for part 2 now uses a third test instead: the same short ZTF curves,
+dimmed to the peak flux and with the noise of a randomly drawn confirmed Rubin transient ("ZTF, as faint as Rubin"). These copies of the other folds
+also train "types only" and the trees. "Never saw" means "was not trained on", as in the earlier retraining: 96 objects, some of which helped to choose the live network's settings.
