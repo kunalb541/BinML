@@ -207,11 +207,15 @@ out of the public tree; the `pipeline` modules underneath them are what run. See
 
 ## Bramhaand and the research pipelines
 
-### 1. [Bramhaand](https://www.bramhaand.com/) · Broker v2.46.1 · Dashboard v5.18.1
+### 1. [Bramhaand](https://www.bramhaand.com/) · Broker v2.47.0 · Dashboard v5.19.0
+
+**Reading a Rubin prediction.** For a supernova or microlensing candidate, the dashboard shows the family of the leading BinML class first. Its score sums the subtypes in that family. The subtype below it is the model’s best guess. A catalog type and a model prediction represent different evidence. A high score alone cannot confirm a discovery. Objects with at most three valid model inputs stay Flat.
+
+The [experimental second opinion](docs/rubin_second_opinion.md) can compare a current v9.1 sky result with Fink photometry and Gaia DR4. It is disabled by default and leaves primary scores intact. The [offline audit](experimental/rubin_dr4/README.md) distinguishes untyped reports from confirmed supernovae.
 
 **On a phone**, choose a Rubin alert to open its detail view. **Light curve** jumps to the photometry. **Rubin alerts** returns to your place in the list. Open **Filters** for classes, unusual objects, supernova candidates, the legend and exports.
 
-[**Rubin sky map**](https://www.bramhaand.com/?view=skymap) shows the latest 5,000 objects with valid coordinates. Choose **Scored only** to hide Flat and earlier predictions, or select a class to fit its positions. Switch between class and score colors. Select a point to open its light curve.
+[**Rubin sky map**](https://www.bramhaand.com/?view=skymap) shows the latest 5,000 objects with valid coordinates. Choose **Scored only** to hide Flat and earlier predictions, or select a class to fit its positions. Switch between class and score colors. Select a point to open its light curve. On a phone, use the class picker and tap a crowded group to zoom in. If points still overlap, choose an object by its exact ID.
 
 **Classification replay** follows each distinct stored Rubin observation time. In **Calendar**, blue shading marks scores still loading. Gray bands mark gaps of at least 60 days between stored measurements. Use **Observation #** to inspect crowded intervals or **First 20 epochs** to separate early visits. Dates appear with MJD (TAI). Calendar time uses UTC when available. Gray ticks mark deferred scores. Simultaneous measurements share a score. All valid measurements enter the filter summaries, and the base model reads up to 384 individually.
 

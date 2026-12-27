@@ -6,7 +6,7 @@ The experimental check combines that same sky-prior result with Fink detections 
 
 ## What changes when enabled
 
-The feature defaults to off. For an isolated preview, set `BINML_LSST_SECOND_OPINION=1` for both the ingestor and the API process at startup. Use a separate preview database and one writer. Enabling just the API exposes waiting states without creating a worker. Unsetting the flag and restarting both disables lookups and hides the opinions. Existing advisory rows can remain in place. No production deployment or backfill is part of this change.
+The feature defaults to off. For an isolated preview, set `BINML_LSST_SECOND_OPINION=1` for both the ingestor and the API process at startup. Use a separate preview database and one writer. Enabling just the API exposes waiting states without creating a worker. Unsetting the flag and restarting both disables lookups and hides the opinions. Existing advisory rows can remain in place. The standard deployment leaves this feature disabled and schedules no opinion backfill.
 
 - The additive `lsst_second_opinion` table has one row per object, a model version and private retry and Gaia cache fields. Triggers discard an old answer after a relevant primary change or deletion. A conditional write checks the snapshot used for scoring again at save time. A contended save yields to the primary writer and leaves the object eligible.
 - Eligible records have a current v9.1 sky result, a usable Rubin ID and position and at least four valid model inputs. One to three inputs remain Flat. The sequence input count, alert count excluding forced points, and number of points plotted can all differ.

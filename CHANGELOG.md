@@ -1,5 +1,12 @@
 # Changelog
 
+## Bramhaand v2.47.0 · 27 December 2026
+
+- Show the supernova or microlensing category above the leading subtype. Keep class-based filters, raw scores and Flat deferrals intact.
+- Explain detection counts, negative flux and short time ranges. Improve phone navigation, class selection and access to overlapping objects on the sky map.
+- Add a disabled-by-default Rubin second opinion with separate storage, bounded idle lookups, stale-result protection and an optional agreement filter. Document the limitations of the retrospective scorecard.
+- Update the experimental simulator and record a prospective test for lens recovery. No new fine-tune or changed primary model is included in the serving path.
+
 ## Bramhaand v2.46.1 · 27 December 2026
 
 - Give the Rubin list and selected object separate views on phones. Keep the selected row, filters and scroll position when returning from a light curve.

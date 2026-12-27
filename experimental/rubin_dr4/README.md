@@ -3,7 +3,7 @@
 One small step after the live Rubin score. It uses numbers that the alerts already carry (brightness before and after,
 shape, repeat history) to check the original prediction.
 
-This branch includes an [opt-in broker preview](../../docs/rubin_second_opinion.md). It is disabled by default.
+Bramhaand includes an [opt-in broker preview](../../docs/rubin_second_opinion.md). It is disabled by default.
 The experimental result sits beside the stored score. The figures below describe an offline replay.
 
 ## Result
