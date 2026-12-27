@@ -61,3 +61,17 @@ again at 60 and at 90 days.
 
 **Useful** if at 90 days at least 80% of the flagged simulated lenses are kept, and at most half of the flagged simulated other events. Real objects are reported
 with their numbers. They are few, so they carry no condition.
+
+## Result (27 December 2026): not useful
+
+The first condition holds and the second fails. 13,551 new simulations and the same 4,008 real objects. Numbers are in `results_lens_wait.json`.
+
+| Flagged at 30 days, share still kept | At 30 days | At 60 days | At 90 days |
+|---|---|---|---|
+| Simulated lenses (2,730) | 97.8% | 97.3% | 97.1% |
+| Simulated, not lenses (125) | 98.4% | 97.6% | 95.2% |
+| Real objects (40) | 100% | 97.5% | 97.5% |
+
+**Why.** Most flagged objects never get another alert: 44% of the simulated lenses, 21% of the simulated others and 13 of the 40 real objects have a detection after day 30. Alerts
+stop when an object is back to normal, for a lens and for everything else. Among the 26 simulated others with later points, 81% are still kept.
+What could help is the forced photometry after the last alert, which shows that nothing happened. The stored light curves do not have it.
