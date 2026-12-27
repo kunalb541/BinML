@@ -36,7 +36,8 @@ Rubin objects that Gaia or VSX lists as variable. It also sees how much Gaia its
 | Dwarf novae (16) | 75.0% | 87.5% |
 | AGN (8,069) | 99.7% | 99.9% |
 
-- The gain for eclipsing binaries is +18.9 points (+14.7 to +30.2).
+- The gain for eclipsing binaries is +18.9 points (+14.7 to +30.2). The two new Gaia inputs alone, without the new stars, reach 81.4%.
+  For RR Lyrae they reach 97.4%, so the new stars cost that class 1.6 points.
 - **On the old list the gain is borderline.** Against version 1 eclipsing binaries rise from 71.2% to 83.9%, with 17 wins and 2
   losses among 118 stars. The 95% interval was +1.0 to +29.4 in the run that fixed the setting and 0.0 to +26.8 with the final
   code, which draws another random 3,000 per class. The protocol asked for more than zero.
@@ -103,7 +104,7 @@ The stage passes 7 of the 8 checks in `scorecard.py`, the site 3. It still rejec
   Cepheids (2) to judge.
 - **Probabilities** are a little too high. Answers stated at 90 to 97% are right 91% of the time.
 
-The numbers above are in `results.json`. Those below come from separate checks.
+The numbers above are in `results_v2.json`. `results.json` keeps those of version 1. Those below come from separate checks.
 
 **Supernova types are not improved, and they are weak.** The stage keeps the live order. On 98 confirmed transients
 that the live network was not trained on, it names the right type for 46%. Always answering "Ia" would give 54%.

@@ -1,7 +1,7 @@
 """Judge the stage on sky it has not seen: fit on four fifths of the sky cells, score the last fifth, repeat.
 
     F=experimental/rubin_dr4
-    python -m experimental.rubin_dr4.evaluate --data DIR --out $F/results.json --model broker/second_opinion/stage.json.gz
+    python -m experimental.rubin_dr4.evaluate --data DIR --out $F/results_v2.json --more STARS --model broker/second_opinion/stage.json.gz
 
 DIR holds four tables with one row per object: `objects.parquet` (the site's stored answers), `labels.parquet`
 (labels.build_labels), `features.parquet` (features.object_features) and `gaia.parquet` (nearest Gaia DR4 source).
