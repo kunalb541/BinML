@@ -21,6 +21,28 @@ log = logging.getLogger(__name__)
 _COLUMNS = """rowid, dia_object_id, lc_blob, ra_deg, dec_deg, hostgal_photoz,
               hostgal_photoz_err, n_valid_obs, n_dia_sources, fink_main_label"""
 _RESERVE = 2 * 1024**3
+# The host earns burst credit only below about 20% of its two CPUs, and ingestion needs most of that.
+_SHARE = 0.10
+_MAX_REST = 300
+
+
+def cpu_share():
+    """Largest part of one CPU that background replay may use, from BINML_REPLAY_CPU_SHARE."""
+    try:
+        value = float(os.environ.get("BINML_REPLAY_CPU_SHARE", _SHARE))
+    except ValueError:
+        value = _SHARE
+    return min(max(value, 0.01), 1.0) if value == value else _SHARE
+
+
+def clocks():
+    return time.monotonic(), time.process_time()
+
+
+def rest(before, share):
+    """Seconds to wait after a slice of work. Process time counts every thread, so replay also yields to visitors."""
+    work = max(b - a for a, b in zip(before, clocks()))
+    return min(_MAX_REST, max(0.0, work) * (1 / share - 1))
 
 
 def snapshot(store, oid):
@@ -104,7 +126,7 @@ class ReplayQueue:
             generation, last = self.db.execute("SELECT generation,finished FROM scans").fetchone()
         hi = await asyncio.to_thread(store._exec_read, lambda db: db.execute(
             "SELECT max(rowid) FROM lsst_alerts").fetchone()[0])
-        cursor = None
+        cursor, share = None, cpu_share()
         while hi is not None and cursor != hi:
             def batch(db):
                 if cursor is None:
@@ -112,12 +134,13 @@ class ReplayQueue:
                                       "ORDER BY rowid LIMIT 512", (hi,)).fetchall()
                 return db.execute(f"SELECT {_COLUMNS} FROM lsst_alerts WHERE rowid>? AND rowid<=? "
                                   "ORDER BY rowid LIMIT 512", (cursor, hi)).fetchall()
+            start = clocks()
             rows = await asyncio.to_thread(store._exec_read, batch)
             if not rows:
                 break
             await asyncio.to_thread(self._discover, rows, generation, int(last is not None))
             cursor = rows[-1]["rowid"]
-            await asyncio.sleep(0)
+            await asyncio.sleep(rest(start, share))
         await asyncio.to_thread(self._finish_scan, generation)
 
     def _finish_scan(self, generation):
@@ -212,9 +235,10 @@ class ReplayQueue:
 
 
 async def backfill(archive, store, fetch, join):
-    """Bound CPU demand to one slot. Rotate short, medium and long queues after each slice."""
+    """Stay below a small share of one CPU. Rotate short, medium and long queues after each slice."""
     next_scan = 0
     turns = [0, 0, 0]
+    share = cpu_share()
     while True:
         try:
             if shutil.disk_usage(archive.directory).free < _RESERVE:
@@ -234,15 +258,15 @@ async def backfill(archive, store, fetch, join):
                         break
                     worked = True
                     turns[lane] += 1
-                    start = time.monotonic()
+                    start = clocks()
                     try:
                         part = await fetch(job["oid"], job["page"], job["revision"])
                         await asyncio.to_thread(archive.record, store, job, part, join)
                     except Exception:
                         await asyncio.to_thread(archive.retry, job)
                         log.warning("Deferred a Rubin replay page", exc_info=True)
-                    # Stay below one CPU even when the queue never empties.
-                    await asyncio.sleep(min(4, (time.monotonic() - start) * .25))
+                    # The queue may take days to empty. Without this rest it drains the host's burst credit.
+                    await asyncio.sleep(rest(start, share))
             if not worked:
                 await asyncio.sleep(5)
         except Exception:
