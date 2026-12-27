@@ -26,6 +26,16 @@ Gaia supplies most labels and some inputs. The same comparison is therefore repe
 reported next to the main one. The 12,661 frozen forward predictions are not opened. Some of those objects may be among
 the new stars, which must be checked before that test is used to judge this model.
 
+**Change before the final test** (27 December 2026, sealed cells still closed). More stars alone raised eclipsing binaries on
+the open cells from 64.5% to 93.4% but cost RR Lyrae about 8 points, which rule 3 forbids. One input was therefore added,
+which was not part of the plan above: how much Gaia itself saw the star vary (its flux scatter, with its RUWE). Twelve
+settings were compared on the open cells in three rounds. The rules did not change. Gaia's variability class, which supplies most labels,
+rests on the same brightness measurements, so this input makes the main comparison partly circular. Rule 4 (stars typed by VSX without
+Gaia's class) and the comparison with Gaia hidden are the checks on that.
+
+**Chosen setting:** at most 3,000 new stars per class, 200 trees, square-root class weights times 3 for RR Lyrae and times 2
+for delta Scuti stars and dwarf novae, with Gaia's scatter and RUWE as inputs.
+
 # Second test: a million simulated events for microlensing
 
 Added on 27 December 2026, before any of it was simulated and before the stars above had been downloaded.
