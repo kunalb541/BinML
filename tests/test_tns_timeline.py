@@ -264,3 +264,101 @@ def test_two_spare_slots_score_each_progressive_batch_once(tmp_path, monkeypatch
         assert first["milestones"]["first_call_mjd"] is None
         assert client.get(_PATH, params={"progressive": True}).json() == first
         assert len(calls) == 2
+
+
+@pytest.mark.parametrize("size", [121, 225, 703, 1815, 1816])
+def test_focus_uses_original_four_epoch_group_including_short_tail(size):
+    page = 0
+    while page is not None:
+        rows, page = lsst_api._replay_page(size, page, progressive=True)
+        for start in range(0, len(rows), 4):
+            batch = rows[start:start+4]
+            for i in set((int(batch[0]), int(batch[-1]))):
+                assert lsst_api._replay_batch_for_epoch(size, i).tolist() == batch.tolist()
+
+
+def test_focus_and_timeline_are_revision_bound_and_separate(replay, monkeypatch):
+    client, items, phot = replay
+    n = 286
+    phot.update(mjd=list(range(60000, 60000+n)), band=["r"] * n, flux_fluxcal=[12] * n,
+                flux_err_fluxcal=[1] * n, detected=[True] * n)
+    get = lambda **params: client.get(_PATH, params={"progressive": True, **params})
+    assert get(focus_epoch=5).status_code == get(timeline_only=True).status_code == 422
+    # The deferred preview does no external I/O. The ordinary preview keeps TNS.
+    with monkeypatch.context() as m:
+        m.setattr(httpx, "AsyncClient", lambda **kw: pytest.fail("ANTARES blocking preview"))
+        first = get(defer_timeline=True).raise_for_status().json()
+        assert first["timeline_deferred"] and first["tns_report"] is None
+        rev = first["revision"]
+        focus = get(revision=rev, focus_epoch=n-2).raise_for_status().json()
+        assert focus["point"]["epoch"] == n-2 and focus["replay_scope"] == first["replay_scope"]
+        assert get(revision=rev, focus_epoch=n).status_code == 422
+        assert get(revision=rev, focus_epoch=2, page=1).status_code == 422
+        assert get(revision=rev, focus_epoch=0, timeline_only=True).status_code == 422
+    timeline = get(revision=rev, timeline_only=True).raise_for_status().json()
+    assert "points" not in timeline
+    assert timeline["tns_report"] and timeline["tns_report"] == get().json()["tns_report"]
+    assert get(defer_timeline=True).json()["tns_report"] is None
+    phot["flux_err_fluxcal"][0] += 1
+    assert get(revision=rev, focus_epoch=2).status_code == 409
+    assert get(revision=rev, timeline_only=True).status_code == 409
+
+
+def test_replay_append_reuses_only_compatible_prefixes_and_recovers_all_pages(tmp_path, monkeypatch):
+    calls = []
+
+    def score(tokens):
+        calls.extend(t["n_valid"] for t in tokens)
+        return [dict(top_class="EB", top_prob=.5, probabilities={"EB": .5}) for _ in tokens]
+
+    sc = SimpleNamespace(is_v2=True, meta_dim=15, max_batch_size=4, score_batch=score)
+    monkeypatch.setattr(lsst_api, "OnnxLSSTEnsembleScorer", lambda *a, **kw: sc)
+    router, _, store = lsst_api.build_lsst_router(
+        db_path=tmp_path / "append.db", bundle_dir=tmp_path, require_admin=lambda _: None,
+        compute_sem_getter=lambda: asyncio.Semaphore(1))
+    event = dict(ra_deg=35., dec_deg=2., mwebv=.01)
+    n = 811
+    phot = dict(mjd=list(range(60000, 60000+n)), band=["r"] * n, flux_fluxcal=[15.] * n,
+                flux_err_fluxcal=[1.] * n, detected=[True] * n)
+    monkeypatch.setattr(store, "get_alert", lambda oid: event)
+    monkeypatch.setattr(store, "get_lightcurve", lambda oid: phot)
+    app = FastAPI()
+    app.include_router(router)
+
+    def traverse():
+        calls.clear()
+        params = {"progressive": True}
+        rows = []
+        requests = 0
+        while True:
+            part = client.get(_PATH, params=params).raise_for_status().json()
+            rows.extend(part["points"])
+            requests += 1
+            if part["next_page"] is None:
+                break
+            params.update(revision=part["revision"], page=part["next_page"])
+        rows.sort(key=lambda p: p["epoch"])
+        assert [p["epoch"] for p in rows] == list(range(part["total_epochs"]))
+        return rows, requests
+
+    with closing(store), TestClient(app) as client:
+        original, pages = traverse()
+        assert len(calls) == n
+        assert traverse() == (original, 1) and not calls
+        for key, values in phot.items():
+            values.append(60000+n if key == "mjd" else values[-1])
+        appended, fewer = traverse()
+        assert appended[:-1] == original and appended[-1]["n_obs"] == n+1
+        assert 0 < len(calls) < n//4 and fewer < pages
+        assert traverse() == (appended, 1) and not calls
+        # A repair changes all subsequent inputs even if the end date, flux
+        # values and number of observations remain unchanged.
+        phot["detected"][400] = False
+        traverse()
+        assert n+1-400 <= len(calls) < n
+        phot["mjd"][-1] = phot["mjd"][-2]
+        tied, _ = traverse()
+        assert len(tied) == n and tied[-1]["n_obs"] == n+1 and calls
+        event["mwebv"] = .03
+        traverse()
+        assert len(calls) == n
