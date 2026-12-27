@@ -18,11 +18,15 @@ def fit_static(x: pd.DataFrame, is_static: np.ndarray, weight: np.ndarray, trees
     return lgb.train({**BINARY, "seed": seed, "num_threads": threads}, lgb.Dataset(x, np.asarray(is_static, int), weight=weight), trees)
 
 
-def fit_rank(x: pd.DataFrame, y: np.ndarray, trees: int = 90, seed: int = 1, threads: int = 2):
+MORE_PER_CLASS = 3000  # new stars per class, or 18,000 AGN would drown everything else
+EXTRA_WEIGHT = {"RRL": 3.0, "Delta-Scuti": 2.0, "Dwarf-Nova": 2.0}  # chosen on the open cells, see real_stars_protocol.md
+
+
+def fit_rank(x: pd.DataFrame, y: np.ndarray, trees: int = 90, seed: int = 1, threads: int = 2, extra_weight: dict | None = None):
     """Square-root class weights: rare classes matter, but five labels must not outweigh a thousand."""
     import lightgbm as lgb
     n = np.bincount(y, minlength=len(M.RANK_LABELS))
-    w = np.sqrt(n.max() / np.maximum(n, 1))
+    w = np.sqrt(n.max() / np.maximum(n, 1)) * [(extra_weight or {}).get(c, 1.0) for c in M.RANK_LABELS]
     return lgb.train({**MULTI, "seed": seed, "num_threads": threads}, lgb.Dataset(x, y, weight=w[y]), trees)
 
 
@@ -110,8 +114,11 @@ def training_sets(labels: pd.DataFrame, near: pd.Series, long_history: pd.Series
         agn=(split, agn, pd.Series(agn_weights(agn[split], ~near[split], typed[split]), index=labels.index[split])))
 
 
-def fit(x: pd.DataFrame, gaia: pd.DataFrame, labels: pd.DataFrame, live: np.ndarray, folds: np.ndarray, threads: int = 2) -> dict:
-    """All learned parts as plain data. `folds` are sky cells, used only to weigh physics against the live score."""
+def fit(x: pd.DataFrame, gaia: pd.DataFrame, labels: pd.DataFrame, live: np.ndarray, folds: np.ndarray, threads: int = 2, more: dict | None = None) -> dict:
+    """All learned parts as plain data. `folds` are sky cells, used only to weigh physics against the live score.
+
+    `more` holds `features`, `gaia` and `labels` of further real variables. Only the ranking of AGN and variable stars
+    learns from them, because they come without a live score."""
     a = x[list(M.PHOTOMETRY)].astype(float)
     near = gaia.sep <= M.MATCH_ARCSEC
     ag = pd.concat([a, M.gaia_features(gaia)], axis=1)
@@ -119,9 +126,19 @@ def fit(x: pd.DataFrame, gaia: pd.DataFrame, labels: pd.DataFrame, live: np.ndar
     rows, y, w = s["static"]
     static = fit_static(a[rows], y[rows], w[rows], threads=threads)
     rows, y, _ = s["rank"]
-    rank = fit_rank(a[rows], y[rows].astype(int).to_numpy(), threads=threads)
-    rows = rows & near
-    rank_gaia = fit_rank(ag[rows], y[rows].astype(int).to_numpy(), threads=threads)
+    ra, rag, rnear, ry = a[rows], ag[rows], near[rows], y[rows].astype(int)
+    setting = {}
+    if more is not None:
+        take = more["labels"].cls.isin(M.RANK_LABELS)
+        pick = more["labels"][take].sample(frac=1, random_state=1)
+        pick = pick[pick.groupby("cls").cumcount() < MORE_PER_CLASS]
+        b, g = more["features"].loc[pick.index, list(M.PHOTOMETRY)].astype(float), more["gaia"].loc[pick.index]
+        ra, rag = pd.concat([ra, b]), pd.concat([rag, pd.concat([b, M.gaia_features(g)], axis=1)])
+        rnear = pd.concat([rnear, g.sep <= M.MATCH_ARCSEC])
+        ry = pd.concat([ry, pick.cls.map(M.RANK_LABELS.index)]).astype(int)
+        setting = dict(trees=200, extra_weight=EXTRA_WEIGHT)
+    rank = fit_rank(ra, ry.to_numpy(), threads=threads, **setting)
+    rank_gaia = fit_rank(rag[rnear], ry[rnear].to_numpy(), threads=threads, **setting)
     rows, y, w = s["agn"]
     agn = fit_agn(a[rows], y[rows], w[rows], threads=threads)
     held = pd.Series(np.nan, index=x.index)
@@ -134,4 +151,4 @@ def fit(x: pd.DataFrame, gaia: pd.DataFrame, labels: pd.DataFrame, live: np.ndar
     coef = fit_blend(held[use], odds[use], y[use], w[use])
     return dict(version=VERSION, photometry=list(M.PHOTOMETRY), gaia=list(M.GAIA), outputs=list(M.OUT), blend=[float(c) for c in coef],
                 static=export(static), rank=export(rank), rank_gaia=export(rank_gaia), agn=export(agn),
-                rows={k: int(v[0].sum()) for k, v in s.items()})
+                rows={**{k: int(v[0].sum()) for k, v in s.items()}, "rank": len(ry)})

@@ -36,6 +36,10 @@ Gaia's class) and the comparison with Gaia hidden are the checks on that.
 **Chosen setting:** at most 3,000 new stars per class, 200 trees, square-root class weights times 3 for RR Lyrae and times 2
 for delta Scuti stars and dwarf novae, with Gaia's scatter and RUWE as inputs.
 
+**Result** (sealed cells opened once, same day): 12,002 stars in 22 cells. Eclipsing binaries 73.6% to 92.4%, RR Lyrae 95.1% to
+95.7%, delta Scuti 14.7% to 44.1%, AGN 99.7% to 99.9%. Rules 2, 3 and 4 hold. Rule 1 held in the run that fixed the setting (85.6%, gain
++1.0 to +29.4) and is on the line with the final code (83.9%, 0.0 to +26.8). See the README for what depends on Gaia.
+
 # Second test: a million simulated events for microlensing
 
 Added on 27 December 2026, before any of it was simulated and before the stars above had been downloaded.

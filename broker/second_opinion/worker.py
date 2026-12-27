@@ -17,7 +17,7 @@ from ..gaia_dr4 import GaiaLookup, Unavailable
 from ..ingest.antares_lsst import _exact_rubin_id
 from ..ingest.fink_lsst import FINK_LSST_API_BASE, MAX_FINK_RESPONSE_BYTES, _fink_object_id
 from . import VERSION
-from .score import MAY_BE_ABSENT, SOURCE_COLUMNS, PhysicsStage
+from .score import GAIA_COLUMNS, MAY_BE_ABSENT, SOURCE_COLUMNS, PhysicsStage
 from .stage import LIVE
 
 LOG = logging.getLogger(__name__)
@@ -33,6 +33,12 @@ def _flag(v):
     if text not in ("true", "false", "0", "1", "0.0", "1.0"):
         raise ValueError("Invalid Fink flag")
     return text in ("true", "1", "1.0")
+
+
+def _saved_gaia(text):
+    """A saved match, or None when an older version saved it without the columns that are needed now."""
+    match = json.loads(text) if text is not None else {}
+    return text if match is None or set(GAIA_COLUMNS) <= set(match) else None
 
 
 async def _fink(client, oids):
@@ -151,7 +157,7 @@ class SecondOpinionWorker:
         deadline = started + min(15.0, budget_s)
         if not self._rows:
             rows = self.store.pending_second_opinions(limit=BATCH, now=int(time.time()))
-            self._rows = [dict(r) for r in rows if r["model_stage"] == "v9.1" and r["n_valid_obs"] > 3
+            self._rows = [dict(r, gaia=_saved_gaia(r["gaia"])) for r in rows if r["model_stage"] == "v9.1" and r["n_valid_obs"] > 3
                           and r["top_class"] in LIVE and _exact_rubin_id(r["oid"]) == r["oid"]]
             if not self._rows:
                 return
