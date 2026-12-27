@@ -152,8 +152,8 @@ def combine(live: np.ndarray, static: np.ndarray, rank: np.ndarray, star: np.nda
 
 def listed_type(gaia: pd.DataFrame) -> pd.Series:
     """The class that Gaia DR4 lists for a matched variable star, None for everything else."""
-    listed = gaia["phot_variable_best_class"].map(lambda v: LISTED.get(v))
-    return listed.astype(object).where((gaia.sep <= MATCH_ARCSEC) & listed.notna(), None)
+    near = gaia.sep <= MATCH_ARCSEC
+    return pd.Series([LISTED.get(v) if ok else None for v, ok in zip(gaia["phot_variable_best_class"], near)], index=gaia.index, dtype=object)
 
 
 def use_listed(p: np.ndarray, listed) -> np.ndarray:
