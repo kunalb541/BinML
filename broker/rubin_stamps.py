@@ -7,6 +7,8 @@ import re
 import threading
 import time
 from collections import OrderedDict
+from concurrent.futures import Future
+import weakref
 from dataclasses import dataclass
 from typing import Optional
 
@@ -83,10 +85,18 @@ class RubinStamps:
         self._lookups = [threading.Lock() for _ in range(32)]
         self._sources = OrderedDict()
         self._images = OrderedDict()
+        self._inflight = {}
+        self._client = None
 
-    @staticmethod
-    def _post(path, **params):
-        r = stamp_request(httpx, f"{FINK_LSST_API_BASE}/api/v1/{path}", json=params,
+    def _post(self, path, **params):
+        # A single thread-safe pool reuses the source lookup's TLS connection.
+        # Create it only when this router actually needs upstream cutouts.
+        with self._lock:
+            if self._client is None:
+                self._client = httpx.Client(limits=httpx.Limits(
+                    max_connections=12, max_keepalive_connections=6, keepalive_expiry=30))
+                weakref.finalize(self, self._client.close)
+        r = stamp_request(self._client, f"{FINK_LSST_API_BASE}/api/v1/{path}", json=params,
                           timeout=10.0, follow_redirects=True)
         if r.status_code != 404:
             r.raise_for_status()
@@ -154,10 +164,30 @@ class RubinStamps:
         if point is None:
             return None
         key = (oid, point.source, kind)
-        if not sid:
-            hit = self._cached(key)
-            if hit and hit[0] == point:
-                return hit
+        # Keep different panels parallel. Only overlapping requests for the
+        # same verified detection and kind share a download, including retries.
+        with self._lock:
+            hit = self._images.get(key)
+            if hit and hit[1] == point and time.monotonic() - hit[0] < 3600:
+                self._images.move_to_end(key)
+                return hit[1], hit[2]
+            pending = self._inflight.get((key, point))
+            if pending is None:
+                task = self._inflight[(key, point)] = Future()
+        if pending is not None:
+            return pending.result()
+        try:
+            result = self._download(key, point, kind)
+            task.set_result(result)
+            return result
+        except BaseException as exc:
+            task.set_exception(exc)
+            raise
+        finally:
+            with self._lock:
+                self._inflight.pop((key, point), None)
+
+    def _download(self, key, point, kind):
         resp = self._post("cutouts", diaSourceId=point.source, kind=kind.capitalize(),
                           **{"output-format": "PNG"})
         image = resp.content

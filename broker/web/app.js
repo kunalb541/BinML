@@ -3399,7 +3399,7 @@ async function selectLsstObject(oid, { throwOnError = false, openDetail = false 
         }
         return item;
       }),
-      apiJson(`/api/v1/lsst/alerts/${encodeURIComponent(oid)}/lightcurve?summary=true`, { signal: ctrl.signal }),
+      apiJson(`/api/v1/lsst/alerts/${encodeURIComponent(oid)}/lightcurve`, { signal: ctrl.signal }),
     ]);
     if (ctrl.signal.aborted) return;
     if (detail?.dia_object_id !== oid || lcRes?.dia_object_id !== oid) {
@@ -3693,7 +3693,7 @@ async function loadLsstStamp(img, kind, oid, signal, point = null, preview = nul
   const exact = source => `${path}&dia_source_id=${source}`;
   const label = LSST_STAMPS[kind];
   try {
-    const res = await fetch(id ? exact(id) : path, { signal, cache: 'no-store' });
+    const res = await fetch(id ? exact(id) : path, { signal, cache: id ? 'default' : 'no-store' });
     if (signal.aborted) return;
     if (point && res.status === 404) {
       clearLsstImage(img, 'Unavailable');
@@ -4917,8 +4917,42 @@ function showLsstVisitReview(oid, points) {
   panel.classList.remove('hidden');
 }
 
+// Render the broker's signed FLUXCAL measurements while the remote provider
+// responds. Do not infer a parent, a source ID, or a detection from a limit.
+function storedRubinCurve(oid, phot) {
+  if (!phot || !lsstSourceId(oid)) return null;
+  const { mjd, band, detected, point_dia_object_id: parents, dia_source_id: ids } = phot;
+  const fluxes = phot.flux_fluxcal || phot.flux, errors = phot.flux_err_fluxcal || phot.flux_err;
+  if (![mjd, band, fluxes, errors].every(Array.isArray) ||
+      (parents != null && !Array.isArray(parents))) return null;
+  const rows = [];
+  const scale = 10 ** (-0.4 * (31.4 - 27.5));
+  for (let i = 0; i < mjd.length; i++) {
+    if (parents && lsstSourceId(parents[i]) !== oid) continue;
+    const t = mjd[i], b = String(band[i]).trim().toLowerCase();
+    const f = fluxes[i], e = errors[i];
+    if (!Number.isFinite(t) || t <= 0 || !/^[ugrizy]$/.test(b) || !Number.isFinite(f)) continue;
+    const validError = Number.isFinite(e) && e > 0;
+    const detectedHere = Array.isArray(detected) && i < detected.length
+      ? detected[i] === true || detected[i] === 1 : validError && Math.abs(f) >= 3 * e;
+    const isLimit = !detectedHere || f === 0;
+    if (isLimit && !validError) continue;
+    const mag = 27.5 - 2.5 * Math.log10(isLimit ? 5 * e : Math.abs(f));
+    if (!Number.isFinite(mag)) continue;
+    rows.push({ mjd: t, band: b, mag: isLimit ? null : mag, mag_lim: isLimit ? mag : null,
+      is_upper_limit: isLimit, is_negative: !isLimit && f < 0,
+      mag_err: isLimit || !validError ? null : Math.min(5, (2.5 / Math.LN10) * e / Math.abs(f)),
+      flux_njy: isLimit ? null : f / scale, flux_err_njy: isLimit || !validError ? null : e / scale,
+      dia_source_id: !isLimit && Array.isArray(ids) ? lsstSourceId(ids[i]) : '' });
+  }
+  if (!rows.length) return null;
+  rows.sort((a, b) => a.mjd - b.mjd);
+  const data = { source: 'rubin_converted', dia_object_id: oid };
+  for (const key of Object.keys(rows[0])) data[key] = rows.map(row => row[key]);
+  return data;
+}
+
 async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
-  const phone = rubinPhone();
   const plotEl = document.getElementById('lsstLcPlot');
   if (!item || !plotEl) return;
 
@@ -4930,28 +4964,39 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
   setText('lsstCountNote', '');
   setText('lsstObsCountBadge', '');
 
-  if (state.lsst.antaresAbort) state.lsst.antaresAbort.abort();
-  const ctrl = new AbortController();
-  state.lsst.antaresAbort = ctrl;
-  // A repair can change point identities without adding observations.
   const itemUpdatedAt = item.updated_at;
-  const current = () => !ctrl.signal.aborted && state.lsst.selectedOid === oid && item.updated_at === itemUpdatedAt;
+  const key = JSON.stringify([oid, itemUpdatedAt, item.latest_mjd, item.n_valid_obs]);
+  const pending = state.lsst.antaresPending;
+  const reuse = !forceRefresh && pending?.key === key && !pending.ctrl.signal.aborted;
+  if (!reuse) state.lsst.antaresAbort?.abort();
+  const ctrl = reuse ? pending.ctrl : new AbortController();
+  state.lsst.antaresAbort = ctrl;
+  // A control change redraws the stored points while sharing the remote lookup.
+  // Only the latest draw may publish the response, even for the same object.
+  const request = {};
+  state.lsst.graphDraw = request;
+  const current = () => !ctrl.signal.aborted && state.lsst.graphDraw === request &&
+    state.lsst.selectedOid === oid && item.updated_at === itemUpdatedAt;
 
   if (forceRefresh) delete state.lsst.antaresCache[oid];
   refBtn?.classList.toggle('is-spinning', forceRefresh);
   if (refBtn) refBtn.disabled = forceRefresh;
 
   const cached = state.lsst.antaresCache[oid];
-  let data = cached?.itemUpdatedAt === itemUpdatedAt && cached?.latestMjd === item.latest_mjd &&
-    cached?.nObs === item.n_valid_obs ? cached?.payload : null;
+  let data = cached && cached.itemUpdatedAt === itemUpdatedAt && cached?.latestMjd === item.latest_mjd &&
+    cached?.nObs === item.n_valid_obs && Date.now() - cached.at < 1800000 ? cached.payload : null;
   const sameObject = state.lsst.selectedEpoch?.oid === oid;
-  if (!data || !sameObject) {
+  if ((!data && !reuse) || !sameObject) {
     state.lsst.epochPoints = [];
     resetLsstEpochCutout({ keepSelection: sameObject });
   }
   if (!data) {
+    const local = reuse ? pending.local : item === state.lsst.currentItem && storedRubinCurve(oid, state.lsst.currentPhot);
     plotEl.classList.remove('hidden');
-    if (window.Plotly) {
+    if (local) {
+      drawRubinPhotometry(item, local, plotEl, current);
+      setText('lsstGraphSourceNote', 'Stored photometry · checking ANTARES…');
+    } else if (window.Plotly) {
       Plotly.react(plotEl, [], {
         paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)', font: PLOTLY_FONT,
         annotations: [{ text: forceRefresh ? 'Refreshing live NOIRLab ANTARES v2 light curve…' : 'Loading NOIRLab ANTARES v2 light curve…', showarrow: false, font: { color: '#9CA3B2', size: 12.5 } }],
@@ -4959,12 +5004,27 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
     }
     try {
       const qs = forceRefresh ? '?refresh=1' : '';
-      data = await apiJson(`/api/v1/lsst/alerts/${encodeURIComponent(oid)}/antares-lightcurve${qs}`, { signal: ctrl.signal });
+      const response = reuse ? pending.response :
+        apiJson(`/api/v1/lsst/alerts/${encodeURIComponent(oid)}/antares-lightcurve${qs}`, { signal: ctrl.signal });
+      state.lsst.antaresPending = { key, ctrl, response, local };
+      data = await response;
       if (!current()) return;
-      if (data.dia_object_id != null && String(data.dia_object_id) !== oid) throw Error('Mismatched Rubin object');
-      state.lsst.antaresCache[oid] = { itemUpdatedAt, latestMjd: item.latest_mjd, nObs: item.n_valid_obs, payload: data };
+      if (data.dia_object_id !== oid) throw Error('Mismatched Rubin object');
+      if (local && (!data.mjd?.length || !data.band?.length || !data.mag?.length)) throw Error('Empty response');
+      if (local) {
+        clearLsstVisitReview();
+        setText('lsstCountNote', '');
+      }
+      const cache = state.lsst.antaresCache;
+      cache[oid] = { itemUpdatedAt, latestMjd: item.latest_mjd, nObs: item.n_valid_obs, payload: data, at: Date.now() };
+      const keys = Object.keys(cache);
+      if (keys.length > 20) delete cache[keys.reduce((a, b) => cache[a].at < cache[b].at ? a : b)];
     } catch (err) {
       if (err.name === 'AbortError' || !current()) return;
+      if (local) {
+        setText('lsstGraphSourceNote', 'Stored photometry · ANTARES unavailable');
+        return;
+      }
       if (window.Plotly) {
         Plotly.react(plotEl, [], {
           paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)', font: PLOTLY_FONT,
@@ -4973,15 +5033,20 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
       }
       return;
     } finally {
-      if (state.lsst.antaresAbort === ctrl && refBtn) {
+      if (state.lsst.graphDraw === request) state.lsst.antaresPending = null;
+      if (state.lsst.graphDraw === request && refBtn) {
         refBtn.classList.remove('is-spinning');
         refBtn.disabled = false;
       }
     }
   }
 
-  if (!current()) return;
+  if (current()) drawRubinPhotometry(item, data, plotEl, current);
+}
 
+function drawRubinPhotometry(item, data, plotEl, current) {
+  const phone = rubinPhone();
+  const oid = String(item.dia_object_id);
   // Upgrade the ANTARES Portal link directly to the exact ANTARES locus URL once resolved
   if (data.antares_locus_id) {
     item.antares_locus_id = data.antares_locus_id;
@@ -5180,9 +5245,31 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
   if (restoreIdx >= 0) renderLsstEpochCutout(restoreIdx, { reuseStamps: state.lsst.selectedEpochIdx >= 0 });
   if (typeof plotEl.removeAllListeners === 'function') {
     plotEl.removeAllListeners('plotly_click');
+    plotEl.removeAllListeners('plotly_hover');
+    plotEl.removeAllListeners('plotly_unhover');
+  }
+  // One exact difference image after a deliberate hover. Bound speculation
+  // across objects, skip touch/data saver and let normal clicks verify metadata.
+  if (!phone && window.matchMedia?.('(hover: hover)').matches && !window.navigator?.connection?.saveData) {
+    let timer;
+    plotEl.on('plotly_unhover', () => clearTimeout(timer));
+    plotEl.on('plotly_hover', evt => {
+      clearTimeout(timer);
+      const info = evt?.points?.[0]?.customdata;
+      const p = Array.isArray(info) && epochPts[info[1]];
+      if (!p?.dsid) return;
+      timer = setTimeout(() => {
+        if (!current() || document.hidden || state.lsst.epochPoints !== epochPts ||
+            state.lsst.selectedEpoch?.dsid === p.dsid || Date.now() < (state.lsst.nextStampHint || 0)) return;
+        state.lsst.nextStampHint = Date.now() + 10000;
+        fetch('/api/v1/lsst/alerts/' + encodeURIComponent(oid) + '/cutout?kind=difference&dia_source_id=' + p.dsid,
+          { priority: 'low', signal: state.lsst.antaresAbort.signal })
+          .then(r => r.ok ? r.blob() : null).catch(() => {});
+      }, 350);
+    });
   }
   plotEl.on('plotly_click', (evt) => {
-    if (!current()) return;
+    if (!current() || state.lsst.epochPoints !== epochPts) return;
     const pt = evt?.points?.[0];
     if (!pt || !Array.isArray(pt.customdata)) return;
     const epIdx = Number(pt.customdata[1]);
@@ -5597,6 +5684,7 @@ function switchView(name, { skipLsstAutoSelect = false } = {}) {
   if (previous === 'roman' && name !== 'roman') {
     const url = new URL(location.href);
     url.searchParams.delete('star');
+    url.searchParams.delete('exp');
     url.searchParams.set('view', name);
     history.replaceState({}, '', url);
   }
@@ -5609,7 +5697,7 @@ function switchView(name, { skipLsstAutoSelect = false } = {}) {
     history.replaceState({}, '', url);
     // Browsers remember failed module downloads for the lifetime of this page.
     const retryQuery = romanImportAttempt ? '&retry=' + romanImportAttempt : '';
-    return import('/static/roman-archive.js?v=1' + retryQuery)
+    return import('/static/roman-archive.js?v=2' + retryQuery)
       .then(module => { if (state.activeView === 'roman') return module.openArchive(root); })
       .catch(() => {
         romanImportAttempt++;

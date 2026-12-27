@@ -25,12 +25,17 @@ def row(sid, mjd, flux, band="y", oid=OID):
 
 
 @pytest.fixture
-def source_api(monkeypatch):
-    calls = []
-    rows = [row(OLDER, 61396.248503961, -112094), row(NEWER, 61399.345226618, 28581),
+def source_rows():
+    return [row(OLDER, 61396.248503961, -112094), row(NEWER, 61399.345226618, 28581),
             row("100", 61400, 900000, oid="1234")]
 
-    def fake(url, *, json, **kwargs):
+
+@pytest.fixture
+def source_api(monkeypatch, source_rows):
+    calls = []
+    rows = source_rows
+
+    def fake(self, url, *, json, **kwargs):
         calls.append(json)
         req = httpx.Request("POST", url)
         if url.endswith("/sources"):
@@ -40,7 +45,7 @@ def source_api(monkeypatch):
         assert json["output-format"] == "PNG"
         return httpx.Response(200, content=PNG + json["kind"].encode(), request=req)
 
-    monkeypatch.setattr(rubin_stamps.httpx, "post", fake)
+    monkeypatch.setattr(rubin_stamps.httpx.Client, "post", fake)
     return rows, calls
 
 
@@ -101,7 +106,7 @@ def test_reject_unverified_epoch_without_requesting_png(source_api, client):
 def test_unavailable_provider_never_returns_unrelated_image(monkeypatch, client):
     def fail(*args, **kwargs):
         raise httpx.ReadTimeout("unavailable")
-    monkeypatch.setattr(rubin_stamps.httpx, "post", fail)
+    monkeypatch.setattr(rubin_stamps.httpx.Client, "post", fail)
     assert client.get(PATH).status_code == 502
 
 
@@ -116,8 +121,8 @@ def test_recover_only_unambiguous_signed_detections(source_api):
     assert curve["dia_source_id"] == [OLDER, None, None, None, None, None]
 
 
-def test_model_names_channels_and_preserves_negative_sign(source_api):
-    rows, _ = source_api
+def test_model_names_channels_and_preserves_negative_sign(source_rows):
+    rows = source_rows
     def handler(request):
         import json
         if request.url.path.endswith("/sources"):
@@ -143,7 +148,7 @@ def test_explicit_cached_image_survives_provider_outage(monkeypatch, source_api)
     def fail(*args, **kwargs):
         raise httpx.ReadTimeout("unavailable")
 
-    monkeypatch.setattr(rubin_stamps.httpx, "post", fail)
+    monkeypatch.setattr(rubin_stamps.httpx.Client, "post", fail)
     assert stamps.get(OID, OLDER, "science") == saved
     for sid, kind in [(None, "science"), (OLDER, "template"), (NEWER, "science")]:
         with pytest.raises(httpx.ReadTimeout):
@@ -183,3 +188,31 @@ def test_async_retry_stops_after_one_gateway_retry(monkeypatch):
     result = asyncio.run(rubin_stamps.stamp_request_async(SimpleNamespace(post=post), "cutouts"))
     assert result.status_code == 502
     assert calls == ["cutouts", "cutouts"]
+
+
+def test_concurrent_identical_requests_share_one_verified_png(monkeypatch, source_rows):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    stamps = rubin_stamps.RubinStamps()
+    entered = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def post(self, url, *, json, **kwargs):
+        calls.append((id(self), url))
+        request = httpx.Request("POST", url)
+        if url.endswith("/sources"):
+            return httpx.Response(200, json=source_rows, request=request)
+        entered.set()
+        assert release.wait(5)
+        return httpx.Response(200, content=PNG + b"shared", request=request)
+
+    monkeypatch.setattr(httpx.Client, "post", post)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        first = pool.submit(stamps.get, OID, OLDER, "science")
+        assert entered.wait(5)
+        others = [pool.submit(stamps.get, OID, OLDER, "science") for _ in range(3)]
+        release.set()
+        assert all(f.result() == first.result() for f in others)
+    assert len(calls) == 2 and calls[0][0] == calls[1][0]
+    assert not stamps._inflight

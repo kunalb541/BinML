@@ -478,7 +478,7 @@ test('the highlighted Rubin row stays paired with its inspector until both repla
   assert.match(notices.pop(), /offline/);
 
   const stale = ctx.selectLsstObject(sibling);
-  ctx.apiJson = async url => ({ dia_object_id: url.endsWith('/lightcurve?summary=true') ? oid : sibling });
+  ctx.apiJson = async url => ({ dia_object_id: url.endsWith('/lightcurve') ? oid : sibling });
   await ctx.selectLsstObject(sibling);
   assert.deepEqual(current(), original);
   assert.match(notices.pop(), /does not match/);
@@ -1991,4 +1991,101 @@ test('a prepared replay replaces the previous partial visit without requesting m
   assert.equal(lsst.probCurveCache[oid].points.length, 26);
   assert.equal(lsst.probCurveCache[oid].next_page, null);
   assert.equal(lsst.probCurveCache[oid].replay_scope, 'new');
+});
+
+test('stored photometry preserves signed detections and limits and excludes foreign parents', () => {
+  const { ctx } = fixture();
+  const phot = { mjd: [61001, 61002, 61003, 61004, 61005], band: ['g', 'i', 'i', 'r', 'y'],
+    flux_fluxcal: [-100, 30, 1, 20, 100], flux_err_fluxcal: [1, 1, 2, 2, 1],
+    detected: [true, false, true, true, true], point_dia_object_id: [oid, oid, oid, sibling, Number(oid)],
+    dia_source_id: [point.dsid, '3', Number(point.dsid), '5', '6'] };
+  const data = ctx.storedRubinCurve(oid, phot);
+  assert.deepEqual([...data.dia_source_id], [point.dsid, '', '']);
+  assert.deepEqual([...data.is_upper_limit], [false, true, false]);
+  assert.equal(data.mag[0], 22.5);
+  assert.equal(data.mag_lim[1], 27.5 - 2.5 * Math.log10(5));
+  assert.ok(data.flux_njy[0] < 0 && data.is_negative[0]);
+  assert.equal(data.flux_njy[1], null);
+  assert.equal(ctx.storedRubinCurve(oid, { ...phot, point_dia_object_id: 'oops' }), null);
+});
+
+test('stored curve appears before ANTARES, control redraws share one fetch and keep selected images', async () => {
+  const { ctx, lsst, fields, stamps, draw, click, curve } = epochRedrawFixture();
+  lsst.currentPhot = { mjd: [point.mjd], band: ['g'], flux_fluxcal: [12],
+    flux_err_fluxcal: [1], detected: [true], dia_source_id: [point.dsid] };
+  const calls = [];
+  ctx.apiJson = () => new Promise(resolve => calls.push(resolve));
+  const first = draw();
+  assert.equal(lsst.epochPoints.length, 1);
+  assert.match(fields.lsstGraphSourceNote.textContent, /Stored/);
+  click(0);
+  const again = draw();
+  assert.equal(calls.length, 1);
+  assert.equal(stamps.length, 3);
+  calls[0](curve);
+  await Promise.all([first, again]);
+  assert.equal(lsst.epochPoints.length, 3);
+  assert.equal(lsst.selectedEpochIdx, 1);
+  assert.equal(stamps.length, 3);
+  assert.equal(fields.lsstGraphSourceNote.textContent, 'ANTARES');
+});
+
+test('failed or unrelated ANTARES response leaves the stored curve visible', async () => {
+  const { ctx, lsst, fields, item, curve } = curveFixture();
+  lsst.currentItem = item;
+  lsst.currentPhot = { mjd: [point.mjd], band: ['g'], flux_fluxcal: [-7], flux_err_fluxcal: [1] };
+  for (const response of [null, {...curve, dia_object_id: sibling}, {...curve, mjd: []}]) {
+    ctx.apiJson = async () => { if (!response) throw Error('offline'); return response; };
+    await ctx.renderLsstAntaresGraph(item);
+    assert.match(fields.lsstGraphSourceNote.textContent, /Stored photometry/);
+    assert.equal(lsst.epochPoints[0].band, 'g');
+    assert.equal(lsst.antaresCache[oid], undefined);
+  }
+});
+
+test('browser cache is allowed only for exact images, with headers still checked', async () => {
+  const { ctx, headers, img } = fixture();
+  const modes = [];
+  ctx.fetch = async (url, opts) => { modes.push(opts.cache); return new Response('PNG', { headers }); };
+  await ctx.loadLsstStamp(img, 'science', oid, {});
+  await ctx.loadLsstStamp(img, 'science', oid, {}, point);
+  assert.deepEqual(modes, ['no-store', 'default']);
+  URL.revokeObjectURL(img.src);
+});
+
+test('first graph load with missing optional revision fields has no cache entry', async () => {
+  const { ctx, curve, lsst } = curveFixture();
+  ctx.apiJson = async () => curve;
+  await ctx.renderLsstAntaresGraph({ dia_object_id: oid });
+  assert.equal(lsst.epochPoints[0].dsid, point.dsid);
+});
+
+test('Roman field lookup returns the exact label first and rejects distant or malformed coordinates', () => {
+  const module = readFileSync(require.resolve('../broker/web/roman-archive.js'), 'utf8');
+  const ctx = {};
+  vm.runInNewContext(module.replace('export async function openArchive', 'async function openArchive'), ctx);
+  const stars = [{ label: 121, ra: 268.479, dec: -28.64165 }, { label: 21, ra: 268.47746864, dec: -28.64164785 }];
+  assert.equal(ctx.searchField(stars, '21')[0].label, 21);
+  const hits = ctx.searchField(stars, '268.47746864, -28.64164785');
+  assert.equal(hits[0].label, 21);
+  assert.equal(hits.length, 2);
+  for (const q of ['0,0', '268,', '268, 91', 'Infinity,0', '2e2,0']) assert.equal(ctx.searchField(stars, q).length, 0);
+});
+
+test('Roman field pages validate every source against the compact index, keeping original masks', () => {
+  const ctx = {};
+  const module = readFileSync(require.resolve('../broker/web/roman-archive.js'), 'utf8');
+  vm.runInNewContext(module.replace('export async function openArchive', 'async function openArchive'), ctx);
+  const read = n => JSON.parse(readFileSync(require.resolve('../broker/web/roman-field/' + n + '.json')));
+  const data = read('index'), index = ctx.readIndex(data);
+  let count = 0;
+  for (let p = 0; p < Math.ceil(index.length / data.page_size); p++) {
+    for (const star of ctx.readPage(data, index, p, read(p))) count += star.rows.length;
+  }
+  assert.equal(count, 424340);
+  const page = read(0);
+  assert.equal(ctx.readPage(data, index, 0, page)[0].rows[0].flags, 4102);
+  assert.throws(() => ctx.readPage(data, index, 1, page));
+  page[0][1][0][4] = -1;
+  assert.throws(() => ctx.readPage(data, index, 0, page));
 });

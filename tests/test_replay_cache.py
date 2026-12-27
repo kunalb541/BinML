@@ -264,3 +264,25 @@ def test_backfill_loop_rests_after_every_slice(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(replay_queue.backfill(archive, None, fetch, None))
     assert naps == pytest.approx([1 / replay_queue.cpu_share() - 1] * 3)
+
+
+def test_dashboard_priority_and_browser_finish_supersedes_worker(tmp_path):
+    source = fake_store(["old", "big", "click"])
+    source.db.execute("UPDATE lsst_alerts SET n_dia_sources=1828 WHERE dia_object_id='big'")
+    with closing(replay_cache.ReplayArchive(tmp_path, "model")) as archive:
+        asyncio.run(archive.scan(source))
+        assert archive.next_job(2, False)["oid"] == "old"
+        active = archive.next_job(2, True)
+        assert active["oid"] == "big"
+        archive.promote("click")
+        assert archive.next_job(2, True)["oid"] == "click"
+        row = replay_queue.snapshot(source, "big")
+        data = dict(dia_object_id="big", revision="r", points=[dict(epoch=0, mjd=1, probs={})],
+                    page=0, next_page=None, total_epochs=1, timeline_deferred=True, tns_report=None)
+        assert archive.publish(source, row, data, [1])
+        archive.retry(active)
+        archive.record(source, active, dict(data, next_page=1), None)
+        assert archive.load("big", "r", [1], "scope")
+        assert replay_queue.status(tmp_path)["states"] == {"pending": 2, "ready": 1}
+        assert not archive.db.execute("SELECT * FROM parts").fetchall()
+        assert archive.next_job(2, False)["oid"] == "old"

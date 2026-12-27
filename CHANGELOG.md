@@ -1,5 +1,11 @@
 # Changelog
 
+## Bramhaand v2.47.5 · 27 December 2026
+
+- Show stored Rubin measurements while ANTARES responds. Share pending lookups across chart controls and reuse exact image requests while checking each observation.
+- Limit background replay CPU use. Reserve turns for the oldest jobs and use spare priority turns for high-alert histories. Count a completed browser replay toward matching queued work.
+- Expand Roman program 1054 coverage to 9,839 stars and 424,340 catalog measurements. Add coordinate search, exposure links and raw image flags. Preserve the original 128-star sample.
+
 ## Bramhaand v2.47.4 · 27 December 2026
 
 - Schedule every stored Rubin history for classification replay. Save completed plots and partially calculated pages in a separate database. Track new observations and corrections, retry failures and resume interrupted work across restarts.

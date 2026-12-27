@@ -1,6 +1,6 @@
 # Operations, Security, Cost Ledger & Scaling Guide (`Bramhaand` · Rubin/LSST + Roman)
 
-The [Bramhaand dashboard](https://www.bramhaand.com) serves live Rubin alerts and a [Roman commissioning archive](roman_archive.md). The separate replay API serves 120 synthetic events. This runbook describes **broker v2.47.4 and dashboard v5.21.0 on 27 December 2026**. See the [streaming plan](../unified_streaming_plan.md) for the incident record, image validation and release history.
+The [Bramhaand dashboard](https://www.bramhaand.com) serves live Rubin alerts and a [Roman commissioning archive](roman_archive.md). The separate replay API serves 120 synthetic events. This runbook describes **broker v2.47.5 and dashboard v5.22.0 on 27 December 2026**. See the [streaming plan](../unified_streaming_plan.md) for the incident record, image validation and release history.
 
 ## Experimental Rubin check
 
@@ -22,7 +22,7 @@ df -h /srv/roman-binml/data
 
 | Signal | Interpretation and action |
 |---|---|
-| Release | Compare `broker_version` in health, readiness and status responses with `info.version` in `/openapi.json`. Expect `2.47.4` and image `roman-binml:v2.47.4` on both containers. |
+| Release | Compare `broker_version` in health, readiness and status responses with `info.version` in `/openapi.json`. Expect `2.47.5` and image `roman-binml:v2.47.5` on both containers. |
 | `/ready` and `online` | Readiness covers the web app and Roman database. Rubin `online` indicates that the scorer loaded. Check `load_error` and the shared model mount if it is false. |
 | `alerts.last_poll_utc` | The dashboard uses this timestamp for the last Rubin check. A recent poll can occur while a scheduled cycle is still running. |
 | `alerts.last_sync_cycle` | Compare `finished_utc`, `elapsed_seconds` and `errors` across cycles. The worker touches `/tmp/binml-lsst-cycle` after a completed cycle, even if a source failed. The worker health check allows 10 minutes for startup and checks for a completion within 15 minutes. For stale cycles inspect `docker logs --since 15m --tail 100 roman-binml-ingestor`. |
@@ -64,7 +64,7 @@ A previous connection leak exhausted file descriptors and filled the disk with r
 
 Version 2.43.2 adds a nullable `base_score_json` column to `lsst_alerts`. Start the web process first so it can complete this additive migration before the worker opens the database. Preserve the column and database when rolling back. Older software ignores this column and cannot keep the base scores current. Recheck any records written by an older worker before resuming refinement. Avoid bulk rescoring the live database from rounded curves. Keep the original scoring metadata and a verified backup.
 
-The host runs Docker directly. [Lightsail Compose settings](../deploy/lightsail-streaming.yml) describe the deployed layout. Both containers use `roman-binml:v2.47.4` and the existing `/srv/roman-binml/data:/data` mount. The generic Compose file uses a different volume.
+The host runs Docker directly. [Lightsail Compose settings](../deploy/lightsail-streaming.yml) describe the deployed layout. Both containers use `roman-binml:v2.47.5` and the existing `/srv/roman-binml/data:/data` mount. The generic Compose file uses a different volume.
 
 1. Verify the database backups and record the active image, mount and worker scan positions. Stop the worker before the web app. Preserve the data mount.
 2. Recreate the web app with the selected image, the original admin environment file, polling disabled and port `127.0.0.1:8080`. For rollback use the prior image and its matching configuration. Check readiness and the Rubin model.
@@ -94,11 +94,26 @@ To withstand public community traffic and automated scanners on `https://www.bra
 
 Rubin replay uses the shared two-slot compute semaphore. A progressive page can borrow the second slot only if available, and returns slots between groups of up to eight epochs after the two preview pages. A focused request uses the same rate limiter and one original model batch. The process-local cache holds at most 512 pages and 12 MiB of encoded replay payloads. Pages expire after 30 minutes. A separate in-memory cache retains up to 24,000 prefix scores or 16 MiB of encoded values for up to 12 hours. The key covers object identity, encoded metadata, every normalized measurement through that epoch and the batch dimensions. Each loaded scorer has its own cache. A change to a measurement invalidates reuse from its epoch forward. These two memory caches clear on restart.
 
+### Rubin light curves and cutouts
+
+The object inspector fetches the stored light curve alongside its metadata. It
+shows available signed measurements and limits while ANTARES responds. Unit,
+range and error-bar changes share an outstanding lookup. The browser keeps up
+to 20 results for up to 30 minutes and checks the object ID, update stamp,
+latest observation and count before reuse. Refresh bypasses that result.
+
+A sustained pointer hover can request one exact difference image, at most once
+per ten seconds. This is disabled on phones and for data saver. The web
+process shares overlapping requests for the same verified image and reuses
+connections. Only requests pinned to a source ID use browser caching. An
+unqualified latest image is always checked again. Each panel still checks
+source ID, band, time and kind before display.
+
 ### Rubin replay backfill
 
 Set `BINML_REPLAY_CACHE_DIR=/data/replay-cache` and `BINML_REPLAY_PREWARM=1` on one web process. The process scans every stored Rubin ID on startup and about five minutes after each scan. Each pass has a fixed upper row number. New arrivals, corrected photometry and changes to position, host redshift or scorer identity enter the queue. An update to a catalog label alone needs no model work. No external catalog request runs during backfill.
 
-The scheduler alternates among objects with up to three inputs or alerts, four through 120, and longer histories. Length controls scheduling only. The scorer uses the original valid measurements grouped by observation time. Every other turn in a group reserves the oldest due object. New and requested histories can take priority turns. One scoring slot stays available for visitors. A curve interrupted during calculation resumes at a saved page boundary. Errors retry after 30 seconds with exponential backoff up to one hour. Below 2 GiB free, new disk writes and background scoring pause to protect ingestion.
+The scheduler alternates among objects with up to three inputs or alerts, four through 120, and longer histories. Length controls scheduling only. The scorer uses the original valid measurements grouped by observation time. Every other turn in a group reserves the oldest due object. New and requested histories can take priority turns. Any remaining long-history priority turn favors the 200 highest alert counts. When a visitor finishes a replay, the server retires any partial job for exactly the same inputs. One scoring slot stays available for visitors. A curve interrupted during calculation resumes at a saved page boundary. Errors retry after 30 seconds with exponential backoff up to one hour. Below 2 GiB free, new disk writes and background scoring pause to protect ingestion.
 
 The scan and the scoring rest after each slice of work, so that the backfill uses at most a tenth of one CPU on average. The process clock counts all threads, so it also slows down while visitors use the site. `BINML_REPLAY_CPU_SHARE` changes the share (0.01 to 1). This host earns burst credit only while it stays below about 20% of its two CPUs, and the ingestor needs most of that. Raise the share only on a larger host.
 
