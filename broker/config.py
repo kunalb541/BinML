@@ -43,7 +43,7 @@ class BrokerConfig:
     calibration_bias: Optional[List[float]] = None # optional 6-class prior log-bias vector
     step_days: float = 2.0                         # Roman ~48h L2 photometry cadence
     mode: str = "replay"                           # "replay" | "live"
-    replay_source: str = "synthetic"               # "synthetic" | "rmdc26" | "hybrid"
+    replay_source: str = "synthetic"               # "synthetic" | "rmdc26" | "hybrid" | "commissioning"
     replay_n_events: int = 120
     replay_seed: int = 20261210
     cors_origins: str = "*"

@@ -67,7 +67,20 @@ binml-broker serve --source rmdc26 --n-events 60 --bootstrap-days 24 --port 8080
 ```
 Use `--source hybrid` to combine simulated RMDC26 microlensing events with Galactic Bulge variable/eruptive/flat stars.
 
-### Option C: Export the Roman model for ONNX deployment
+### Option C: Real Roman commissioning stars
+Replays real bulge stars from commissioning program 1054 ("Early GBTDS observations"), which MAST has published since December 2026:
+```bash
+binml-broker serve --source commissioning --n-events 500 --bootstrap-days 2 --port 8080
+```
+The first start downloads 45 source catalogs (one field, detector WFI01) and caches the matched light curves as Parquet. Each star has up to 35 F146 exposures over 5.4 hours on 2026-09-29/30, then up to five each in F087 and F213. The replay leaves out the program's 2026-09-15 visits, whose fluxes disagree with the later ones by 0.3 to 0.9 mag.
+
+This source tests reading and scoring of real data. It does not measure how well BinML classifies events:
+- **All 16,199 stars seen in at least 80% of the F146 exposures were scored.** 16,195 came back Flat, two PSPL and two Eruptive. None reached the microlensing or binary alert thresholds. The four exceptions jump by 0.3 to 0.8 mag between consecutive exposures, probably because the catalogs merge and split close neighbours. The stars have no known classes.
+- **5.4 hours is too short to name an event.** Microlensing signals added to 600 of these stars, 1.3 to 2.5 mag at peak, mostly came back PeriodicVar (383 to 600 of 600, depending on the signal). None came back PSPL.
+- **Photometry:** the typical scatter is 0.02 mag, about eight times the catalogs' quoted errors, and the catalogs reach only about F146 = 19.
+- **Baseline:** the median over the same hours, so a change slower than the run is absorbed into it.
+
+### Option D: Export the Roman model for ONNX deployment
 ```bash
 pip install onnx onnxruntime
 binml-broker export-onnx --weights gapaware --out deploy/binml-gapaware.onnx

@@ -20,7 +20,7 @@ services:
       BINML_BROKER_WEIGHTS: /app/models/binml-gapaware.onnx
       BINML_BROKER_BACKEND: onnx
       BINML_BROKER_MODE: replay              # switch to "live" when Roman Season 1 begins (Feb 2027)
-      BINML_BROKER_REPLAY_SOURCE: synthetic  # "synthetic" | "rmdc26" | "hybrid"
+      BINML_BROKER_REPLAY_SOURCE: synthetic  # "synthetic" | "rmdc26" | "hybrid" | "commissioning"
       BINML_BROKER_REPLAY_N: "120"
       BINML_BROKER_PUBLIC_URL: https://www.bramhaand.com
       BINML_BROKER_BRAHMAAND_URL: https://kunalb541.github.io/Brahmaand/
