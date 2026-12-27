@@ -207,7 +207,9 @@ out of the public tree; the `pipeline` modules underneath them are what run. See
 
 ## Bramhaand and the research pipelines
 
-### 1. [Bramhaand](https://www.bramhaand.com/) · Broker v2.47.4 · Dashboard v5.21.0
+### 1. [Bramhaand](https://www.bramhaand.com/) · Broker v2.47.5 · Dashboard v5.22.0
+
+**Opening a Rubin object.** The inspector shows stored photometry while ANTARES responds. Exact image cutouts can be reused. The [replay queue](docs/operations_security_scaling.md#rubin-replay-backfill) prepares plots for every stored history, including new and corrected observations. A long history still being calculated opens with a preview. The percentage refers to that object's epochs.
 
 **Reading a Rubin prediction.** For a supernova or microlensing candidate, the dashboard shows the family of the leading BinML class first. Its score sums the subtypes in that family. The subtype below it is the model’s best guess. A catalog type and a model prediction represent different evidence. A high score alone cannot confirm a discovery. Objects with at most three valid model inputs stay Flat.
 
@@ -224,7 +226,7 @@ In the Rubin light curve, **Signed flux** shows which detections are brighter or
 | Track | Data on the public site | Where to check |
 | --- | --- | --- |
 | Rubin/LSST | Live six-band alerts via ANTARES and Fink, plus historical retrieval. The v2.1 ONNX ensemble produces initial scores. Stage B v9.1 refines eligible objects. | [Rubin status](https://www.bramhaand.com/api/v1/lsst/status) shows worker progress, scoring stages, catalog retries and scan coverage. |
-| [Roman archive](https://www.bramhaand.com/?view=roman) | 128 sources, 5,549 measurements across F146, F087 and F213 in commissioning program 1054. No event labels. | [Source selection, calibration caveats and reproduction](docs/roman_archive.md). |
+| [Roman archive](https://www.bramhaand.com/?view=roman) | 9,839 selected sources and 424,340 measurements in program 1054. Search by source number or decimal RA and Dec. Share an exposure or export three filters with original image flags. No event labels. | [Source selection, calibration caveats and reproduction](docs/roman_archive.md). |
 | Roman simulator | Synthetic replay of 120 events using the six-class BinML model. | [Roman status](https://www.bramhaand.com/api/v1/status) gives the current mode and model provenance. [Readiness](https://www.bramhaand.com/api/v1/ready) checks the web app, database and disk. |
 
 **Review Galactic and extragalactic predictions.** Choose **Domain changes with prior** in the class menu to find objects that switch groups. Open a result to compare class scores and nearby catalog evidence. Test & Upload also compares a v2 base score with and without supplied host information. [How to interpret the checks](docs/broker.md#rubin-domain-checks).
