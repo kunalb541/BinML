@@ -20,7 +20,7 @@
 > [!IMPORTANT]
 > **Paper Provenance Firewall (`ASCOM-D-26-00349` / [arXiv:2612.04300](https://arxiv.org/abs/2612.04300)):**
 > - **Frozen Manuscript Tags (`BinML 1.0.0`, under review at *Astronomy and Computing*):** The archival tags [`submitted-ac-2026-08-15`](https://github.com/kunalb541/BinML/releases/tag/submitted-ac-2026-08-15) (`08337ed`) and [`resubmitted-ac-2026-09-15`](https://github.com/kunalb541/BinML/releases/tag/resubmitted-ac-2026-09-15) (`fd29a01`) are immutable. All `paper/` manuscript sources & results, `binml/weights/`, `pipeline/photometry.py`, and `binml.__version__ == "1.0.0"` remain untouched on `main`.
-> - **Bramhaand** runs live Rubin/LSST observations and a synthetic Roman replay. Broker, dashboard and model versions advance separately from the paper package.
+> - **Bramhaand** shows live Rubin/LSST alerts, archived Roman commissioning observations and a separate synthetic Roman replay. Broker, dashboard and model versions advance separately from the paper package.
 
 ---
 
@@ -207,7 +207,7 @@ out of the public tree; the `pipeline` modules underneath them are what run. See
 
 ## Bramhaand and the research pipelines
 
-### 1. [Bramhaand](https://www.bramhaand.com/) · Broker v2.47.2 · Dashboard v5.20.0
+### 1. [Bramhaand](https://www.bramhaand.com/) · Broker v2.47.3 · Dashboard v5.21.0
 
 **Reading a Rubin prediction.** For a supernova or microlensing candidate, the dashboard shows the family of the leading BinML class first. Its score sums the subtypes in that family. The subtype below it is the model’s best guess. A catalog type and a model prediction represent different evidence. A high score alone cannot confirm a discovery. Objects with at most three valid model inputs stay Flat.
 
@@ -217,14 +217,15 @@ The [experimental second opinion](docs/rubin_second_opinion.md) can compare a cu
 
 [**Rubin sky map**](https://www.bramhaand.com/?view=skymap) shows the latest 5,000 objects with valid coordinates. Choose **Scored only** to hide Flat and earlier predictions, or select a class to fit its positions. Switch between class and score colors. Select a point to open its light curve. On a phone, use the class picker and tap a crowded group to zoom in. If points still overlap, choose an object by its exact ID.
 
-**Classification replay** follows each distinct stored Rubin observation time. On long histories, the first 20 epochs and a few later scores appear first. The chart fills in every remaining epoch. **Enter an epoch or drag the slider** to see its score and date before the full replay finishes. The first complete run can take several minutes on a long history. In **Calendar**, blue shading marks scores still loading. Gray bands mark gaps of at least 60 days between stored measurements. Use **Observation #** to inspect crowded intervals or **First 20 epochs** to separate early visits. Dates appear with MJD (TAI). Calendar time uses UTC when available. Gray ticks mark deferred scores. Simultaneous measurements share a score. All valid measurements enter the filter summaries, and the base model reads up to 384 individually.
+**Classification replay** follows each distinct stored Rubin observation time. The server prepares long histories in the background. A prepared plot opens with every epoch in one response. If a plot is new or its inputs have changed, the first 20 epochs and a few later scores appear first. The chart fills in every remaining epoch. **Enter an epoch or drag the slider** to see its score and date before the full replay finishes. The first complete run can take several minutes on a long history. In **Calendar**, blue shading marks scores still loading. Gray bands mark gaps of at least 60 days between stored measurements. Use **Observation #** to inspect crowded intervals or **First 20 epochs** to separate early visits. Dates appear with MJD (TAI). Calendar time uses UTC when available. Gray ticks mark deferred scores. Simultaneous measurements share a score. All valid measurements enter the filter summaries, and the base model reads up to 384 individually.
 
 In the Rubin light curve, **Signed flux** shows which detections are brighter or fainter than the template. Expand **Compare** when available to inspect opposite residuals in the same band within a minute. The comparison leaves model scores unchanged.
 
 | Track | Data on the public site | Where to check |
 | --- | --- | --- |
 | Rubin/LSST | Live six-band alerts via ANTARES and Fink, plus historical retrieval. The v2.1 ONNX ensemble produces initial scores. Stage B v9.1 refines eligible objects. | [Rubin status](https://www.bramhaand.com/api/v1/lsst/status) shows worker progress, scoring stages, catalog retries and scan coverage. |
-| Roman | Synthetic replay of 120 events using the six-class BinML model. | [Roman status](https://www.bramhaand.com/api/v1/status) gives the current mode and model provenance. [Readiness](https://www.bramhaand.com/api/v1/ready) checks the web app, database and disk. |
+| [Roman archive](https://www.bramhaand.com/?view=roman) | 128 sources, 5,549 measurements across F146, F087 and F213 in commissioning program 1054. No event labels. | [Source selection, calibration caveats and reproduction](docs/roman_archive.md). |
+| Roman simulator | Synthetic replay of 120 events using the six-class BinML model. | [Roman status](https://www.bramhaand.com/api/v1/status) gives the current mode and model provenance. [Readiness](https://www.bramhaand.com/api/v1/ready) checks the web app, database and disk. |
 
 **Review Galactic and extragalactic predictions.** Choose **Domain changes with prior** in the class menu to find objects that switch groups. Open a result to compare class scores and nearby catalog evidence. Test & Upload also compares a v2 base score with and without supplied host information. [How to interpret the checks](docs/broker.md#rubin-domain-checks).
 
@@ -288,7 +289,7 @@ Completed extension of the 6-class legacy benchmark to **10 Galactic Bulge time-
 |---|---|---|
 | Tag `submitted-ac-2026-08-15` (`08337ed`) | Initial *Astronomy and Computing* submission | Immutable archival tag |
 | Tag `resubmitted-ac-2026-09-15` (`fd29a01`) | Revised submission with RMDC26 & `binml-gapaware.pt` | Immutable archival tag |
-| Branch `main` *(current)* | Frozen `BinML 1.0.0` paper release + merged **Bramhaand** (`www.bramhaand.com`) live Rubin/LSST + synthetic Roman replay, `BinML-LSST v1/v2` (all 5 benchmarks), and `BinML v2.2` | Science code, `paper/paper.tex`, `paper/results/`, `binml/weights/` & `pipeline/photometry.py` bit-exact since `fd29a01` |
+| Branch `main` *(current)* | Frozen `BinML 1.0.0` paper release + merged **Bramhaand** (`www.bramhaand.com`) live Rubin/LSST + Roman archive and synthetic replay, `BinML-LSST v1/v2` (all 5 benchmarks), and `BinML v2.2` | Science code, `paper/paper.tex`, `paper/results/`, `binml/weights/` & `pipeline/photometry.py` bit-exact since `fd29a01` |
 | Tag `broker-v1.5.0-v2.1-data` (`5ccb75a`) | Verified v1.5 Lightsail broker + audited 1.44M v2.1 dataset & local SSD trainer | Historical milestone |
 | Branch `feat/roman-broker` (`2be53a4`) | Completed `BinML v2.2` 3-seed ensemble (`5.04M` corpus, `3.6M` stress test, 5-dataset Roman zero-shot) + `broker v1.5.0` | Merged into `main` via PR #1 |
 | Branch `feat/lsst-extension` | Development branch for `BinML-LSST v1/v2` + Bramhaand live broker | Merged into `main` via PR #1 (`0c99020`) |

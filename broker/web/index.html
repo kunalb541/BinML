@@ -3,13 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Bramhaand | Live Rubin alerts and Roman replay</title>
-  <meta name="description" content="Explore Rubin Observatory alerts from ANTARES and Fink, compare science, template and difference images, and replay simulated Roman light curves with BinML." />
+  <title>Bramhaand | Live Rubin alerts and Roman observations</title>
+  <meta name="description" content="Explore Rubin Observatory alerts from ANTARES and Fink, compare science, template and difference images, and explore Roman commissioning light curves with BinML." />
   <link rel="canonical" href="https://www.bramhaand.com/" />
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="Bramhaand" />
-  <meta property="og:title" content="Bramhaand | Live Rubin alerts and Roman replay" />
-  <meta property="og:description" content="Inspect Rubin detections, light curves and catalog matches. Explore simulated Roman observations with BinML." />
+  <meta property="og:title" content="Bramhaand | Live Rubin alerts and Roman observations" />
+  <meta property="og:description" content="Inspect Rubin detections, light curves and catalog matches. Explore real Roman commissioning light curves and separate simulations." />
   <meta property="og:url" content="https://www.bramhaand.com/" />
   <meta name="twitter:card" content="summary" />
   <link rel="alternate" type="application/atom+xml" title="Rubin alerts" href="/api/v1/lsst/feeds/alerts.atom" />
@@ -18,6 +18,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/styles.css?v=4.16" />
+  <link rel="stylesheet" href="/static/roman-archive.css?v=1" />
 </head>
 <body>
   <a class="skip-link" href="#dashboard">Skip to dashboard</a>
@@ -42,9 +43,9 @@
               <span class="live-dot-sm hidden" id="lsstOnlineDot" aria-hidden="true"></span>
               <span class="wide-survey-name">Rubin / LSST</span><span class="phone-only">Rubin</span>
             </button>
-            <button class="tab tab-coming-soon" data-view="stream" title="Roman GBTDS Season 1 launches Feb 12, 2027 — live stream coming soon">
+            <button class="tab" data-view="roman" title="Roman commissioning observations from MAST">
               <span>Roman</span>
-              <span class="nav-tag nav-tag-soon" id="romanNavTag">Soon</span>
+              <span class="nav-tag" id="romanNavTag">Archive</span>
             </button>
           </div>
           <span class="nav-sep" aria-hidden="true"></span>
@@ -480,7 +481,7 @@
             <div id="lsstProbTimeline"></div>
             <details class="muted">
               <summary>How replay works</summary>
-              Use the slider or enter an epoch to see its score while the full history loads. The first 20 epochs and selected later scores appear first. Blue shading marks scores still loading. Gray bands mark at least 60 days between stored observations.
+              Use the slider or enter an epoch to see its score while the full history loads. Prepared plots open with all epochs. Otherwise, the first 20 epochs and selected later scores appear first. Blue shading marks scores still loading. Gray bands mark at least 60 days between stored observations.
               Gray ticks show deferred scores. Scoring can start at measurement four. Simultaneous measurements share a score.
               The base model uses the Rubin sky prior, current position and host information, and stored photometry through each observation time.
               <span id="lsstReplayInputs"></span>It reads up to 384 measurements individually, favoring detections and strong signals across the full time span.
@@ -541,24 +542,20 @@
     </div>
   </section>
 
-  <!-- ======================================================================
-       VIEW 2: Classified Roman Stream (Coming Soon)
-       ====================================================================== -->
-  <section class="page-shell roman-coming-soon hidden" id="view-stream">
-    <div class="panel coming-soon-stage" role="status">
-      <span class="coming-soon-pill mono">COMING SOON</span>
-      <h1>Nancy Grace Roman Space Telescope</h1>
+  <section class="page-shell hidden" id="view-roman" aria-label="Roman commissioning archive">
+    <p class="muted" role="status">Loading Roman commissioning observations…</p>
+  </section>
+
+  <!-- The legacy replay backend remains separate from the public archive. -->
+  <section class="page-shell hidden" id="view-stream">
+    <div class="panel coming-soon-stage">
+      <h1>Roman replay</h1>
       <p class="coming-soon-sub">
-        Live multi-survey Roman alert classification (GBTDS, HLTDS, HLWAS &amp; GAS) activates automatically once live Roman science streams open.
+        This link points to the replay service. Explore real commissioning light curves in the archive or run a simulation in the lab.
       </p>
-      <div class="coming-soon-milestones mono">
-        <div class="cs-cell"><span>Routine Science Ops</span><strong>Jan 1, 2027</strong></div>
-        <div class="cs-cell"><span>GBTDS Season 1</span><strong>Feb 12 – Apr 24, 2027</strong></div>
-        <div class="cs-cell"><span>Live Streaming</span><strong>RAPID Kafka + MAST S3</strong></div>
-      </div>
       <div class="coming-soon-actions">
-        <button type="button" class="btn btn-primary" id="btnBackToLiveLsst">View Live Rubin / LSST Stream →</button>
-        <button type="button" class="btn btn-ghost" id="btnGoRomanSim">Try Roman Simulator</button>
+        <button type="button" class="btn btn-primary" id="btnOpenRomanArchive">Open Roman archive</button>
+        <button type="button" class="btn btn-ghost" id="btnGoRomanSim">Try Roman simulator</button>
       </div>
     </div>
 
@@ -1130,6 +1127,6 @@
   </div>
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=5.20.0" defer></script>
+  <script src="/static/app.js?v=5.21.0" defer></script>
 </body>
 </html>

@@ -1,7 +1,7 @@
 # Existing single-host deployment. Use the same broker image for the web and worker.
 # The standalone Compose stack has a different volume and a Kafka-capable worker.
 x-runtime: &runtime
-  image: roman-binml:v2.47.2
+  image: roman-binml:v2.47.3
   restart: unless-stopped
   volumes:
     - /srv/roman-binml/data:/data
@@ -24,6 +24,8 @@ services:
       BINML_BROKER_REPLAY_N: "120"
       BINML_BROKER_CORS: "https://www.bramhaand.com,https://bramhaand.com,https://roman.bramhaand.com,https://kunalb541.github.io"
       BINML_LSST_AUTO_POLL_MINUTES: "0"
+      BINML_REPLAY_CACHE_DIR: /data/replay-cache
+      BINML_REPLAY_PREWARM: "1"
       BINML_LSST_MAX_OBJECTS: "250000"
   ingestor:
     <<: *runtime
