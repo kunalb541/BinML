@@ -167,3 +167,100 @@ def test_preview_reports_only_gaps_in_complete_valid_history(replay):
     phot["mjd"][177] -= .001
     changed = client.get(_PATH).raise_for_status().json()
     assert changed["revision"] != first["revision"] and changed["time_gaps"] == []
+
+
+@pytest.mark.parametrize("size", [1, 72, 120, 121, 167, 168, 350, 702, 703, 1815, 1902, 4097])
+def test_progressive_replay_covers_all_epochs_without_changing_scoring_width(size):
+    def sequence(progressive):
+        page, result, widths = 0, [], {}
+        while page is not None:
+            selected, following = lsst_api._replay_page(size, page, progressive=progressive)
+            assert list(selected) == sorted(selected)
+            if progressive and size > 120:
+                assert len(selected) <= 48
+                if page == 0:
+                    assert selected[:20].tolist() == list(range(20))
+                    assert len(selected) <= 28 and selected[-1] == size - 1
+                if page == 2 and size >= 1815:
+                    assert selected[0] == 64 and selected[-1] > .85 * size
+            for i in range(0, len(selected), 4):
+                batch = selected[i:i+4]
+                for idx in batch:
+                    widths[idx] = min(batch[-1] + 1, 384)
+            result.extend(selected)
+            page = following
+        assert sorted(result) == list(range(size))
+        return widths
+
+    assert sequence(False) == sequence(True)
+
+
+def test_warm_progressive_replay_combines_only_consecutive_pages(replay):
+    client, items, phot = replay
+    n = 225
+    phot.update(mjd=list(range(60000, 60000+n)), band=["r"] * n, flux_fluxcal=[12] * n,
+                flux_err_fluxcal=[1] * n, detected=[True] * n)
+    initial = client.get(_PATH, params={"progressive": True}).raise_for_status().json()
+    params = {"progressive": True, "revision": initial["revision"]}
+    assert initial["next_page"] == 1 and initial["tns_report"] is not None
+    assert client.get(_PATH, params={"revision": params["revision"], "page": 1}).status_code == 409
+
+    def load(page):
+        return client.get(_PATH, params=dict(params, page=page)).raise_for_status().json()
+
+    second = load(1)
+    fourth = load(3)
+    partial = load(0)
+    assert partial["next_page"] == 2 and partial["through_page"] == 1
+    assert len(partial["points"]) == 72
+    assert partial["points"] == sorted(initial["points"] + second["points"], key=lambda p: p["epoch"])
+    third = load(2)
+    assert load(1)["through_page"] == 3
+    pages = [initial, second, third, fourth]
+    while pages[-1]["next_page"] is not None:
+        pages.append(load(pages[-1]["next_page"]))
+    full = load(0)
+    assert full["next_page"] is None and full["through_page"] == len(pages)-1
+    assert full["points"] == sorted((p for batch in pages for p in batch["points"]), key=lambda p: p["epoch"])
+    assert full["milestones"] == initial["milestones"]
+    assert full["time_gaps"] == initial["time_gaps"]
+    assert full["tns_report"] == initial["tns_report"]
+    assert load(1)["milestones"]["first_call_mjd"] is None
+    assert client.get(_PATH, params=dict(params, page=len(pages))).status_code == 422
+    assert client.get(_PATH).json()["next_page"] == 1
+    phot["flux_fluxcal"][120] += 1
+    assert client.get(_PATH, params=params).status_code == 409
+    assert client.get(_PATH, params={"progressive": True}).json()["next_page"] == 1
+
+
+def test_two_spare_slots_score_each_progressive_batch_once(tmp_path, monkeypatch):
+    import threading
+
+    both = threading.Barrier(2)
+    slots = asyncio.Semaphore(2)
+    calls = []
+
+    def score(tokens):
+        calls.append([t["n_valid"] for t in tokens])
+        both.wait(timeout=5)
+        return [dict(top_class="EB", top_prob=t["n_valid"]/200, probabilities={"EB": t["n_valid"]/200})
+                for t in tokens]
+
+    sc = SimpleNamespace(is_v2=True, meta_dim=15, score_batch=score)
+    monkeypatch.setattr(lsst_api, "OnnxLSSTEnsembleScorer", lambda *a, **kw: sc)
+    router, _, store = lsst_api.build_lsst_router(
+        db_path=tmp_path / "parallel.db", bundle_dir=tmp_path, require_admin=lambda _: None,
+        compute_sem_getter=lambda: slots)
+    monkeypatch.setattr(store, "get_alert", lambda oid: {})
+    monkeypatch.setattr(store, "get_lightcurve", lambda oid: dict(
+        mjd=list(range(60000, 60200)), band=["r"]*200, flux_fluxcal=[12]*200, flux_err_fluxcal=[1]*200))
+    app = FastAPI()
+    app.include_router(router)
+    with closing(store), TestClient(app) as client:
+        first = client.get(_PATH, params={"progressive": True}).raise_for_status().json()
+        assert len(calls) == 2 and not slots.locked()
+        assert sorted(calls[0]+calls[1]) == [p["n_obs"] for p in first["points"]]
+        assert all(p["top_prob"] == p["n_obs"]/200 for p in first["points"])
+        assert first["milestones"]["first_call_mjd"] is None
+        assert client.get(_PATH, params={"progressive": True}).json() == first
+        assert len(calls) == 2

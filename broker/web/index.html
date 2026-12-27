@@ -474,7 +474,7 @@
             <div id="lsstProbTimeline"></div>
             <details class="muted">
               <summary>How replay works</summary>
-              Blue shading marks scores still loading. Gray bands mark at least 60 days between stored observations.
+              Long histories show the first 20 epochs and selected later scores first. Blue shading marks scores still loading. Gray bands mark at least 60 days between stored observations.
               Gray ticks show deferred scores. Scoring can start at measurement four. Simultaneous measurements share a score.
               The base model uses the Rubin sky prior, current position and host information, and stored photometry through each observation time.
               <span id="lsstReplayInputs"></span>It reads up to 384 measurements individually, favoring detections and strong signals across the full time span.
@@ -1124,6 +1124,6 @@
   </div>
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=5.19.0" defer></script>
+  <script src="/static/app.js?v=5.19.1" defer></script>
 </body>
 </html>

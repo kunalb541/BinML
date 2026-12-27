@@ -4154,9 +4154,11 @@ function rubinTimeline(ms = {}, report) {
 }
 
 function mergeReplayPage(data, part) {
+  const through = part.through_page ?? part.page;
   if (part.dia_object_id !== data.dia_object_id || part.revision !== data.revision ||
       part.total_epochs !== data.total_epochs || part.page !== data.next_page ||
-      (part.next_page != null && part.next_page !== part.page + 1) || !part.points?.length) {
+      !Number.isInteger(through) || through < part.page || through - part.page >= 40 ||
+      (part.next_page != null && part.next_page !== through + 1) || !part.points?.length) {
     throw Error('Replay changed');
   }
   const points = data.points.concat(part.points).sort((a, b) => a.epoch - b.epoch);
@@ -4256,18 +4258,31 @@ function drawReplayIntervals(shapes, annotations, points, gaps, partial, numbere
     fillcolor: gap ? 'rgba(148,163,184,.105)' : 'rgba(56,189,248,.055)',
     line: gap ? { color: 'rgba(148,163,184,.32)', dash: 'dot', width: 1 } : { width: 0 },
   });
-  let end = 0;
-  while (end + 1 < points.length && points[end + 1].epoch === end + 1) end++;
-  const past = points[end], last = points.at(-1);
-  let pendingStart = at(past);
+  const last = points.at(-1);
+  // Progressive batches can fill several independent parts of the calendar.
+  // Paint only missing runs, never the measured gap between observing seasons.
+  if (partial) {
+    let g = 0;
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1], b = points[i];
+      if (b.epoch === a.epoch + 1) continue;
+      let start = at(a);
+      if (!numbered) {
+        while (g < gaps.length && gaps[g].after_epoch < a.epoch) g++;
+        while (g < gaps.length && gaps[g].after_epoch < b.epoch) {
+          const gap = gaps[g++];
+          const lo = edge(gap, 'start');
+          if (start !== lo) region(start, lo, false);
+          start = edge(gap, 'end');
+        }
+      }
+      if (start !== at(b)) region(start, at(b), false);
+    }
+  }
   if (!numbered) {
     for (const gap of gaps) {
       const lo = edge(gap, 'start'), hi = edge(gap, 'end');
       const days = gap.end_mjd - gap.start_mjd;
-      if (partial && gap.after_epoch >= past.epoch) {
-        if (gap.after_epoch > past.epoch) region(pendingStart, lo, false);
-        pendingStart = hi;
-      }
       region(lo, hi, true);
       const pixels = (width - 90) * days / (last.mjd - points[0].mjd);
       if (pixels < 45) continue;
@@ -4279,7 +4294,7 @@ function drawReplayIntervals(shapes, annotations, points, gaps, partial, numbere
       });
     }
   }
-  if (partial && pendingStart !== at(last)) region(pendingStart, at(last), false);
+  if (partial) shapes.sort((a, b) => probabilityCoordinate(a.x0) - probabilityCoordinate(b.x0));
 }
 
 // Wait for initial interest before starting an expensive replay.
@@ -4348,6 +4363,7 @@ async function renderLsstProbCurve(item) {
     }, { displayModeBar: false, responsive: true });
   }
   const endpoint = '/api/v1/lsst/alerts/' + encodeURIComponent(oid) + '/prob-curve';
+  const progressive = item.n_dia_sources > 120 || item.n_valid_obs > 120;
   let restarted = false;
   let retries = 0;
   let started = false;
@@ -4376,7 +4392,8 @@ async function renderLsstProbCurve(item) {
     if (!current()) return;
     const query = data ? '?page=' + data.next_page + '&revision=' + encodeURIComponent(data.revision) : '';
     try {
-      const part = await apiJson(endpoint + query, { signal: ctrl.signal });
+      const mode = progressive ? (query ? '&' : '?') + 'progressive=true' : '';
+      const part = await apiJson(endpoint + query + mode, { signal: ctrl.signal });
       if (!current()) return;
       retries = 0;
       if (part.dia_object_id !== oid) throw Error('Wrong Rubin object');
@@ -4386,6 +4403,7 @@ async function renderLsstProbCurve(item) {
         if (data.next_page == null) saveReplay(data);
       } else {
         data = { ...restoreReplay(part), itemUpdatedAt: item.updated_at };
+        if (part.through_page != null && part.next_page == null) saveReplay(data);
       }
       // Bound retained histories, including partially loaded ones when changing objects.
       delete cache[oid];
@@ -4454,7 +4472,7 @@ function drawLsstReplay(data, plotEl, metaEl, view = 'calendar') {
   const last = pts.at(-1);
   const partial = data.next_page != null;
   const percent = Math.min(99, Math.round(100 * pts.length / data.total_epochs));
-  const progress = `Loading ${pts.length.toLocaleString()} of ${data.total_epochs?.toLocaleString()} epochs · ${percent}%`;
+  const progress = `Preview · ${pts.length.toLocaleString()} of ${data.total_epochs?.toLocaleString()} epochs · ${percent}%`;
   replayProgress(pts.length, data.total_epochs);
   if (last?.n_model && last.n_obs > last.n_model) {
     setText('lsstReplayInputs', `For the latest score, all ${last.n_obs.toLocaleString()} measurements contribute to filter summaries and ${last.n_model} are read individually. `);
