@@ -79,5 +79,5 @@ for the whole networks retrained. Means of three networks, 4,000 steps. 95% inte
 - Conditions 1 and 2 hold for both. Of 466 real sealed transients the retrained networks flag 2.4%, the unchanged ones 0.4%.
 - At the 0.1% cut simulated lenses rise from 14.8% to 28.4% and 47.2%, and neither false-alarm share rises measurably. The rule
   names the 1% cut, so this does not count as a pass. It is a reason for a new test on other sky cells.
-- The training used 127 of 128 simulated files and the sealed check 5 of 6, because the last two finished too late. The sealed
+- The training used 127 of 128 simulated files and the sealed check 5 of 6, because one never finished and one finished too late. The sealed
   simulations cover 14 sky cells. No confirmed lens was involved: the lenses are simulated on both sides.
