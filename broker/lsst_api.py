@@ -19,6 +19,7 @@ Endpoints:
 from __future__ import annotations
 
 from collections import OrderedDict
+from contextlib import asynccontextmanager, suppress
 import asyncio
 import csv
 import hashlib
@@ -60,7 +61,7 @@ from pipeline.lsst.features_lsst_v2 import (
     map_plasticc_v1_meta8_to_v2_meta15,
     tokenize_lsst_v2_lightcurve,
 )
-from . import lsst_history, tns_catalog
+from . import lsst_history, replay_cache, tns_catalog
 from .lsst_simulator import LSST_SIM_PRESETS, simulate_lsst_event
 from .ingest.antares_lsst import (
     ANTARES_V2_API_BASE,
@@ -536,7 +537,20 @@ def build_lsst_router(
     public_url: str = "https://www.bramhaand.com",
 ) -> Tuple[APIRouter, Optional[OnnxLSSTEnsembleScorer], LSSTAlertStore]:
     """Create and return the `/api/v1/lsst` APIRouter, lazily loading the ONNX scorer if bundled."""
-    router = APIRouter(prefix="/api/v1/lsst", tags=["Rubin/LSST Live Broker"])
+    @asynccontextmanager
+    async def replay_lifespan(_app):
+        worker = None
+        if archive is not None and os.getenv("BINML_REPLAY_PREWARM") == "1":
+            worker = asyncio.create_task(replay_cache.warm_loop(_targets, _prepare_page))
+        try:
+            yield
+        finally:
+            if worker is not None:
+                worker.cancel()
+                with suppress(asyncio.CancelledError):
+                    await worker
+
+    router = APIRouter(prefix="/api/v1/lsst", tags=["Rubin/LSST Live Broker"], lifespan=replay_lifespan)
     store = LSSTAlertStore(db_path)
     # Enable publication separately from the writer so its shadow run stays private.
     opinion_enabled = os.getenv("BINML_LSST_SECOND_OPINION") == "1"
@@ -950,6 +964,29 @@ def build_lsst_router(
     # of nested Python probability dictionaries. Bound both bytes and page count.
     _prob_curve_cache: "OrderedDict[tuple, Tuple[float, bytes]]" = OrderedDict()
     scores = _ReplayScores()
+    archive = None
+    cache_dir = os.environ.get("BINML_REPLAY_CACHE_DIR")
+    if cache_dir and scorer is not None:
+        try:
+            archive = replay_cache.ReplayArchive(cache_dir, replay_cache.scorer_key(scorer, intra_op_threads))
+        except (OSError, ValueError, ImportError, TypeError, AttributeError):
+            log.warning("Persistent Rubin replay cache unavailable", exc_info=True)
+    requested = OrderedDict()
+
+    def _targets():
+        with _aux_cache_lock:
+            recent = list(reversed(requested))
+        queue = store.list_alerts(compact=True, sort="n_alerts", limit=64)
+        longest = [row["dia_object_id"] for row in queue if 120 < (row["n_dia_sources"] or 0) <= 4096]
+        return list(dict.fromkeys(recent + archive.recent(12) + longest))
+
+    async def _prepare_page(oid, page, revision):
+        response = await lsst_get_prob_curve(
+            oid, page=page, revision=revision, progressive=True, max_points=None,
+            focus_epoch=None, defer_timeline=not page, timeline_only=False,
+        )
+        return json.loads(response.body) if isinstance(response, Response) else response
+
     timeline_cache = OrderedDict()
     timeline_jobs = {}
     replay_bytes = 0
@@ -1089,6 +1126,19 @@ def build_lsst_router(
             raise HTTPException(status_code=422, detail="Epoch outside progressive history")
         key_prefix = (dia_object_id, stamp, max_points, ev.get("fink_main_label"))
         cache_key = (*key_prefix, page, defer_timeline)
+        if (archive is not None and progressive and not page and focus_epoch is None
+                and not timeline_only and (defer_timeline or
+                    not str(ev.get("fink_main_label") or "").startswith("ANTARES:"))):
+            if not replay_cache.warming.get():
+                with _aux_cache_lock:
+                    requested[dia_object_id] = None
+                    requested.move_to_end(dia_object_id)
+                    if len(requested) > 12:
+                        requested.popitem(last=False)
+            body = await asyncio.to_thread(archive.load, dia_object_id, stamp, uniq_t, replay_scope,
+                                           defer_timeline)
+            if body is not None:
+                return Response(content=body, media_type="application/json")
         # Coalesce only contiguous warm pages. Never kick off speculative
         # inference, or cache an aggregate as an individual page.
         cached = []
@@ -1306,8 +1356,11 @@ def build_lsst_router(
 
         async def _score_chunk(chunk):
             sem = compute_sem_getter()
+            background = replay_cache.warming.get()
+            while background and sem.locked():
+                await asyncio.sleep(0.25)
             async with sem:
-                if not progressive or len(chunk) < 8 or sem.locked():
+                if background or not progressive or len(chunk) < 8 or sem.locked():
                     return await asyncio.to_thread(_score_missing, chunk)
                 # Only borrow an immediately available slot. Return it between
                 # groups so foreground queries do not wait for an entire page.
@@ -1404,12 +1457,29 @@ def build_lsst_router(
                 parts.append(_save_page(extra, key))
                 cursor = following
             if len(parts) > 1:
+                if archive is not None and cursor is None:
+                    _persist(page + len(parts) - 1)
                 return _join_replay_pages(parts)
             return Response(content=payload, media_type="application/json")
+
+        def _persist(last):
+            # Snapshot references under the lock. Compression and I/O must not hold it.
+            with _aux_cache_lock:
+                initial = _prob_curve_cache.get((*key_prefix, 0, True))
+                if initial is None and not str(ev.get("fink_main_label") or "").startswith("ANTARES:"):
+                    initial = _prob_curve_cache.get((*key_prefix, 0, False))
+                parts = [initial] + [_prob_curve_cache.get((*key_prefix, i, False)) for i in range(1, last + 1)]
+            if all(parts):
+                joined = json.loads(_join_replay_pages([part[1] for part in parts]).body)
+                joined["timeline_deferred"] = True
+                if not archive.save(joined, uniq_t) and replay_cache.warming.get():
+                    raise OSError("Could not retain completed replay")
 
         payload = _save_page(res, cache_key)
         if page and keys is not None and next_page is not None:
             return await asyncio.to_thread(_cached_continuations)
+        if archive is not None and page and progressive and next_page is None:
+            await asyncio.to_thread(_persist, page)
         return Response(content=payload, media_type="application/json")
 
     def _fluxcal_to_ab_mag_lc(dia_object_id: str, phot: Dict[str, Any]) -> Dict[str, Any]:

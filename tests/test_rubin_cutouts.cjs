@@ -1977,3 +1977,18 @@ test('the epoch picker suppresses stale model results and handles changed histor
   update();
   assert.equal(fields.lsstReplayInspect.hidden, true);
 });
+
+test('a prepared replay replaces the previous partial visit without requesting more pages', async () => {
+  const {ctx, lsst, first, last} = replayFixture();
+  const item = {dia_object_id: oid, n_valid_obs: 384, updated_at: 'unchanged'};
+  lsst.probCurveCache = {[oid]: {...first, itemUpdatedAt: item.updated_at}};
+  const full = {...ctx.mergeReplayPage(first, last), through_page: 40, replay_scope: 'new'};
+  lsst.replayPreview = {item, request: Promise.resolve({part: full})};
+  const requests = [];
+  ctx.apiJson = async url => { requests.push(url); return last; };
+  await ctx.renderLsstProbCurve(item);
+  assert.deepEqual(requests, []);
+  assert.equal(lsst.probCurveCache[oid].points.length, 26);
+  assert.equal(lsst.probCurveCache[oid].next_page, null);
+  assert.equal(lsst.probCurveCache[oid].replay_scope, 'new');
+});

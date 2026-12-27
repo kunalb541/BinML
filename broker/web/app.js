@@ -3393,7 +3393,7 @@ async function selectLsstObject(oid, { throwOnError = false, openDetail = false 
             state.activeView === 'lsst' && !document.hidden && longReplay(item) &&
             !rubinDisplay(item).label) {
           const cached = state.lsst.probCurveCache?.[oid];
-          if (!cached || cached.itemUpdatedAt !== item.updated_at) {
+          if (!cached || cached.next_page != null || cached.itemUpdatedAt !== item.updated_at) {
             const request = apiJson(replayEndpoint(oid) + replayPreviewQuery(item), {signal: ctrl.signal})
               .then(part => ({part}), error => ({error}));
             state.lsst.replayPreview = {item, request};
@@ -4470,7 +4470,8 @@ async function renderLsstProbCurve(item) {
   const timeline = document.getElementById('lsstProbTimeline');
   if (timeline) timeline.innerHTML = '';
   let data = cache[oid];
-  if (data && data.itemUpdatedAt !== item.updated_at) data = null;
+  // A previously partial chart may now be fully prepared by the server.
+  if (data && (data.itemUpdatedAt !== item.updated_at || data.next_page != null && state.lsst.replayPreview?.item === item)) data = null;
   if (!data) {
     setText('lsstProbCurveMeta', 'Loading stored observations…');
     Plotly.react(plotEl, [], {
