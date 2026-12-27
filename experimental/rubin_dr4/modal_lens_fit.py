@@ -1,0 +1,161 @@
+"""Simulate, score and fit on Modal, CPU only. The question and the rule are in `lens_fit_protocol.md`.
+
+    modal run experimental/rubin_dr4/modal_lens_fit.py --job JOB_DIR --onnx LIVE_ONNX_DIR --lens LENS_OUT_DIR --out result.pkl
+
+JOB_DIR holds `real_cut.parquet` (detections of real objects), `cut_visits.parquet` (visits of the same sky cells) and `hosts.parquet`
+(reference flux per band of real transients).
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+import modal
+
+ROOT = Path(__file__).resolve().parents[2] if len(Path(__file__).resolve().parents) > 2 else Path("/root/repo")
+MANY = {"uLens-Single": 2400, "uLens-Binary": 1200, "SNIa": 1200, "SNIa-91bg": 300, "SNII": 1200, "SNIbc": 900, "SLSN-I": 500, "TDE": 700,
+        "KN": 200, "PISN": 200, "SNIax": 300, "CART": 200, "ILOT": 200, "M-dwarf": 200, "Dwarf-Nova": 1000, "AGN": 1000, "RRL": 700,
+        "Delta-Scuti": 500, "Cepheid": 300, "EB": 1000}
+GALACTIC_OR_AGN = ("M-dwarf", "Dwarf-Nova", "Cepheid", "RRL", "Delta-Scuti", "EB", "AGN", "uLens-Single", "uLens-Binary")
+CHUNK = 50
+app = modal.App("rubin-dr4-lens-fit")
+volume = modal.Volume.from_name("rubin-dr4-lens-fit", create_if_missing=True)
+code = dict(ignore=["**/__pycache__"], copy=True)
+image = (
+    modal.Image.debian_slim(python_version="3.11")
+    .apt_install("gcc", "g++")
+    .pip_install("torch>=2.3", index_url="https://download.pytorch.org/whl/cpu")
+    .pip_install("numpy>=1.26", "scipy>=1.12", "astropy>=6.0", "pyarrow>=15", "pandas>=2.2", "httpx>=0.27", "onnx>=1.16", "onnxruntime>=1.18", "sncosmo>=2.10")
+    .pip_install("VBBinaryLensing")
+    .add_local_dir(str(ROOT / "pipeline"), "/root/repo/pipeline", **code)
+    .add_local_dir(str(ROOT / "experimental" / "rubin_dr4"), "/root/repo/experimental/rubin_dr4", **code)
+    .env({"PYTHONPATH": "/root/repo", "OMP_NUM_THREADS": "1"})
+    .run_commands("cd /root/repo && python -c 'from experimental.rubin_dr4.simulate import Supernovae; print(Supernovae().prefetch())'")
+)
+
+
+def networks(memo={}):
+    import torch
+
+    from experimental.rubin_dr4.network import rebuild
+    if not memo:
+        torch.set_num_threads(1)
+        weights = torch.load("/data/full.pt")
+        for m in (1, 2, 3):
+            memo["base", m], memo["full", m] = rebuild(f"/data/live_s{m}.onnx"), rebuild(f"/data/live_s{m}.onnx")
+            memo["full", m].load_state_dict(weights[m])
+            memo["full", m].eval()
+    return memo
+
+
+def score(tokens) -> dict:
+    """Mean lens log-odds of the three live and the three retrained networks. No metadata, as in the second test."""
+    import numpy as np
+    import torch
+
+    from experimental.rubin_dr4 import finetune as T
+    from experimental.rubin_dr4.modal_lens import odds
+    n = np.array([int(k["valid"].sum()) for k in tokens])
+    join = lambda name: np.concatenate([k[name][:c] for k, c in zip(tokens, n)])
+    store = T.Store(join("obs_feats").astype(np.float32), join("times").astype(np.float32), join("bands").astype(np.int8), n,
+                    np.zeros((len(n), 15), np.float32), np.stack([k["band_stats"] for k in tokens]).astype(np.float32))
+    out = {}
+    with torch.no_grad():
+        batch = store.batch(np.arange(len(n)))
+        for kind in ("base", "full"):
+            out[kind] = np.mean([odds(networks()[kind, m](*batch).float()).numpy() for m in (1, 2, 3)], 0)
+    return out
+
+
+@app.function(image=image, volumes={"/data": volume}, cpu=1.0, memory=3072, timeout=900, max_containers=40, retries=1)
+def simulated(job) -> list:
+    import numpy as np
+    import pandas as pd
+
+    from experimental.rubin_dr4 import lens_fit as F
+    from experimental.rubin_dr4 import make_shard as M
+    from experimental.rubin_dr4 import simulate as S
+
+    label, count, seed = job
+    names, pointings, weight = S.load_pointings("/data/cut_visits.parquet")
+    hosts = pd.read_parquet("/data/hosts.parquet").to_numpy(float)
+    rng = np.random.default_rng(np.random.SeedSequence([2712, seed]))
+    seen, plain = {}, S.observe
+
+    def observe(p, flux, rng, **k):
+        """The simulator's photometry, plus the reference flux that it subtracted."""
+        state = rng.bit_generator.state
+        before = np.full(6, np.nan)
+        for b in np.unique(p.band):
+            before[S.BANDS.index(b)] = np.mean(flux(p.template_epochs(b, rng), b))
+        rng.bit_generator.state = state
+        curve = plain(p, flux, rng, **k)
+        if curve is not None:
+            seen[curve[0].tobytes()] = before
+        return curve
+    S.observe = observe
+    try:
+        rows, _ = S.simulate(label, count, pointings, weight, rng, days=30)
+    finally:
+        S.observe = plain
+    tokens = [M.encode(curve, 0.0) for _, curve, _ in rows]
+    z, out = score(tokens), []
+    for k, (name, (t, band, d, e, _), info) in enumerate(rows):
+        before = seen[t.tobytes()]
+        if label not in GALACTIC_OR_AGN:
+            before = before + hosts[rng.integers(len(hosts))]
+        f = F.fit(t, np.array([S.BANDS.index(b) for b in band]), d, e, before)
+        out.append(dict(kind=name, patch=names[info["pointing"]], base=float(z["base"][k]), full=float(z["full"][k]),
+                        true_t_e=info.get("t_e"), true_u_0=info.get("u0"), **f))
+    return out
+
+
+@app.function(image=image, volumes={"/data": volume}, cpu=1.0, memory=3072, timeout=900, max_containers=40, retries=1)
+def observed(part: int, parts: int) -> list:
+    import numpy as np
+    import pandas as pd
+
+    from experimental.rubin_dr4 import lens_fit as F
+    from pipeline.lsst.features_lsst import nJy_to_fluxcal, tokenize_lsst_lightcurve
+    d = pd.read_parquet("/data/real_cut.parquet")
+    ids = np.sort(d.diaObjectId.unique())[part::parts]
+    tokens, fits = [], []
+    for o, g in d[d.diaObjectId.isin(set(ids))].groupby("diaObjectId"):
+        g = g.sort_values("midpointMjdTai")
+        t, b = g.midpointMjdTai.to_numpy(), g.band.to_numpy(str)
+        v, e = nJy_to_fluxcal(g.psfFlux.to_numpy(), g.psfFluxErr.to_numpy())
+        tokens.append(tokenize_lsst_lightcurve(t, b, v, e, detected=np.ones(len(g), bool), meta_vec=np.zeros(15, np.float32)))
+        k = np.array(["ugrizy".index(x) for x in b])
+        before = np.array([np.median(g.templateFlux.to_numpy()[k == j]) if (k == j).any() else np.nan for j in range(6)])
+        fits.append(dict(id=o, **F.fit(t, k, g.psfFlux.to_numpy(), g.psfFluxErr.to_numpy(), before)))
+    z = score(tokens)
+    return [dict(f, base=float(a), full=float(b)) for f, a, b in zip(fits, z["base"], z["full"])]
+
+
+@app.local_entrypoint()
+def main(job: str, onnx: str, lens: str, out: str, pilot: bool = False, upload: bool = True):
+    import io
+    import pickle
+    import time
+
+    import pandas as pd
+    if upload:
+        import torch
+        weights = io.BytesIO()
+        torch.save({m: {k: torch.from_numpy(v) for k, v in pickle.loads((Path(lens) / f"lens_s{m}.pkl").read_bytes())["state"].items()} for m in (1, 2, 3)}, weights)
+        weights.seek(0)
+        with volume.batch_upload(force=True) as up:
+            up.put_file(weights, "/full.pt")
+            for m in (1, 2, 3):
+                up.put_file(str(Path(onnx) / f"lsst_v2_s{m}.onnx"), f"/live_s{m}.onnx")
+            for f in ("real_cut.parquet", "cut_visits.parquet", "hosts.parquet"):
+                up.put_file(str(Path(job) / f), "/" + f)
+    jobs = [(c, min(CHUNK, n - i), 1000 * k + i // CHUNK) for k, (c, n) in enumerate(MANY.items()) for i in range(0, n, CHUNK)]
+    parts = 80
+    todo = list(range(parts))
+    if pilot:
+        jobs, todo = [("uLens-Single", 10, 0), ("SNIa", 10, 2000)], [0]
+    t0 = time.time()
+    real, sims = observed.starmap([(k, parts) for k in todo], order_outputs=False), simulated.map(jobs, order_outputs=False)
+    result = dict(sims=pd.DataFrame([r for x in sims for r in x]), real=pd.DataFrame([r for x in real for r in x]))
+    Path(out).write_bytes(pickle.dumps(result))
+    print({k: len(v) for k, v in result.items()}, round(time.time() - t0), "s")
