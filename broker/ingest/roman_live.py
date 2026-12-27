@@ -14,12 +14,21 @@ import json
 import logging
 import math
 import re
+from collections import Counter
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
 from binml.gulls import flux_to_ab
 from .base import BaseIngestor, TelemetryChunk
+from .rapid_packet import (
+    _reader,
+    decode_rapid_message,
+    is_rapid_packet,
+    load_rapid_properties,
+    parse_rapid_packet,
+    skip_reason,
+)
 
 log = logging.getLogger(__name__)
 
@@ -76,9 +85,14 @@ def parse_rapid_alert_packet(
       2. ``packet["m_base_ref"]`` (uses ``packet.get("baseline_source")`` or ``"rapid_packet_metadata"``)
       3. ``candidate["ref_mag_f146"]`` (``"rapid_ref_template"``)
       4. 90th-percentile faint-tail fallback (``"rapid_packet_fallback"``)
+
+    A genuine RAPID alert (``schemaVersion`` present) goes to :func:`parse_rapid_packet` instead,
+    because its ``psfFlux`` is measured on the difference image.
     """
     if not isinstance(packet, dict):
         return None
+    if is_rapid_packet(packet):
+        return parse_rapid_packet(packet, season_start_mjd, baseline_lookup)
     cand = packet.get("candidate") if isinstance(packet.get("candidate"), dict) else (
         packet.get("diaSource") if isinstance(packet.get("diaSource"), dict) else packet
     )
@@ -234,10 +248,15 @@ def parse_rapid_alert_packet(
 
 
 class RapidKafkaIngestor(BaseIngestor):
-    """Consume live RAPID public Kafka alert packets (Caltech/IPAC PIT).
+    """Consume RAPID Kafka alert packets (Caltech/IPAC PIT).
 
-    Uses manual offset commits (call :meth:`commit` after ``BrokerEngine.ingest_chunks``
-    succeeds) and isolates malformed poison-pill messages per record.
+    Access is on request. RAPID issues each consumer a personal ``rapid.properties`` file with the
+    address, credentials and consumer group; pass its path as ``properties_path``. Group names
+    must start with the issued username and a hyphen.
+
+    Offsets are committed by hand (call :meth:`commit` after ``BrokerEngine.ingest_chunks``
+    succeeds). Malformed messages are skipped one by one. A message in a schema newer than the
+    installed reader stops the poll uncommitted, so nothing is lost while the reader is upgraded.
     """
 
     source_name = "rapid_kafka"
@@ -246,14 +265,25 @@ class RapidKafkaIngestor(BaseIngestor):
         self,
         bootstrap_servers: str,
         topics: Sequence[str],
-        group_id: str = "binml-roman-broker",
+        group_id: str = "",
         season_start_mjd: float = 61448.0,
         baseline_lookup: Optional[Dict[str, float]] = None,
         max_messages_per_poll: int = 5000,
+        properties_path: Optional[str] = None,
+        accept_simulated: bool = False,
     ):
-        self.bootstrap_servers = bootstrap_servers
+        self._client_config = load_rapid_properties(properties_path) if properties_path else {}
+        self.bootstrap_servers = bootstrap_servers or self._client_config.get("bootstrap.servers", "")
         self.topics = list(topics)
-        self.group_id = group_id
+        if not self.bootstrap_servers or not self.topics:
+            raise ValueError("RAPID ingestion needs a server address and at least one topic name")
+        self.group_id = group_id or self._client_config.get("group.id") or "binml-roman-broker"
+        username = self._client_config.get("sasl.username")
+        if username and not self.group_id.startswith(f"{username}-"):
+            raise ValueError("RAPID consumer groups must start with the issued username and a hyphen")
+        self.accept_simulated = bool(accept_simulated)
+        self.skipped: Counter = Counter()
+        self._uncommitted = False
         self.season_start_mjd = float(season_start_mjd)
         self.baseline_lookup = baseline_lookup or {}
         self.max_messages_per_poll = int(max_messages_per_poll)
@@ -268,10 +298,12 @@ class RapidKafkaIngestor(BaseIngestor):
                     "confluent-kafka is required for live RAPID Kafka ingestion; "
                     "install with `pip install confluent-kafka`."
                 ) from exc
+            _reader()  # fail before joining the group, not on every message
             self._consumer = Consumer({
+                **self._client_config,
                 "bootstrap.servers": self.bootstrap_servers,
                 "group.id": self.group_id,
-                "auto.offset.reset": "latest",
+                "auto.offset.reset": "earliest",
                 "enable.auto.commit": False,
             })
             self._consumer.subscribe(self.topics)
@@ -287,27 +319,47 @@ class RapidKafkaIngestor(BaseIngestor):
             if msg.error():
                 log.warning("RAPID Kafka consumer error: %s", msg.error())
                 continue
+            self._uncommitted = True
             try:
                 raw = msg.value()
                 if not raw:
                     continue
-                packet = json.loads(raw.decode("utf-8"))
+                packet = json.loads(raw) if raw[:1] == b"{" else decode_rapid_message(raw)
+                if is_rapid_packet(packet):
+                    reason = skip_reason(packet, self.accept_simulated)
+                    if reason:
+                        self.skipped[reason] += 1
+                        continue
                 ch = parse_rapid_alert_packet(packet, self.season_start_mjd, self.baseline_lookup)
                 if ch is not None:
                     chunks.append(ch)
+                else:
+                    self.skipped["no_usable_f146"] += 1
+            except LookupError as exc:
+                if isinstance(exc, (KeyError, IndexError)):
+                    self.skipped["malformed"] += 1
+                    log.warning("Skipping malformed RAPID Kafka message: %s", exc)
+                    continue
+                self.close()  # reopen from the last committed offset, so this batch is read again
+                raise
             except Exception as exc:
+                self.skipped["malformed"] += 1
                 log.warning("Skipping malformed RAPID Kafka message: %s", exc)
+        if self.skipped:
+            log.info("RAPID alerts skipped so far: %s", dict(self.skipped))
         return chunks
 
     def commit(self) -> None:
         """Commit Kafka consumer offsets after SQLite batch persistence succeeds."""
-        if self._consumer is not None:
+        if self._consumer is not None and self._uncommitted:
             self._consumer.commit(asynchronous=False)
+            self._uncommitted = False
 
     def close(self) -> None:
         if self._consumer is not None:
             self._consumer.close()
             self._consumer = None
+            self._uncommitted = False
 
 
 class MastS3ParquetIngestor(BaseIngestor):

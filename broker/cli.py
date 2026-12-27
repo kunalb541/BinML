@@ -44,13 +44,15 @@ def _build_engine_from_args(args) -> BrokerEngine:
             cache_path=cfg.replay_cache_path,
         )
     elif cfg.mode == "live":
-        if cfg.live_source == "rapid_kafka" and cfg.kafka_bootstrap:
+        if cfg.live_source == "rapid_kafka" and (cfg.rapid_properties or cfg.kafka_bootstrap):
             topics = [t.strip() for t in cfg.kafka_topics.split(",") if t.strip()]
             ingestor = RapidKafkaIngestor(
                 bootstrap_servers=cfg.kafka_bootstrap,
                 topics=topics,
                 group_id=cfg.kafka_group_id,
                 season_start_mjd=cfg.season_start_mjd,
+                properties_path=cfg.rapid_properties or None,
+                accept_simulated=cfg.rapid_accept_simulated,
             )
         elif cfg.live_source == "mast_s3" and cfg.mast_lc_uri and cfg.mast_fiducial_uri:
             ingestor = MastS3ParquetIngestor(

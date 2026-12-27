@@ -1354,7 +1354,7 @@ def create_app(engine: BrokerEngine) -> FastAPI:
 
     # -- Universal Survey-Agnostic Roman & Multi-Survey Alert Classifiers ----------------
     def _validate_packet_list_bounds(packet: Dict[str, Any], max_rows: int = 5000) -> None:
-        for k in ("sources", "forced_sources", "diaSources", "dia_sources", "forcedSources", "prvDiaSources", "prv_candidates", "photometry", "alerts", "timeseries"):
+        for k in ("sources", "forced_sources", "diaSources", "dia_sources", "forcedSources", "prvDiaSources", "prvDiaForcedSources", "prv_candidates", "photometry", "alerts", "timeseries"):
             v = packet.get(k)
             if isinstance(v, list) and len(v) > max_rows:
                 raise HTTPException(status_code=422, detail=f"Packet list {k!r} exceeds {max_rows} row safety limit")

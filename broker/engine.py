@@ -387,6 +387,8 @@ class BrokerEngine:
             cur = float(self.db.get_meta("current_day", 0.0))
             nxt = min(72.0, cur + dt)
             chunks = self.ingestor.fetch_window(cur, nxt)
+            if hasattr(self.ingestor, "commit"):
+                nxt = cur  # a stream is polled every minute: only observations move the season clock
             # In live mode, prefer true elapsed season day from latest observed MJD when available
             if chunks:
                 max_mjd = max(
@@ -398,7 +400,13 @@ class BrokerEngine:
                 live_day = max(0.0, min(72.0, max_mjd - float(self.config.season_start_mjd)))
                 if live_day > cur:
                     nxt = live_day
-            res = self.ingest_chunks(chunks, day_lo=cur, day_hi=nxt, source_name=self.ingestor.source_name)
+            try:
+                res = self._ingest_chunks_locked(chunks, day_lo=cur, day_hi=nxt, source_name=self.ingestor.source_name)
+            except Exception:
+                # Drop the consumer so the next cycle rereads this batch instead of committing past it.
+                if hasattr(self.ingestor, "close"):
+                    self.ingestor.close()
+                raise
             if hasattr(self.ingestor, "commit"):
                 self.ingestor.commit()
             return res

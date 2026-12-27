@@ -22,3 +22,4 @@ venv
 *.onnx
 models/lsst_v1_onnx
 checkpoints
+*.properties
