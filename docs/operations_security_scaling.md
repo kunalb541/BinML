@@ -94,11 +94,26 @@ To withstand public community traffic and automated scanners on `https://www.bra
 
 Rubin replay uses the shared two-slot compute semaphore. A progressive page can borrow the second slot only if available, and returns slots between groups of up to eight epochs after the two preview pages. A focused request uses the same rate limiter and one original model batch. The process-local cache holds at most 512 pages and 12 MiB of encoded replay payloads. Pages expire after 30 minutes. A separate in-memory cache retains up to 24,000 prefix scores or 16 MiB of encoded values for up to 12 hours. The key covers object identity, encoded metadata, every normalized measurement through that epoch and the batch dimensions. Each loaded scorer has its own cache. A change to a measurement invalidates reuse from its epoch forward. These two memory caches clear on restart.
 
+### Rubin light curves and cutouts
+
+The object inspector fetches the stored light curve alongside its metadata. It
+shows available signed measurements and limits while ANTARES responds. Unit,
+range and error-bar changes share an outstanding lookup. The browser keeps up
+to 20 results for up to 30 minutes and checks the object ID, update stamp,
+latest observation and count before reuse. Refresh bypasses that result.
+
+A sustained pointer hover can request one exact difference image, at most once
+per ten seconds. This is disabled on phones and for data saver. The web
+process shares overlapping requests for the same verified image and reuses
+connections. Only requests pinned to a source ID use browser caching. An
+unqualified latest image is always checked again. Each panel still checks
+source ID, band, time and kind before display.
+
 ### Rubin replay backfill
 
 Set `BINML_REPLAY_CACHE_DIR=/data/replay-cache` and `BINML_REPLAY_PREWARM=1` on one web process. The process scans every stored Rubin ID on startup and about five minutes after each scan. Each pass has a fixed upper row number. New arrivals, corrected photometry and changes to position, host redshift or scorer identity enter the queue. An update to a catalog label alone needs no model work. No external catalog request runs during backfill.
 
-The scheduler alternates among objects with up to three inputs or alerts, four through 120, and longer histories. Length controls scheduling only. The scorer uses the original valid measurements grouped by observation time. Every other turn in a group reserves the oldest due object. New and requested histories can take priority turns. One scoring slot stays available for visitors. A curve interrupted during calculation resumes at a saved page boundary. Errors retry after 30 seconds with exponential backoff up to one hour. Below 2 GiB free, new disk writes and background scoring pause to protect ingestion.
+The scheduler alternates among objects with up to three inputs or alerts, four through 120, and longer histories. Length controls scheduling only. The scorer uses the original valid measurements grouped by observation time. Every other turn in a group reserves the oldest due object. New and requested histories can take priority turns. Any remaining long-history priority turn favors the 200 highest alert counts. When a visitor finishes a replay, the server retires any partial job for exactly the same inputs. One scoring slot stays available for visitors. A curve interrupted during calculation resumes at a saved page boundary. Errors retry after 30 seconds with exponential backoff up to one hour. Below 2 GiB free, new disk writes and background scoring pause to protect ingestion.
 
 The scan and the scoring rest after each slice of work, so that the backfill uses at most a tenth of one CPU on average. The process clock counts all threads, so it also slows down while visitors use the site. `BINML_REPLAY_CPU_SHARE` changes the share (0.01 to 1). This host earns burst credit only while it stays below about 20% of its two CPUs, and the ingestor needs most of that. Raise the share only on a larger host.
 

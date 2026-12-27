@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import closing
 import hashlib
+import heapq
 import json
 import logging
 import os
@@ -71,6 +72,7 @@ class ReplayQueue:
         self.directory = Path(directory) / "rubin-replay-v2"
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.model = model
+        self._largest = ()
         self.lock = threading.RLock()
         self.db = sqlite3.connect(self.directory / "plots.sqlite", check_same_thread=False, timeout=5)
         self.db.row_factory = sqlite3.Row
@@ -126,6 +128,7 @@ class ReplayQueue:
             generation, last = self.db.execute("SELECT generation,finished FROM scans").fetchone()
         hi = await asyncio.to_thread(store._exec_read, lambda db: db.execute(
             "SELECT max(rowid) FROM lsst_alerts").fetchone()[0])
+        largest = []
         cursor, share = None, cpu_share()
         while hi is not None and cursor != hi:
             def batch(db):
@@ -139,9 +142,20 @@ class ReplayQueue:
             if not rows:
                 break
             await asyncio.to_thread(self._discover, rows, generation, int(last is not None))
+            # Keep just the first dashboard page, without storing a second
+            # alert index or extending the source database snapshot.
+            for row in rows:
+                if row["n_dia_sources"] > 120:
+                    entry = (row["n_dia_sources"], row["dia_object_id"])
+                    if len(largest) < 200:
+                        heapq.heappush(largest, entry)
+                    else:
+                        heapq.heappushpop(largest, entry)
             cursor = rows[-1]["rowid"]
             await asyncio.sleep(rest(start, share))
         await asyncio.to_thread(self._finish_scan, generation)
+        with self.lock:
+            self._largest = tuple(oid for _, oid in sorted(largest, reverse=True))
 
     def _finish_scan(self, generation):
         with self.lock, self.db:
@@ -169,19 +183,40 @@ class ReplayQueue:
                 current = snapshot(store, data["dia_object_id"])
                 if current is None or _source(current, self.model) != _source(row, self.model):
                     return False
-            return self.save(data, times)
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                if not self.save(data, times):
+                    return False
+                # A browser may finish before the worker gets another turn.
+                # Retire its checkpoint only for an identical input snapshot.
+                if row is not None and self.db.execute("""UPDATE jobs SET state='ready',
+                        epochs=?, revision=?, page=0, attempts=0, due=0, urgent=0
+                        WHERE oid=? AND source=?""", (len(times), data["revision"],
+                        data["dia_object_id"], _source(row, self.model))).rowcount:
+                    self.db.execute("DELETE FROM parts WHERE oid=?", (data["dia_object_id"],))
+                return True
 
     def next_job(self, lane, priority):
         ordering = "urgent DESC,queued" if priority else "queued"
         with self.lock:
-            return self.db.execute(
+            now = time.time()
+            job = self.db.execute(
                 "SELECT * FROM jobs WHERE state IN ('pending','retry') AND lane=? AND due<=? "
-                f"ORDER BY {ordering} LIMIT 1", (lane, time.time())).fetchone()
+                f"ORDER BY {ordering} LIMIT 1", (lane, now)).fetchone()
+            # Only use otherwise unclaimed priority turns. Clicks and new data
+            # stay ahead, and every alternate turn still serves the oldest job.
+            if lane == 2 and priority and job and not job["urgent"] and self._largest:
+                marks = ",".join("?" for _ in self._largest)
+                candidates = {row["oid"]: row for row in self.db.execute(
+                    f"SELECT * FROM jobs WHERE oid IN ({marks}) AND lane=2 "
+                    "AND state IN ('pending','retry') AND due<=?", (*self._largest, now))}
+                return next((candidates[k] for k in self._largest if k in candidates), job)
+            return job
 
     def retry(self, job):
         with self.lock, self.db:
             if self.db.execute("""UPDATE jobs SET state='retry', attempts=attempts+1, due=?,
-                    page=0,revision=NULL,epochs=0 WHERE oid=? AND source=? AND page=?""",
+                    page=0,revision=NULL,epochs=0 WHERE oid=? AND source=? AND page=? AND state IN ('pending','retry')""",
                     (time.time() + min(3600, 30 * 2**min(job["attempts"], 7)),
                      job["oid"], job["source"], job["page"])).rowcount:
                 self.db.execute("DELETE FROM parts WHERE oid=?", (job["oid"],))
@@ -204,7 +239,7 @@ class ReplayQueue:
             raise ValueError("Non-advancing replay cursor")
         with self.lock, self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            if not self.db.execute("SELECT 1 FROM jobs WHERE oid=? AND source=? AND page=?",
+            if not self.db.execute("SELECT 1 FROM jobs WHERE oid=? AND source=? AND page=? AND state IN ('pending','retry')",
                                    (oid, job["source"], page)).fetchone():
                 return
             if not page:
