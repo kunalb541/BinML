@@ -1,16 +1,16 @@
 """Prepared Rubin plots must match the ordinary, revision-checked replay exactly."""
 import asyncio
 from contextlib import closing, contextmanager
-import gzip
+import zlib
 import json
-import os
+import sqlite3
 from types import SimpleNamespace
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
-from broker import lsst_api, replay_cache
+from broker import lsst_api, replay_cache, replay_queue
 
 OID = "170000000000000008"
 URL = "/api/v1/lsst/alerts/" + OID + "/prob-curve"
@@ -83,13 +83,17 @@ def test_all_1902_epochs_in_one_response_after_restart(tmp_path, monkeypatch):
 def test_automatic_preparation_through_router_lifespan(tmp_path, monkeypatch):
     calls, done = [], []
 
-    async def one_sweep(targets, fetch):
-        replay_cache.warming.set(True)
-        assert targets() == [OID]
-        done.append(await replay_cache.prepare_curve(OID, fetch, pause=0))
+    async def one_sweep(archive, store, fetch, join):
+        assert replay_cache.warming.get()
+        source = fake_store([OID])
+        await archive.scan(source)
+        while (job := archive.next_job(2, False)):
+            page = await fetch(OID, job["page"], job["revision"])
+            archive.record(source, job, page, join)
+        done.append(replay_queue.status(tmp_path / "charts")["ready_epochs"])
 
     monkeypatch.setenv("BINML_REPLAY_PREWARM", "1")
-    monkeypatch.setattr(replay_cache, "warm_loop", one_sweep)
+    monkeypatch.setattr(replay_queue, "backfill", one_sweep)
     phot = photometry(145)
     with server(tmp_path, monkeypatch, phot, calls) as client:
         async def wait():
@@ -119,47 +123,106 @@ def test_archive_rejects_incomplete_curves_and_bad_entries(tmp_path, monkeypatch
     other = tmp_path / (OID + ".json.gz")
     other.write_bytes(b"unrelated")
     assert cache.save(data, times)
-    path = cache.directory / (OID + ".json.gz")
-    assert "replay_scope" not in json.loads(gzip.decompress(path.read_bytes()))
+    blob = cache.db.execute("SELECT data FROM plots WHERE oid=?", (OID,)).fetchone()[0]
+    assert "replay_scope" not in json.loads(zlib.decompress(blob))
     assert cache.load(OID, "x", times, "new") is None
     assert cache.load(OID, "r", times[::-1], "new") is None
     assert cache.load("../path", "r", times, "new") is None
+    # Complete records now persist across the former 128-plot eviction boundary.
+    for n in range(150):
+        assert cache.save(dict(data, dia_object_id=str(n + 1)), times)
     assert cache.load(OID, "r", times, "new")
-    os.utime(path, (0, 0))
+    with cache.db:
+        cache.db.execute("UPDATE plots SET data=? WHERE oid=?", (b"truncated", OID))
     assert cache.load(OID, "r", times, "new") is None
-    path.write_bytes(b"truncated")
-    assert cache.load(OID, "r", times, "new") is None
-    monkeypatch.setattr(replay_cache, "_MAX_FILES", 1)
-    assert cache.save(dict(data, dia_object_id="321"), times)
-    assert cache.recent(5) == ["321"]
+    assert cache.load("1", "r", times, "new")
     assert other.read_bytes() == b"unrelated"
+    cache.close()
 
 
-def test_invalid_cursor_stops_preparation():
-    async def stalled(oid, page, revision):
-        return dict(dia_object_id=oid, points=[{}], page=page, revision="r", next_page=page)
-    with pytest.raises(ValueError, match="Non-advancing"):
-        asyncio.run(replay_cache.prepare_curve(OID, stalled, pause=0))
+def fake_store(ids):
+    db = sqlite3.connect(":memory:", check_same_thread=False)
+    db.row_factory = sqlite3.Row
+    db.execute("""CREATE TABLE lsst_alerts(dia_object_id TEXT PRIMARY KEY, lc_blob BLOB,
+        ra_deg REAL, dec_deg REAL, hostgal_photoz REAL, hostgal_photoz_err REAL,
+        n_valid_obs INTEGER, n_dia_sources INTEGER, fink_main_label TEXT)""")
+    db.executemany("INSERT INTO lsst_alerts VALUES (?,X'0102',0,1,NULL,NULL,200,200,NULL)",
+                   [(oid,) for oid in ids])
+    db.commit()
+    return SimpleNamespace(db=db, _exec_read=lambda fn: fn(db))
 
 
-def test_scheduler_rotates_past_slow_or_failing_objects(monkeypatch):
-    attempts = []
-    clock = [0]
+def test_invalid_cursor_stops_preparation(tmp_path):
+    source = fake_store([OID])
+    with closing(replay_cache.ReplayArchive(tmp_path, "m")) as archive:
+        asyncio.run(archive.scan(source))
+        job = archive.next_job(2, False)
+        page = dict(dia_object_id=OID, points=[{}], page=0, revision="r", next_page=0)
+        with pytest.raises(ValueError, match="Non-advancing"):
+            archive.record(source, job, page, None)
 
-    async def prepare(oid, _fetch):
-        attempts.append(oid)
-        clock[0] += 600
+
+def test_scheduler_rotates_past_slow_or_failing_objects(tmp_path, monkeypatch):
+    source = fake_store(["1", "2", "3"])
+    source.db.execute("UPDATE lsst_alerts SET n_valid_obs=2,n_dia_sources=2 WHERE dia_object_id='3'")
+    calls = []
+
+    async def fetch(oid, page, revision):
+        calls.append(oid)
         if oid == "1":
-            raise OSError("disk full")
-        if len(attempts) == 4:
+            raise ValueError("damaged input")
+        if oid == "2":
             raise asyncio.CancelledError
+        return dict(dia_object_id=oid, points=[])
 
-    async def sleep(delay):
-        clock[0] += delay
+    monkeypatch.setattr(replay_queue, "_RESERVE", 0)
+    with closing(replay_cache.ReplayArchive(tmp_path, "m")) as archive:
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(replay_queue.backfill(archive, source, fetch, None))
+        assert calls == ["3", "1", "2"]
+        assert replay_queue.status(tmp_path)["states"] == {"empty": 1, "retry": 1, "pending": 1}
+        assert archive.next_job(2, False)["oid"] == "2"
 
-    monkeypatch.setattr(replay_cache, "prepare_curve", prepare)
-    monkeypatch.setattr(replay_cache, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-    monkeypatch.setattr(replay_cache, "asyncio", SimpleNamespace(sleep=sleep, to_thread=asyncio.to_thread))
-    with pytest.raises(asyncio.CancelledError):
-        asyncio.run(replay_cache.warm_loop(lambda: ["1", "2", "3"], None))
-    assert attempts == ["1", "2", "3", "2"]
+
+def test_full_scan_repair_fairness_and_restart(tmp_path):
+    source = fake_store([str(i) for i in range(1060)])
+    with closing(replay_cache.ReplayArchive(tmp_path, "m")) as archive:
+        asyncio.run(archive.scan(source))
+        assert replay_queue.status(tmp_path)["total"] == 1060
+        job = archive.next_job(2, False)
+        assert job["oid"] == "0"
+        old = replay_queue.snapshot(source, "0")
+        source.db.execute("UPDATE lsst_alerts SET lc_blob=X'0201' WHERE dia_object_id='0'")
+        source.db.execute("DELETE FROM lsst_alerts WHERE dia_object_id='899'")
+        source.db.execute("INSERT INTO lsst_alerts VALUES ('new',X'11',0,1,NULL,NULL,2,9000,NULL)")
+        asyncio.run(archive.scan(source))
+        new = archive.next_job(2, False)
+        assert new["oid"] == "0" and new["source"] != job["source"] and new["queued"] == job["queued"]
+        assert not archive.publish(source, old, {"dia_object_id":"0"}, [])
+        archive.promote("new")
+        assert archive.next_job(2, True)["oid"] == "new"
+        assert replay_queue.status(tmp_path)["total"] == 1060
+        assert not archive.db.execute("SELECT * FROM jobs WHERE oid='899'").fetchone()
+        page = dict(dia_object_id="0", points=[dict(epoch=0, mjd=1, probs={"AGN":.9}, top_class="AGN",
+                    top_prob=.9, is_flat=False, utc="a")], page=0, revision="r", next_page=1,
+                    total_epochs=2, timeline_deferred=True, tns_report=None,
+                    milestones=dict(first_obs_mjd=1, latest_obs_mjd=2))
+        archive.record(source, new, page, lsst_api._join_replay_pages)
+        assert replay_queue.status(tmp_path)["partial"] == 1
+    with closing(replay_cache.ReplayArchive(tmp_path, "m")) as archive:
+        asyncio.run(archive.scan(source))
+        resumed = archive.next_job(2, False)
+        assert resumed["oid"] == "0" and resumed["page"] == 1 and resumed["revision"] == "r"
+        last = dict(page, page=1, next_page=None, points=[dict(page["points"][0], epoch=1, mjd=2)])
+        archive.record(source, resumed, last, lsst_api._join_replay_pages)
+        assert archive.load("0", "r", [1, 2], "new")
+        assert not archive.publish(source, old, dict(page,revision="stale"), [1])
+        assert archive.load("0", "r", [1, 2], "new")
+        assert replay_queue.status(tmp_path)["ready_epochs"] == 2
+        archive.db.execute("DELETE FROM plots WHERE oid='0'")
+        archive.db.commit()
+        asyncio.run(archive.scan(source))
+        assert replay_queue.status(tmp_path)["states"] == {"pending": 1060}
+    with closing(replay_cache.ReplayArchive(tmp_path, "different model")) as archive:
+        asyncio.run(archive.scan(source))
+        assert archive.next_job(2, False)["source"] != resumed["source"]
