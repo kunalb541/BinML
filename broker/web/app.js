@@ -566,8 +566,6 @@ async function refreshStatus() {
     badge.innerHTML = `<span class="pulse-dot"></span> ${esc(label)}`;
     badge.className = `status-pill ${s.mode === 'live' ? 'is-live' : ''}`;
   }
-  const navTag = document.getElementById('romanNavTag');
-  if (navTag) navTag.textContent = s.mode === 'live' ? 'Live' : 'Soon';
 
   const lsstDot = document.getElementById('lsstOnlineDot');
   if (lsstDot) lsstDot.classList.toggle('hidden', !(state.lsst.status?.online ?? s.lsst_online));
@@ -5574,6 +5572,7 @@ function loadCharts() {
   document.head.appendChild(script);
 }
 
+let romanImportAttempt = 0;
 function switchView(name, { skipLsstAutoSelect = false } = {}) {
   if ((name === 'lsst' && !rubinPhoneList()) || name === 'stream' || name === 'simulator') loadCharts();
   const previous = state.activeView;
@@ -5584,16 +5583,44 @@ function switchView(name, { skipLsstAutoSelect = false } = {}) {
   }
   state.activeView = name;
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.view === name));
+  document.getElementById('view-roman')?.classList.toggle('hidden', name !== 'roman');
   document.getElementById('view-stream')?.classList.toggle('hidden', name !== 'stream');
   document.getElementById('view-lsst')?.classList.toggle('hidden', name !== 'lsst');
   document.getElementById('view-skymap')?.classList.toggle('hidden', name !== 'skymap');
   document.getElementById('view-simulator')?.classList.toggle('hidden', name !== 'simulator');
   document.getElementById('view-api')?.classList.toggle('hidden', name !== 'api');
 
-  // Contextual header chrome: Roman live stream is Coming Soon (keep replay scrubber hidden)
+  // Archive navigation never controls the replay clock.
   document.getElementById('lsstHeaderStatus')?.classList.toggle('hidden', name !== 'lsst');
   document.getElementById('replayControls')?.classList.add('hidden');
 
+  if (previous === 'roman' && name !== 'roman') {
+    const url = new URL(location.href);
+    url.searchParams.delete('star');
+    url.searchParams.set('view', name);
+    history.replaceState({}, '', url);
+  }
+  if (name === 'roman') {
+    const root = document.getElementById('view-roman');
+    if (!root) return;
+    const url = new URL(location.href);
+    url.searchParams.delete('oid');
+    url.searchParams.set('view', 'roman');
+    history.replaceState({}, '', url);
+    // Browsers remember failed module downloads for the lifetime of this page.
+    const retryQuery = romanImportAttempt ? '&retry=' + romanImportAttempt : '';
+    return import('/static/roman-archive.js?v=1' + retryQuery)
+      .then(module => { if (state.activeView === 'roman') return module.openArchive(root); })
+      .catch(() => {
+        romanImportAttempt++;
+        root.textContent = 'Roman archive unavailable. ';
+        const retry = document.createElement('button');
+        retry.className = 'btn btn-ghost';
+        retry.textContent = 'Retry';
+        retry.onclick = () => switchView('roman');
+        root.append(retry);
+      });
+  }
   if (name === 'lsst') {
     if (rubinPhone() && (skipLsstAutoSelect || previous === 'lsst')) returnRubinQueue();
     if (skipLsstAutoSelect && previous === 'skymap') {
@@ -5719,7 +5746,7 @@ function wireEvents() {
     state.sort = e.target.value;
     refreshAlerts({ forceSelectFirst: true });
   });
-  document.getElementById('btnBackToLiveLsst')?.addEventListener('click', () => switchView('lsst'));
+  document.getElementById('btnOpenRomanArchive')?.addEventListener('click', () => switchView('roman'));
   document.getElementById('btnGoRomanSim')?.addEventListener('click', () => {
     state.simMode = 'presets';
     state.simSurvey = 'roman';
@@ -6407,7 +6434,9 @@ async function boot() {
   const initialOid = initParams.get('oid');
 
   let targetView = 'lsst';
-  if (rawView === 'stream' || rawView === 'roman') {
+  if (rawView === 'roman' || (rawView === 'stream' && !initialOid)) {
+    targetView = 'roman';
+  } else if (rawView === 'stream') {
     targetView = 'stream';
   } else if (['skymap', 'simulator', 'api', 'lsst'].includes(rawView)) {
     targetView = rawView;
@@ -6425,6 +6454,7 @@ async function boot() {
   // Immediately set active tab & panel visibility before any async fetch (zero flash on deep links)
   state.activeView = targetView;
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.view === targetView));
+  document.getElementById('view-roman')?.classList.toggle('hidden', targetView !== 'roman');
   document.getElementById('view-stream')?.classList.toggle('hidden', targetView !== 'stream');
   document.getElementById('view-lsst')?.classList.toggle('hidden', targetView !== 'lsst');
   document.getElementById('view-skymap')?.classList.toggle('hidden', targetView !== 'skymap');
