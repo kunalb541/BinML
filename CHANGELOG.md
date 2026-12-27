@@ -1,5 +1,10 @@
 # Changelog
 
+## Bramhaand v2.47.3 · 27 December 2026
+
+- Prepare long Rubin probability plots before a visit. Reuse complete, matching histories across web restarts and return every epoch in one response. Keep catalog context separate.
+- Explore 5,549 real Roman commissioning measurements for 128 sources in three filters. The archive includes links to exposure catalogs, a CSV download and a note about the shared first-exposure offset. The simulated Roman service remains separate.
+
 ## Bramhaand v2.47.2 · 27 December 2026
 
 - Select an epoch by number or slider to see its exact replay score while the chart fills. Explicit selection starts a preview alongside the light curve. Long ANTARES histories can load TNS context separately.

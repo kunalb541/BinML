@@ -1,4 +1,4 @@
 include README.md LICENSE CHANGELOG.md CITATION.cff
 recursive-include binml/weights *.pt
-recursive-include broker/web *.html *.css *.js
+recursive-include broker/web *.html *.css *.js roman-1054.json
 recursive-include broker/second_opinion *.json.gz

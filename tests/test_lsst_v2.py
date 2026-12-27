@@ -844,7 +844,11 @@ def test_breaker12_all_regressions(tmp_path):
         assert "brand-wordmark" in html and "brand-crest" not in html
         assert 'id="btnTimeline"' not in html and 'id="runsTableBody"' not in html
         assert 'value="ood">Color by: Anomaly / OOD' not in html
-        assert "COMING SOON" in html and "coming-soon-stage" in html
+        # The public archive has its own tab. A simulation or live-feed status
+        # cannot turn these fixed observation dates into a live alert stream.
+        assert 'data-view="roman"' in html and 'id="view-roman"' in html
+        assert 'id="romanNavTag">Archive' in html and 'id="view-stream"' in html
+        assert "COMING SOON" not in html and "activates automatically" not in html
         assert 'id="lsstDomainGroup"' in html and 'id="lsstGraphDomainBadge"' in html
         assert 'id="btnLsstGraphRefresh"' in html and 'id="simSeasonFilterTabs"' in html
         assert 'id="lsstGraphSourceTabs"' not in html and 'id="btnLsstForcedPhot"' not in html

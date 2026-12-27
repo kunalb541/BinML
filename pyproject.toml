@@ -67,7 +67,7 @@ include-package-data = false
 
 [tool.setuptools.package-data]
 "binml.weights" = ["*.pt"]
-"broker.web" = ["*.html", "*.css", "*.js"]
+"broker.web" = ["*.html", "*.css", "*.js", "roman-1054.json"]
 "broker.second_opinion" = ["*.json.gz"]
 
 [tool.pytest.ini_options]
