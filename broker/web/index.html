@@ -17,7 +17,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=4.15" />
+  <link rel="stylesheet" href="/static/styles.css?v=4.16" />
 </head>
 <body>
   <a class="skip-link" href="#dashboard">Skip to dashboard</a>
@@ -470,11 +470,17 @@
             </div>
             <progress id="lsstReplayProgress" aria-label="Replay epochs loaded" hidden></progress>
             <div id="lsstProbCurvePlot"></div>
+            <div id="lsstReplayInspect" hidden>
+              <label for="lsstEpochInput">Epoch</label>
+              <input id="lsstEpochInput" class="mono" type="number" inputmode="numeric" min="1" step="1" aria-describedby="lsstEpochResult" />
+              <input id="lsstEpochSlider" type="range" min="1" step="1" aria-label="Inspect replay epoch" />
+              <output id="lsstEpochResult" for="lsstEpochInput lsstEpochSlider"></output>
+            </div>
             <div class="muted" id="lsstReplayNote"></div>
             <div id="lsstProbTimeline"></div>
             <details class="muted">
               <summary>How replay works</summary>
-              Blue shading marks scores still loading. Gray bands mark at least 60 days between stored observations.
+              Use the slider or enter an epoch to see its score while the full history loads. The first 20 epochs and selected later scores appear first. Blue shading marks scores still loading. Gray bands mark at least 60 days between stored observations.
               Gray ticks show deferred scores. Scoring can start at measurement four. Simultaneous measurements share a score.
               The base model uses the Rubin sky prior, current position and host information, and stored photometry through each observation time.
               <span id="lsstReplayInputs"></span>It reads up to 384 measurements individually, favoring detections and strong signals across the full time span.
@@ -1124,6 +1130,6 @@
   </div>
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=5.19.0" defer></script>
+  <script src="/static/app.js?v=5.20.0" defer></script>
 </body>
 </html>

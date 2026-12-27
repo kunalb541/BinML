@@ -48,6 +48,7 @@ from pipeline.lsst.broker_adapter import (
 )
 from pipeline.lsst.classes_lsst import CLASS_NAMES_LSST
 from pipeline.lsst.features_lsst import (
+    MAX_SEQ_LEN_LSST,
     causal_mag_to_lsst_relative_flux,
     encode_lsst_metadata,
     parse_band_array,
@@ -365,7 +366,7 @@ def _adapt_tok_meta_for_scorer(tok: Dict[str, Any], sc: OnnxLSSTEnsembleScorer) 
     return tok
 
 
-def _replay_page(count: int, page: int) -> Tuple[np.ndarray, Optional[int]]:
+def _replay_page(count: int, page: int, *, progressive: bool = False) -> Tuple[np.ndarray, Optional[int]]:
     """Show the onset and a preview through the last epoch, then fill every gap once."""
     epochs = np.arange(count)
     if count <= 72:
@@ -374,12 +375,153 @@ def _replay_page(count: int, page: int) -> Tuple[np.ndarray, Optional[int]]:
         preview = np.linspace(64, count - 1, 9, dtype=int)[1:]
         first = np.r_[epochs[:64], preview]
         rest = np.setdiff1d(epochs[64:], preview, assume_unique=True)
+    if progressive and count > 120:
+        # Keep the scorer's four-row batches intact, including their padding lengths.
+        # Once both preview batches reach the sequence cap, either can supply a
+        # quarter-history landmark without changing the effective sequence width.
+        quick = preview[1::2] if preview[3] >= 383 else preview
+        if page == 0:
+            return np.r_[epochs[:20], quick], 1
+        if page == 1:
+            return np.r_[epochs[20:64], preview[::2] if len(quick) == 4 else epochs[:0]], 2
+        # Twelve strips of consecutive four-epoch batches. Each round expands
+        # every strip so the late season is visible without waiting for the middle.
+        # The last, possibly incomplete, batch is always last.
+        offset = (page - 2) * 48
+        if offset >= len(rest):
+            raise HTTPException(status_code=422, detail="Replay page outside history")
+        rounds, tail = divmod(len(rest), 48)
+        if page - 2 < rounds:
+            starts = (np.arange(12) * rounds + page - 2) * 4
+            chunk = rest[(starts[:, None] + np.arange(4)).ravel()]
+        else:
+            chunk = rest[offset:offset + tail]
+        return chunk, page + 1 if offset + 48 < len(rest) else None
     if page == 0:
         return first, 1 if len(rest) else None
     start = (page - 1) * 48
     if start >= len(rest):
         raise HTTPException(status_code=422, detail="Replay page outside history")
     return rest[start:start + 48], page + 1 if start + 48 < len(rest) else None
+
+
+def _replay_batch_for_epoch(count: int, epoch: int) -> np.ndarray:
+    """Return the same model micro-batch that includes this epoch in the full replay."""
+    for page in (0, 1):
+        selected, _ = _replay_page(count, page, progressive=True)
+        found = np.flatnonzero(selected == epoch)
+        if found.size:
+            start = int(found[0]) // 4 * 4
+            return selected[start:start + 4]
+    # The progressive schedule distributes whole groups of four without
+    # changing the order within each group, including the final short group.
+    preview, _ = _replay_page(count, 0)
+    rest = np.setdiff1d(np.arange(count), preview, assume_unique=True)
+    start = int(np.searchsorted(rest, epoch)) // 4 * 4
+    return rest[start:start + 4]
+
+
+def _prefix_keys(oid, meta, columns, ends):
+    """Hash exactly the normalized measurements available at each tied epoch."""
+    packed = memoryview(np.rec.fromarrays(columns)).cast("B")
+    stride = len(packed) // len(columns[0])
+    digest = hashlib.sha256(oid.encode() + b"\0" + meta.tobytes())
+    previous = 0
+    keys = []
+    for end in ends:
+        offset = int(end) * stride
+        digest.update(packed[previous:offset])
+        keys.append(digest.digest())
+        previous = offset
+    return keys
+
+
+class _ReplayScores:
+    """Bounded cache of per-prefix model outputs, private to one loaded scorer."""
+
+    def __init__(self):
+        self.rows = OrderedDict()
+        self.size = 0
+        self.lock = threading.Lock()
+
+    def read(self, keys):
+        now = time.monotonic()
+        with self.lock:
+            encoded = []
+            for key in keys:
+                hit = self.rows.get(key)
+                if hit is None or now - hit[0] >= 12 * 3600:
+                    return None
+                self.rows.move_to_end(key)
+                encoded.append(hit[1])
+        return [json.loads(item) for item in encoded]
+
+    def save(self, keys, rows):
+        # Keep the original scores (before display rounding), no embeddings,
+        # catalog reports, or measurements from later in the history.
+        encoded = []
+        for meta, score in rows:
+            subset = {k: score[k] for k in ("top_class_sky", "top_class", "top_prob_sky",
+                      "top_prob", "suppress_probabilities", "is_flat", "probs_sky_prior",
+                      "probabilities") if k in score}
+            if subset.get("probs_sky_prior"):
+                subset.pop("probabilities", None)
+            encoded.append(json.dumps([meta, subset], separators=(",", ":"), allow_nan=False).encode())
+        now = time.monotonic()
+        with self.lock:
+            for key, entry in zip(keys, encoded):
+                old = self.rows.pop(key, None)
+                self.size += len(entry) - (len(old[1]) if old else 0)
+                self.rows[key] = (now, entry)
+            while len(self.rows) > 24000 or self.size > 16 * 1024 * 1024:
+                _, (_, evicted) = self.rows.popitem(last=False)
+                self.size -= len(evicted)
+
+
+def _replay_milestones(points, start_mjd, end_mjd, *, sampled=False):
+    from .tns_match import rubin_mjd_to_utc
+
+    result = {
+        "mode": "replay", "mjd_scale": "TAI",
+        "first_obs_mjd": start_mjd, "first_obs_utc": rubin_mjd_to_utc(start_mjd),
+        "latest_obs_mjd": end_mjd, "latest_obs_utc": rubin_mjd_to_utc(end_mjd),
+    }
+    # Only a contiguous prefix can establish the first crossing. Legacy
+    # max_points requests explicitly ask for crossings on a sampled curve.
+    for name, threshold in (("first_call", .50), ("high_conf", .85)):
+        found = {}
+        for i, point in enumerate(points):
+            if not sampled and point["epoch"] != i:
+                break
+            if not point["is_flat"] and point["top_prob"] >= threshold:
+                found = point
+                break
+        for suffix, field in (("mjd", "mjd"), ("utc", "utc"), ("class", "top_class"), ("prob", "top_prob")):
+            result[f"{name}_{suffix}"] = found.get(field)
+    return result
+
+
+def _join_replay_pages(cached: List[bytes]) -> Response:
+    """Combine already-computed pages without changing their scores or the cache."""
+    first, *more = map(json.loads, cached)
+    points = first["points"]
+    for part in more:
+        points.extend(part["points"])
+    points.sort(key=lambda p: p["epoch"])
+    first["through_page"] = more[-1]["page"]
+    first["next_page"] = more[-1]["next_page"]
+    ms = first["milestones"]
+    first["milestones"] = _replay_milestones(points, ms["first_obs_mjd"], ms["latest_obs_mjd"])
+    maxima = {}
+    for point in points:
+        for name, score in point["probs"].items():
+            if name not in ("Flat", "Active") and score > maxima.get(name, 0):
+                maxima[name] = score
+    leader = points[-1]["top_class"]
+    ranked = sorted(maxima, key=lambda name: (name == leader, maxima[name]), reverse=True)
+    first["tracked_classes"] = ranked[:3] or ["Flat", "Active"]
+    return Response(content=json.dumps(first, separators=(",", ":"), allow_nan=False),
+                    media_type="application/json")
 
 
 def build_lsst_router(
@@ -804,7 +946,14 @@ def build_lsst_router(
     _aux_cache_lock = threading.Lock()
     _antares_lc_cache: "OrderedDict[str, Tuple[float, Dict[str, Any]]]" = OrderedDict()
     stamps = RubinStamps()
-    _prob_curve_cache: "OrderedDict[tuple, Tuple[float, Dict[str, Any]]]" = OrderedDict()
+    # Compact pages keep several long histories warm without retaining thousands
+    # of nested Python probability dictionaries. Bound both bytes and page count.
+    _prob_curve_cache: "OrderedDict[tuple, Tuple[float, bytes]]" = OrderedDict()
+    scores = _ReplayScores()
+    timeline_cache = OrderedDict()
+    timeline_jobs = {}
+    replay_bytes = 0
+    replay_limit = 12 * 1024 * 1024
     _replay_jobs: Dict[tuple, asyncio.Task] = {}
     _AUX_CACHE_MAX = 96
     # A replay revision describes inputs. Cache reuse must also require the same
@@ -819,6 +968,10 @@ def build_lsst_router(
         max_points: Optional[int] = Query(default=None, ge=3, le=20, description="Optional legacy sample size"),
         page: int = Query(default=0, ge=0),
         revision: Optional[str] = Query(default=None, max_length=64),
+        focus_epoch: Optional[int] = Query(None, ge=0, description="Inspect one zero-based epoch of a progressive replay using its revision."),
+        defer_timeline: bool = Query(False, description="Request the first page without waiting on ANTARES."),
+        timeline_only: bool = Query(False, description="Fetch the optional TNS context for a known revision without scoring."),
+        progressive: bool = Query(False, description="Fast onset and overview, then fill every epoch. Keep enabled on continuations."),
     ):
         """Replay stored epochs. Follow next_page with revision. Thresholds are retrospective."""
         from .db import angular_sep_deg
@@ -831,6 +984,11 @@ def build_lsst_router(
             raise HTTPException(status_code=404, detail="Alert not found")
         if page and (max_points is not None or not revision):
             raise HTTPException(status_code=422, detail="Continuation requires revision and no max_points")
+
+        if sum((focus_epoch is not None, defer_timeline, timeline_only)) > 1 or (
+            (focus_epoch is not None or timeline_only) and not revision
+        ) or ((focus_epoch is not None or defer_timeline or timeline_only) and (page or max_points is not None)):
+            raise HTTPException(status_code=422, detail="Invalid replay context or epoch request")
 
         try:
             lc = store.get_lightcurve(dia_object_id)
@@ -920,27 +1078,52 @@ def build_lsst_router(
         fingerprint = hashlib.sha256(meta_vec.tobytes())
         for column in (mjd_a, band_a, flux_a, err_a, det_a):
             fingerprint.update(column.tobytes())
+        # A different ordering cannot resume a chronological cursor.
+        progressive = progressive and max_points is None and len(uniq_t) > 120
+        if progressive:
+            fingerprint.update(b"rubin-progressive-v1")
         stamp = fingerprint.hexdigest()
         if revision is not None and revision != stamp:
-            raise HTTPException(status_code=409, detail="Photometry changed. Restart the replay.")
-        cache_key = (dia_object_id, stamp, max_points, page, ev.get("fink_main_label"))
+            raise HTTPException(status_code=409, detail="Photometry or replay order changed. Restart the replay.")
+        if focus_epoch is not None and (not progressive or focus_epoch >= len(uniq_t)):
+            raise HTTPException(status_code=422, detail="Epoch outside progressive history")
+        key_prefix = (dia_object_id, stamp, max_points, ev.get("fink_main_label"))
+        cache_key = (*key_prefix, page, defer_timeline)
+        # Coalesce only contiguous warm pages. Never kick off speculative
+        # inference, or cache an aggregate as an individual page.
+        cached = []
+        cursor = page
+        now = time.monotonic()
         with _aux_cache_lock:
-            hit = _prob_curve_cache.get(cache_key)
-            if hit is not None and time.monotonic() - hit[0] < _AUX_CACHE_TTL_S:
-                _prob_curve_cache.move_to_end(cache_key)
-                return hit[1]
+            for _ in range(40 if progressive else 1):
+                if focus_epoch is not None or timeline_only:
+                    break
+                key = (*key_prefix, cursor, defer_timeline and cursor == 0)
+                hit = _prob_curve_cache.get(key)
+                if hit is None or now - hit[0] >= _AUX_CACHE_TTL_S:
+                    break
+                _prob_curve_cache.move_to_end(key)
+                cached.append(hit[1])
+                cursor += 1
+        if cached:
+            if len(cached) == 1:
+                return Response(content=cached[0], media_type="application/json")
+            return await asyncio.to_thread(_join_replay_pages, cached)
 
-        if max_points is None:
-            indices, next_page = _replay_page(len(uniq_t), page)
+        if focus_epoch is not None:
+            indices = _replay_batch_for_epoch(len(uniq_t), focus_epoch)
+            next_page = None
+        elif max_points is None:
+            indices, next_page = _replay_page(len(uniq_t), page, progressive=progressive)
         else:
             indices = np.linspace(0, len(uniq_t) - 1, min(len(uniq_t), max_points), dtype=int)
             next_page = None
 
-        def _compute_curve() -> Dict[str, Any]:
+        def _score_epochs(selection):
             toks = []
             meta_pts = []
             tokenize = tokenize_lsst_v2_lightcurve if sc.is_v2 else tokenize_lsst_lightcurve
-            for idx in indices:
+            for idx in selection:
                 end = int(ends[idx])
                 tok = tokenize(mjd=mjd_a[:end], bands=band_a[:end], flux=flux_a[:end],
                                flux_err=err_a[:end], detected=det_a[:end], meta_vec=meta_vec)
@@ -948,9 +1131,10 @@ def build_lsst_router(
                 toks.append(tok)
                 meta_pts.append((int(idx), float(uniq_t[idx]), end, int(tok["n_valid"])))
 
-            if not toks:
-                return {"dia_object_id": dia_object_id, "tracked_classes": [], "points": []}
-            scored = sc.score_batch(toks)
+            return list(zip(meta_pts, sc.score_batch(toks)))
+
+        def _curve_result(rows):
+            meta_pts, scored = zip(*rows)
             # Pick top 3 active classes by max probability across the causal trajectory (always including final top class)
             max_p: Dict[str, float] = {}
             for s in scored:
@@ -1065,51 +1249,110 @@ def build_lsst_router(
                 "lastmodified_utc": modified, "lastmodified_mjd": modified_mjd,
             }
 
+        async def _timeline():
+            # The optional catalog request can outlast the first model batch.
+            # Share it across visitors and keep negative results briefly.
+            key = (*key_prefix, ra_f, dec_f)
+            with _aux_cache_lock:
+                entry = timeline_cache.get(key)
+                if entry and time.monotonic() < entry[0]:
+                    timeline_cache.move_to_end(key)
+                    return entry[1]
+            job_key = (asyncio.get_running_loop(), key)
+            job = timeline_jobs.get(job_key)
+            if job is None:
+                job = asyncio.create_task(_fetch_tns_timeline())
+                timeline_jobs[job_key] = job
+                job.add_done_callback(lambda _: timeline_jobs.pop(job_key, None))
+            report = await asyncio.shield(job)
+            with _aux_cache_lock:
+                timeline_cache[key] = (time.monotonic() + (1800 if report else 60), report)
+                while len(timeline_cache) > _AUX_CACHE_MAX:
+                    timeline_cache.popitem(last=False)
+            return report
+
+        if timeline_only:
+            return {"dia_object_id": dia_object_id, "revision": stamp, "replay_scope": replay_scope,
+                    "tns_report": await _timeline()}
+
+        # Each ONNX member scores examples independently, but sequence trimming
+        # and kernel selection depend on the batch dimensions. Reuse only
+        # complete groups with identical prefix inputs, batch length and width.
+        keys = None
+        if progressive and getattr(sc, "max_batch_size", 4) == 4:
+            keys = _prefix_keys(dia_object_id, meta_vec, (mjd_a, band_a, flux_a, err_a, det_a), ends)
+
+        def _batch_keys(batch):
+            width = min(int(ends[batch[-1]]), MAX_SEQ_LEN_LSST)
+            return [(keys[i], len(batch), width) for i in batch]
+
+        def _score_missing(selection):
+            if keys is None:
+                return _score_epochs(selection)
+            fresh, ready = [], []
+            for start in range(0, len(selection), 4):
+                batch = selection[start:start+4]
+                hit = scores.read(_batch_keys(batch))
+                if hit is None:
+                    fresh.extend(batch)
+                else:
+                    ready.extend(hit)
+            if fresh:
+                new = _score_epochs(fresh)
+                for start in range(0, len(fresh), 4):
+                    scores.save(_batch_keys(fresh[start:start+4]), new[start:start+4])
+                ready.extend(new)
+            return sorted(ready, key=lambda pair: pair[0][0])
+
+        async def _score_chunk(chunk):
+            sem = compute_sem_getter()
+            async with sem:
+                if not progressive or len(chunk) < 8 or sem.locked():
+                    return await asyncio.to_thread(_score_missing, chunk)
+                # Only borrow an immediately available slot. Return it between
+                # groups so foreground queries do not wait for an entire page.
+                async with sem:
+                    left = (np.arange(len(chunk)) // 4) % 2 == 0
+                    parts = await asyncio.gather(
+                        asyncio.to_thread(_score_missing, chunk[left]),
+                        asyncio.to_thread(_score_missing, chunk[~left]),
+                        return_exceptions=True,
+                    )
+                    for part in parts:
+                        if isinstance(part, BaseException):
+                            raise part
+                    return sorted(parts[0] + parts[1], key=lambda pair: pair[0][0])
+
         async def _run_curve_guarded() -> Dict[str, Any]:
-            async with compute_sem_getter():
-                return await asyncio.to_thread(_compute_curve)
+            rows = []
+            step = 8 if progressive and page >= 2 else len(indices)
+            for start in range(0, len(indices), step):
+                rows.extend(await _score_chunk(indices[start:start+step]))
+            return _curve_result(rows)
 
         # Concurrent visitors share one batch. Stop at a page boundary if the client leaves.
-        job_key = (asyncio.get_running_loop(), cache_key)
+        job_key = (asyncio.get_running_loop(), *key_prefix, page, int(indices[0]) if focus_epoch is not None else None)
         job = _replay_jobs.get(job_key)
         if job is None:
             job = asyncio.create_task(_run_curve_guarded())
             _replay_jobs[job_key] = job
             job.add_done_callback(lambda _: _replay_jobs.pop(job_key, None))
-        if page:
+        if focus_epoch is not None:
+            batch = await asyncio.shield(job)
+            return {"dia_object_id": dia_object_id, "revision": stamp, "replay_scope": replay_scope,
+                    "point": next(p for p in batch["points"] if p["epoch"] == focus_epoch)}
+        if page or defer_timeline:
             res, tns_report = await asyncio.shield(job), None
         else:
-            res, tns_report = await asyncio.gather(asyncio.shield(job), _fetch_tns_timeline())
+            res, tns_report = await asyncio.gather(asyncio.shield(job), _timeline())
         res = dict(res)
         pts_list = res.get("points") or []
-        # Only claim first crossings in the contiguous prefix, never in the preview tail.
-        if max_points is None:
-            pts_list = [p for i, p in enumerate(pts_list) if p["epoch"] == i]
-        first_call = next(
-            (p for p in pts_list if (not p.get("is_flat")) and float(p.get("top_prob") or 0.0) >= 0.50),
-            None,
+        res["milestones"] = _replay_milestones(
+            pts_list, t0, float(mjd_a[-1]), sampled=max_points is not None
         )
-        high_conf = next(
-            (p for p in pts_list if (not p.get("is_flat")) and float(p.get("top_prob") or 0.0) >= 0.85),
-            None,
-        )
-        res["milestones"] = {
-            "mode": "replay",
-            "mjd_scale": "TAI",
-            "first_obs_mjd": t0,
-            "first_obs_utc": rubin_mjd_to_utc(t0),
-            "latest_obs_mjd": float(mjd_a[-1]),
-            "latest_obs_utc": rubin_mjd_to_utc(float(mjd_a[-1])),
-            "first_call_mjd": first_call["mjd"] if first_call else None,
-            "first_call_utc": first_call["utc"] if first_call else None,
-            "first_call_class": first_call.get("top_class") if first_call else None,
-            "first_call_prob": first_call.get("top_prob") if first_call else None,
-            "high_conf_mjd": high_conf["mjd"] if high_conf else None,
-            "high_conf_utc": high_conf["utc"] if high_conf else None,
-            "high_conf_class": high_conf.get("top_class") if high_conf else None,
-            "high_conf_prob": high_conf.get("top_prob") if high_conf else None,
-        }
         res["tns_report"] = tns_report
+        if defer_timeline:
+            res["timeline_deferred"] = True
         if max_points is None:
             res["replay_scope"] = replay_scope
             if not page:
@@ -1125,12 +1368,49 @@ def build_lsst_router(
                     }
                     for i in np.flatnonzero(np.diff(uniq_t) >= 60.0)
                 ]
-        with _aux_cache_lock:
-            _prob_curve_cache[cache_key] = (time.monotonic(), res)
-            _prob_curve_cache.move_to_end(cache_key)
-            while len(_prob_curve_cache) > _AUX_CACHE_MAX:
-                _prob_curve_cache.popitem(last=False)
-        return res
+        def _save_page(content, key):
+            nonlocal replay_bytes
+            payload = json.dumps(content, separators=(",", ":"), allow_nan=False).encode()
+            with _aux_cache_lock:
+                previous = _prob_curve_cache.pop(key, None)
+                if previous:
+                    replay_bytes -= len(previous[1])
+                _prob_curve_cache[key] = (time.monotonic(), payload)
+                replay_bytes += len(payload)
+                while replay_bytes > replay_limit or len(_prob_curve_cache) > 512:
+                    _, (_, removed) = _prob_curve_cache.popitem(last=False)
+                    replay_bytes -= len(removed)
+            return payload
+
+        def _cached_continuations():
+            # A new visit invalidates the old page layout. Rebuild consecutive
+            # fully cached pages for this revision without scoring ahead.
+            parts = [payload]
+            cursor = next_page
+            while cursor is not None and len(parts) < 40:
+                key = (*key_prefix, cursor, False)
+                with _aux_cache_lock:
+                    if key in _prob_curve_cache:
+                        break
+                selected, following = _replay_page(len(uniq_t), cursor, progressive=True)
+                groups = [_batch_keys(selected[i:i+4]) for i in range(0, len(selected), 4)]
+                rows = scores.read([k for group in groups for k in group])
+                if rows is None:
+                    break
+                extra = _curve_result(rows)
+                extra.update(page=cursor, next_page=following, replay_scope=replay_scope,
+                             tns_report=None, milestones=_replay_milestones(
+                                 extra["points"], t0, float(mjd_a[-1])))
+                parts.append(_save_page(extra, key))
+                cursor = following
+            if len(parts) > 1:
+                return _join_replay_pages(parts)
+            return Response(content=payload, media_type="application/json")
+
+        payload = _save_page(res, cache_key)
+        if page and keys is not None and next_page is not None:
+            return await asyncio.to_thread(_cached_continuations)
+        return Response(content=payload, media_type="application/json")
 
     def _fluxcal_to_ab_mag_lc(dia_object_id: str, phot: Dict[str, Any]) -> Dict[str, Any]:
         """Display |difference flux| at ZP 27.5 with separate sign and 5σ limit flags."""

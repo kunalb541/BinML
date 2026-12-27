@@ -1,5 +1,15 @@
 # Changelog
 
+## Bramhaand v2.47.2 · 27 December 2026
+
+- Select an epoch by number or slider to see its exact replay score while the chart fills. Explicit selection starts a preview alongside the light curve. Long ANTARES histories can load TNS context separately.
+- Yield compute slots between groups and reuse scores when the measurements through an epoch, metadata, scorer and batch dimensions match. Keep the full replay and existing classification rules.
+
+## Bramhaand v2.47.1 · 27 December 2026
+
+- Show the first 20 epochs and a preview through the latest observation sooner on long Rubin histories. Fill several intervals at once and shade only the missing scores.
+- Score independent batches concurrently when the second compute slot is free. Return consecutive cached pages together. Keep all epochs, score thresholds, observation gaps and the original API order for existing clients.
+
 ## Bramhaand v2.47.0 · 27 December 2026
 
 - Show the supernova or microlensing category above the leading subtype. Keep class-based filters, raw scores and Flat deferrals intact.

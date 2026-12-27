@@ -207,7 +207,7 @@ out of the public tree; the `pipeline` modules underneath them are what run. See
 
 ## Bramhaand and the research pipelines
 
-### 1. [Bramhaand](https://www.bramhaand.com/) · Broker v2.47.0 · Dashboard v5.19.0
+### 1. [Bramhaand](https://www.bramhaand.com/) · Broker v2.47.2 · Dashboard v5.20.0
 
 **Reading a Rubin prediction.** For a supernova or microlensing candidate, the dashboard shows the family of the leading BinML class first. Its score sums the subtypes in that family. The subtype below it is the model’s best guess. A catalog type and a model prediction represent different evidence. A high score alone cannot confirm a discovery. Objects with at most three valid model inputs stay Flat.
 
@@ -217,7 +217,7 @@ The [experimental second opinion](docs/rubin_second_opinion.md) can compare a cu
 
 [**Rubin sky map**](https://www.bramhaand.com/?view=skymap) shows the latest 5,000 objects with valid coordinates. Choose **Scored only** to hide Flat and earlier predictions, or select a class to fit its positions. Switch between class and score colors. Select a point to open its light curve. On a phone, use the class picker and tap a crowded group to zoom in. If points still overlap, choose an object by its exact ID.
 
-**Classification replay** follows each distinct stored Rubin observation time. In **Calendar**, blue shading marks scores still loading. Gray bands mark gaps of at least 60 days between stored measurements. Use **Observation #** to inspect crowded intervals or **First 20 epochs** to separate early visits. Dates appear with MJD (TAI). Calendar time uses UTC when available. Gray ticks mark deferred scores. Simultaneous measurements share a score. All valid measurements enter the filter summaries, and the base model reads up to 384 individually.
+**Classification replay** follows each distinct stored Rubin observation time. On long histories, the first 20 epochs and a few later scores appear first. The chart fills in every remaining epoch. **Enter an epoch or drag the slider** to see its score and date before the full replay finishes. The first complete run can take several minutes on a long history. In **Calendar**, blue shading marks scores still loading. Gray bands mark gaps of at least 60 days between stored measurements. Use **Observation #** to inspect crowded intervals or **First 20 epochs** to separate early visits. Dates appear with MJD (TAI). Calendar time uses UTC when available. Gray ticks mark deferred scores. Simultaneous measurements share a score. All valid measurements enter the filter summaries, and the base model reads up to 384 individually.
 
 In the Rubin light curve, **Signed flux** shows which detections are brighter or fainter than the template. Expand **Compare** when available to inspect opposite residuals in the same band within a minute. The comparison leaves model scores unchanged.
 
