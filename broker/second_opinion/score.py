@@ -72,8 +72,8 @@ class PhysicsStage:
         Path(path).write_bytes(gzip.compress(json.dumps(self.model, separators=(",", ":")).encode(), mtime=0))
 
     def table(self, live: np.ndarray, x: pd.DataFrame, gaia: pd.DataFrame) -> np.ndarray:
-        """What the learned parts say, in `stage.OUT` order, for many objects. `score` adds the type that Gaia lists. It is left out
-        here because most reference labels are those same Gaia types, so a test that used it would always pass."""
+        """What the learned parts say, in `stage.OUT` order, for many objects. `score` adds what Gaia already knows about the source. That
+        is left out here because most reference labels are those same Gaia classes, so a test that used them would always pass."""
         m = self.model
         a = x[list(M.PHOTOMETRY)].astype(float)
         near = (gaia.sep <= M.MATCH_ARCSEC).to_numpy()
@@ -119,7 +119,7 @@ class PhysicsStage:
         g = pd.DataFrame([gaia or {}], columns=GAIA_COLUMNS, index=x.index).apply(pd.to_numeric, errors="coerce").astype(float)
         p = self.table(M.live_matrix(pd.Series([live])), x.reindex(columns=M.PHOTOMETRY), g)  # short light curves have no variability timescale
         g[GAIA_TYPE] = pd.Series([(gaia or {}).get(GAIA_TYPE)], index=x.index, dtype=object)
-        p = M.use_listed(p, M.listed_type(g))
+        p = M.use_listed(M.keep_quasars(p, g), M.listed_type(g))
         top = str(M.decide(p)[0])
         category = M.CATEGORY[top]
         return dict(model=VERSION, category=category, category_prob=float(M.by_category(p)[0, M.CATEGORIES.index(category)]),

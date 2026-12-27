@@ -8,7 +8,7 @@ through host catalogues. This stage takes the score as the site stores it and
   1. adds two outputs, "Residual" and "Other star" (a real stellar variable outside the 20 classes),
   2. splits AGN from transients with alert physics and the live score together,
   3. re-ranks AGN and the four variable classes that have enough independent labels,
-  4. takes over the type of a variable star that Gaia DR4 has already classified.
+  4. takes over the type of a variable star that Gaia DR4 has already classified, and never calls a sure Gaia quasar a residual.
 
 Fixed by construction, not learned:
 
@@ -40,6 +40,7 @@ RANK_LABELS = RANKED + ("other",)
 # supernova or a tidal disruption can happen in an active galaxy. Solar-like and other weak variability does not explain an alert.
 LISTED = {"RR": "RRL", "ECL": "EB", "DSCT|SXPHE": "Delta-Scuti", "CEP": "Cepheid", "CV": "Dwarf-Nova"}
 LISTED_SHARE = 0.95  # right for 1,076 of 1,097 such stars with a specific VSX type, see experimental/rubin_dr4/README.md
+QUASAR = 0.9  # Gaia's quasar probability from which on the source is taken for one
 MATCH_ARCSEC = 0.7
 PARALLAX_SIGMA = 5.0
 MOTION_SIGMA = 6.0
@@ -154,6 +155,15 @@ def listed_type(gaia: pd.DataFrame) -> pd.Series:
     """The class that Gaia DR4 lists for a matched variable star, None for everything else."""
     near = gaia.sep <= MATCH_ARCSEC
     return pd.Series([LISTED.get(v) if ok else None for v, ok in zip(gaia["phot_variable_best_class"], near)], index=gaia.index, dtype=object)
+
+
+def keep_quasars(p: np.ndarray, gaia: pd.DataFrame) -> np.ndarray:
+    """A source that Gaia knows as a quasar is not an unchanged star. Its residual probability goes to AGN, transients keep theirs."""
+    out = np.array(p, dtype=float)
+    sure = ((gaia.sep <= MATCH_ARCSEC) & (gaia.classprob_dsc_combmod_quasar > QUASAR) & ~star_flag(gaia)).to_numpy(bool)
+    out[sure, _AGN] += out[sure, RESIDUAL]
+    out[sure, RESIDUAL] = 0.0
+    return out
 
 
 def use_listed(p: np.ndarray, listed) -> np.ndarray:

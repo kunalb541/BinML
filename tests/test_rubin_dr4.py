@@ -506,7 +506,7 @@ SAYS_SNIA = {**{c: 0.02 for c in M.LIVE}, "SNIa": 0.62}
 @pytest.mark.parametrize("rows, gaia, category, guess, probability, answers", [
     (RISING, None, "Supernova", "SNIa", 0.5951968, 6),
     (SHIFTED, STAR, "Residual", None, 0.5711073, 2),
-    (WAVERING, QUASAR, "AGN", None, 0.7846743, 5)])
+    (WAVERING, QUASAR, "AGN", None, 0.8614573, 4)])  # version 3 moves the residual share of a known quasar to AGN
 def test_the_shipped_model_gives_known_answers(rows, gaia, category, guess, probability, answers):
     """The live model says SNIa three times and is right once. Change these numbers only together with the model file."""
     r = shipped().score(SAYS_SNIA, rows, gaia)
@@ -528,6 +528,16 @@ def test_other_listed_types_and_neighbours_change_nothing(over):
     """A supernova can go off in a listed AGN, and a type belongs only to the matched star."""
     a, b = (shipped().score(SAYS_SNIA, RISING, {**QUASAR, **over, "phot_variable_best_class": t}) for t in (None, over["phot_variable_best_class"]))
     assert a == b and b["facts"]["gaia"]["listed_type"] is None
+
+
+def test_a_known_quasar_is_never_a_residual():
+    r, unsure, star, far = (shipped().score(SAYS_SNIA, SHIFTED, g)["probabilities"] for g in (
+        QUASAR, {**QUASAR, "classprob_dsc_combmod_quasar": 0.9}, {**STAR, "classprob_dsc_combmod_quasar": 1.0}, {**QUASAR, "sep": 0.71}))
+    assert r["Residual"] == 0 < min(unsure["Residual"], star["Residual"], far["Residual"]) and star["AGN"] == 0
+    p = np.full((1, len(M.OUT)), 1 / len(M.OUT))
+    q = M.keep_quasars(p, gaia(["a"], classprob_dsc_combmod_quasar=1.0))
+    assert q[0, M.OUT.index("AGN")] == pytest.approx(2 / len(M.OUT)) and q.sum() == pytest.approx(1)
+    np.testing.assert_array_equal(q[0, :11], p[0, :11])  # a supernova in a quasar host stays possible
 
 
 def test_the_evaluated_part_does_not_see_the_listed_type(fitted):

@@ -45,11 +45,12 @@ Rubin objects that Gaia or VSX lists as variable. It also sees how much Gaia its
   typed by VSX alone, version 1 finds 30 and version 2 finds 37. With Gaia hidden, eclipsing binaries on the sealed sky rise from
   8.6% to 55.4%, but RR Lyrae fall from 84.4% to 67.1%. Expect that loss for stars without a Gaia match.
 
-### Stars that Gaia has already classified (version 3)
+### What Gaia already knows (version 3)
 
 Version 3 changes no tree. When the matched Gaia DR4 source is listed as RR Lyrae, eclipsing binary, delta Scuti, Cepheid or
-cataclysmic variable, that type gets 95% of the probability. The tables above leave this step out, because most of their
-reference labels are those same Gaia types.
+cataclysmic variable, that type gets 95% of the probability. When Gaia gives the matched source a quasar probability above 0.9 and
+it does not move, the answer cannot be "Residual", and that share goes to AGN. The tables above leave both steps out, because most
+of their reference labels are those same Gaia classes.
 
 Stars of the open sky cells with a specific VSX type are the check. The generic names that VSX took over from Gaia DR3 do not count.
 
@@ -63,6 +64,9 @@ Stars of the open sky cells with a specific VSX type are the check. The generic 
 - **AGN are left out on purpose.** 21 reported transients in the audit are on a listed AGN, and a supernova or a tidal disruption
   can happen in one. Gaia's solar-like and other weakly variable stars are left out too, because their variability does not explain an alert.
 - No transient report in the audit is on a star with one of the five types, except where VSX also lists a variable star.
+- **Quasars.** The step was added after a look at 494 live alerts, where version 2 called five sure Gaia quasars "Residual". On the audit
+  (sky not used in the fit) it changes 44 of 15,824 answers. 43 of them are labelled AGN, though mostly by Gaia itself, and all 8 with
+  an SDSS spectrum are quasars. No reported transient changes.
 
 False supernovae are mostly a problem of one field:
 
@@ -156,7 +160,7 @@ fitted stage (0.6 MB). `fit.py` in this folder makes that file.
 - *Which variable*: trees that re-rank AGN, RR Lyrae, eclipsing binary, delta Scuti and dwarf nova. For objects with a
   Gaia match they also use its brightness, colour, motion, variability and class.
 - A star with significant motion or parallax in Gaia, matched within 0.7 arcsec, is never called extragalactic.
-- A star type that Gaia DR4 lists for the matched source is taken over at the end, see version 3 above.
+- A star type that Gaia DR4 lists for the matched source is taken over at the end, and a sure Gaia quasar is never a residual, see version 3 above.
 - The trees of the first two never see host match, redshift, sky position, magnitude, number of points, or whether Gaia
   has a match. The live score in the second one does.
 
