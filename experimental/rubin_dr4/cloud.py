@@ -111,7 +111,7 @@ export PYTHONPATH=/opt/run OMP_NUM_THREADS=1
 for s in {' '.join(str(k) for k in todo)}; do
   f=$(printf 'shard_%04d.npz' $s)
   timeout {minutes * 60} python3.11 -m experimental.rubin_dr4.make_shard --visits visits.parquet --patches patches.parquet \\
-    --shard $s --shards {shards} --scale {scale} --seed {seed} --workers $(nproc){subset} --out $f \\
+    --shard $s --shards {shards} --scale {scale} --seed {seed} --workers $(nproc --all){subset} --out $f \\
     && aws s3 cp $f {base}/shards/$f && aws s3 cp $f.json {base}/shards/$f.json
 done
 """

@@ -420,6 +420,7 @@ def test_a_fleet_over_regions_gives_every_shard_to_one_machine(tables):
     shards = sorted(int(k) for x in scripts for k in re.search(r"for s in ([\d ]+);", x)[1].split())
     assert b.started and len(r["launched"]) == len(scripts) and shards == list(range(5)) and r["unassigned"] == 0
     assert all("--days 30.0 --out" in x and "AWS_DEFAULT_REGION=us-east-1" in x for x in scripts)
+    assert all("$(nproc --all)" in x for x in scripts)  # plain nproc obeys OMP_NUM_THREADS=1 and would leave a core idle
     with pytest.raises(ValueError, match="other options"):
         launch(a, tables)
 
