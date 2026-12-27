@@ -2,7 +2,9 @@
 
     modal run experimental/rubin_dr4/modal_lens_fit.py --job JOB_DIR --onnx LIVE_ONNX_DIR --lens LENS_OUT_DIR --out result.pkl
 
-JOB_DIR holds `real_cut.parquet` (detections of real objects), `cut_visits.parquet` (visits of the same sky cells) and `hosts.parquet`
+With --wait it also looks again after 60 and 90 days.
+
+JOB_DIR holds `real_cut.parquet` (first 30 days of real objects, `real_cut_90.parquet` for 90), `cut_visits.parquet` (visits of the same sky cells) and `hosts.parquet`
 (reference flux per band of real transients).
 """
 from __future__ import annotations
@@ -66,8 +68,18 @@ def score(tokens) -> dict:
     return out
 
 
+def later(F, t, band, d, e, before, days) -> dict:
+    """The fit of the first `days[0]`, plus the number of points and the misfit of the lens at every later look."""
+    out = {}
+    for limit in days:
+        k = t <= t[0] + limit
+        f = F.fit(t[k], band[k], d[k], e[k], before)
+        out.update(f if limit == days[0] else {f"{name}_{limit}": f[name] for name in ("n", "bands", "lens", "constant", "line", "outburst")})
+    return out
+
+
 @app.function(image=image, volumes={"/data": volume}, cpu=1.0, memory=3072, timeout=900, max_containers=40, retries=1)
-def simulated(job) -> list:
+def simulated(job, days: tuple = (30,)) -> list:
     import numpy as np
     import pandas as pd
 
@@ -94,45 +106,53 @@ def simulated(job) -> list:
         return curve
     S.observe = observe
     try:
-        rows, _ = S.simulate(label, count, pointings, weight, rng, days=30)
+        rows, _ = S.simulate(label, count, pointings, weight, rng, days=max(days))
     finally:
         S.observe = plain
-    tokens = [M.encode(curve, 0.0) for _, curve, _ in rows]
+    def early(curve):
+        k = curve[0] <= curve[0][0] + days[0]
+        return tuple(a[k] for a in curve)
+    rows = [r for r in rows if (n := early(r[1])[0]).size >= 4 and np.unique(np.floor(n - 0.5)).size >= 2]
+    if not rows:
+        return []
+    tokens = [M.encode(early(curve), 0.0) for _, curve, _ in rows]
     z, out = score(tokens), []
     for k, (name, (t, band, d, e, _), info) in enumerate(rows):
         before = seen[t.tobytes()]
         if label not in GALACTIC_OR_AGN:
             before = before + hosts[rng.integers(len(hosts))]
-        f = F.fit(t, np.array([S.BANDS.index(b) for b in band]), d, e, before)
+        f = later(F, t, np.array([S.BANDS.index(b) for b in band]), d, e, before, days)
         out.append(dict(kind=name, patch=names[info["pointing"]], base=float(z["base"][k]), full=float(z["full"][k]),
                         true_t_e=info.get("t_e"), true_u_0=info.get("u0"), **f))
     return out
 
 
 @app.function(image=image, volumes={"/data": volume}, cpu=1.0, memory=3072, timeout=900, max_containers=40, retries=1)
-def observed(part: int, parts: int) -> list:
+def observed(part: int, parts: int, days: tuple = (30,), table: str = "real_cut.parquet") -> list:
     import numpy as np
     import pandas as pd
 
     from experimental.rubin_dr4 import lens_fit as F
     from pipeline.lsst.features_lsst import nJy_to_fluxcal, tokenize_lsst_lightcurve
-    d = pd.read_parquet("/data/real_cut.parquet")
+    d = pd.read_parquet(f"/data/{table}")
     ids = np.sort(d.diaObjectId.unique())[part::parts]
     tokens, fits = [], []
     for o, g in d[d.diaObjectId.isin(set(ids))].groupby("diaObjectId"):
         g = g.sort_values("midpointMjdTai")
         t, b = g.midpointMjdTai.to_numpy(), g.band.to_numpy(str)
         v, e = nJy_to_fluxcal(g.psfFlux.to_numpy(), g.psfFluxErr.to_numpy())
-        tokens.append(tokenize_lsst_lightcurve(t, b, v, e, detected=np.ones(len(g), bool), meta_vec=np.zeros(15, np.float32)))
+        first = t <= t[0] + days[0]
+        tokens.append(tokenize_lsst_lightcurve(t[first], b[first], v[first], e[first], detected=np.ones(first.sum(), bool), meta_vec=np.zeros(15, np.float32)))
         k = np.array(["ugrizy".index(x) for x in b])
         before = np.array([np.median(g.templateFlux.to_numpy()[k == j]) if (k == j).any() else np.nan for j in range(6)])
-        fits.append(dict(id=o, **F.fit(t, k, g.psfFlux.to_numpy(), g.psfFluxErr.to_numpy(), before)))
+        fits.append(dict(id=o, **later(F, t, k, g.psfFlux.to_numpy(), g.psfFluxErr.to_numpy(), before, days)))
     z = score(tokens)
     return [dict(f, base=float(a), full=float(b)) for f, a, b in zip(fits, z["base"], z["full"])]
 
 
 @app.local_entrypoint()
-def main(job: str, onnx: str, lens: str, out: str, pilot: bool = False, upload: bool = True):
+def main(job: str, onnx: str, lens: str, out: str, pilot: bool = False, upload: bool = True,
+         wait: bool = False):
     import io
     import pickle
     import time
@@ -147,7 +167,7 @@ def main(job: str, onnx: str, lens: str, out: str, pilot: bool = False, upload: 
             up.put_file(weights, "/full.pt")
             for m in (1, 2, 3):
                 up.put_file(str(Path(onnx) / f"lsst_v2_s{m}.onnx"), f"/live_s{m}.onnx")
-            for f in ("real_cut.parquet", "cut_visits.parquet", "hosts.parquet"):
+            for f in ("real_cut.parquet", "cut_visits.parquet", "hosts.parquet") + (("real_cut_90.parquet",) if wait else ()):
                 up.put_file(str(Path(job) / f), "/" + f)
     jobs = [(c, min(CHUNK, n - i), 1000 * k + i // CHUNK) for k, (c, n) in enumerate(MANY.items()) for i in range(0, n, CHUNK)]
     parts = 80
@@ -155,7 +175,11 @@ def main(job: str, onnx: str, lens: str, out: str, pilot: bool = False, upload: 
     if pilot:
         jobs, todo = [("uLens-Single", 10, 0), ("SNIa", 10, 2000)], [0]
     t0 = time.time()
-    real, sims = observed.starmap([(k, parts) for k in todo], order_outputs=False), simulated.map(jobs, order_outputs=False)
+    days = (30, 60, 90) if wait else (30,)
+    table = "real_cut_90.parquet" if wait else "real_cut.parquet"
+    jobs = [((c, n, s + (500000 if wait else 0)), days) for c, n, s in jobs]  # new random numbers for the second question
+    real = observed.starmap([(k, parts, days, table) for k in todo], order_outputs=False)
+    sims = simulated.starmap(jobs, order_outputs=False)
     result = dict(sims=pd.DataFrame([r for x in sims for r in x]), real=pd.DataFrame([r for x in real for r in x]))
     Path(out).write_bytes(pickle.dumps(result))
     print({k: len(v) for k, v in result.items()}, round(time.time() - t0), "s")

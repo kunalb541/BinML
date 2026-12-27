@@ -26,3 +26,38 @@ transient's host, because without a host the fit would reject them for a reason 
 The networks of the third test in `real_stars_protocol.md` stay frozen, and so does that test. A rule that passes here needs its own test on new sky.
 
 **Known bias.** The simulated lenses follow the same formula that is fitted, so the share of them that survives is an upper limit.
+
+## Result (27 December 2026): not worth a sealed test
+
+All three conditions fail. 14,200 new simulations (3,600 lenses) and 4,008 real objects, of which 241 are transients. Scores of the 4,270 real objects agree with
+those stored in the second test. Numbers are in `results_lens_fit.json`.
+
+| Flagged at the 1% cut | Live | Retrained | Retrained with the full rule |
+|---|---|---|---|
+| Simulated lenses | 28.3% | 82.3% | 38.4% (-1.4 to +16.1 against live) |
+| Simulated, not lenses | 0.7% | 1.4% | 4.4% (+1.4 to +4.5) |
+| Real transients | 0.0% | 3.7% | 5.4% (+2.7 to +6.6) |
+
+**Why.** A first month rarely holds enough points. The rule rejects 62% of the simulated lenses, mostly because a line or a constant does as well. It then has to
+lower the network's cut to reach 1% of the real objects again, which lets other events in.
+
+**The false lenses really look like lenses.** A single lens fits 93% of the 146 simulated other events that the retrained networks flag, and all 9 real transients.
+Within 30 days neither a stricter fit nor a better rival model can tell them apart.
+
+**Seen afterwards, not a test.** Rejecting only what a lens cannot explain costs almost no lenses. For the live networks it lowers the flagged simulated other events
+from 0.70% to 0.27% at the 1% cut. For the retrained networks it changes little.
+
+# Follow-up: does waiting help?
+
+Written on 27 December 2026, after the result above and before any light curve longer than 30 days was fitted.
+
+**Idea.** A lens returns to its old brightness and stays there. Other events fade differently, repeat, or keep varying. So flag in the first month as before, and look
+again at 60 and at 90 days.
+
+**Rule.** An object flagged at 30 days by the retrained networks (1% cut of the table above, no rule) is dropped if a single lens no longer fits (p below 0.001 with
+1% extra error). Nothing else is used and nothing is tuned. Objects without a new detection after day 30 count as kept.
+
+**Data.** Same sky cells, new simulations that run for 90 days, and the same real objects with their later detections.
+
+**Useful** if at 90 days at least 80% of the flagged simulated lenses are kept, and at most half of the flagged simulated other events. Real objects are reported
+with their numbers. They are few, so they carry no condition.
