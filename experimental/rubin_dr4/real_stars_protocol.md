@@ -25,3 +25,30 @@ final test. Those stars are scored once, at the end. Choices (weights, caps, tre
 Gaia supplies most labels and some inputs. The same comparison is therefore repeated with all Gaia inputs hidden and
 reported next to the main one. The 12,661 frozen forward predictions are not opened. Some of those objects may be among
 the new stars, which must be checked before that test is used to judge this model.
+
+# Second test: a million simulated events for microlensing
+
+Added on 27 December 2026, before any of it was simulated and before the stars above had been downloaded.
+
+**Idea.** The run with 120,000 simulated events doubled the simulated lenses found, but it also flagged more real objects,
+and the gain was gone once the cut was set on real objects. Two things were missing: enough real objects that are not
+lenses, and enough different observing patterns. The new stars supply both.
+
+**Training.** About one million simulated events (lenses, and the other classes), with observing patterns taken from the
+open sky cells, plus the real objects of the open cells as "not a lens". The first 30 days after the first detection, at
+least 4 detections on 2 nights. The three networks behind the live model stay frozen, only a small part on top is trained.
+
+**Comparison.** The unchanged networks on the same light curves. Each method gets its own cut, set on real objects of open
+cells that were not used in training, at 1% and at 0.1% flagged. The result is then read on the sealed cells: simulated lenses made
+with sealed observing patterns, real objects, and simulated events that are not lenses.
+
+**A gain counts only if all of this holds at the 1% cut on the sealed cells:**
+
+1. More simulated lenses are found, with a 95% interval above zero (resampling sky cells).
+2. Real objects are not flagged more often than by the unchanged networks, within the 95% interval.
+3. Simulated events that are not lenses are not flagged more often either. Without this check a model could win by
+   learning to tell simulated from real light curves, which says nothing about lenses.
+
+There is still no confirmed lens with Rubin alerts in hand. Passing this test makes the part a candidate for the forward test
+in `lens_protocol.md`, not for the live site. If a small part on top is not enough, retraining whole networks on a rented
+GPU is a separate step, at most 3 USD.
