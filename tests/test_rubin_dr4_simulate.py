@@ -237,7 +237,8 @@ OPTIONS = dict(nodes=2, shards=5, scale=1.0, seed=1, minutes=30, role="role")
 
 def launch(f, tables, run="run-1", **other):
     f.started.clear()
-    return C.launch(f, f, f, "store", run, *tables, **{**OPTIONS, **other})
+    clouds = other.pop("clouds", [("us-east-1", f, f)])
+    return C.launch(f, clouds, "store", run, *tables, **{**OPTIONS, **other})
 
 
 def test_machines_always_switch_themselves_off(tables):
@@ -410,3 +411,27 @@ def test_selected_classes_are_part_of_the_simulation_identity(tables):
     for bad in ([], ['unknown'], ['EB', 'EB'], ['EB; false']):
         with pytest.raises(ValueError, match='distinct'):
             launch(Fake(), tables, classes=bad)
+
+
+def test_a_fleet_over_regions_gives_every_shard_to_one_machine(tables):
+    a, b = Fake(), Fake()
+    r = launch(a, tables, clouds=[("us-east-1", a, a), ("eu-north-1", b, b)], days=30)
+    scripts = [x["UserData"] for x in a.started + b.started]
+    shards = sorted(int(k) for x in scripts for k in re.search(r"for s in ([\d ]+);", x)[1].split())
+    assert b.started and len(r["launched"]) == len(scripts) and shards == list(range(5)) and r["unassigned"] == 0
+    assert all("--days 30.0 --out" in x and "AWS_DEFAULT_REGION=us-east-1" in x for x in scripts)
+    with pytest.raises(ValueError, match="other options"):
+        launch(a, tables)
+
+
+def test_thirty_day_window_comes_before_the_rule_about_real_changes():
+    t = 61100.0 + np.arange(0, 100, 2.0)
+    p = S.Pointing(t, np.full(50, "r"), np.ones(50), {"r": (60700.0, 60800.0)})
+    late = lambda times, b: np.where(times < 61000, 2000.0, np.where(times > 61140, 9000.0, 2000.0))
+    early = lambda times, b: np.where(times < 61000, 2000.0, 5000.0)
+    got = S.observe(p, early, np.random.default_rng(1), forced=False, days=30)
+    assert np.ptp(got[0]) <= 30 and got[4].all() and len(got[0]) == 16
+    whole = S.observe(p, early, np.random.default_rng(1), forced=False)
+    assert len(whole[0]) == 50
+    first = S.observe(p, late, np.random.default_rng(1), forced=False, days=30)
+    assert first is None or first[0][0] > 61100

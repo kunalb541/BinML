@@ -35,7 +35,8 @@ FOLDER = "rubin-dr4"
 REGION = "us-east-1"
 MACHINE = "c7i-flex.large"
 HOURLY = 0.10  # USD, above the on-demand price of the machine and its disk
-MAX_NODES = 4  # 2 cores each, the spot limit of a new account is 8
+MAX_NODES = 4  # per region, 2 cores each, the spot limit of a new account is 8 per region
+REGIONS = ("us-east-1", "us-east-2", "us-west-2", "eu-central-1", "eu-north-1", "ap-south-1", "ap-southeast-1", "ap-northeast-1", "ap-northeast-2")
 IMAGE = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
 PACKAGES = "numpy scipy pandas pyarrow astropy sncosmo VBBinaryLensing"
 
@@ -81,22 +82,24 @@ def selected_classes(classes) -> list[str] | None:
     return list(classes)
 
 
-def settings(visits: str, patches: str, shards: int, scale: float, seed: int, classes=None) -> dict:
+def settings(visits: str, patches: str, shards: int, scale: float, seed: int, classes=None, days=None) -> dict:
     """Everything that decides the content of the shards."""
     h = hashlib.sha256()
     for name, f in inputs(visits, patches).items():
         h.update(f"{name}:{hashlib.sha256(f.read_bytes()).hexdigest()};".encode())
-    return dict(shards=shards, scale=scale, seed=seed, inputs=h.hexdigest(), classes=selected_classes(classes))
+    return dict(shards=shards, scale=scale, seed=seed, inputs=h.hexdigest(), classes=selected_classes(classes), **({"days": days} if days else {}))
 
 
-def user_data(store: str, run: str, node: int, todo, shards: int, scale: float, seed: int, minutes: int, classes=None) -> str:
+def user_data(store: str, run: str, node: int, todo, shards: int, scale: float, seed: int, minutes: int, classes=None, days=None) -> str:
     """Start-up script of one machine. It always ends with a shutdown, which also deletes the machine."""
     chosen = selected_classes(classes)
     subset = " --classes " + shlex.join(chosen) if chosen else ""
+    subset += f" --days {float(days)}" if days else ""
     base = f"s3://{store}/{prefix(run)}"
     return f"""#!/bin/bash
 exec > /var/log/{FOLDER}.log 2>&1
 set -x
+export AWS_DEFAULT_REGION={REGION}
 ( sleep {minutes * 60}; shutdown -h now ) &
 finish() {{ aws s3 cp /var/log/{FOLDER}.log {base}/logs/node_{node}.log; shutdown -h now; }}
 trap finish EXIT
@@ -140,16 +143,17 @@ def machines(ec2, run: str) -> list:
     return [(i["InstanceId"], i["State"]["Name"]) for g in r["Reservations"] for i in g["Instances"]]
 
 
-def launch(s3, ec2, ssm, store: str, run: str, visits: str, patches: str, *, nodes: int, shards: int, scale: float, seed: int,
-           minutes: int, role: str, classes=None) -> dict:
+def launch(s3, clouds, store: str, run: str, visits: str, patches: str, *, nodes: int, shards: int, scale: float, seed: int,
+           minutes: int, role: str, classes=None, days=None) -> dict:
+    """`clouds` is a list of (region, ec2 client, ssm client). `nodes` machines start in each, and all write to one bucket."""
     classes = selected_classes(classes)
     if not 1 <= nodes <= MAX_NODES:
         raise ValueError(f"nodes must be 1 to {MAX_NODES}")
     if not 5 <= minutes <= 120:
         raise ValueError("minutes must be 5 to 120")
-    if machines(ec2, run):
+    if any(machines(ec2, run) for _, ec2, _ in clouds):
         raise RuntimeError("This run already has machines")
-    have, want, before = finished(s3, store, run), settings(visits, patches, shards, scale, seed, classes), saved_settings(s3, store, run)
+    have, want, before = finished(s3, store, run), settings(visits, patches, shards, scale, seed, classes, days), saved_settings(s3, store, run)
     if (have or before) and before != want:
         raise ValueError("This run was made with other options or other code. Choose a new run name")
     todo = [k for k in range(shards) if shard_name(k) not in have]
@@ -157,23 +161,28 @@ def launch(s3, ec2, ssm, store: str, run: str, visits: str, patches: str, *, nod
         return dict(launched=[], missing=0, ceiling_usd=0.0)
     s3.put_object(Bucket=store, Key=f"{prefix(run)}/settings.json", Body=json.dumps(want).encode())
     s3.put_object(Bucket=store, Key=f"{prefix(run)}/code.tgz", Body=bundle(visits, patches))
-    image = ssm.get_parameter(Name=IMAGE)["Parameter"]["Value"]
-    ids, problem = [], None
-    for node in range(min(nodes, len(todo))):
-        try:
-            r = ec2.run_instances(
-                ImageId=image, InstanceType=MACHINE, MinCount=1, MaxCount=1, IamInstanceProfile=dict(Name=role),
-                InstanceInitiatedShutdownBehavior="terminate", MetadataOptions=dict(HttpTokens="required"),
-                InstanceMarketOptions=dict(MarketType="spot", SpotOptions=dict(SpotInstanceType="one-time", InstanceInterruptionBehavior="terminate")),
-                BlockDeviceMappings=[dict(DeviceName="/dev/xvda", Ebs=dict(VolumeSize=16, VolumeType="gp3", DeleteOnTermination=True))],
-                TagSpecifications=[dict(ResourceType="instance", Tags=[dict(Key="Name", Value=f"{FOLDER}-{run}-{node}"),
-                                                                       dict(Key="Project", Value=FOLDER), dict(Key="Run", Value=run)])],
-                UserData=user_data(store, run, node, todo[node::nodes], shards, scale, seed, minutes, classes))
-        except Exception as e:  # no capacity or the spot limit. The machines that did start go on, so report them
-            problem = f"{type(e).__name__}: {e}"
-            break
-        ids.append(r["Instances"][0]["InstanceId"])
-    return dict(launched=ids, missing=len(todo), ceiling_usd=round(len(ids) * minutes / 60 * HOURLY, 2), problem=problem)
+    total = min(nodes * len(clouds), len(todo))
+    ids, problems = [], []
+    for region, ec2, ssm in clouds:
+        for _ in range(nodes):
+            node = len(ids)  # counts machines that did start, so that a failed start leaves its shards to the next one
+            if node >= total:
+                break
+            try:
+                r = ec2.run_instances(
+                    ImageId=ssm.get_parameter(Name=IMAGE)["Parameter"]["Value"], InstanceType=MACHINE, MinCount=1, MaxCount=1,
+                    IamInstanceProfile=dict(Name=role), InstanceInitiatedShutdownBehavior="terminate", MetadataOptions=dict(HttpTokens="required"),
+                    InstanceMarketOptions=dict(MarketType="spot", SpotOptions=dict(SpotInstanceType="one-time", InstanceInterruptionBehavior="terminate")),
+                    BlockDeviceMappings=[dict(DeviceName="/dev/xvda", Ebs=dict(VolumeSize=16, VolumeType="gp3", DeleteOnTermination=True))],
+                    TagSpecifications=[dict(ResourceType="instance", Tags=[dict(Key="Name", Value=f"{FOLDER}-{run}-{node}"),
+                                                                           dict(Key="Project", Value=FOLDER), dict(Key="Run", Value=run)])],
+                    UserData=user_data(store, run, node, todo[node::total], shards, scale, seed, minutes, classes, days))
+            except Exception as e:  # no capacity or the spot limit in this region. The others go on
+                problems.append(f"{region} {type(e).__name__}: {e}")
+                break
+            ids.append(r["Instances"][0]["InstanceId"])
+    return dict(launched=ids, missing=len(todo), unassigned=sum(len(todo[k::total]) for k in range(len(ids), total)),
+                ceiling_usd=round(len(ids) * minutes / 60 * HOURLY, 2), problem="; ".join(problems) or None)
 
 
 def links(s3, store: str, run: str, hours: float = 6) -> list:
@@ -198,7 +207,9 @@ def main(argv=None):
     a.add_argument("--run", required=True)
     a.add_argument("--visits")
     a.add_argument("--patches")
-    a.add_argument("--nodes", type=int, default=4)
+    a.add_argument("--nodes", type=int, default=4, help="machines per region")
+    a.add_argument("--regions", nargs="+", default=[REGION], choices=REGIONS, help="spread the machines over these regions")
+    a.add_argument("--days", type=float, help="end each light curve this long after its first detection")
     a.add_argument("--shards", type=int, default=16)
     a.add_argument("--scale", type=float, default=2.0, help="1 is about 57,000 objects")
     a.add_argument("--classes", nargs="+", help="simulate only these classes, in the given order")
@@ -210,17 +221,19 @@ def main(argv=None):
     o = a.parse_args(argv)
     import boto3
 
-    s3, ec2, ssm = (boto3.client(k, region_name=REGION) for k in ("s3", "ec2", "ssm"))
+    s3 = boto3.client("s3", region_name=REGION)
+    regions = REGIONS if o.action != "launch" else o.regions
+    clouds = [(r, boto3.client("ec2", region_name=r), boto3.client("ssm", region_name=r)) for r in regions]
     store = bucket()
     if o.action == "launch":
-        r = launch(s3, ec2, ssm, store, o.run, o.visits, o.patches, nodes=o.nodes, shards=o.shards, scale=o.scale, seed=o.seed,
-                   minutes=o.minutes, role=o.role, classes=o.classes)
+        r = launch(s3, clouds, store, o.run, o.visits, o.patches, nodes=o.nodes, shards=o.shards, scale=o.scale, seed=o.seed,
+                   minutes=o.minutes, role=o.role, classes=o.classes, days=o.days)
         print(json.dumps(r))
         if r.get("problem"):
             raise SystemExit(1)
     elif o.action == "status":
         have = finished(s3, store, o.run)
-        print(json.dumps(dict(shards=len(have), megabytes=round(sum(have.values()) / 1e6), machines=[s for _, s in machines(ec2, o.run)])))
+        print(json.dumps(dict(shards=len(have), megabytes=round(sum(have.values()) / 1e6), machines=[s for _, ec2, _ in clouds for _, s in machines(ec2, o.run)])))
     elif o.action == "links":
         found, out = links(s3, store, o.run, o.hours), Path(o.out).expanduser()
         out.touch(mode=0o600)
@@ -230,7 +243,7 @@ def main(argv=None):
         if boto3.Session().get_credentials().token:
             print("These links end with your AWS login, within 15 minutes after `aws login`. Start the training now.", file=sys.stderr)
     else:
-        print(json.dumps(dict(stopped=len(stop(ec2, o.run)))))
+        print(json.dumps(dict(stopped=sum(len(stop(ec2, o.run)) for _, ec2, _ in clouds))))
 
 
 if __name__ == "__main__":

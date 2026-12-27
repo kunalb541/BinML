@@ -76,13 +76,14 @@ def alert_probability(change, err, reference, mjd):
 
 
 def observe(p: Pointing, flux, rng, *, threshold: float = 5.0, floor: float = 0.005,
-            forced: bool = True, empirical_alerts: bool = False):
+            forced: bool = True, empirical_alerts: bool = False, days: float | None = None):
     """Difference photometry of an object whose total flux is `flux(times, band)`.
 
     Returns times, bands, difference flux, reported error and detection flag, or None without a detection.
     The low-level default isolates the photometric threshold. Shard generation enables empirical acceptance.
     `floor` is a flux-proportional error that the pipeline does not report, as in real light curves. It makes bright
     constant stars look variable, so at least half of the detections must come from a real change.
+    `days` keeps only that long after the first detection, before the rule about real changes is applied.
     """
     total = np.zeros(len(p.t))
     base = np.zeros(len(p.t))
@@ -100,6 +101,9 @@ def observe(p: Pointing, flux, rng, *, threshold: float = 5.0, floor: float = 0.
     seen = good & (np.abs(d) >= threshold * err)
     if empirical_alerts:
         seen &= rng.random(len(d)) < alert_probability(d, err, base, p.t)
+    if days is not None and seen.any():
+        good &= p.t <= p.t[np.argmax(seen)] + days
+        seen &= good
     changed = seen & (np.abs(total - base) >= 3 * err)
     if not seen.any() or changed.sum() < 0.5 * seen.sum():
         return None
@@ -491,9 +495,13 @@ def load_pointings(path: str):
     return list(names), out, 0.5 * w / w.sum() + 0.5 / len(w)
 
 
-def simulate(label: str, count: int, pointings, weight, rng, *, min_detections: int = 3, max_tries: int = 200):
+def simulate(label: str, count: int, pointings, weight, rng, *, min_detections: int = 3, max_tries: int = 200, days: float | None = None):
     """`count` detected objects of one class. Each has at least `min_detections` detections and 4 points. A binary
-    lens counts only when its second lens is visible, because otherwise it looks like a single lens."""
+    lens counts only when its second lens is visible, because otherwise it looks like a single lens.
+
+    With `days` the light curve ends that long after the first detection, holds detections only, and needs 4 of them
+    on 2 nights. Then every detected binary lens counts, whether or not its second lens shows: use it as a lens, not as
+    an example of a binary."""
     make = make_generator(label)
     out, tries = [], 0
     while len(out) < count and tries < count * max_tries:
@@ -501,10 +509,12 @@ def simulate(label: str, count: int, pointings, weight, rng, *, min_detections: 
         where = int(rng.choice(len(pointings), p=weight))
         p = pointings[where]
         name, flux, info = make(p, rng)
-        curve = observe(p, flux, rng, empirical_alerts=True)
+        curve = observe(p, flux, rng, empirical_alerts=True, forced=days is None, days=days)
         if curve is None or curve[4].sum() < min_detections or len(curve[0]) < 4:
             continue
-        if name == "uLens-Binary" and second_lens_excess(curve, flux, info) < SECOND_LENS:
+        if days is not None and len(np.unique(np.floor(curve[0] - 0.5))) < 2:
+            continue
+        if days is None and name == "uLens-Binary" and second_lens_excess(curve, flux, info) < SECOND_LENS:
             continue
         out.append((name, curve, dict(info, pointing=where)))
     return out, tries
