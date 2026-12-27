@@ -2753,7 +2753,24 @@ a.epoch-stamp-frame[href]:hover {
   font-variant-numeric: tabular-nums;
   margin: 4px 0 8px;
 }
-#lsstEpochSlider { width: 100%; margin: 0; min-height: 36px; accent-color: var(--c-pspl); cursor: pointer; }
+#lsstEpochSlider {
+  width: 100%;
+  margin: 0;
+  min-height: 36px;
+  background: linear-gradient(var(--border-hi), var(--border-hi)) center / 100% 3px no-repeat;
+}
+#lsstEpochSlider::-webkit-slider-thumb {
+  width: 16px;
+  height: 16px;
+  background: var(--c-pspl);
+}
+#lsstEpochSlider::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  background: var(--c-pspl);
+  border: 2px solid var(--bg);
+  border-radius: 50%;
+}
 #lsstEpochInput {
   min-width: 0;
   width: 100%;
