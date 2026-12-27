@@ -81,3 +81,30 @@ for the whole networks retrained. Means of three networks, 4,000 steps. 95% inte
   names the 1% cut, so this does not count as a pass. It is a reason for a new test on other sky cells.
 - The training used 127 of 128 simulated files and the sealed check 5 of 6, because one never finished and one finished too late. The sealed
   simulations cover 14 sky cells. No confirmed lens was involved: the lenses are simulated on both sides.
+
+# Third test: the same networks at a stricter cut, on new sky
+
+Written on 27 December 2026, after the second test failed and before any data for this one exists. The 0.1% cut was picked because it
+looked good in the second test, so that result cannot confirm it.
+
+**Not possible yet.** 30 sky cells hold known variables with Rubin alerts that no earlier step used. Of the 58 objects there with a stored light
+curve, none has 4 detections on 2 nights within 30 days. New simulations alone would not test real false alarms.
+
+**Fixed now.** The three wholly retrained networks of the second test, without further training, against the unchanged ones. The score is the
+mean lens log-odds. The cuts were set on 4,008 real objects of open cells at 0.1%: 1.269193 unchanged, 4.420043 retrained.
+
+**When.** Once cells outside the list below hold at least 3,000 labelled real objects that are not lenses, in at least 10 cells, each with 4
+detections on 2 nights in its first 30 days. Simulated events then use the observing patterns of those cells only. Everything is scored once.
+
+**Pass** only if all of this holds, with 95% intervals from resampling sky cells:
+
+1. More simulated lenses are found, interval above zero.
+2. Real objects are not flagged more often: the interval of the change must not lie above zero, and the share itself is at most 0.2%.
+3. The same for simulated events that are not lenses, with the interval of the change not above zero.
+4. The share of real transients flagged is reported on its own, whatever the outcome.
+
+A pass leads to `lens_protocol.md`, not to the live site.
+
+**Files** (SHA-256, kept outside the repository): `lens_s1.pkl` `b41a25471cd0e8436daa9850c7eb110b63f8eb747b81d48d39883c92207a56df`; `lens_s2.pkl` `26c9e7a6b374bcb982898a21ab8d3a2b8c54cabd3a31d7ca1c0ffb33b314593f`; `lens_s3.pkl` `d8853429576cf7d71836d362a1facb879a1b9aaafd7f6591f0f3ae6a66e86246`.
+
+**Cells already used:** 1_1, 2_2, 2_3, 2_4, 2_5, 3_2, 3_3, 3_4, 3_5, 3_6, 4_15, 4_16, 4_3, 4_5, 4_6, 4_7, 4_8, 5_18, 5_20, 6_22, 6_23, 6_25, 6_26, 6_27, 6_28, 6_29, 6_30, 7_20, 7_21, 7_23, 7_24, 7_25, 7_27, 7_28, 7_29, 7_30, 7_31, 7_32, 7_33, 7_34, 8_0, 8_20, 8_21, 8_30, 8_31, 8_32, 8_33, 8_34, 8_35, 9_33, 9_34, 9_35, COSMOS, ECDFS, EDFS, ELAIS-S1, M49, XMM-LSS.
