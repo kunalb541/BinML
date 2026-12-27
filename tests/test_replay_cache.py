@@ -286,3 +286,145 @@ def test_dashboard_priority_and_browser_finish_supersedes_worker(tmp_path):
         assert replay_queue.status(tmp_path)["states"] == {"pending": 2, "ready": 1}
         assert not archive.db.execute("SELECT * FROM parts").fetchall()
         assert archive.next_job(2, False)["oid"] == "old"
+
+
+def test_arrivals_include_updates_and_do_not_advance_past_a_failed_batch(tmp_path, monkeypatch):
+    source = fake_store([OID, "old"])
+    source.db.execute("ALTER TABLE lsst_alerts ADD COLUMN latest_mjd REAL")
+    source.db.execute("CREATE INDEX idx_lsst_latest_mjd ON lsst_alerts(latest_mjd DESC)")
+    with closing(replay_cache.ReplayArchive(tmp_path, "m")) as archive:
+        assert not archive.discover_arrivals(source)
+        asyncio.run(archive.scan(source))
+        original = archive.next_job(2, False)
+        before = archive.db.execute("SELECT * FROM scans").fetchone()
+        source.db.execute("DELETE FROM lsst_alerts WHERE dia_object_id='old'")
+        source.db.execute("UPDATE lsst_alerts SET latest_mjd=62000,lc_blob=X'03'")
+        source.db.executemany("INSERT INTO lsst_alerts(rowid,dia_object_id,lc_blob,n_valid_obs,"
+                              "n_dia_sources,latest_mjd) VALUES(?,?,X'00',1,1,61000)",
+                              [(i+3, str(i)) for i in range(513)])
+        with monkeypatch.context() as m:
+            def blocked(*args):
+                raise sqlite3.OperationalError("database is locked")
+            m.setattr(archive, "_discover", blocked)
+            with pytest.raises(sqlite3.OperationalError):
+                archive.discover_arrivals(source)
+        assert archive.discover_arrivals(source)
+        assert archive.next_job(2, True)["source"] != original["source"]
+        assert archive.next_job(0, True)["urgent"]
+        assert not archive.discover_arrivals(source)
+        assert replay_queue.status(tmp_path)["total"] == 515
+        assert archive.db.execute("SELECT * FROM scans").fetchone() == before
+        asyncio.run(archive.scan(source))
+        assert replay_queue.status(tmp_path)["total"] == 514
+        # A repair older than the most recent 512 is still noticed on a stale cursor.
+        job = archive.next_job(2, True)
+        source.db.execute("UPDATE lsst_alerts SET latest_mjd=60000,lc_blob=X'07' WHERE dia_object_id=?", (OID,))
+        archive.retry(job, source)
+        current = archive.next_job(2, True)
+        assert current["source"] != job["source"] and current["attempts"] == 0
+
+
+def test_lane_budget_shares_service_time_and_lends_idle_capacity():
+    budget = replay_queue._LaneBudget()
+    costs = [0., 0., 0.]
+    active = {0, 1, 2}
+    archive = SimpleNamespace(next_job=lambda lane, priority: (lane, priority) if lane in active else None)
+    last = [1, 1, 1]
+    while sum(costs) < 400:
+        lane, (_, urgent) = budget.choose(archive)
+        assert last[lane] != urgent
+        last[lane] = urgent
+        duration = (.01, .5, 8.)[lane]
+        budget.charge(lane, duration)
+        costs[lane] += duration
+    assert [t / sum(costs) for t in costs] == pytest.approx(budget.weights, abs=.02)
+    active.clear()
+    assert budget.choose(archive) is None
+    active.add(2)
+    for _ in range(30):
+        assert budget.choose(archive)[0] == 2
+        budget.charge(2, 8.)
+    active.add(0)
+    assert budget.choose(archive)[0] == 0
+
+
+def put_photometry(source, phot):
+    from broker.lsst_db import _compress_json
+    n = len(phot["mjd"])
+    source.db.execute("UPDATE lsst_alerts SET ra_deg=NULL,dec_deg=NULL,lc_blob=?,"
+                      "n_valid_obs=?,n_dia_sources=?", (_compress_json(phot), n, n))
+    source.db.commit()
+
+
+def test_shortcut_requires_v2_and_a_flat_decision_for_every_prefix(tmp_path):
+    from broker.replay_reuse import short_flat
+    from pipeline.lsst.features_lsst_v2 import assess_lsst_detectability
+    import numpy as np
+
+    phot = dict(photometry(3), mjd=[60002, 60001, 60001], detected=[True] * 3,
+                flux_fluxcal=[.5, .1, .2], point_dia_object_id=[OID] * 3)
+    source = fake_store([OID])
+    put_photometry(source, phot)
+    with closing(replay_cache.ReplayArchive(tmp_path, "m")) as plain:
+        asyncio.run(plain.scan(source))
+        assert plain.prepared_part(source, plain.next_job(0, False)) is None
+    with closing(replay_cache.ReplayArchive(tmp_path, replay_cache._V2Key("m"))) as archive:
+        asyncio.run(archive.scan(source))
+        job = archive.next_job(0, False)
+        part = archive.prepared_part(source, job)
+        assert [p["n_obs"] for p in part["points"]] == [2, 3]
+        gate = assess_lsst_detectability(np.array([60001., 60001., 60002.]), np.ones(3, dtype=int),
+                                         np.array([.1, .2, .5]), np.ones(3), np.ones(3, dtype=bool))
+        assert part["points"][-1]["top_prob"] == round(gate["p_flat"], 5)
+        assert all(p["is_flat"] for p in part["points"])
+        archive.record(source, job, part, lsst_api._join_replay_pages)
+        assert archive.load(OID, part["revision"], [60001., 60002.], "fresh")
+        for changes in (dict(point_dia_object_id=[OID, "42", OID]), dict(detected=[True]),
+                        dict(mjd=[60061, 60001, 60001]), dict(flux_fluxcal=[1., 500., -500.]),
+                        dict(flux_err_fluxcal=[1., 0., 1.])):
+            put_photometry(source, dict(phot, **changes))
+            assert short_flat(replay_queue.snapshot(source, OID)) is None
+            assert archive.prepared_part(source, job) is None
+
+
+def test_append_reuses_only_compatible_pages_and_matches_cold_replay(tmp_path, monkeypatch):
+    model = replay_cache._V2Key("m")
+    source = fake_store([OID])
+    phot = dict(photometry(1828), detected=[True] * 1828)
+    with server(tmp_path, monkeypatch, phot, [], model=model) as client:
+        fill(client)
+    phot = dict(photometry(1829), detected=[True] * 1829)
+    put_photometry(source, phot)
+    root = tmp_path / "charts"
+    calls = []
+    with closing(replay_cache.ReplayArchive(root, model)) as archive:
+        asyncio.run(archive.scan(source))
+        with server(tmp_path, monkeypatch, phot, calls, model=model) as client:
+            reused = 0
+            while (job := archive.next_job(2, False)):
+                part = archive.prepared_part(source, job)
+                if part is None:
+                    params = FIRST if not job["page"] else dict(page=job["page"], progressive=True,
+                                                                revision=job["revision"])
+                    part = client.get(URL, params=params).raise_for_status().json()
+                else:
+                    assert job["page"] > 0
+                    reused += len(part["points"])
+                    # Even a repair that keeps the number and dates of visits must force fresh scores.
+                    edited = dict(phot, flux_fluxcal=[2.] + [5.] * 1828)
+                    put_photometry(source, edited)
+                    row = replay_queue.snapshot(source, OID)
+                    updated = dict(job, source=replay_queue._source(row, model))
+                    assert archive.prepared_part(source, updated) is None
+                    put_photometry(source, phot)
+                archive.record(source, job, part, lsst_api._join_replay_pages)
+            assert reused > 1700 and reused + len(calls) == 1829
+            result = client.get(URL, params=FIRST).raise_for_status().json()
+    cold = tmp_path / "cold"
+    cold.mkdir()
+    with server(cold, monkeypatch, phot, [], model=model) as client:
+        fill(client)
+        reference = client.get(URL, params=FIRST).raise_for_status().json()
+    result.pop("replay_scope")
+    reference.pop("replay_scope")
+    assert result == reference

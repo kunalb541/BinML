@@ -73,6 +73,8 @@ class ReplayQueue:
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.model = model
         self._largest = ()
+        self._high_water = None
+        self._generation = None
         self.lock = threading.RLock()
         self.db = sqlite3.connect(self.directory / "plots.sqlite", check_same_thread=False, timeout=5)
         self.db.row_factory = sqlite3.Row
@@ -153,9 +155,40 @@ class ReplayQueue:
                         heapq.heappushpop(largest, entry)
             cursor = rows[-1]["rowid"]
             await asyncio.sleep(rest(start, share))
+        start = clocks()
         await asyncio.to_thread(self._finish_scan, generation)
+        await asyncio.sleep(rest(start, share))
         with self.lock:
             self._largest = tuple(oid for _, oid in sorted(largest, reverse=True))
+
+        self._generation, self._high_water = generation, hi or 0
+
+    def discover_arrivals(self, store):
+        """Read just the next bounded slice of inserts between full reconciliations.
+
+        Only the consumer advances this in-memory cursor. It is deliberately
+        forgotten on restart. Never prune or change the full scan timestamp here.
+        """
+        if self._generation is None:
+            return False
+        def changes(db):
+            inserts = db.execute(
+                f"SELECT {_COLUMNS} FROM lsst_alerts WHERE rowid>? ORDER BY rowid LIMIT 512",
+                (self._high_water,)).fetchall()
+            # An UPSERT can add measurements without changing rowid. Bound the
+            # second read by idx_lsst_latest_mjd, including at a shared epoch.
+            recent = db.execute(
+                f"SELECT {_COLUMNS} FROM lsst_alerts WHERE latest_mjd IS NOT NULL "
+                "ORDER BY latest_mjd DESC,rowid LIMIT 512").fetchall()
+            return inserts, recent
+
+        inserts, recent = store._exec_read(changes)
+        rows = inserts + [r for r in recent if r["rowid"] <= self._high_water]
+        if rows:
+            self._discover(rows, self._generation, 1)
+        if inserts:
+            self._high_water = inserts[-1]["rowid"]
+        return len(inserts) == 512
 
     def _finish_scan(self, generation):
         with self.lock, self.db:
@@ -213,7 +246,14 @@ class ReplayQueue:
                 return next((candidates[k] for k in self._largest if k in candidates), job)
             return job
 
-    def retry(self, job):
+    def retry(self, job, store=None):
+        # A correction can invalidate a cursor before the API returns a
+        # page. Schedule the changed input immediately, even on an old night.
+        if store is not None and self._generation is not None:
+            row = snapshot(store, job["oid"])
+            if row is not None and _source(row, self.model) != job["source"]:
+                self._discover([row], self._generation, 1)
+                return
         with self.lock, self.db:
             if self.db.execute("""UPDATE jobs SET state='retry', attempts=attempts+1, due=?,
                     page=0,revision=NULL,epochs=0 WHERE oid=? AND source=? AND page=? AND state IN ('pending','retry')""",
@@ -226,7 +266,7 @@ class ReplayQueue:
         row = snapshot(store, oid)
         if row is None or _source(row, self.model) != job["source"]:
             # Never attach an old result to a newer observation or repaired association.
-            self.retry(job)
+            self.retry(job, store)
             return
         if part["dia_object_id"] != oid:
             raise ValueError("Wrong replay object")
@@ -269,10 +309,39 @@ class ReplayQueue:
             self.db.execute("DELETE FROM parts WHERE oid=?", (oid,))
 
 
+class _LaneBudget:
+    """Share service time across busy lanes, without counting a lane's sleeps."""
+
+    # New objects are predominantly short. Let long histories borrow all
+    # unused time but guarantee them a majority even under sustained arrivals.
+    weights = (0.25, 0.10, 0.65)
+
+    def __init__(self):
+        self.cost = [0.0] * 3
+        self.turns = [0] * 3
+
+    def choose(self, archive):
+        idle = []
+        for lane in sorted(range(3), key=self.cost.__getitem__):
+            job = archive.next_job(lane, self.turns[lane] % 2)
+            if job is not None:
+                for empty in idle:
+                    self.cost[empty] = self.cost[lane]
+                self.turns[lane] += 1
+                return lane, job
+            idle.append(lane)
+        self.cost[:] = [0.0] * 3
+        return None
+
+    def charge(self, lane, elapsed):
+        self.cost[lane] += max(0.0001, elapsed) / self.weights[lane]
+
+
 async def backfill(archive, store, fetch, join):
-    """Stay below a small share of one CPU. Rotate short, medium and long queues after each slice."""
-    next_scan = 0
-    turns = [0, 0, 0]
+    """Alternate due queues by actual service cost. Preserve the oldest turn within each."""
+    next_scan = next_arrivals = 0
+    budget = _LaneBudget()
+    shortcut = getattr(archive, "prepared_part", None)
     share = cpu_share()
     while True:
         try:
@@ -282,28 +351,35 @@ async def backfill(archive, store, fetch, join):
                 continue
             if time.monotonic() >= next_scan:
                 await archive.scan(store)
-                next_scan = time.monotonic() + 300
-            worked = False
-            for lane in range(3):
-                until = time.monotonic() + 4
-                while time.monotonic() < until:
-                    # Reserve every other turn for the oldest outstanding work.
-                    job = await asyncio.to_thread(archive.next_job, lane, turns[lane] % 2)
-                    if job is None:
-                        break
-                    worked = True
-                    turns[lane] += 1
-                    start = clocks()
-                    try:
-                        part = await fetch(job["oid"], job["page"], job["revision"])
-                        await asyncio.to_thread(archive.record, store, job, part, join)
-                    except Exception:
-                        await asyncio.to_thread(archive.retry, job)
-                        log.warning("Deferred a Rubin replay page", exc_info=True)
-                    # The queue may take days to empty. Without this rest it drains the host's burst credit.
-                    await asyncio.sleep(rest(start, share))
-            if not worked:
+                # In-place fixes, reused rowids and deletions still need the
+                # independent source digest and a complete high-water scan.
+                next_scan = time.monotonic() + 1800
+                next_arrivals = time.monotonic() + 15
+            if time.monotonic() >= next_arrivals:
+                start = clocks()
+                more = await asyncio.to_thread(archive.discover_arrivals, store)
+                next_arrivals = time.monotonic() + (1 if more else 15)
+                await asyncio.sleep(rest(start, share))
+
+            start = clocks()
+            selected = await asyncio.to_thread(budget.choose, archive)
+            if selected is None:
                 await asyncio.sleep(5)
+                continue
+            lane, job = selected
+            try:
+                part = None
+                if shortcut is not None:
+                    part = await asyncio.to_thread(shortcut, store, job)
+                if part is None:
+                    part = await fetch(job["oid"], job["page"], job["revision"])
+                await asyncio.to_thread(archive.record, store, job, part, join)
+            except Exception:
+                await asyncio.to_thread(archive.retry, job, store)
+                log.warning("Deferred a Rubin replay page", exc_info=True)
+            # Include selection, validation and checkpoint I/O in the charge.
+            budget.charge(lane, time.monotonic() - start[0])
+            await asyncio.sleep(rest(start, share))
         except Exception:
             log.warning("Retrying Rubin replay backfill", exc_info=True)
             await asyncio.sleep(30)
