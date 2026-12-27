@@ -34,14 +34,14 @@ def encode(curve, abs_b_deg: float) -> dict:
 
 
 def run_class(job) -> tuple[list, list, int]:
-    label, count, seed, visits, patches = job
+    label, count, seed, visits, patches, days = job
     import pandas as pd
 
     names, pointings, weight = S.load_pointings(visits)
     pos = pd.read_parquet(patches).reindex(names)
     lat = np.array([abs(_ra_dec_to_galactic_deg(r, d)[1]) for r, d in zip(pos.ra, pos.dec)])
     rng = np.random.default_rng(np.random.SeedSequence(seed))
-    rows, tries = S.simulate(label, count, pointings, weight, rng)
+    rows, tries = S.simulate(label, count, pointings, weight, rng, days=days)
     tokens = [encode(curve, lat[info["pointing"]]) for _, curve, info in rows]
     return tokens, [dict(label=name, **{k: _plain(v) for k, v in info.items()}) for name, _, info in rows], tries
 
@@ -50,13 +50,13 @@ def _plain(v):
     return v.item() if hasattr(v, "item") else v
 
 
-def make(visits: str, patches: str, shard: int, shards: int, scale: float, seed: int, workers: int, out: str, classes=None) -> dict:
+def make(visits: str, patches: str, shard: int, shards: int, scale: float, seed: int, workers: int, out: str, classes=None, days=None) -> dict:
     if not 0 <= shard < shards:
         raise ValueError("shard must be in [0, shards)")
     t0 = time.time()
     labels = list(classes or S.COUNTS)
     order = list(S.COUNTS)
-    jobs = [(c, math.ceil(S.COUNTS[c] * scale / shards), (seed, shards, shard, order.index(c)), visits, patches) for c in labels]
+    jobs = [(c, math.ceil(S.COUNTS[c] * scale / shards), (seed, shards, shard, order.index(c)), visits, patches, days) for c in labels]
     jobs.sort(key=lambda j: j[0] not in S.SLOW)  # spectral templates first, so that no worker is left waiting for them
     if workers > 1:
         if set(labels) & set(S.TEMPLATED):
@@ -90,5 +90,6 @@ if __name__ == "__main__":
     a.add_argument("--seed", type=int, default=11)
     a.add_argument("--workers", type=int, default=1)
     a.add_argument("--classes", nargs="*")
+    a.add_argument("--days", type=float, help="keep only this long after the first detection, detections only")
     a.add_argument("--out", required=True)
     print(json.dumps(make(**vars(a.parse_args()))))

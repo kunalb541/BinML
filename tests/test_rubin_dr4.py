@@ -28,7 +28,7 @@ def points(oid, t, flux, err=100.0, **extra):
 
 def gaia(ids, **over):
     base = dict(sep=0.1, parallax=0.0, parallax_error=0.2, pmra=0.0, pmra_error=0.2, pmdec=0.0, pmdec_error=0.2,
-                phot_variable_best_class=None, classprob_dsc_combmod_quasar=0.0)
+                phot_variable_best_class=None, classprob_dsc_combmod_quasar=0.0, ruwe=1.0, phot_g_n_obs=100.0, phot_g_mean_flux_over_error=100.0)
     d = pd.DataFrame({k: [v] * len(ids) for k, v in base.items()}, index=ids)
     for k, v in over.items():
         d[k] = v
@@ -207,6 +207,12 @@ def test_gaia_values_are_blank_beyond_the_match_radius():
     x = M.gaia_features(g)
     assert x.loc["near"].notna().all() and x.loc["far"].isna().all()
     assert x.loc["near", "g_abs"] == pytest.approx(18 + 5 * np.log10(2) - 10)
+
+
+def test_gaia_scatter_is_the_spread_of_single_measurements():
+    g = gaia(["star", "no error"], sep=0.1, phot_g_mean_mag=18.0, bp_rp=1.0, classprob_dsc_combmod_galaxy=0.0, phot_g_n_obs=400.0, phot_g_mean_flux_over_error=[200.0, 0.0])
+    x = M.gaia_features(g)
+    assert x.loc["star", "g_scatter"] == pytest.approx(-1) and np.isnan(x.loc["no error", "g_scatter"])
 
 
 def test_deferred_live_scores_become_missing_rows():
@@ -479,7 +485,7 @@ def light_curve(flux, science=0.0, template=0.0, **extra):
 
 
 STAR = dict(sep=0.2, parallax=4.0, parallax_error=0.1, pmra=60.0, pmra_error=0.1, pmdec=-20.0, pmdec_error=0.1, phot_g_mean_mag=17.5, bp_rp=1.6,
-            classprob_dsc_combmod_quasar=0.0, classprob_dsc_combmod_galaxy=0.0)
+            classprob_dsc_combmod_quasar=0.0, classprob_dsc_combmod_galaxy=0.0, ruwe=1.0, phot_g_n_obs=400, phot_g_mean_flux_over_error=4000.0)
 QUASAR = dict(STAR, parallax=0.0, pmra=0.0, pmdec=0.0, phot_g_mean_mag=20.0, bp_rp=0.6, classprob_dsc_combmod_quasar=1.0)
 RISING = light_curve(6000 * np.exp(-0.5 * ((np.arange(12) - 5) / 3.0) ** 2) + 900)
 SHIFTED = light_curve(150 * np.array([7.8, 5.0, -7.0, 4.8, -5.2, 5.5, 5.1, -6.0, 5.3, 4.9]), science=4e5, template=4e5,
@@ -496,8 +502,8 @@ SAYS_SNIA = {**{c: 0.02 for c in M.LIVE}, "SNIa": 0.62}
 
 @pytest.mark.parametrize("rows, gaia, category, guess, probability, answers", [
     (RISING, None, "Supernova", "SNIa", 0.5951968, 6),
-    (SHIFTED, STAR, "Residual", None, 0.5711073, 4),
-    (WAVERING, QUASAR, "AGN", None, 0.7883021, 5)])
+    (SHIFTED, STAR, "Residual", None, 0.5711073, 2),
+    (WAVERING, QUASAR, "AGN", None, 0.7846743, 5)])
 def test_the_shipped_model_gives_known_answers(rows, gaia, category, guess, probability, answers):
     """The live model says SNIa three times and is right once. Change these numbers only together with the model file."""
     r = shipped().score(SAYS_SNIA, rows, gaia)
@@ -617,3 +623,14 @@ def test_difference_resamples_whole_cells():
     d = difference(before, pd.Series([True] * 50 + [False] * 50), cells)
     assert d["points"] == 50 and d["interval"] == [0, 100]  # one cell gained everything, so the gain is uncertain
     assert difference(before, before, cells)["interval"] == [0, 0]
+
+
+def test_more_stars_teach_only_the_ranking_of_variables(fitted):
+    from experimental.rubin_dr4 import fit as F
+    A, model, x, gaia, net, labels, folds = fitted
+    pick = labels.cls.isin(["RRL", "EB"]).to_numpy()
+    more = dict(features=x[pick].rename(index=lambda i: "new" + i), gaia=gaia[pick].rename(index=lambda i: "new" + i),
+                labels=labels[pick].rename(index=lambda i: "new" + i))
+    again = F.fit(x, gaia, labels, net, folds, threads=1, more=more)
+    assert again["static"] == model["static"] and again["agn"] == model["agn"] and again["blend"] == model["blend"]
+    assert again["rows"]["rank"] == model["rows"]["rank"] + pick.sum() and again["rank"] != model["rank"]

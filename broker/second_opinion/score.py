@@ -21,7 +21,7 @@ from broker.second_opinion import trees as T
 from broker.second_opinion.features import object_features, physics_flags
 
 GAIA_COLUMNS = ("sep", "parallax", "parallax_error", "pmra", "pmra_error", "pmdec", "pmdec_error", "phot_g_mean_mag", "bp_rp",
-                "classprob_dsc_combmod_quasar", "classprob_dsc_combmod_galaxy")
+                "classprob_dsc_combmod_quasar", "classprob_dsc_combmod_galaxy", "ruwe", "phot_g_n_obs", "phot_g_mean_flux_over_error")
 SOURCE_COLUMNS = ("midpointMjdTai", "band", "psfFlux", "psfFluxErr", "scienceFlux", "templateFlux", "apFlux", "reliability", "isDipole",
                   "extendedness", "psfChi2", "psfNdata", "ixx", "iyy", "ixxPSF", "iyyPSF")
 MAY_BE_ABSENT = ("extendedness", "ixx", "iyy")  # Fink leaves a column out when Rubin never measured it for the object

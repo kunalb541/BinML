@@ -19,7 +19,8 @@ from .gaia_async import _ASYNC_URL, _JOB
 from .gaia_batch import _point
 
 COLUMNS = ("source_id", "ra", "dec", "parallax", "parallax_error", "pmra", "pmra_error", "pmdec", "pmdec_error",
-           "phot_g_mean_mag", "bp_rp", "classprob_dsc_combmod_quasar", "classprob_dsc_combmod_galaxy")
+           "phot_g_mean_mag", "bp_rp", "classprob_dsc_combmod_quasar", "classprob_dsc_combmod_galaxy",
+           "ruwe", "phot_g_n_obs", "phot_g_mean_flux_over_error")
 RADIUS = 1.5  # arcseconds searched. The scoring rule uses 0.7 arcseconds.
 LIMIT = 500
 MAX_AGE = 300.0
