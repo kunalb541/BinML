@@ -66,3 +66,18 @@ with sealed observing patterns, real objects, and simulated events that are not 
 There is still no confirmed lens with Rubin alerts in hand. Passing this test makes the part a candidate for the forward test
 in `lens_protocol.md`, not for the live site. If a small part on top is not enough, retraining whole networks on a rented
 GPU is a separate step, at most 3 USD.
+
+**Result (sealed cells opened once, 27 December 2026): not passed.** Condition 3 fails at the 1% cut, for the small part on top and
+for the whole networks retrained. Means of three networks, 4,000 steps. 95% intervals of the change are in brackets.
+
+| Flagged on sealed sky, 1% cut | Unchanged | Small part on top | Whole networks retrained |
+|---|---|---|---|
+| Simulated lenses (8,000) | 24.0% | 45.5% (+19.2 to +23.3) | 70.1% (+41.3 to +52.0) |
+| Real objects (6,377) | 1.99% | 1.60% (-1.01 to +0.01) | 1.33% (-1.40 to -0.09) |
+| Simulated events that are not lenses (48,000) | 1.12% | 1.43% (+0.18 to +0.54) | 2.13% (+0.64 to +1.66) |
+
+- Conditions 1 and 2 hold for both. Of 466 real sealed transients the retrained networks flag 2.4%, the unchanged ones 0.4%.
+- At the 0.1% cut simulated lenses rise from 14.8% to 28.4% and 47.2%, and neither false-alarm share rises measurably. The rule
+  names the 1% cut, so this does not count as a pass. It is a reason for a new test on other sky cells.
+- The training used 127 of 128 simulated files and the sealed check 5 of 6, because the last two finished too late. The sealed
+  simulations cover 14 sky cells. No confirmed lens was involved: the lenses are simulated on both sides.
