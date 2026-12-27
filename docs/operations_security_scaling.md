@@ -1,6 +1,6 @@
 # Operations, Security, Cost Ledger & Scaling Guide (`Bramhaand` · Rubin/LSST + Roman)
 
-The [Bramhaand dashboard](https://www.bramhaand.com) serves live Rubin alerts and a [Roman commissioning archive](roman_archive.md). The separate replay API serves 120 synthetic events. This runbook describes **broker v2.47.3 and dashboard v5.21.0 on 27 December 2026**. See the [streaming plan](../unified_streaming_plan.md) for the incident record, image validation and release history.
+The [Bramhaand dashboard](https://www.bramhaand.com) serves live Rubin alerts and a [Roman commissioning archive](roman_archive.md). The separate replay API serves 120 synthetic events. This runbook describes **broker v2.47.4 and dashboard v5.21.0 on 27 December 2026**. See the [streaming plan](../unified_streaming_plan.md) for the incident record, image validation and release history.
 
 ## Experimental Rubin check
 
@@ -22,7 +22,7 @@ df -h /srv/roman-binml/data
 
 | Signal | Interpretation and action |
 |---|---|
-| Release | Compare `broker_version` in health, readiness and status responses with `info.version` in `/openapi.json`. Expect `2.47.3` and image `roman-binml:v2.47.3` on both containers. |
+| Release | Compare `broker_version` in health, readiness and status responses with `info.version` in `/openapi.json`. Expect `2.47.4` and image `roman-binml:v2.47.4` on both containers. |
 | `/ready` and `online` | Readiness covers the web app and Roman database. Rubin `online` indicates that the scorer loaded. Check `load_error` and the shared model mount if it is false. |
 | `alerts.last_poll_utc` | The dashboard uses this timestamp for the last Rubin check. A recent poll can occur while a scheduled cycle is still running. |
 | `alerts.last_sync_cycle` | Compare `finished_utc`, `elapsed_seconds` and `errors` across cycles. The worker touches `/tmp/binml-lsst-cycle` after a completed cycle, even if a source failed. The worker health check allows 10 minutes for startup and checks for a completion within 15 minutes. For stale cycles inspect `docker logs --since 15m --tail 100 roman-binml-ingestor`. |
@@ -64,7 +64,7 @@ A previous connection leak exhausted file descriptors and filled the disk with r
 
 Version 2.43.2 adds a nullable `base_score_json` column to `lsst_alerts`. Start the web process first so it can complete this additive migration before the worker opens the database. Preserve the column and database when rolling back. Older software ignores this column and cannot keep the base scores current. Recheck any records written by an older worker before resuming refinement. Avoid bulk rescoring the live database from rounded curves. Keep the original scoring metadata and a verified backup.
 
-The host runs Docker directly. [Lightsail Compose settings](../deploy/lightsail-streaming.yml) describe the deployed layout. Both containers use `roman-binml:v2.47.3` and the existing `/srv/roman-binml/data:/data` mount. The generic Compose file uses a different volume.
+The host runs Docker directly. [Lightsail Compose settings](../deploy/lightsail-streaming.yml) describe the deployed layout. Both containers use `roman-binml:v2.47.4` and the existing `/srv/roman-binml/data:/data` mount. The generic Compose file uses a different volume.
 
 1. Verify the database backups and record the active image, mount and worker scan positions. Stop the worker before the web app. Preserve the data mount.
 2. Recreate the web app with the selected image, the original admin environment file, polling disabled and port `127.0.0.1:8080`. For rollback use the prior image and its matching configuration. Check readiness and the Rubin model.
@@ -94,9 +94,21 @@ To withstand public community traffic and automated scanners on `https://www.bra
 
 Rubin replay uses the shared two-slot compute semaphore. A progressive page can borrow the second slot only if available, and returns slots between groups of up to eight epochs after the two preview pages. A focused request uses the same rate limiter and one original model batch. The process-local cache holds at most 512 pages and 12 MiB of encoded replay payloads. Pages expire after 30 minutes. A separate in-memory cache retains up to 24,000 prefix scores or 16 MiB of encoded values for up to 12 hours. The key covers object identity, encoded metadata, every normalized measurement through that epoch and the batch dimensions. Each loaded scorer has its own cache. A change to a measurement invalidates reuse from its epoch forward. These two memory caches clear on restart.
 
-**Preparing classification plots.** The Lightsail web service sets `BINML_REPLAY_CACHE_DIR=/data/replay-cache` and `BINML_REPLAY_PREWARM=1`. A single task starts 15 seconds after startup, checks the last 12 requested long curves, 12 recently saved curves and up to 64 leaders by alert count, and rotates through eligible histories. It refreshes the queue about every five minutes or after the current curve if longer. It uses one scoring slot, pauses ten seconds between pages and backs off for an hour on errors. It makes no external catalog calls. Keep the task on a single web process. Set the prewarm flag to `0` to stop new background work.
+### Rubin replay backfill
 
-Complete progressive responses for numeric object IDs are stored atomically in the dedicated `rubin-replay-v1` subdirectory. The limit is 128 files of at most 1 MiB compressed each, with a 14-day reuse limit. A match requires the same normalized inputs, metadata, runtime, model, epoch order and replay implementation. A restart can reuse a complete result. Incomplete work may need to start over. No TNS report goes into a saved plot. A cache miss falls back to ordinary paging. Test a prepared plot with `?progressive=true&defer_timeline=true` and verify that the number of points matches `total_epochs` and `next_page` is null. A cold history still requires inference at every epoch. Check both a cold request and a repeat with `progressive=true` when measuring latency.
+Set `BINML_REPLAY_CACHE_DIR=/data/replay-cache` and `BINML_REPLAY_PREWARM=1` on one web process. The process scans every stored Rubin ID on startup and about five minutes after each scan. Each pass has a fixed upper row number. New arrivals, corrected photometry and changes to position, host redshift or scorer identity enter the queue. An update to a catalog label alone needs no model work. No external catalog request runs during backfill.
+
+The scheduler alternates among objects with up to three inputs or alerts, four through 120, and longer histories. Length controls scheduling only. The scorer uses the original valid measurements grouped by observation time. Every other turn in a group reserves the oldest due object. New and requested histories can take priority turns. One scoring slot stays available for visitors. A curve interrupted during calculation resumes at a saved page boundary. Errors retry after 30 seconds with exponential backoff up to one hour. Below 2 GiB free, new disk writes and background scoring pause to protect ingestion.
+
+Inspect progress on the web host without opening a public diagnostics panel.
+
+```sh
+docker exec roman-binml python -m broker.replay_queue
+```
+
+`total` counts records in the scan. `ready` counts complete histories including those whose public display is deferred. `ready_epochs` counts their distinct times. `partial` is a subset of pending work. `empty` means no usable points and `retry` means another attempt is due later. States with zero records can be absent. Compare repeated samples and `last_scan_unix` with the latest ingestion cycle. A new or repaired object can take a scan to enter the queue. The API always checks current inputs before serving a saved result.
+
+The derived SQLite file is `rubin-replay-v2/plots.sqlite` under the cache directory. Each record holds at most 1 MiB compressed and 4 MiB decoded. The archive has no count-based eviction or time limit. Each complete plot is independent of TNS reports. Set the prewarm flag to `0` to stop the consumer while retaining saved results. To verify a prepared plot, request `?progressive=true&defer_timeline=true` and confirm that the point count equals `total_epochs` and `next_page` is null.
 
 ### Layer 1 — Application Protections (Built into [`broker/api.py`](../broker/api.py), [`broker/lsst_api.py`](../broker/lsst_api.py), [`broker/lsst_db.py`](../broker/lsst_db.py))
 - **Security HTTP Headers (every response) + CSP on HTML:**

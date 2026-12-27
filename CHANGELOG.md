@@ -1,5 +1,10 @@
 # Changelog
 
+## Bramhaand v2.47.4 · 27 December 2026
+
+- Schedule every stored Rubin history for classification replay. Save completed plots and partially calculated pages in a separate database. Track new observations and corrections, retry failures and resume interrupted work across restarts.
+- Keep brief and Flat histories in the queue without changing the public Flat rule. The live model, catalog reports and alert databases remain separate from the backfill.
+
 ## Bramhaand v2.47.3 · 27 December 2026
 
 - Prepare long Rubin probability plots before a visit. Reuse complete, matching histories across web restarts and return every epoch in one response. Keep catalog context separate.

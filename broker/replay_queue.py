@@ -1,0 +1,265 @@
+"""Durable, single-consumer work queue for Rubin classification replay.
+
+The queue and derived data live outside the scientific store. Only the existing
+ingestion worker writes that store. The web service runs one local consumer.
+"""
+from __future__ import annotations
+
+import asyncio
+from contextlib import closing
+import hashlib
+import json
+import logging
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import threading
+import time
+
+log = logging.getLogger(__name__)
+_COLUMNS = """rowid, dia_object_id, lc_blob, ra_deg, dec_deg, hostgal_photoz,
+              hostgal_photoz_err, n_valid_obs, n_dia_sources, fink_main_label"""
+_RESERVE = 2 * 1024**3
+
+
+def snapshot(store, oid):
+    """One SQLite read keeps photometry and the associated metadata together."""
+    return store._exec_read(lambda db: db.execute(
+        f"SELECT {_COLUMNS} FROM lsst_alerts WHERE dia_object_id=?", (oid,)).fetchone())
+
+
+def _source(row, model):
+    # updated_at and latest_mjd both miss some same-night repairs. Catalog
+    # enrichment, by itself, must not enqueue the same observations again.
+    meta = [model, row["dia_object_id"], row["ra_deg"], row["dec_deg"],
+            row["hostgal_photoz"], row["hostgal_photoz_err"]]
+    digest = hashlib.sha256(json.dumps(meta, separators=(",", ":")).encode())
+    digest.update(row["lc_blob"] or b"")
+    return digest.digest()
+
+
+def _lane(row):
+    n = max(row["n_valid_obs"], row["n_dia_sources"])
+    return 0 if n <= 3 else 1 if n <= 120 else 2
+
+
+class ReplayQueue:
+    def __init__(self, directory, model):
+        self.directory = Path(directory) / "rubin-replay-v2"
+        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.model = model
+        self.lock = threading.RLock()
+        self.db = sqlite3.connect(self.directory / "plots.sqlite", check_same_thread=False, timeout=5)
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript("""
+            PRAGMA journal_mode=WAL;
+            PRAGMA synchronous=NORMAL;
+            PRAGMA busy_timeout=5000;
+            PRAGMA cache_size=-4096;
+            CREATE TABLE IF NOT EXISTS jobs (
+                oid TEXT PRIMARY KEY, source BLOB NOT NULL, lane INTEGER NOT NULL,
+                queued REAL NOT NULL, urgent INTEGER DEFAULT 0, seen INTEGER NOT NULL,
+                state TEXT NOT NULL DEFAULT 'pending', due REAL DEFAULT 0, attempts INTEGER DEFAULT 0,
+                page INTEGER DEFAULT 0, revision TEXT, epochs INTEGER DEFAULT 0);
+            CREATE INDEX IF NOT EXISTS pending ON jobs(lane,queued)
+                WHERE state IN ('pending','retry');
+            CREATE INDEX IF NOT EXISTS expedited ON jobs(lane,urgent DESC,queued)
+                WHERE state IN ('pending','retry');
+            CREATE TABLE IF NOT EXISTS parts (
+                oid TEXT, page INTEGER, data BLOB NOT NULL, PRIMARY KEY(oid,page));
+            CREATE TABLE IF NOT EXISTS plots (
+                oid TEXT PRIMARY KEY, model TEXT, revision TEXT, data BLOB NOT NULL);
+            CREATE INDEX IF NOT EXISTS plot_inputs ON plots(oid,model,revision);
+            CREATE TABLE IF NOT EXISTS scans (
+                id INTEGER PRIMARY KEY CHECK(id=1), generation INTEGER, finished REAL);
+            INSERT OR IGNORE INTO scans VALUES(1,0,NULL);
+        """)
+
+    def close(self):
+        with self.lock:
+            self.db.close()
+
+    def _discover(self, rows, generation, new):
+        now = time.time()
+        entries = [(r["dia_object_id"], _source(r, self.model), _lane(r), now, new, generation)
+                   for r in rows]
+        with self.lock, self.db:
+            self.db.executemany("""
+                INSERT INTO jobs(oid,source,lane,queued,urgent,seen) VALUES(?,?,?,?,?,?)
+                ON CONFLICT(oid) DO UPDATE SET
+                  source=excluded.source, lane=excluded.lane,
+                  queued=CASE WHEN jobs.state IN ('pending','retry') THEN jobs.queued ELSE excluded.queued END,
+                  urgent=1, seen=excluded.seen, state='pending', due=0, attempts=0,
+                  page=0, revision=NULL, epochs=0
+                WHERE jobs.source <> excluded.source""", entries)
+            self.db.executemany("UPDATE jobs SET seen=? WHERE oid=? AND seen<>?",
+                                ((generation, e[0], generation) for e in entries))
+
+    async def scan(self, store):
+        # Capture a high-water mark. Continuous arrivals cannot extend a scan
+        # indefinitely. Each bounded read releases the live WAL snapshot.
+        with self.lock, self.db:
+            self.db.execute("UPDATE scans SET generation=generation+1")
+            generation, last = self.db.execute("SELECT generation,finished FROM scans").fetchone()
+        hi = await asyncio.to_thread(store._exec_read, lambda db: db.execute(
+            "SELECT max(rowid) FROM lsst_alerts").fetchone()[0])
+        cursor = None
+        while hi is not None and cursor != hi:
+            def batch(db):
+                if cursor is None:
+                    return db.execute(f"SELECT {_COLUMNS} FROM lsst_alerts WHERE rowid<=? "
+                                      "ORDER BY rowid LIMIT 512", (hi,)).fetchall()
+                return db.execute(f"SELECT {_COLUMNS} FROM lsst_alerts WHERE rowid>? AND rowid<=? "
+                                  "ORDER BY rowid LIMIT 512", (cursor, hi)).fetchall()
+            rows = await asyncio.to_thread(store._exec_read, batch)
+            if not rows:
+                break
+            await asyncio.to_thread(self._discover, rows, generation, int(last is not None))
+            cursor = rows[-1]["rowid"]
+            await asyncio.sleep(0)
+        await asyncio.to_thread(self._finish_scan, generation)
+
+    def _finish_scan(self, generation):
+        with self.lock, self.db:
+            # Only prune after a complete scan. Never prune the research data.
+            self.db.execute("DELETE FROM jobs WHERE seen<>?", (generation,))
+            self.db.execute("DELETE FROM parts WHERE oid NOT IN (SELECT oid FROM jobs WHERE page>0)")
+            self.db.execute("DELETE FROM plots WHERE oid NOT IN (SELECT oid FROM jobs)")
+            self.db.execute("""UPDATE jobs SET state='pending', revision=NULL, epochs=0
+                WHERE state='ready' AND NOT EXISTS (SELECT 1 FROM plots INDEXED BY plot_inputs WHERE plots.oid=jobs.oid
+                AND plots.model=? AND plots.revision=jobs.revision)""", (self.model,))
+            self.db.execute("UPDATE scans SET finished=?", (time.time(),))
+
+    def promote(self, oid):
+        """An explicitly requested plot can use a priority turn, never the oldest turn."""
+        try:
+            with self.lock, self.db:
+                self.db.execute("UPDATE jobs SET urgent=2 WHERE oid=? AND state='pending'", (oid,))
+        except sqlite3.Error:
+            log.warning("Could not prioritize replay", exc_info=True)
+
+    def publish(self, store, row, data, times):
+        """Do not replace a more recent completion when a browser finishes an old page."""
+        with self.lock:
+            if row is not None:
+                current = snapshot(store, data["dia_object_id"])
+                if current is None or _source(current, self.model) != _source(row, self.model):
+                    return False
+            return self.save(data, times)
+
+    def next_job(self, lane, priority):
+        ordering = "urgent DESC,queued" if priority else "queued"
+        with self.lock:
+            return self.db.execute(
+                "SELECT * FROM jobs WHERE state IN ('pending','retry') AND lane=? AND due<=? "
+                f"ORDER BY {ordering} LIMIT 1", (lane, time.time())).fetchone()
+
+    def retry(self, job):
+        with self.lock, self.db:
+            if self.db.execute("""UPDATE jobs SET state='retry', attempts=attempts+1, due=?,
+                    page=0,revision=NULL,epochs=0 WHERE oid=? AND source=? AND page=?""",
+                    (time.time() + min(3600, 30 * 2**min(job["attempts"], 7)),
+                     job["oid"], job["source"], job["page"])).rowcount:
+                self.db.execute("DELETE FROM parts WHERE oid=?", (job["oid"],))
+
+    def record(self, store, job, part, join):
+        oid, page = job["oid"], job["page"]
+        row = snapshot(store, oid)
+        if row is None or _source(row, self.model) != job["source"]:
+            # Never attach an old result to a newer observation or repaired association.
+            self.retry(job)
+            return
+        if part["dia_object_id"] != oid:
+            raise ValueError("Wrong replay object")
+        empty = not part["points"]
+        if not empty and (part["page"] != page or (page and part["revision"] != job["revision"])
+                          or part.get("tns_report") is not None):
+            raise ValueError("Inconsistent replay page")
+        following = None if empty else part["next_page"]
+        if following is not None and following <= page:
+            raise ValueError("Non-advancing replay cursor")
+        with self.lock, self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if not self.db.execute("SELECT 1 FROM jobs WHERE oid=? AND source=? AND page=?",
+                                   (oid, job["source"], page)).fetchone():
+                return
+            if not page:
+                self.db.execute("DELETE FROM parts WHERE oid=?", (oid,))
+            if following is not None:
+                payload = json.dumps(part, separators=(",", ":"), allow_nan=False).encode()
+                self.db.execute("INSERT OR REPLACE INTO parts VALUES(?,?,?)", (oid, page, payload))
+                self.db.execute("UPDATE jobs SET page=?, revision=?, epochs=epochs+? WHERE oid=?",
+                                (following, part["revision"], len(part["points"]), oid))
+                return
+            if empty and page:
+                raise ValueError("Empty continuation")
+            if not empty and page:
+                saved = [r[0] for r in self.db.execute(
+                    "SELECT data FROM parts WHERE oid=? ORDER BY page", (oid,))]
+                saved.append(json.dumps(part, separators=(",", ":"), allow_nan=False).encode())
+                last = part.get("through_page", page)
+                part = json.loads(join(saved).body)
+                part["through_page"] = last
+            if not empty:
+                times = [p["mjd"] for p in part["points"]]
+                if not self.save(part, times):
+                    raise ValueError("Could not retain complete replay")
+            self.db.execute("UPDATE jobs SET state=?, epochs=?, page=0, attempts=0, due=0, "
+                            "revision=?,urgent=0 WHERE oid=?",
+                            ("empty" if empty else "ready", len(part["points"]), part.get("revision"), oid))
+            self.db.execute("DELETE FROM parts WHERE oid=?", (oid,))
+
+
+async def backfill(archive, store, fetch, join):
+    """Bound CPU demand to one slot. Rotate short, medium and long queues after each slice."""
+    next_scan = 0
+    turns = [0, 0, 0]
+    while True:
+        try:
+            if shutil.disk_usage(archive.directory).free < _RESERVE:
+                log.warning("Rubin replay backfill paused to protect ingestion disk space")
+                await asyncio.sleep(60)
+                continue
+            if time.monotonic() >= next_scan:
+                await archive.scan(store)
+                next_scan = time.monotonic() + 300
+            worked = False
+            for lane in range(3):
+                until = time.monotonic() + 4
+                while time.monotonic() < until:
+                    # Reserve every other turn for the oldest outstanding work.
+                    job = await asyncio.to_thread(archive.next_job, lane, turns[lane] % 2)
+                    if job is None:
+                        break
+                    worked = True
+                    turns[lane] += 1
+                    start = time.monotonic()
+                    try:
+                        part = await fetch(job["oid"], job["page"], job["revision"])
+                        await asyncio.to_thread(archive.record, store, job, part, join)
+                    except Exception:
+                        await asyncio.to_thread(archive.retry, job)
+                        log.warning("Deferred a Rubin replay page", exc_info=True)
+                    # Stay below one CPU even when the queue never empties.
+                    await asyncio.sleep(min(4, (time.monotonic() - start) * .25))
+            if not worked:
+                await asyncio.sleep(5)
+        except Exception:
+            log.warning("Retrying Rubin replay backfill", exc_info=True)
+            await asyncio.sleep(30)
+
+
+def status(directory):
+    path = Path(directory) / "rubin-replay-v2" / "plots.sqlite"
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        rows = db.execute("SELECT state,count(*),sum(epochs) FROM jobs GROUP BY state").fetchall()
+        finished = db.execute("SELECT finished FROM scans").fetchone()[0]
+        partial = db.execute("SELECT count(*) FROM jobs WHERE page>0").fetchone()[0]
+    return dict(total=sum(r[1] for r in rows), states={r[0]: r[1] for r in rows},
+                ready_epochs=sum(r[2] for r in rows if r[0] == "ready"),
+                partial=partial, last_scan_unix=finished)
+
+
+if __name__ == "__main__":
+    print(json.dumps(status(os.environ["BINML_REPLAY_CACHE_DIR"])))

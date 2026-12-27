@@ -30,6 +30,7 @@ import math
 import os
 from pathlib import Path
 import re
+import sqlite3
 import threading
 import time
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
@@ -61,7 +62,7 @@ from pipeline.lsst.features_lsst_v2 import (
     map_plasticc_v1_meta8_to_v2_meta15,
     tokenize_lsst_v2_lightcurve,
 )
-from . import lsst_history, replay_cache, tns_catalog
+from . import lsst_history, replay_cache, replay_queue, tns_catalog
 from .lsst_simulator import LSST_SIM_PRESETS, simulate_lsst_event
 from .ingest.antares_lsst import (
     ANTARES_V2_API_BASE,
@@ -541,7 +542,11 @@ def build_lsst_router(
     async def replay_lifespan(_app):
         worker = None
         if archive is not None and os.getenv("BINML_REPLAY_PREWARM") == "1":
-            worker = asyncio.create_task(replay_cache.warm_loop(_targets, _prepare_page))
+            async def prepare_all():
+                replay_cache.warming.set(True)
+                await replay_queue.backfill(archive, store, _prepare_page, _join_replay_pages)
+
+            worker = asyncio.create_task(prepare_all())
         try:
             yield
         finally:
@@ -549,6 +554,8 @@ def build_lsst_router(
                 worker.cancel()
                 with suppress(asyncio.CancelledError):
                     await worker
+            if archive is not None:
+                await asyncio.to_thread(archive.close)
 
     router = APIRouter(prefix="/api/v1/lsst", tags=["Rubin/LSST Live Broker"], lifespan=replay_lifespan)
     store = LSSTAlertStore(db_path)
@@ -969,16 +976,8 @@ def build_lsst_router(
     if cache_dir and scorer is not None:
         try:
             archive = replay_cache.ReplayArchive(cache_dir, replay_cache.scorer_key(scorer, intra_op_threads))
-        except (OSError, ValueError, ImportError, TypeError, AttributeError):
+        except (OSError, ValueError, ImportError, TypeError, AttributeError, sqlite3.Error):
             log.warning("Persistent Rubin replay cache unavailable", exc_info=True)
-    requested = OrderedDict()
-
-    def _targets():
-        with _aux_cache_lock:
-            recent = list(reversed(requested))
-        queue = store.list_alerts(compact=True, sort="n_alerts", limit=64)
-        longest = [row["dia_object_id"] for row in queue if 120 < (row["n_dia_sources"] or 0) <= 4096]
-        return list(dict.fromkeys(recent + archive.recent(12) + longest))
 
     async def _prepare_page(oid, page, revision):
         response = await lsst_get_prob_curve(
@@ -1016,7 +1015,10 @@ def build_lsst_router(
         from .tns_match import rubin_mjd_to_utc, tns_timestamp
         if not _is_safe_oid(dia_object_id):
             raise HTTPException(status_code=400, detail="Invalid dia_object_id format")
-        ev = store.get_alert(dia_object_id)
+        row = None
+        if archive is not None:
+            row = await asyncio.to_thread(replay_queue.snapshot, store, dia_object_id)
+        ev = dict(row) if row is not None else store.get_alert(dia_object_id)
         if ev is None:
             raise HTTPException(status_code=404, detail="Alert not found")
         if page and (max_points is not None or not revision):
@@ -1028,7 +1030,8 @@ def build_lsst_router(
             raise HTTPException(status_code=422, detail="Invalid replay context or epoch request")
 
         try:
-            lc = store.get_lightcurve(dia_object_id)
+            from .lsst_db import _decompress_json
+            lc = _decompress_json(row["lc_blob"]) if row is not None else store.get_lightcurve(dia_object_id)
         except ValueError as exc:
             raise HTTPException(status_code=500, detail=f"Stored light curve failed safety check: {exc}")
         if ev is None or not isinstance(lc, dict):
@@ -1126,19 +1129,16 @@ def build_lsst_router(
             raise HTTPException(status_code=422, detail="Epoch outside progressive history")
         key_prefix = (dia_object_id, stamp, max_points, ev.get("fink_main_label"))
         cache_key = (*key_prefix, page, defer_timeline)
-        if (archive is not None and progressive and not page and focus_epoch is None
-                and not timeline_only and (defer_timeline or
-                    not str(ev.get("fink_main_label") or "").startswith("ANTARES:"))):
-            if not replay_cache.warming.get():
-                with _aux_cache_lock:
-                    requested[dia_object_id] = None
-                    requested.move_to_end(dia_object_id)
-                    if len(requested) > 12:
-                        requested.popitem(last=False)
-            body = await asyncio.to_thread(archive.load, dia_object_id, stamp, uniq_t, replay_scope,
-                                           defer_timeline)
-            if body is not None:
-                return Response(content=body, media_type="application/json")
+        prepared = None
+        if (archive is not None and (progressive or len(uniq_t) <= 120) and max_points is None
+                and not page and focus_epoch is None and not timeline_only):
+            prepared = await asyncio.to_thread(archive.load, dia_object_id, stamp, uniq_t, replay_scope,
+                                               defer_timeline)
+            if prepared is None and not replay_cache.warming.get():
+                await asyncio.to_thread(archive.promote, dia_object_id)
+            if prepared is not None and (defer_timeline or
+                    not str(ev.get("fink_main_label") or "").startswith("ANTARES:")):
+                return Response(content=prepared, media_type="application/json")
         # Coalesce only contiguous warm pages. Never kick off speculative
         # inference, or cache an aggregate as an individual page.
         cached = []
@@ -1146,7 +1146,7 @@ def build_lsst_router(
         now = time.monotonic()
         with _aux_cache_lock:
             for _ in range(40 if progressive else 1):
-                if focus_epoch is not None or timeline_only:
+                if focus_epoch is not None or timeline_only or prepared is not None:
                     break
                 key = (*key_prefix, cursor, defer_timeline and cursor == 0)
                 hit = _prob_curve_cache.get(key)
@@ -1321,6 +1321,12 @@ def build_lsst_router(
                     timeline_cache.popitem(last=False)
             return report
 
+        if prepared is not None:
+            # Catalog dates are current context, never part of archived scientific points.
+            response = json.loads(prepared)
+            response["tns_report"] = await _timeline()
+            return Response(content=json.dumps(response, separators=(",", ":"), allow_nan=False),
+                            media_type="application/json")
         if timeline_only:
             return {"dia_object_id": dia_object_id, "revision": stamp, "replay_scope": replay_scope,
                     "tns_report": await _timeline()}
@@ -1457,7 +1463,7 @@ def build_lsst_router(
                 parts.append(_save_page(extra, key))
                 cursor = following
             if len(parts) > 1:
-                if archive is not None and cursor is None:
+                if archive is not None and cursor is None and not replay_cache.warming.get():
                     _persist(page + len(parts) - 1)
                 return _join_replay_pages(parts)
             return Response(content=payload, media_type="application/json")
@@ -1472,13 +1478,12 @@ def build_lsst_router(
             if all(parts):
                 joined = json.loads(_join_replay_pages([part[1] for part in parts]).body)
                 joined["timeline_deferred"] = True
-                if not archive.save(joined, uniq_t) and replay_cache.warming.get():
-                    raise OSError("Could not retain completed replay")
+                archive.publish(store, row, joined, uniq_t)
 
         payload = _save_page(res, cache_key)
         if page and keys is not None and next_page is not None:
             return await asyncio.to_thread(_cached_continuations)
-        if archive is not None and page and progressive and next_page is None:
+        if archive is not None and page and progressive and next_page is None and not replay_cache.warming.get():
             await asyncio.to_thread(_persist, page)
         return Response(content=payload, media_type="application/json")
 
