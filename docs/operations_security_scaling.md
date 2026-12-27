@@ -100,6 +100,8 @@ Set `BINML_REPLAY_CACHE_DIR=/data/replay-cache` and `BINML_REPLAY_PREWARM=1` on 
 
 The scheduler alternates among objects with up to three inputs or alerts, four through 120, and longer histories. Length controls scheduling only. The scorer uses the original valid measurements grouped by observation time. Every other turn in a group reserves the oldest due object. New and requested histories can take priority turns. One scoring slot stays available for visitors. A curve interrupted during calculation resumes at a saved page boundary. Errors retry after 30 seconds with exponential backoff up to one hour. Below 2 GiB free, new disk writes and background scoring pause to protect ingestion.
 
+The scan and the scoring rest after each slice of work, so that the backfill uses at most a tenth of one CPU on average. The process clock counts all threads, so it also slows down while visitors use the site. `BINML_REPLAY_CPU_SHARE` changes the share (0.01 to 1). This host earns burst credit only while it stays below about 20% of its two CPUs, and the ingestor needs most of that. Raise the share only on a larger host.
+
 Inspect progress on the web host without opening a public diagnostics panel.
 
 ```sh

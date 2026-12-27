@@ -226,3 +226,41 @@ def test_full_scan_repair_fairness_and_restart(tmp_path):
     with closing(replay_cache.ReplayArchive(tmp_path, "different model")) as archive:
         asyncio.run(archive.scan(source))
         assert archive.next_job(2, False)["source"] != resumed["source"]
+
+
+def test_backfill_rests_long_enough_to_keep_burst_credit(monkeypatch):
+    monkeypatch.delenv("BINML_REPLAY_CPU_SHARE", raising=False)
+    share = replay_queue.cpu_share()
+    assert share <= .1
+    monkeypatch.setattr(replay_queue, "clocks", lambda: (102., 53.))
+    assert replay_queue.rest((100., 50.), share) == pytest.approx(3 * (1 / share - 1))  # two threads: 3 CPU s in 2 s
+    assert replay_queue.rest((0., 53.), share) == replay_queue._MAX_REST
+    assert replay_queue.rest((100., 50.), 1.) == 0
+    for text, expected in (("0.5", .5), ("9", 1.), ("0", .01), ("no", share), ("nan", share)):
+        monkeypatch.setenv("BINML_REPLAY_CPU_SHARE", text)
+        assert replay_queue.cpu_share() == expected
+
+
+def test_backfill_loop_rests_after_every_slice(monkeypatch):
+    naps, jobs = [], [dict(oid="1", page=0, revision=None, source=b"", attempts=0)] * 3
+    ticks = iter(range(10**6))
+
+    async def nap(seconds):
+        naps.append(seconds)
+        if len(naps) == 3:
+            raise asyncio.CancelledError
+
+    async def scan(_store):
+        pass
+
+    async def fetch(*_a):
+        return {}
+    archive = SimpleNamespace(directory=".", scan=scan, next_job=lambda *_a: jobs.pop() if jobs else None,
+                              record=lambda *_a: None, retry=lambda *_a: None)
+    monkeypatch.delenv("BINML_REPLAY_CPU_SHARE", raising=False)
+    monkeypatch.setattr(replay_queue, "_RESERVE", 0)
+    monkeypatch.setattr(replay_queue, "clocks", lambda: (next(ticks), 0))  # each slice takes one second
+    monkeypatch.setattr(replay_queue.asyncio, "sleep", nap)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(replay_queue.backfill(archive, None, fetch, None))
+    assert naps == pytest.approx([1 / replay_queue.cpu_share() - 1] * 3)
