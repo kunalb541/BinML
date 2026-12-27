@@ -436,3 +436,11 @@ def test_thirty_day_window_comes_before_the_rule_about_real_changes():
     assert len(whole[0]) == 50
     first = S.observe(p, late, np.random.default_rng(1), forced=False, days=30)
     assert first is None or first[0][0] > 61100
+
+
+def test_prefetch_also_gets_the_filters():
+    got = []
+    sn = object.__new__(S.Supernovae)
+    sn.sources, sn.source = {"SNIa": ["a"]}, got.append
+    sn.sn = type("Sncosmo", (), dict(get_bandpass=staticmethod(got.append)))
+    assert sn.prefetch() == 2 and got == ["salt3-nir", "a"] + [f"lsst{b}" for b in "ugrizy"]

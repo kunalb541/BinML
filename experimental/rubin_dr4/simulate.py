@@ -411,6 +411,8 @@ class Supernovae:
                     if wait is None:
                         raise
                     time.sleep(wait)
+        for b in BANDS:  # two processes that both fetch the filters crash each other
+            self.sn.get_bandpass(f"lsst{b}")
         return len(names)
 
     def __call__(self, p: Pointing, rng, kind: str):
