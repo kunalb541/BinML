@@ -343,6 +343,9 @@ def fitted():
     return A, F.fit(x, gaia, labels, net, folds, threads=1), x, gaia, net, labels, folds
 
 
+BLANK = {c: None for c in (*A.GAIA_COLUMNS, A.GAIA_TYPE)}
+
+
 def alerts(n=8, **extra):
     r = np.random.default_rng(2)
     flux = 900 + 200 * r.normal(size=n)
@@ -371,7 +374,7 @@ def test_one_object_is_scored_from_live_inputs(fitted):
     net = {c: 0.05 for c in M.LIVE}
     r = s.score(net, alerts())
     assert r["category"] in M.CATEGORIES and sum(r["probabilities"].values()) == pytest.approx(1)
-    moving = {**{c: None for c in A.GAIA_COLUMNS}, **dict(sep=0.1, parallax=5.0, parallax_error=0.1, pmra=50.0, pmra_error=0.1, pmdec=1.0, pmdec_error=0.1)}
+    moving = {**BLANK, **dict(sep=0.1, parallax=5.0, parallax_error=0.1, pmra=50.0, pmra_error=0.1, pmdec=1.0, pmdec_error=0.1)}
     r = s.score(net, alerts(), moving)
     assert all(r["probabilities"][c] == 0 for c in M.TRANSIENT + ("AGN",)) and r["facts"]["gaia"]["in_milky_way"]
 
@@ -438,8 +441,7 @@ def test_flags_and_numbers_may_arrive_as_text(fitted):
     assert good == s.score(net, alerts(**{"r:isDipole": "true"})) == s.score(net, alerts(**{"r:isDipole": 1}))
     text = [{k: str(v) if isinstance(v, float) else v for k, v in r.items()} for r in alerts()]
     assert s.score(net, text) == s.score(net, alerts())
-    blank = {c: None for c in A.GAIA_COLUMNS}
-    assert s.score(net, alerts(), blank) == s.score(net, alerts(), {**blank, "parallax": ""}) == s.score(net, alerts())
+    assert s.score(net, alerts(), BLANK) == s.score(net, alerts(), {**BLANK, "parallax": ""}) == s.score(net, alerts())
 
 
 def test_glint_rows_are_dropped_as_in_training(fitted):
@@ -473,7 +475,7 @@ def test_facts_are_plain_measurements(fitted):
     assert s.score(net, alerts())["facts"]["gaia"] is None
     both = s.score(net, alerts(**{"r:psfFlux": [900, -900] * 4}))["facts"]
     assert both["both_signs"] and both["share_brighter"] == both["share_fainter"] == 0.5
-    json.dumps(s.score(net, alerts(3), {**{c: None for c in A.GAIA_COLUMNS}, "sep": 0.2}), allow_nan=False)  # what is unknown is null, not NaN
+    json.dumps(s.score(net, alerts(3), {**BLANK, "sep": 0.2}), allow_nan=False)  # what is unknown is null, not NaN
 
 
 def light_curve(flux, science=0.0, template=0.0, **extra):
@@ -485,7 +487,8 @@ def light_curve(flux, science=0.0, template=0.0, **extra):
 
 
 STAR = dict(sep=0.2, parallax=4.0, parallax_error=0.1, pmra=60.0, pmra_error=0.1, pmdec=-20.0, pmdec_error=0.1, phot_g_mean_mag=17.5, bp_rp=1.6,
-            classprob_dsc_combmod_quasar=0.0, classprob_dsc_combmod_galaxy=0.0, ruwe=1.0, phot_g_n_obs=400, phot_g_mean_flux_over_error=4000.0)
+            classprob_dsc_combmod_quasar=0.0, classprob_dsc_combmod_galaxy=0.0, ruwe=1.0, phot_g_n_obs=400, phot_g_mean_flux_over_error=4000.0,
+            phot_variable_best_class=None)
 QUASAR = dict(STAR, parallax=0.0, pmra=0.0, pmdec=0.0, phot_g_mean_mag=20.0, bp_rp=0.6, classprob_dsc_combmod_quasar=1.0)
 RISING = light_curve(6000 * np.exp(-0.5 * ((np.arange(12) - 5) / 3.0) ** 2) + 900)
 SHIFTED = light_curve(150 * np.array([7.8, 5.0, -7.0, 4.8, -5.2, 5.5, 5.1, -6.0, 5.3, 4.9]), science=4e5, template=4e5,
@@ -509,6 +512,29 @@ def test_the_shipped_model_gives_known_answers(rows, gaia, category, guess, prob
     r = shipped().score(SAYS_SNIA, rows, gaia)
     assert (r["category"], r["best_guess"], r["set_95"][0], len(r["set_95"])) == (category, guess, "Transient" if guess else category, answers)
     assert r["probabilities"][guess or category] == pytest.approx(probability, abs=1e-6)
+
+
+@pytest.mark.parametrize("listed, name", M.LISTED.items())
+def test_a_star_type_listed_by_gaia_is_taken_over(listed, name):
+    before, r = (shipped().score(SAYS_SNIA, SHIFTED, {**STAR, "phot_variable_best_class": t}) for t in (None, listed))
+    assert r["category"] == r["set_95"][0] == r["facts"]["gaia"]["listed_type"] == name and before["facts"]["gaia"]["listed_type"] is None
+    assert sum(r["probabilities"].values()) == pytest.approx(1)
+    for c in M.OUT:
+        assert r["probabilities"][c] == pytest.approx((1 - M.LISTED_SHARE) * before["probabilities"][c] + M.LISTED_SHARE * (c == name))
+
+
+@pytest.mark.parametrize("over", [{"phot_variable_best_class": "AGN"}, {"phot_variable_best_class": "SOLARLIKE"}, {"phot_variable_best_class": "RR", "sep": 0.71}])
+def test_other_listed_types_and_neighbours_change_nothing(over):
+    """A supernova can go off in a listed AGN, and a type belongs only to the matched star."""
+    a, b = (shipped().score(SAYS_SNIA, RISING, {**QUASAR, **over, "phot_variable_best_class": t}) for t in (None, over["phot_variable_best_class"]))
+    assert a == b and b["facts"]["gaia"]["listed_type"] is None
+
+
+def test_the_evaluated_part_does_not_see_the_listed_type(fitted):
+    """Most reference labels are Gaia types. An evaluation that used them as input would always pass."""
+    A, model, x, gaia, net, *_ = fitted
+    s = A.PhysicsStage(model)
+    np.testing.assert_array_equal(s.table(net, x, gaia), s.table(net, x, gaia.assign(phot_variable_best_class="RR")))
 
 
 def test_a_missing_value_is_not_a_zero():

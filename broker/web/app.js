@@ -3026,6 +3026,7 @@ function renderRubinOpinion(item, cls) {
   if (facts.both_signs) details.push('Brighter and fainter than the reference');
   if (facts.gaia?.matched && Number.isFinite(facts.gaia.sep_arcsec)) {
     details.push(`Gaia DR4 match ${facts.gaia.sep_arcsec.toFixed(2)}″ away`);
+    if (typeof facts.gaia.listed_type === 'string') details.push(`Gaia DR4 lists it as ${facts.gaia.listed_type}`);
   }
   if (Number.isFinite(so.latest_mjd)) {
     details.push(`Fink through MJD ${so.latest_mjd.toFixed(4)}`);

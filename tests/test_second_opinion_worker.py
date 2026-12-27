@@ -167,7 +167,7 @@ def test_score_change_while_gaia_job_pending_discards_answer(archive):
 
 
 def test_cache_verified_match_on_fink_failure_then_retry_without_gaia(archive):
-    archive.gaia["data"] = [[123, 12., 5., 12., 1., 1., 1., 2., 1., 17., 0., .02, .01, 1., 300, 900.]]
+    archive.gaia["data"] = [[123, 12., 5., 12., 1., 1., 1., 2., 1., 17., 0., .02, .01, 1., 300, 900., "RR"]]
     archive.points = []
     store = Store(candidate())
     worker = w.SecondOpinionWorker(store, transport=httpx.MockTransport(archive))
@@ -254,18 +254,20 @@ def test_late_sparse_history_retries_but_complete_older_history_can_score(archiv
 def test_cached_nonmatch_and_new_match_are_mapped_to_correct_ids(archive):
     other = str(int(OID) + 1)
     store = Store(candidate(gaia="null"), candidate(oid=other, ra=15.))
-    archive.gaia["data"] = [[123, 15., 5., 12., 1., 1., 1., 2., 1., 17., 0., .02, .01, 1., 300, 900.]]
+    archive.gaia["data"] = [[123, 15., 5., 12., 1., 1., 1., 2., 1., 17., 0., .02, .01, 1., 300, 900., "RR"]]
     archive.points = [point(i + 10, other) for i in range(4)] + archive.points
     worker = w.SecondOpinionWorker(store, transport=httpx.MockTransport(archive))
     step(worker)
     assert step(worker)["ready"] == 2
     outputs = {oid: result["facts"]["gaia"] for oid, result, _ in store.saved}
     assert outputs[OID] is None and outputs[other]["in_milky_way"]
+    categories = {oid: result["category"] for oid, result, _ in store.saved}
+    assert outputs[other]["listed_type"] == categories[other] == "RRL" != categories[OID]
 
 
 def test_a_match_saved_without_the_new_columns_is_looked_up_again(archive):
-    archive.gaia["data"] = [[123, 12., 5., 12., 1., 1., 1., 2., 1., 17., 0., .02, .01, 1., 300, 900.]]
-    old = {"sep": 0.1, "source_id": "123", "phot_g_mean_mag": 17.}
+    archive.gaia["data"] = [[123, 12., 5., 12., 1., 1., 1., 2., 1., 17., 0., .02, .01, 1., 300, 900., "RR"]]
+    old = {**{c: 1. for c in w.GAIA_COLUMNS}, "source_id": "123"}  # everything but the variability type
     store = Store(candidate(gaia=json.dumps(old)))
     worker = w.SecondOpinionWorker(store, transport=httpx.MockTransport(archive))
     step(worker)

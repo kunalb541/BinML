@@ -45,6 +45,25 @@ Rubin objects that Gaia or VSX lists as variable. It also sees how much Gaia its
   typed by VSX alone, version 1 finds 30 and version 2 finds 37. With Gaia hidden, eclipsing binaries on the sealed sky rise from
   8.6% to 55.4%, but RR Lyrae fall from 84.4% to 67.1%. Expect that loss for stars without a Gaia match.
 
+### Stars that Gaia has already classified (version 3)
+
+Version 3 changes no tree. When the matched Gaia DR4 source is listed as RR Lyrae, eclipsing binary, delta Scuti, Cepheid or
+cataclysmic variable, that type gets 95% of the probability. The tables above leave this step out, because most of their
+reference labels are those same Gaia types.
+
+Stars of the open sky cells with a specific VSX type are the check. The generic names that VSX took over from Gaia DR3 do not count.
+
+| Right type (ranking part alone, sky not used in the fit) | Version 2 | Version 3 |
+|---|---|---|
+| RR Lyrae (941) | 93.4% | 97.6% |
+| Eclipsing binaries (140) | 87.1% | 96.4% |
+| Dwarf novae (44) | 81.8% | 88.6% |
+
+- Of the 1,135 stars, 63 answers change to the right type and 2 to a wrong one. Where the step applies, Gaia and VSX agree for 1,076 of 1,097 stars. Gaia's classifier was trained on published types, so the two are not fully independent.
+- **AGN are left out on purpose.** 21 reported transients in the audit are on a listed AGN, and a supernova or a tidal disruption
+  can happen in one. Gaia's solar-like and other weakly variable stars are left out too, because their variability does not explain an alert.
+- No transient report in the audit is on a star with one of the five types, except where VSX also lists a variable star.
+
 False supernovae are mostly a problem of one field:
 
 | Supernova calls that physics contradicts | Site now | With the stage |
@@ -137,6 +156,7 @@ fitted stage (0.6 MB). `fit.py` in this folder makes that file.
 - *Which variable*: trees that re-rank AGN, RR Lyrae, eclipsing binary, delta Scuti and dwarf nova. For objects with a
   Gaia match they also use its brightness, colour, motion, variability and class.
 - A star with significant motion or parallax in Gaia, matched within 0.7 arcsec, is never called extragalactic.
+- A star type that Gaia DR4 lists for the matched source is taken over at the end, see version 3 above.
 - The trees of the first two never see host match, redshift, sky position, magnitude, number of points, or whether Gaia
   has a match. The live score in the second one does.
 

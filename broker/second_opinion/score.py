@@ -22,6 +22,7 @@ from broker.second_opinion.features import object_features, physics_flags
 
 GAIA_COLUMNS = ("sep", "parallax", "parallax_error", "pmra", "pmra_error", "pmdec", "pmdec_error", "phot_g_mean_mag", "bp_rp",
                 "classprob_dsc_combmod_quasar", "classprob_dsc_combmod_galaxy", "ruwe", "phot_g_n_obs", "phot_g_mean_flux_over_error")
+GAIA_TYPE = "phot_variable_best_class"  # text, the only Gaia column that is not a number
 SOURCE_COLUMNS = ("midpointMjdTai", "band", "psfFlux", "psfFluxErr", "scienceFlux", "templateFlux", "apFlux", "reliability", "isDipole",
                   "extendedness", "psfChi2", "psfNdata", "ixx", "iyy", "ixxPSF", "iyyPSF")
 MAY_BE_ABSENT = ("extendedness", "ixx", "iyy")  # Fink leaves a column out when Rubin never measured it for the object
@@ -50,7 +51,7 @@ def facts(x: pd.DataFrame, gaia: pd.DataFrame) -> dict:
         star = dict(sep_arcsec=number(g.sep), g_mag=number(g.phot_g_mean_mag), motion_mas_yr=number(np.hypot(g.pmra, g.pmdec)),
                     motion_sigma=number(np.hypot(g.pmra / g.pmra_error, g.pmdec / g.pmdec_error)), parallax_mas=number(g.parallax),
                     parallax_sigma=number(g.parallax / g.parallax_error), quasar_prob=number(g.classprob_dsc_combmod_quasar),
-                    matched=bool(g.sep <= M.MATCH_ARCSEC), in_milky_way=bool(M.star_flag(gaia).iloc[0]))
+                    matched=bool(g.sep <= M.MATCH_ARCSEC), in_milky_way=bool(M.star_flag(gaia).iloc[0]), listed_type=M.listed_type(gaia).iloc[0])
     return dict(detections=int(f["n"]), nights=int(f["n_nights"]), days=number(f["span"]), share_brighter=number(f["frac_pos"]),
                 share_fainter=number(f["frac_neg"]), both_signs=bool(flags["flip"]), brightenings=int(f["episodes_pos"]),
                 months_apart=bool(flags["long"]), gaia=star)
@@ -71,7 +72,8 @@ class PhysicsStage:
         Path(path).write_bytes(gzip.compress(json.dumps(self.model, separators=(",", ":")).encode(), mtime=0))
 
     def table(self, live: np.ndarray, x: pd.DataFrame, gaia: pd.DataFrame) -> np.ndarray:
-        """Final probabilities in `stage.OUT` order for many objects."""
+        """What the learned parts say, in `stage.OUT` order, for many objects. `score` adds the type that Gaia lists. It is left out
+        here because most reference labels are those same Gaia types, so a test that used it would always pass."""
         m = self.model
         a = x[list(M.PHOTOMETRY)].astype(float)
         near = (gaia.sep <= M.MATCH_ARCSEC).to_numpy()
@@ -103,7 +105,7 @@ class PhysicsStage:
         d.columns = [str(c).removeprefix("r:") for c in d.columns]
         _need([c for c in SOURCE_COLUMNS if c not in MAY_BE_ABSENT], d.columns, "dia_sources")
         if gaia is not None:
-            _need(GAIA_COLUMNS, gaia, "gaia")
+            _need((*GAIA_COLUMNS, GAIA_TYPE), gaia, "gaia")
         if "glint_trail" in d:
             d = d[~d["glint_trail"].map(_true)]  # as in training
         d = d.reindex(columns=SOURCE_COLUMNS)
@@ -116,6 +118,8 @@ class PhysicsStage:
             return None
         g = pd.DataFrame([gaia or {}], columns=GAIA_COLUMNS, index=x.index).apply(pd.to_numeric, errors="coerce").astype(float)
         p = self.table(M.live_matrix(pd.Series([live])), x.reindex(columns=M.PHOTOMETRY), g)  # short light curves have no variability timescale
+        g[GAIA_TYPE] = pd.Series([(gaia or {}).get(GAIA_TYPE)], index=x.index, dtype=object)
+        p = M.use_listed(p, M.listed_type(g))
         top = str(M.decide(p)[0])
         category = M.CATEGORY[top]
         return dict(model=VERSION, category=category, category_prob=float(M.by_category(p)[0, M.CATEGORIES.index(category)]),

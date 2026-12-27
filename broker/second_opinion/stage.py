@@ -7,7 +7,8 @@ through host catalogues. This stage takes the score as the site stores it and
 
   1. adds two outputs, "Residual" and "Other star" (a real stellar variable outside the 20 classes),
   2. splits AGN from transients with alert physics and the live score together,
-  3. re-ranks AGN and the four variable classes that have enough independent labels.
+  3. re-ranks AGN and the four variable classes that have enough independent labels,
+  4. takes over the type of a variable star that Gaia DR4 has already classified.
 
 Fixed by construction, not learned:
 
@@ -35,6 +36,10 @@ CATEGORY = {c: "Supernova" if c in SUPERNOVA else "Microlensing" if c in MICROLE
 CATEGORIES = tuple(dict.fromkeys(CATEGORY.values()))
 RANKED = ("AGN", "RRL", "EB", "Delta-Scuti", "Dwarf-Nova")
 RANK_LABELS = RANKED + ("other",)
+# Star types of Gaia DR4 (`phot_variable_best_class`) that answer the question on their own. AGN is not one of them, because a
+# supernova or a tidal disruption can happen in an active galaxy. Solar-like and other weak variability does not explain an alert.
+LISTED = {"RR": "RRL", "ECL": "EB", "DSCT|SXPHE": "Delta-Scuti", "CEP": "Cepheid", "CV": "Dwarf-Nova"}
+LISTED_SHARE = 0.95  # right for 1,076 of 1,097 such stars with a specific VSX type, see experimental/rubin_dr4/README.md
 MATCH_ARCSEC = 0.7
 PARALLAX_SIGMA = 5.0
 MOTION_SIGMA = 6.0
@@ -143,6 +148,22 @@ def combine(live: np.ndarray, static: np.ndarray, rank: np.ndarray, star: np.nda
     out *= (1 - static)[:, None]
     out[:, RESIDUAL] = static
     return out / out.sum(1, keepdims=True)
+
+
+def listed_type(gaia: pd.DataFrame) -> pd.Series:
+    """The class that Gaia DR4 lists for a matched variable star, None for everything else."""
+    listed = gaia["phot_variable_best_class"].map(lambda v: LISTED.get(v))
+    return listed.astype(object).where((gaia.sep <= MATCH_ARCSEC) & listed.notna(), None)
+
+
+def use_listed(p: np.ndarray, listed) -> np.ndarray:
+    """Give a listed star type `LISTED_SHARE` of the probability. The rest keeps its proportions."""
+    out = np.array(p, dtype=float)
+    for row, name in zip(out, listed):
+        if name is not None:
+            row *= 1 - LISTED_SHARE
+            row[OUT.index(name)] += LISTED_SHARE
+    return out
 
 
 def by_category(p: np.ndarray) -> np.ndarray:
