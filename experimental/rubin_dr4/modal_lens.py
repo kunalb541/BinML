@@ -103,7 +103,7 @@ def train(cfg: dict) -> dict:
         opt.step()
     with torch.no_grad():
         out["top"] = np.concatenate([(Z[i] + H[i].float() @ w + b).cpu().numpy() for i in torch.from_numpy(score).cuda().split(100000)])
-    print("top", round(float(loss), 4), round(time.time() - t0), flush=True)
+    print("top", round(float(loss.detach()), 4), round(time.time() - t0), flush=True)
     del H
 
     net.train()
@@ -112,11 +112,15 @@ def train(cfg: dict) -> dict:
     plan = torch.optim.lr_scheduler.OneCycleLR(opt, 1.5e-4, total_steps=steps, pct_start=0.05)
     for step in range(steps):
         ix = np.concatenate(draw(rng, *fit, group, cfg["batch"]))
-        with torch.autocast("cuda", dtype=torch.bfloat16):
-            z = net(*store.batch(ix, "cuda"))
-        loss = F.binary_cross_entropy_with_logits(odds(z.float()), Y[torch.from_numpy(ix).cuda()])
+        ix = ix[np.argsort(store.n[ix], kind="stable")]  # pieces of similar length waste no time on padding
         opt.zero_grad(set_to_none=True)
-        loss.backward()
+        loss = 0.0
+        for piece in np.array_split(ix, 6):
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                z = net(*store.batch(piece, "cuda"))
+            part = F.binary_cross_entropy_with_logits(odds(z.float()), Y[torch.from_numpy(piece).cuda()], reduction="sum") / len(ix)
+            part.backward()
+            loss += part.detach()
         torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
         opt.step()
         plan.step()
@@ -128,7 +132,7 @@ def train(cfg: dict) -> dict:
     out["full"] = run(net, score)[0][score]
     state = {k: v.cpu().numpy() for k, v in net.state_dict().items()}
     return dict(member=cfg["member"], scores=out, label=label[score], real=int(n[0]), loss=seen, seconds=round(time.time() - t0),
-                shards=n[1:], held=cfg["held"], top=(w.detach().cpu().numpy(), float(b)), state=state,
+                shards=n[1:], held=cfg["held"], top=(w.detach().cpu().numpy(), float(b.detach())), state=state,
                 info=np.concatenate([s["info"] for s, k in zip(shards, cfg["held"]) if k]))
 
 
