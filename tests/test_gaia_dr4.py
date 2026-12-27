@@ -18,7 +18,7 @@ def payload(*rows):
 
 
 def source(oid=SID, ra=12.0):
-    return [oid, ra, 5.0, 1.0, .1, None, None, None, None, 18.0, 1.0, None, None]
+    return [oid, ra, 5.0, 1.0, .1, None, None, None, None, 18.0, 1.0, None, None, 1.0, 300, None]
 
 
 def test_empty_cone_and_shared_source_are_distinct():

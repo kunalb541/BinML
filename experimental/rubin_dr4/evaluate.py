@@ -1,11 +1,12 @@
 """Judge the stage on sky it has not seen: fit on four fifths of the sky cells, score the last fifth, repeat.
 
     F=experimental/rubin_dr4
-    python -m experimental.rubin_dr4.evaluate --data DIR --out $F/results.json --model broker/second_opinion/stage.json.gz
+    python -m experimental.rubin_dr4.evaluate --data DIR --out $F/results_v2.json --more STARS --model broker/second_opinion/stage.json.gz
 
 DIR holds four tables with one row per object: `objects.parquet` (the site's stored answers), `labels.parquet`
 (labels.build_labels), `features.parquet` (features.object_features) and `gaia.parquet` (nearest Gaia DR4 source).
-With --model the stage is also fitted on all labels and saved. The run repeats everything with Gaia hidden from the
+--more names a folder with `labels`, `features` and `gaia` of further real variables (`real_stars_protocol.md`). None from the
+sky that is being judged is used. With --model the stage is also fitted on all labels and saved. The run repeats everything with Gaia hidden from the
 answers, because the reference labels of stars and of many AGN come from Gaia too.
 """
 from __future__ import annotations
@@ -46,18 +47,28 @@ def sky_folds(cell: pd.Series, k: int = FOLDS) -> np.ndarray:
     return fold
 
 
-def held_out(x, gaia, labels, live, folds, k: int, threads: int = 2, blind: bool = False) -> tuple[np.ndarray, np.ndarray]:
+def held_out(x, gaia, labels, live, folds, k: int, threads: int = 2, blind: bool = False, more: dict | None = None) -> tuple[np.ndarray, np.ndarray]:
     """Row numbers and answers for fold `k`, from a stage that was fitted on the other folds only.
     With `blind` the answers are given as if Gaia had no match for any object."""
     known, scored = folds != k, np.flatnonzero((folds == k) & np.isfinite(live).all(1))
-    model = fit(x[known], gaia[known], labels[known], live[known], folds[known], threads=threads)
+    if more is not None:
+        away = ~more["labels"].cell.isin(set(labels.cell[~known]))
+        more = {name: t[away] for name, t in more.items()}
+    model = fit(x[known], gaia[known], labels[known], live[known], folds[known], threads=threads, more=more)
     seen = pd.DataFrame(np.nan, x.index[scored], A.GAIA_COLUMNS) if blind else gaia.iloc[scored]
     return scored, A.PhysicsStage(model).table(live[scored], x.iloc[scored], seen)
 
 
-def _job(folder, blind, k):
+def load_more(folder) -> dict | None:
+    if not folder:
+        return None
+    d = {k: pd.read_parquet(Path(folder) / f"{k}.parquet") for k in ("labels", "features", "gaia")}
+    return {k: t.loc[d["labels"].index] for k, t in d.items()}
+
+
+def _job(folder, blind, extra, k):
     d = load(folder)
-    return held_out(d["features"], d["gaia"], d["labels"], d["live"], sky_folds(d["labels"].cell), k, blind=blind)
+    return held_out(d["features"], d["gaia"], d["labels"], d["live"], sky_folds(d["labels"].cell), k, blind=blind, more=load_more(extra))
 
 
 def truth(labels: pd.DataFrame) -> pd.Series:
@@ -145,6 +156,7 @@ def warnings(site: pd.Series, stage: pd.Series, p: np.ndarray, labels: pd.DataFr
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--data", required=True)
+    ap.add_argument("--more", help="folder with further real variables for the ranking part")
     ap.add_argument("--out")
     ap.add_argument("--model")
     ap.add_argument("--answers", help="also save the held-out answers of every object")
@@ -158,7 +170,7 @@ def main() -> None:
     with ProcessPoolExecutor(3) as pool:
         for name, blind in (("stage", False), ("stage_without_gaia", True)):
             p = np.zeros((len(o), len(M.OUT)))
-            for rows, q in pool.map(_job, [a.data] * FOLDS, [blind] * FOLDS, range(FOLDS)):
+            for rows, q in pool.map(_job, [a.data] * FOLDS, [blind] * FOLDS, [a.more] * FOLDS, range(FOLDS)):
                 p[rows] = q
             top = called(p)
             prob = p[np.arange(len(p)), [M.OUT.index(c) if c in M.OUT else 0 for c in top]]
@@ -185,7 +197,7 @@ def main() -> None:
     if a.out:
         Path(a.out).write_text(json.dumps(result, indent=1) + "\n")
     if a.model:
-        A.PhysicsStage(fit(d["features"], d["gaia"], labels, live, sky_folds(labels.cell))).save(a.model)
+        A.PhysicsStage(fit(d["features"], d["gaia"], labels, live, sky_folds(labels.cell), more=load_more(a.more))).save(a.model)
 
 
 if __name__ == "__main__":

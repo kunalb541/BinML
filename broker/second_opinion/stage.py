@@ -49,20 +49,25 @@ PHOTOMETRY = (
     "dif_sci", "dif_tpl", "tpl_g_r", "tpl_r_i", "tpl_i_z", "amp_mag", "dif_g_r", "dif_r_i", "sf_hour", "sf_day", "sf_10d",
     "sf_100d", "trend", "skew", "peak_frac", "half_width",
 )
-GAIA = ("g_mag", "g_col", "g_plx", "g_pm", "g_quasar", "g_galaxy", "g_abs")
+GAIA = ("g_mag", "g_col", "g_plx", "g_pm", "g_quasar", "g_galaxy", "g_abs", "g_scatter", "g_ruwe")
 
 
 def gaia_features(gaia: pd.DataFrame, radius: float = MATCH_ARCSEC) -> pd.DataFrame:
-    """Astrometry and colour of the nearest Gaia source, blank beyond `radius` arcsec."""
+    """Astrometry, colour and variability of the nearest Gaia source, blank beyond `radius` arcsec.
+
+    `g_scatter` is how much the single Gaia measurements spread, relative to the mean flux (log10). RR Lyrae stars spread
+    more than most eclipsing binaries."""
     near = gaia.sep <= radius
     plx = gaia.parallax / gaia.parallax_error
     with np.errstate(divide="ignore", invalid="ignore"):
         absolute = gaia.phot_g_mean_mag + 5 * np.log10(gaia.parallax.where(gaia.parallax > 0)) - 10
+        scatter = np.log10(np.sqrt(gaia.phot_g_n_obs) / gaia.phot_g_mean_flux_over_error)
     return pd.DataFrame({
         "g_mag": gaia.phot_g_mean_mag, "g_col": gaia.bp_rp, "g_plx": plx,
         "g_pm": np.hypot(gaia.pmra / gaia.pmra_error, gaia.pmdec / gaia.pmdec_error),
         "g_quasar": gaia.classprob_dsc_combmod_quasar, "g_galaxy": gaia.classprob_dsc_combmod_galaxy,
         "g_abs": absolute.where(plx > 3),
+        "g_scatter": scatter.where(np.isfinite(scatter)), "g_ruwe": gaia.ruwe,
     }).where(near)
 
 
