@@ -46,6 +46,8 @@ env/
 *.hdf5
 *.pkl
 *.pickle
+# signed links to private files (experimental/rubin_dr4/cloud.py)
+links*.json
 
 # ...except the committed evaluation artifacts the paper build reads. These are small, frozen,
 # and the manuscript cannot be rebuilt without them (see paper/README.md).

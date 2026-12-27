@@ -1703,3 +1703,155 @@ test('phone queues skip automatic and forced first selection while desktop still
     assert.equal(detail(), false);
   }
 });
+
+test('Rubin shows summed category scores but preserves individual classes, sets and BinML ranking', () => {
+  const { ctx, item, text } = predictionFixture();
+  const sn = Object.freeze({ ...item, top_class: 'SNIa', top_prob: .43, conformal_set_95: ['SNIa', 'SNII'],
+    probabilities: Object.freeze({ SNIa: .43, SNII: .31, 'SLSN-I': .06, AGN: .2 }) });
+  ctx.renderLsstInspector(sn);
+  assert.match(text.lsstVerdictHeadline, /Supernova \(80\.0%\)/);
+  assert.match(text.lsstVerdictDetail, /BinML best guess · SNIa \(43\.0%\).*SNIa, SNII/);
+  assert.match(ctx.rubinReportScore(sn), /Supernova \(80\.0%\).*SNIa \(43\.0%\)/);
+  const lens = { ...item, top_class: 'uLens-Single', top_prob: .52,
+    probabilities: { 'uLens-Single': .52, 'uLens-Binary': .19, AGN: .29 } };
+  ctx.renderLsstInspector(lens);
+  assert.match(text.lsstVerdictHeadline, /Microlensing \(71.0%\)/);
+  assert.match(text.lsstVerdictDetail, /best guess · uLens-Single/);
+  const split = { ...item, top_prob: .37, probabilities: { AGN: .37, SNII: .33, SNIa: .3 } };
+  ctx.renderLsstInspector(split);
+  assert.match(text.lsstVerdictHeadline, /AGN \(37.0%\)/);
+  assert.match(text.lsstVerdictDetail, /Supernova scores higher \(63.0%\)/);
+});
+
+test('second opinion distinguishes category from subtype and never leaks across rows or priors', () => {
+  const { ctx, item, fields, text, lsst } = predictionFixture();
+  const card = fields.lsstSecondOpinion = {};
+  const opinion = { state: 'ready', category: 'Supernova', category_prob: .95, best_guess: 'SNII',
+    latest_mjd: 61045.99912, facts: { both_signs: true, gaia: { matched: true, sep_arcsec: .201 } } };
+  const row = { ...item, second_opinion: opinion };
+  ctx.renderLsstInspector(row);
+  assert.match(text.lsstVerdictHeadline, /AGN/);
+  assert.equal(text.lsstOpinionState, 'Different category');
+  assert.match(text.lsstOpinionResult, /Supernova \(95.0%\)/);
+  assert.match(text.lsstOpinionEvidence, /SNII.*reference.*Gaia DR4.*0.20″.*61045.9991/);
+  assert.doesNotMatch(ctx.rubinReportScore(row), /Second opinion|95.0%/);
+  ctx.renderLsstInspector({ ...row, top_class: 'SNIa', top_prob: .7, probabilities: { SNIa: .7, SNII: .3 } });
+  assert.equal(text.lsstOpinionState, 'Same category');
+  for (const change of [{ n_valid_obs: 3 }, { top_class: 'Flat' }, { enriched_mjd: 1, latest_mjd: 2 },
+    { model_stage: 'v9.1-base' }, { second_opinion: null }, { second_opinion: { ...opinion, category_prob: -1 } }]) {
+    ctx.renderLsstInspector({ ...row, ...change });
+    assert.equal(card.className, 'hidden');
+    assert.equal(text.lsstOpinionResult + text.lsstOpinionEvidence, '');
+  }
+  for (const state of ['waiting', 'not_possible']) {
+    ctx.renderLsstInspector({ ...row, second_opinion: { state } });
+    assert.match(card.className, /pending/);
+    assert.match(text.lsstOpinionState, state === 'waiting' ? /Waiting/ : /Unavailable/);
+    assert.equal(text.lsstOpinionResult, '');
+  }
+  lsst.priorMode = 'plasticc';
+  ctx.renderLsstInspector(row);
+  assert.equal(card.className, 'hidden');
+});
+
+test('Rubin agreement filter is limited to sky and compact rows keep the selected category score', () => {
+  const { ctx, item, fields, lsst } = predictionFixture();
+  ctx.URLSearchParams = URLSearchParams;
+  const option = {};
+  fields.lsstClassSelect = { querySelector: () => option };
+  ctx.syncRubinOpinionFilter();
+  assert.equal(option.hidden, true);
+  lsst.status.second_opinion_enabled = true;
+  ctx.syncRubinOpinionFilter();
+  assert.equal(option.hidden, false);
+  lsst.classFilter = '__SN_AGREE__';
+  const params = ctx.buildLsstQueryParams();
+  assert.equal(params.get('sn_agreement'), 'true');
+  assert.equal(params.has('top_class'), false);
+  const queue = fields.lsstTableBody = { querySelectorAll: () => [] };
+  const row = { ...item, top_class: 'SNIa', top_prob: .5, display_category_prob: .93, second_opinion_category: 'AGN' };
+  lsst.alerts = [row];
+  ctx.renderLsstTable();
+  assert.match(queue.innerHTML, /Supernova 93%/);
+  assert.match(queue.innerHTML, /Second opinion · AGN/);
+  lsst.alerts = [{ ...row, display_category_prob: undefined, probabilities: { SNIa: .5, SNII: .41 } }];
+  ctx.renderLsstTable();
+  assert.match(queue.innerHTML, /Supernova 91%/);
+  lsst.alerts = [{ ...row, n_valid_obs: 3 }];
+  ctx.renderLsstTable();
+  assert.doesNotMatch(queue.innerHTML, /Supernova|%|Second opinion/);
+  lsst.priorMode = 'plasticc';
+  ctx.showToast = () => {};
+  ctx.syncRubinOpinionFilter();
+  const alt = ctx.buildLsstQueryParams();
+  assert.equal(alt.has('sn_agreement'), false);
+  assert.equal(alt.get('sn_only'), 'true');
+});
+
+test('single-night light curves keep MJD ticks distinct and explain the plotted data', async () => {
+  const { ctx, fields, item, curve } = visitFixture();
+  curve.mjd = [61400.21001, 61400.21021, 61400.21051, 61400.21091];
+  curve.flux_njy = [-805, -510, null, -52];
+  await ctx.renderLsstAntaresGraph({ ...item, n_dia_sources: 6 });
+  const { xaxis } = fields.lsstLcPlot.layout;
+  for (const step of [.0000001, .000001, .0002, .004, .05, .1, 2]) {
+    const stop = xaxis.tickformatstops.find(({ dtickrange: [lo, hi] }) =>
+      (lo == null || step >= lo) && (hi == null || step < hi));
+    const digits = Number(stop.value.match(/\d+/)[0]);
+    const labels = [0, 1, 2].map(k => (61400.21 + k * step).toFixed(digits));
+    assert.equal(new Set(labels).size, 3);
+  }
+  assert.match(fields.lsstObsCountBadge.textContent, /4 plotted/);
+  assert.match(fields.lsstCountNote.textContent, /3 detections and 1 upper limit.*6 detections/);
+  assert.match(fields.lsstNegativeFluxNote.textContent, /Every detection is fainter.*Diamonds.*triangles/);
+  curve.flux_njy[0] = 200;
+  await ctx.renderLsstAntaresGraph({ ...item, n_dia_sources: 3 }, { forceRefresh: true });
+  assert.doesNotMatch(fields.lsstNegativeFluxNote.textContent, /Every detection/);
+  assert.doesNotMatch(fields.lsstCountNote.textContent, /archive/);
+});
+
+test('phone class picker mirrors map filters and resets with the available sky', () => {
+  const { ctx, fields, map } = skyFixture();
+  map.points = [{ id: oid, label: 'AGN', score: .92 }, { id: sibling, label: 'Flat' }];
+  ctx.skyDraw = () => {};
+  ctx.skyLegend();
+  assert.match(fields.skyClassSelect.innerHTML, /All objects \(2\).*Scored only \(1\).*AGN \(1\)/s);
+  ctx.skySelect('AGN');
+  assert.equal(fields.skyClassSelect.value, 'AGN');
+  assert.equal(map.visible[0].id, oid);
+  map.points = map.points.slice(1);
+  ctx.skyLegend();
+  ctx.skySelect(map.filter);
+  assert.equal(fields.skyClassSelect.value, '*');
+  assert.equal(map.visible[0].id, sibling);
+});
+
+test('touch zooms crowded fields and shared coordinates retain exact selectable IDs', () => {
+  const { ctx, fields, map } = skyFixture();
+  const ids = [oid, sibling, '102', '103'];
+  const opened = [];
+  let draws = 0, offered = 0;
+  ctx.skyDraw = () => draws++;
+  ctx.skyOpen = hit => opened.push(hit.p.id);
+  fields.skyOverlap = { showModal() { offered++; }, close() {} };
+  fields.skyChoices = {};
+  map.view = { width: 12, height: 6 };
+  map.hits = ids.map((id, i) => ({ x: 21 + i * 2, y: 24, p: { id, ra: 140 + i, dec: 20, label: 'AGN' } }));
+  ctx.skyPick(21, 24, false);
+  assert.deepEqual(opened, [oid]);
+  ctx.skyPick(21, 24, true);
+  assert.equal(draws, 1);
+  assert.equal(map.view.width, 2);
+  assert.equal(map.view.ra, 140);
+  for (const h of map.hits) { h.p.ra = 140; h.x = 21; }
+  ctx.skyPick(21, 24, true);
+  assert.equal(offered, 1);
+  assert.ok(fields.skyChoices.innerHTML.includes(sibling));
+  fields.skyChoices.onclick({ target: { closest: () => ({ dataset: { oid: sibling } }) } });
+  assert.deepEqual(opened, [oid, sibling]);
+  map.hits[0].p.ra = 140.000001;
+  map.view.width = map.view.height = .002;
+  ctx.skyPick(21, 24, true);
+  assert.equal(offered, 2);
+  assert.equal(draws, 1);
+});

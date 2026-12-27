@@ -24,6 +24,7 @@ from .lsst_domain import LSST_GALACTIC_CLASSES, LSST_EXTRAGALACTIC_CLASSES, doma
 from .lsst_retries import init_retries, queue_missing
 from .lsst_recovery import init_recovery
 from .lsst_history import init_history
+from .second_opinion import MICROLENSING, SUPERNOVA, VERSION as OPINION_VERSION
 from .db import _ThreadReaders, angular_sep_deg
 
 
@@ -133,6 +134,67 @@ def _dashboard_class_sql(column: str) -> str:
             f"WHEN enriched_mjd < latest_mjd THEN 'Earlier score' ELSE {column} END")
 
 
+# The physics stage only understands the current v9.1 sky vector. Keep
+# the same fence for jobs, compare-and-save, reads and agreement filters.
+_OPINION_ELIGIBLE = """model_stage = 'v9.1' AND enriched_mjd = latest_mjd
+    AND n_valid_obs > 3 AND top_class_sky NOT IN ('Flat', 'Earlier score')
+    AND ra_deg >= 0 AND ra_deg < 360 AND dec_deg BETWEEN -90 AND 90
+    AND length(dia_object_id) BETWEEN 1 AND 30 AND dia_object_id GLOB '*[1-9]*'
+    AND dia_object_id NOT GLOB '*[^0-9]*'"""
+
+
+def _init_second_opinion(con: sqlite3.Connection) -> None:
+    # Keep the index and advisory data separate from the primary score. A
+    # legacy writer must invalidate the advisory even in a rolling upgrade.
+    con.executescript(f"""
+        CREATE TABLE IF NOT EXISTS lsst_second_opinion (
+            oid TEXT PRIMARY KEY, model TEXT NOT NULL, answer TEXT, category TEXT,
+            gaia TEXT, due INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_lsst_second_queue
+            ON lsst_alerts(latest_mjd DESC, dia_object_id) WHERE {_OPINION_ELIGIBLE};
+        CREATE INDEX IF NOT EXISTS idx_lsst_second_category
+            ON lsst_second_opinion(model, category, oid) WHERE category IS NOT NULL;
+        CREATE TRIGGER IF NOT EXISTS lsst_second_rescore
+        AFTER UPDATE ON lsst_alerts WHEN
+               OLD.probs_sky_json IS NOT NEW.probs_sky_json
+            OR OLD.top_class_sky IS NOT NEW.top_class_sky OR OLD.top_prob_sky IS NOT NEW.top_prob_sky
+            OR OLD.model_stage IS NOT NEW.model_stage OR OLD.n_valid_obs IS NOT NEW.n_valid_obs
+            OR OLD.latest_mjd IS NOT NEW.latest_mjd OR OLD.enriched_mjd IS NOT NEW.enriched_mjd
+            OR OLD.n_dia_sources IS NOT NEW.n_dia_sources OR OLD.n_forced_sources IS NOT NEW.n_forced_sources
+        BEGIN
+            UPDATE lsst_second_opinion SET answer=NULL, category=NULL, due=0, failures=0
+            WHERE oid=OLD.dia_object_id;
+        END;
+        CREATE TRIGGER IF NOT EXISTS lsst_second_move
+        AFTER UPDATE ON lsst_alerts WHEN
+               OLD.ra_deg IS NOT NEW.ra_deg OR OLD.dec_deg IS NOT NEW.dec_deg
+            OR OLD.dia_object_id IS NOT NEW.dia_object_id
+        BEGIN
+            DELETE FROM lsst_second_opinion WHERE oid=OLD.dia_object_id;
+        END;
+        CREATE TRIGGER IF NOT EXISTS lsst_second_delete AFTER DELETE ON lsst_alerts
+        BEGIN
+            DELETE FROM lsst_second_opinion WHERE oid=OLD.dia_object_id;
+        END;
+        -- INSERT OR REPLACE does not reliably fire a DELETE trigger.
+        CREATE TRIGGER IF NOT EXISTS lsst_second_insert AFTER INSERT ON lsst_alerts
+        BEGIN
+            DELETE FROM lsst_second_opinion WHERE oid=NEW.dia_object_id;
+        END;
+    """)
+
+
+def _category_score(item: Dict[str, Any], probs: dict) -> None:
+    """Sum the category of the displayed class without choosing a new winner."""
+    label = item["display_class"]
+    group = SUPERNOVA if label in SUPERNOVA else MICROLENSING if label in MICROLENSING else ()
+    # A legacy single-label record has no extra votes to combine.
+    votes = [probs[k] for k in group if k in probs]
+    if len(votes) > 1 and all(isinstance(v, (int, float)) and 0 <= v <= 1 for v in votes):
+        item["display_category_prob"] = min(1., math.fsum(votes))
+
+
 def _alert_timestamp() -> str:
     # Two packets or a promotion can race within the same whole second.
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
@@ -199,17 +261,21 @@ class LSSTAlertStore:
             self._mem_con.create_function("merged_tns_type", 4, merged_tns_type)
         self._init_schema()
 
-    def _connect_rw(self) -> sqlite3.Connection:
+    def _connect_rw(self, *, timeout: float = 30.0) -> sqlite3.Connection:
         if self._is_memory:
             assert self._mem_con is not None
             return self._mem_con
-        con = sqlite3.connect(self.db_path, timeout=30.0, check_same_thread=False)
-        con.create_function("merged_tns_type", 4, merged_tns_type)
-        con.row_factory = sqlite3.Row
-        con.execute("PRAGMA journal_mode=WAL;")
-        con.execute("PRAGMA synchronous=NORMAL;")
-        con.execute("PRAGMA journal_size_limit=67108864;")
-        con.execute("PRAGMA cache_size=-4000;")
+        con = sqlite3.connect(self.db_path, timeout=timeout, check_same_thread=False)
+        try:
+            con.create_function("merged_tns_type", 4, merged_tns_type)
+            con.row_factory = sqlite3.Row
+            con.execute("PRAGMA journal_mode=WAL;")
+            con.execute("PRAGMA synchronous=NORMAL;")
+            con.execute("PRAGMA journal_size_limit=67108864;")
+            con.execute("PRAGMA cache_size=-4000;")
+        except Exception:
+            con.close()
+            raise
         return con
 
     def _ro(self) -> sqlite3.Connection:
@@ -225,16 +291,27 @@ class LSSTAlertStore:
                 return fn(self._ro())
         return fn(self._ro())
 
-    def _exec_write(self, fn):
-        """Run a short, serialized transaction. Never hold this during external I/O."""
-        with self._write_lock:
-            con = self._connect_rw()
+    def _exec_write(self, fn, *, opportunistic=False):
+        """Never let optional opinion saves queue behind the primary writer."""
+        if not self._write_lock.acquire(blocking=not opportunistic):
+            return False
+        try:
+            con = self._connect_rw(timeout=0.0) if opportunistic else self._connect_rw()
             try:
                 with con:
                     return fn(con)
             finally:
                 if not self._is_memory:
                     con.close()
+        except sqlite3.OperationalError as exc:
+            # Python 3.10 has no sqlite_errorcode. Only defer lock contention.
+            if opportunistic and str(exc).lower().startswith(
+                ("database is locked", "database table is locked", "database schema is locked")
+            ):
+                return False
+            raise
+        finally:
+            self._write_lock.release()
 
     def close(self) -> None:
         with self._write_lock:
@@ -318,6 +395,7 @@ class LSSTAlertStore:
                 init_retries(con)
                 init_recovery(con)
                 init_history(con)
+                _init_second_opinion(con)
                 con.execute("""CREATE INDEX IF NOT EXISTS idx_lsst_vsx_review
                     ON lsst_alerts(latest_mjd DESC, dia_object_id)
                     WHERE vsx_type IS NOT NULL AND top_prob_sky >= 0.90
@@ -743,6 +821,66 @@ class LSSTAlertStore:
                 if not self._is_memory:
                     con.close()
 
+    def pending_second_opinions(self, limit: int, now: int) -> List[Dict[str, Any]]:
+        """Take a small batch from both ends of the eligible sky-prior queue."""
+        cap = max(0, min(int(limit), 100))
+
+        def read(con):
+            def select(direction, tie, n):
+                return con.execute(f"""
+                    SELECT dia_object_id AS oid, ra_deg AS ra, dec_deg AS dec, latest_mjd AS epoch,
+                           probs_sky_json AS live, model_stage, n_valid_obs, n_dia_sources,
+                           n_forced_sources, top_class_sky AS top_class, top_prob_sky AS top_prob,
+                           s.gaia, COALESCE(s.failures, 0) AS failures
+                    FROM lsst_alerts LEFT JOIN lsst_second_opinion s
+                        ON s.oid=dia_object_id AND s.model=?
+                    WHERE {_OPINION_ELIGIBLE} AND s.answer IS NULL AND COALESCE(s.due, 0)<=?
+                    ORDER BY latest_mjd {direction}, dia_object_id {tie} LIMIT ?
+                """, (OPINION_VERSION, int(now), n)).fetchall()
+
+            rows = select("DESC", "ASC", cap)
+            if len(rows) == cap and cap >= 2:
+                oldest = select("ASC", "DESC", max(1, cap // 4))
+                ids = {r["oid"] for r in oldest}
+                rows = [r for r in rows if r["oid"] not in ids][:cap-len(oldest)] + oldest
+            return [dict(row) for row in rows]
+
+        return self._exec_read(read)
+
+    def save_second_opinion(self, row: dict, answer: Optional[dict], gaia: Optional[str] = None,
+                            due: int = 0, failures: int = 0) -> bool:
+        """Write only if the original inputs still match, even after a long remote lookup.
+
+        SQL NULL means a Gaia request is needed. JSON null means it succeeded without a match.
+        A retry never replaces a completed answer.
+        """
+        text = category = None
+        if answer is not None:
+            state = answer["state"]
+            if answer["model"] != OPINION_VERSION or state not in ("ready", "not_possible"):
+                raise ValueError("Invalid second opinion version or state")
+            if state == "ready":
+                category = answer["category"]
+                if not category or not 0 <= answer["category_prob"] <= 1:
+                    raise ValueError("Invalid second opinion category or score")
+            elif not answer.get("reason"):
+                raise ValueError("Missing reason for an unavailable second opinion")
+            text = json.dumps(answer, separators=(",", ":"), allow_nan=False)
+        params = dict(row, model=OPINION_VERSION, answer=text, category=category, gaia=gaia,
+                      due=int(due), retries=int(failures))
+        return self._exec_write(lambda con: con.execute(f"""
+            INSERT INTO lsst_second_opinion(oid,model,answer,category,gaia,due,failures)
+            SELECT dia_object_id, :model, :answer, :category, :gaia, :due, :retries
+            FROM lsst_alerts WHERE dia_object_id=:oid AND {_OPINION_ELIGIBLE}
+                AND ra_deg=:ra AND dec_deg=:dec AND latest_mjd=:epoch AND probs_sky_json=:live
+                AND top_class_sky=:top_class AND top_prob_sky=:top_prob AND n_valid_obs=:n_valid_obs
+                AND n_dia_sources=:n_dia_sources AND n_forced_sources=:n_forced_sources
+            ON CONFLICT(oid) DO UPDATE SET
+                model=excluded.model, answer=excluded.answer, category=excluded.category,
+                gaia=COALESCE(excluded.gaia, gaia), due=excluded.due, failures=excluded.failures
+            WHERE model<>excluded.model OR answer IS NULL
+        """, params).rowcount == 1, opportunistic=True)
+
     _PENDING = """lc_blob IS NOT NULL AND top_class_sky <> 'Flat'
                   AND ra_deg IS NOT NULL AND dec_deg IS NOT NULL
                   AND (COALESCE(model_stage, 'v2.1') = 'v2.1' OR base_score_json IS NOT NULL)
@@ -879,6 +1017,7 @@ class LSSTAlertStore:
         ood_only: bool = False,
         tns_only: bool = False,
         sn_only: bool = False,
+        sn_agreement: bool = False,
         uncatalogued_only: bool = False,
         min_prob: Optional[float] = None,
         tag: Optional[str] = None,
@@ -907,11 +1046,16 @@ class LSSTAlertStore:
         if top_class:
             clauses.append(f"{cls_col} = ?")
             params.append(top_class)
-        if sn_only:
-            sn_classes = ("SNIa", "SNIa-91bg", "SNIax", "SNIbc", "SNII", "SLSN-I")
-            ph_sn = ",".join("?" for _ in sn_classes)
+        if sn_only or sn_agreement:
+            ph_sn = ",".join("?" for _ in SUPERNOVA)
             clauses.append(f"{cls_col} IN ({ph_sn})")
-            params.extend(sn_classes)
+            params.extend(SUPERNOVA)
+        if sn_agreement:
+            if prior_mode != "sky":
+                raise ValueError("Second opinions are available only with the sky prior")
+            clauses.extend((_OPINION_ELIGIBLE, """dia_object_id IN (
+                SELECT oid FROM lsst_second_opinion WHERE model=? AND category='Supernova')"""))
+            params.append(OPINION_VERSION)
         if domain == "galactic":
             ph = ",".join("?" for _ in LSST_GALACTIC_CLASSES)
             clauses.append(f"{cls_col} IN ({ph})")
@@ -998,12 +1142,14 @@ class LSSTAlertStore:
         prior_mode: str = "sky",
         dashboard: bool = False,
         compact: bool = False,
+        with_opinion: bool = False,
         top_class: Optional[str] = None,
         domain: Optional[str] = None,
         prior_flip: bool = False,
         ood_only: bool = False,
         tns_only: bool = False,
         sn_only: bool = False,
+        sn_agreement: bool = False,
         uncatalogued_only: bool = False,
         min_prob: Optional[float] = None,
         tag: Optional[str] = None,
@@ -1018,13 +1164,15 @@ class LSSTAlertStore:
         prob_col = "top_prob_pl" if prior_mode in ("plasticc", "balanced") else "top_prob_sky"
         where_sql, params, cone, cls_col = self._build_filter_sql(
             prior_mode=prior_mode, dashboard=dashboard, top_class=top_class, domain=domain, prior_flip=prior_flip,
-            ood_only=ood_only, tns_only=tns_only, sn_only=sn_only,
+            ood_only=ood_only, tns_only=tns_only, sn_only=sn_only, sn_agreement=sn_agreement,
             uncatalogued_only=uncatalogued_only, min_prob=min_prob,
             tag=tag, search=search, ra=ra, dec=dec, radius=radius,
         )
         columns = _ALERT_META_COLS
+        projection_params = []
+        opinion_category = with_opinion and prior_mode == "sky"
         if compact:
-            # Queue rows never read the large vectors or prediction sets.
+            # Queue rows never send the large vectors or prediction sets.
             columns = (
                 "dia_object_id, ra_deg, dec_deg, latest_mjd, enriched_mjd, n_dia_sources, "
                 "n_valid_obs, tns_name, tns_type, simbad_otype, vsx_type, fink_tag, "
@@ -1033,13 +1181,33 @@ class LSSTAlertStore:
             )
         if dashboard:
             columns += f", {cls_col} AS display_class"
+            if opinion_category:
+                columns += f""", CASE WHEN {_OPINION_ELIGIBLE} THEN
+                    (SELECT category FROM lsst_second_opinion WHERE oid=dia_object_id AND model=?)
+                    END AS second_opinion_category"""
+                projection_params.append(OPINION_VERSION)
+            if compact:
+                # Decode one vector only for displayed classes that share a category.
+                grouped = SUPERNOVA + MICROLENSING
+                vector = "probs_sky_json" if prior_mode == "sky" else "probs_pl_json"
+                columns += f", CASE WHEN {cls_col} IN ({','.join('?' for _ in grouped)}) THEN {vector} END AS _group"
+                projection_params.extend(grouped)
+        params = projection_params + params
 
         def serialize(row: sqlite3.Row) -> Dict[str, Any]:
-            if compact:
-                return dict(row)
-            item = self._row_to_dict(row)
+            item = dict(row) if compact else self._row_to_dict(row)
             if dashboard:
                 item["display_class"] = row["display_class"]
+                if opinion_category and row["second_opinion_category"] is not None:
+                    item["second_opinion_category"] = row["second_opinion_category"]
+                elif compact:
+                    item.pop("second_opinion_category", None)
+                if compact:
+                    text = item.pop("_group")
+                    if text:
+                        _category_score(item, json.loads(text))
+                else:
+                    _category_score(item, item["probabilities" if prior_mode == "sky" else "probabilities_plasticc"])
             return item
 
         sort_map = {
@@ -1082,6 +1250,7 @@ class LSSTAlertStore:
         ood_only: bool = False,
         tns_only: bool = False,
         sn_only: bool = False,
+        sn_agreement: bool = False,
         uncatalogued_only: bool = False,
         min_prob: Optional[float] = None,
         tag: Optional[str] = None,
@@ -1092,7 +1261,7 @@ class LSSTAlertStore:
     ) -> int:
         where_sql, params, cone, _ = self._build_filter_sql(
             prior_mode=prior_mode, dashboard=dashboard, top_class=top_class, domain=domain, prior_flip=prior_flip,
-            ood_only=ood_only, tns_only=tns_only, sn_only=sn_only,
+            ood_only=ood_only, tns_only=tns_only, sn_only=sn_only, sn_agreement=sn_agreement,
             uncatalogued_only=uncatalogued_only, min_prob=min_prob,
             tag=tag, search=search, ra=ra, dec=dec, radius=radius,
         )
@@ -1107,16 +1276,23 @@ class LSSTAlertStore:
         sql = f"SELECT COUNT(*) FROM lsst_alerts WHERE {where_sql}"
         return int(self._exec_read(lambda con: con.execute(sql, params).fetchone()[0]))
 
-    def get_alert(self, dia_object_id: str, *, with_domain: bool = False) -> Optional[Dict[str, Any]]:
+    def get_alert(self, dia_object_id: str, *, with_domain: bool = False,
+                  with_opinion: bool = False) -> Optional[Dict[str, Any]]:
         cols = _ALERT_META_COLS + (", enrich_json" if with_domain else "")
-        row = self._exec_read(
-            lambda con: con.execute(
-                f"SELECT {cols} FROM lsst_alerts WHERE dia_object_id = ?", (str(dia_object_id),)
-            ).fetchone()
-        )
+        # Read the verdict and primary prediction from one SQLite snapshot.
+        params = [str(dia_object_id)]
+        if with_opinion:
+            cols += f""", ({_OPINION_ELIGIBLE}) AS eligible,
+                (SELECT answer FROM lsst_second_opinion WHERE oid=dia_object_id AND model=?) AS answer"""
+            params.insert(0, OPINION_VERSION)
+        row = self._exec_read(lambda con: con.execute(
+            f"SELECT {cols} FROM lsst_alerts WHERE dia_object_id=?", params
+        ).fetchone())
         if row is None:
             return None
         item = self._row_to_dict(row)
+        if with_opinion and row["eligible"]:
+            item["second_opinion"] = json.loads(row["answer"]) if row["answer"] else {"state": "waiting"}
         if with_domain:
             try:
                 payload = json.loads(row["enrich_json"] or "null")

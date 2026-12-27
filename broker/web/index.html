@@ -17,9 +17,10 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=4.14" />
+  <link rel="stylesheet" href="/static/styles.css?v=4.15" />
 </head>
 <body>
+  <a class="skip-link" href="#dashboard">Skip to dashboard</a>
   <div class="sky-backdrop" aria-hidden="true"></div>
 
   <!-- Single-Row Architectural Header (56px) -->
@@ -60,7 +61,7 @@
             <circle cx="7.25" cy="7.25" r="4.5"/>
             <path d="M10.7 10.7L13.5 13.5"/>
           </svg>
-          <input type="text" id="globalLookupInput" placeholder="Lookup ID, TNS, or RA, Dec" aria-label="Lookup Object by ID, TNS name, or RA, Dec" autocomplete="off" spellcheck="false" />
+          <input type="text" id="globalLookupInput" placeholder="ID, TNS or RA/Dec" aria-label="Lookup Object by ID, TNS name, or RA, Dec" autocomplete="off" spellcheck="false" />
         </form>
 
         <!-- Contextual LSST Live Sync Readout (shown only in Rubin/LSST view) -->
@@ -115,6 +116,7 @@
       </div>
     </div>
   </header>
+  <main id="dashboard" tabindex="-1">
 
   <!-- ======================================================================
        VIEW 1: Live Vera C. Rubin Observatory / LSST (Default Landing View)
@@ -128,10 +130,11 @@
           <button class="seg-btn" data-domain="galactic">Galactic <span class="q-count mono" id="lsstKpiGal">—</span></button>
           <button class="seg-btn" data-domain="extragalactic">Extragalactic <span class="q-count mono" id="lsstKpiExgal">—</span></button>
         </div>
-        <button class="queue-pill" id="btnLsstFreshSNe" data-lcls="__FRESH_SN__" title="Supernova candidates with P ≥ 80% and no stored upstream TNS, VSX or Gaia match. The local TNS catalog is checked separately." aria-pressed="false">SNe without an upstream match</button>
+        <button class="queue-pill" id="btnLsstFreshSNe" data-lcls="__FRESH_SN__" title="Supernova candidates with a leading subtype score ≥ 80% and no stored upstream TNS, VSX or Gaia match. The local TNS catalog is checked separately." aria-pressed="false">SNe without an upstream match</button>
         <button class="queue-pill pill-ood" id="lsstUnusual" data-lcls="__OOD__" title="Toggle unusual (out-of-distribution) alerts">Unusual <span class="q-count mono" id="lsstKpiOod">—</span></button>
         <select id="lsstClassSelect" class="queue-select" aria-label="Filter by Rubin class or review changes between priors">
           <option value="">All 20 classes</option>
+          <option value="__SN__">Supernova (all types)</option>
           <option value="SNIa">SNIa</option>
           <option value="SNIa-91bg">SNIa-91bg</option>
           <option value="SNIax">SNIax</option>
@@ -154,6 +157,7 @@
           <option value="EB">Eclipsing Binary (EB)</option>
           <option value="Flat">Flat</option>
           <optgroup label="Review">
+            <option value="__SN_AGREE__" hidden disabled>Supernova · both agree</option>
             <option value="__PRIOR_FLIP__">Domain changes with prior</option>
           </optgroup>
         </select>
@@ -164,7 +168,7 @@
           <option value="n_alerts" selected>Most alerts</option>
           <option value="n_obs">Most model inputs</option>
           <option value="latest_mjd">Newest first</option>
-          <option value="top_prob">Highest model score</option>
+          <option value="top_prob">Highest class score</option>
           <option value="ood">Largest base-model distance</option>
           <option value="jsd">Most base-model disagreement</option>
         </select>
@@ -279,14 +283,20 @@
                 </div>
               </div>
 
-              <!-- Plain-English Verdict Summary -->
-              <div class="verdict-card" id="lsstVerdictCard">
-                <div class="verdict-top">
-                  <span class="verdict-dot" id="lsstVerdictDot" aria-hidden="true"></span>
-                  <span class="verdict-headline" id="lsstVerdictHeadline">—</span>
-                  <span class="class-badge hidden" id="lsstInspClass">—</span>
+              <div class="rubin-comparison">
+                <div class="verdict-card" id="lsstVerdictCard">
+                  <div class="verdict-top">
+                    <span class="verdict-dot" id="lsstVerdictDot" aria-hidden="true"></span>
+                    <span class="verdict-headline" id="lsstVerdictHeadline">—</span>
+                    <span class="class-badge hidden" id="lsstInspClass">—</span>
+                  </div>
+                  <p class="verdict-detail" id="lsstVerdictDetail">—</p>
                 </div>
-                <p class="verdict-detail" id="lsstVerdictDetail">—</p>
+                <aside id="lsstSecondOpinion" class="hidden" aria-label="Experimental second opinion">
+                  <div class="rubin-opinion-label" title="Experimental check using the BinML result, Fink photometry and Gaia DR4">Experimental second opinion <span id="lsstOpinionState"></span></div>
+                  <strong id="lsstOpinionResult"></strong>
+                  <p id="lsstOpinionEvidence"></p>
+                </aside>
               </div>
               <div id="lsstLocalTns" class="muted" aria-live="polite" style="margin-top:8px;overflow-wrap:anywhere"></div>
             </div>
@@ -344,7 +354,8 @@
             </div>
 
             <div id="lsstLcPlot" class="plot-box plot-box-lg"></div>
-            <p class="muted hidden" id="lsstNegativeFluxNote">Diamonds mark negative difference flux. Open triangles mark upper limits.</p>
+            <p class="muted" id="lsstCountNote"></p>
+            <p class="muted hidden" id="lsstNegativeFluxNote"></p>
             <details id="lsstPairReview" class="visit-review hidden">
               <summary id="lsstPairSummary">Compare visits</summary>
               <div class="visit-body">
@@ -857,12 +868,22 @@
             </div>
           </div>
           <div class="sky-foot">
-            <span>Drag to pan · Select a point to open its light curve</span>
+            <span>Select a point for its light curve. Select a crowded group to zoom in.</span>
             <span id="skyScale" hidden>Score &nbsp; 0% <i></i> 100%</span>
           </div>
         </div>
         <aside class="sky-rail">
           <h3>Filter objects</h3>
+          <label class="sky-compact-filter">Show
+            <select id="skyClassSelect" aria-label="Filter sky map by displayed class"></select>
+          </label>
+          <dialog id="skyOverlap" aria-labelledby="skyChoiceTitle">
+            <form method="dialog">
+              <h3 id="skyChoiceTitle">Nearby objects</h3>
+              <button class="btn btn-sm" autofocus>Close</button>
+            </form>
+            <div id="skyChoices"></div>
+          </dialog>
           <div id="skymapClassLegend" role="group" aria-label="Filter by displayed class"></div>
         </aside>
       </div>
@@ -1069,6 +1090,8 @@
     </div>
   </section>
 
+  </main>
+
   <!-- Alerts Feed Subscribe Modal -->
   <div class="modal-backdrop hidden" id="subscribeModal">
     <div class="modal-card">
@@ -1101,6 +1124,6 @@
   </div>
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=5.18.1" defer></script>
+  <script src="/static/app.js?v=5.19.0" defer></script>
 </body>
 </html>

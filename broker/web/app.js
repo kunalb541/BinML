@@ -1448,7 +1448,7 @@ function skyDraw() {
   const x = a => left + pw * (.5 - (a - ra) / width);
   const y = d => top + ph * (.5 - (d - dec) / height);
   ctx.lineWidth = 1;
-  ctx.font = '11px "JetBrains Mono", monospace';
+  ctx.font = '12px "JetBrains Mono", monospace';
   ctx.fillStyle = '#9aa9bd';
   ctx.strokeStyle = 'rgba(157,187,226,.12)';
   ctx.beginPath();
@@ -1529,6 +1529,8 @@ function skyNearest(x, y, radius = 9) {
 
 function skySelect(filter, fit = true) {
   skyMap.filter = filter;
+  const select = document.getElementById('skyClassSelect');
+  if (select) select.value = filter;
   skyMap.visible = skyMap.points.filter(p => filter === '*' || (filter === '+' ? skyScored(p) : p.label === filter));
   if (fit || !skyMap.view) { skyMap.view = skyFit(skyMap.visible); skyMap.moved = false; }
   document.querySelectorAll('[data-sky-filter]').forEach(btn =>
@@ -1551,6 +1553,13 @@ function skyLegend() {
   document.getElementById('skymapClassLegend').innerHTML =
     button('*', 'All objects', skyMap.points.length) + button('+', 'Scored only', scored)
     + ordered.map(([label, n]) => button(label, label, n, label === 'Flat' ? '#8c9fb9' : LSST_CLASS_COLORS[label] || '#8c9fb9')).join('');
+  const select = document.getElementById('skyClassSelect');
+  if (select) {
+    const options = [['*', 'All objects', skyMap.points.length], ['+', 'Scored only', scored],
+      ...ordered.map(([label, n]) => [label, label, n])];
+    select.innerHTML = options.map(([key, text, n]) =>
+      `<option value="${esc(key)}" ${n ? '' : 'disabled'}>${esc(text)} (${n.toLocaleString()})</option>`).join('');
+  }
   if (skyMap.filter === '+' ? !scored : !counts.has(skyMap.filter)) skyMap.filter = '*';
 }
 
@@ -1608,9 +1617,42 @@ function skyOpen(hit) {
   selectLsstObject(hit.p.id, { openDetail: true });
 }
 
+// A tap covers more than one marker on a phone. Separate a dense patch first,
+// then let the observer choose among IDs that still occupy the same pixels.
+function skyPick(x, y, touch) {
+  const hit = skyNearest(x, y, touch ? 16 : 9);
+  if (!hit) return;
+  const radius = touch ? 8 : 1.5;
+  const near = skyMap.hits.filter(h => (hit.x - h.x) ** 2 + (hit.y - h.y) ** 2 <= radius ** 2);
+  if (near.length === 1) return skyOpen(hit);
+  const { width, height } = skyMap.view;
+  if (near.length > 3 && Math.max(width, height) > .002 &&
+      near.some(h => h.p.ra !== hit.p.ra || h.p.dec !== hit.p.dec)) {
+    skyMap.view = { ra: hit.p.ra, dec: hit.p.dec, width: Math.max(.002, width / 6), height: Math.max(.002, height / 6) };
+    skyMap.moved = true;
+    skyDraw();
+    return;
+  }
+  const dialog = document.getElementById('skyOverlap');
+  const choices = document.getElementById('skyChoices');
+  if (!dialog?.showModal || !choices) return skyOpen(hit);
+  setText('skyChoiceTitle', `${near.length.toLocaleString()} nearby objects`);
+  choices.innerHTML = near.map(({ p }) =>
+    `<button type="button" data-oid="${esc(p.id)}"><span class="mono">${esc(p.id)}</span><span>${esc(p.label)}</span></button>`
+  ).join('');
+  choices.onclick = e => {
+    const id = e.target.closest('button')?.dataset.oid;
+    const selected = near.find(h => h.p.id === id);
+    if (selected) { dialog.close(); skyOpen(selected); }
+  };
+  dialog.onclose = () => { choices.onclick = null; choices.innerHTML = ''; };
+  dialog.showModal();
+}
+
 function wireSkyMap() {
   const canvas = document.getElementById('skymapPlot');
   if (!canvas?.getContext) return;
+  document.getElementById('skyClassSelect')?.addEventListener('change', e => skySelect(e.target.value));
   document.getElementById('skymapClassLegend').addEventListener('click', e => {
     const btn = e.target.closest('[data-sky-filter]');
     if (btn) skySelect(btn.dataset.skyFilter);
@@ -1655,7 +1697,7 @@ function wireSkyMap() {
   });
   canvas.addEventListener('pointerup', e => {
     if (!e.isPrimary || !drag) return;
-    if (!drag.moved) skyOpen(skyNearest(e.offsetX, e.offsetY, e.pointerType === 'touch' ? 16 : 9));
+    if (!drag.moved) skyPick(e.offsetX, e.offsetY, e.pointerType === 'touch');
     drag = null;
   });
   canvas.addEventListener('lostpointercapture', () => { drag = null; });
@@ -2690,6 +2732,8 @@ function buildLsstQueryParams(overrideLimit = null) {
     limit: String(overrideLimit ?? L.limit ?? 200),
   });
   if (L.classFilter === '__PRIOR_FLIP__') qp.set('prior_flip', 'true');
+  else if (L.classFilter === '__SN_AGREE__' && L.priorMode === 'sky') qp.set('sn_agreement', 'true');
+  else if (L.classFilter === '__SN__' || L.classFilter === '__SN_AGREE__') qp.set('sn_only', 'true');
   else if (L.classFilter) qp.set('top_class', L.classFilter);
   if (L.domain) qp.set('domain', L.domain);
   if (L.oodOnly) qp.set('ood_only', 'true');
@@ -2831,13 +2875,14 @@ async function refreshLsstStatus() {
   if (altBtn) altBtn.textContent = isV2 ? 'Balanced' : 'PLAsTiCC';
   const clsSel = document.getElementById('lsstClassSelect');
   const clsList = Array.isArray(st.classes) && st.classes.length ? st.classes : null;
-  if (clsSel && clsList && (clsSel.options.length !== clsList.length + 3 || !clsSel.querySelector('option[value="__PRIOR_FLIP__"]'))) {
+  if (clsSel && clsList && (clsSel.options.length !== clsList.length + 5 || !clsSel.querySelector('option[value="__PRIOR_FLIP__"]'))) {
     const curVal = clsSel.value;
-    clsSel.innerHTML = `<option value="">All ${clsList.length} classes</option>` +
+    clsSel.innerHTML = `<option value="">All ${clsList.length} classes</option><option value="__SN__">Supernova (all types)</option>` +
       clsList.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join('') +
-      '<option value="Flat">Flat</option><optgroup label="Review"><option value="__PRIOR_FLIP__">Domain changes with prior</option></optgroup>';
+      '<option value="Flat">Flat</option><optgroup label="Review"><option value="__SN_AGREE__" hidden disabled>Supernova · both agree</option><option value="__PRIOR_FLIP__">Domain changes with prior</option></optgroup>';
     clsSel.value = curVal;
   }
+  syncRubinOpinionFilter();
   // Details can arrive first. Fill in the model cutoffs and local catalog state
   // without issuing new image, catalog or chart requests.
   if (initial && state.lsst.currentItem) {
@@ -2925,6 +2970,82 @@ function rubinScoreLabel(prob, decimals = 1) {
   if (prob > 0.999) return '>99.9%';
   if (prob > 0.99 && decimals === 0) return '>99%';
   return (prob * 100).toFixed(decimals) + '%';
+}
+
+// Group the stored winner for display only. Never pick a different winner by summing scores.
+const RUBIN_SN = new Set(['SNIa', 'SNIa-91bg', 'SNIax', 'SNIbc', 'SNII', 'SLSN-I']);
+function rubinCategory(cls) {
+  if (RUBIN_SN.has(cls)) return 'Supernova';
+  if (cls === 'uLens-Single' || cls === 'uLens-Binary') return 'Microlensing';
+  return cls;
+}
+
+function rubinCategorySummary(cls, prob, probs) {
+  const category = rubinCategory(cls);
+  const totals = new Map();
+  for (const [name, value] of Object.entries(probs)) {
+    if (!Number.isFinite(value) || value < 0 || value > 1) continue;
+    const key = rubinCategory(name);
+    totals.set(key, (totals.get(key) || 0) + value);
+  }
+  const score = totals.get(category) ?? prob;
+  const larger = [...totals].sort((a, b) => b[1] - a[1])[0];
+  const note = larger && larger[1] > score + .0001
+    ? `BinML ranks individual classes. Combined, ${larger[0]} scores higher (${rubinScoreLabel(Math.min(1, larger[1]))}).` : '';
+  const grouped = category !== cls && totals.has(category) &&
+    Object.keys(probs).some(c => c !== cls && rubinCategory(c) === category);
+  const label = grouped ? `${category} (${rubinScoreLabel(Math.min(1, score))})`
+    : `${category === cls ? '' : category + ' · '}${cls} (${rubinScoreLabel(prob)})`;
+  return { label, note, grouped, score: Math.min(1, score) };
+}
+
+function renderRubinOpinion(item, cls) {
+  const el = document.getElementById('lsstSecondOpinion');
+  if (!el) return;
+  el.className = 'hidden';
+  for (const id of ['lsstOpinionState', 'lsstOpinionResult', 'lsstOpinionEvidence']) setText(id, '');
+  const so = item.second_opinion;
+  if (!so || state.lsst.priorMode !== 'sky' || item.model_stage !== 'v9.1' || rubinDisplay(item, cls).label) return;
+
+  if (so.state === 'waiting' || so.state === 'not_possible') {
+    el.className = 'rubin-opinion pending';
+    setText('lsstOpinionState', so.state === 'waiting' ? 'Waiting for data' : 'Unavailable');
+    if (so.state === 'not_possible') {
+      setText('lsstOpinionEvidence', so.reason === 'insufficient_detections'
+        ? 'Fink has fewer than four usable detections.' : 'No second opinion for these observations.');
+    }
+    return;
+  }
+  if (so.state !== 'ready' || !so.category || rubinScoreLabel(so.category_prob) === '—') return;
+  const agrees = rubinCategory(cls) === so.category;
+  el.className = 'rubin-opinion' + (agrees ? '' : ' differs');
+  setText('lsstOpinionState', agrees ? 'Same category' : 'Different category');
+  setText('lsstOpinionResult', `${so.category} (${rubinScoreLabel(so.category_prob)})`);
+  const facts = so.facts || {};
+  const details = [];
+  if (so.best_guess && rubinCategory(so.best_guess) === so.category) details.push(`Best guess · ${so.best_guess}`);
+  if (so.category === 'Residual') details.push('Possible subtraction artifact');
+  if (facts.both_signs) details.push('Brighter and fainter than the reference');
+  if (facts.gaia?.matched && Number.isFinite(facts.gaia.sep_arcsec)) {
+    details.push(`Gaia DR4 match ${facts.gaia.sep_arcsec.toFixed(2)}″ away`);
+  }
+  if (Number.isFinite(so.latest_mjd)) {
+    details.push(`Fink through MJD ${so.latest_mjd.toFixed(4)}`);
+  }
+  setText('lsstOpinionEvidence', details.join(' · '));
+}
+
+function syncRubinOpinionFilter() {
+  const menu = document.getElementById('lsstClassSelect');
+  const sky = state.lsst.priorMode === 'sky';
+  const option = menu?.querySelector?.('option[value="__SN_AGREE__"]');
+  const enabled = state.lsst.status?.second_opinion_enabled === true;
+  if (option) option.hidden = option.disabled = !(sky && enabled);
+  if (!(sky && enabled) && state.lsst.classFilter === '__SN_AGREE__') {
+    state.lsst.classFilter = '__SN__';
+    if (menu) menu.value = '__SN__';
+    showToast('Switched to all supernovae. The agreement filter needs the sky prior and second opinions.');
+  }
 }
 
 function rubinQueueCount(item, sort) {
@@ -3021,12 +3142,14 @@ function rubinUnusualNote(item) {
 
 function rubinReportScore(item) {
   // Copy the selected result. A separate cross-match may use another prior or epoch.
-  const { cls, prob, cset, prior } = rubinPrediction(item);
+  const { cls, prob, probs, cset, prior } = rubinPrediction(item);
   const { flat, stale } = rubinDisplay(item, cls);
   if (flat) return 'Flat · Awaiting more data. No physical class assigned.';
   if (stale) return 'New measurements received. Earlier score withheld.';
   const stage = item.model_stage || 'base model';
-  return [`BinML-LSST ${stage} · ${prior} · ${cls} (${rubinScoreLabel(prob)})`,
+  const summary = rubinCategorySummary(cls, prob, probs);
+  return [`BinML-LSST ${stage} · ${prior} · ${summary.label}`,
+    summary.grouped && `BinML best guess · ${cls} (${rubinScoreLabel(prob)}).`, summary.note,
     rubinDomainReview(item).note, rubinSetNote(cset, cls), rubinUnusualNote(item)].filter(Boolean).join(' ');
 }
 
@@ -3057,6 +3180,20 @@ function renderLsstTable() {
     const { label, flat } = rubinDisplay(ev, cls);
     const col = label ? LSST_CLASS_COLORS.Flat : (LSST_CLASS_COLORS[cls] || '#38BDF8');
     const isSel = ev.dia_object_id === state.lsst.selectedOid;
+    const category = rubinCategory(cls);
+    // Direct lookups can prepend a detail record instead of a compact queue row.
+    const probs = usePl ? ev.probabilities_plasticc : ev.probabilities;
+    let combined = ev.display_category_prob;
+    if (category !== cls && !Number.isFinite(combined) && probs) {
+      const summary = rubinCategorySummary(cls, prob, probs);
+      if (summary.grouped) combined = summary.score;
+    }
+    const grouped = category !== cls && Number.isFinite(combined);
+    const score = grouped ? combined : prob;
+    const result = label || `${grouped ? category : cls} ${rubinScoreLabel(score, 0)}`;
+    const other = !label && !usePl && ev.second_opinion_category;
+    const difference = other && other !== category
+      ? `<div class="q-second">Second opinion · ${esc(other)}</div>` : '';
 
     let subLeft = '';
     if (ev.tns_name) {
@@ -3081,12 +3218,12 @@ function renderLsstTable() {
       <button type="button" class="queue-row ${isSel ? 'selected' : ''}" data-loid="${esc(ev.dia_object_id)}" role="option" aria-selected="${isSel ? 'true' : 'false'}">
         <div class="q-line-1">
           <span class="q-id mono">${esc(ev.dia_object_id)}</span>
-          <span class="q-class mono"><span class="q-dot" style="background:${col}"></span>${esc(label || `${cls} ${rubinScoreLabel(prob, 0)}`)}</span>
+          <span class="q-class mono"><span class="q-dot" style="background:${col}"></span>${esc(result)}</span>
         </div>
         <div class="q-line-2">
           <span class="q-sub-left">${subLeft || '<span>Rubin alert</span>'}</span>
           <span class="q-sub-right mono" title="${esc(countTitle)}">${esc(sepStr)}${esc(dateStr)} · ${esc(obsStr)}</span>
-        </div>
+        </div>${difference}
       </button>`;
   }).join('');
 
@@ -3224,7 +3361,7 @@ function wireRubinPhone() {
   const input = document.getElementById('globalLookupInput');
   const placeholder = input?.placeholder;
   function adaptWidth() {
-    if (input) input.placeholder = rubinPhone() ? 'ID, TNS or RA, Dec' : placeholder;
+    if (input) input.placeholder = rubinPhone() ? 'ID, TNS, RA/Dec' : placeholder;
     if (state.activeView !== 'lsst' || !state.lsst.loaded) return;
     if (rubinPhoneList()) {
       state.lsst.antaresAbort?.abort();
@@ -3300,6 +3437,7 @@ function renderLsstInspector(item, phot, { metadataOnly = false } = {}) {
   const topCls = isFlat ? 'Flat' : rawTopCls;
   const col = LSST_CLASS_COLORS[topCls] || '#38BDF8';
   const pctStr = rubinScoreLabel(topProb);
+  const summary = rubinCategorySummary(topCls, topProb, probs);
 
   const domainReview = rubinDomainReview(item);
   renderRubinDomain('lsstGraphDomainBadge', domainReview.scores);
@@ -3311,7 +3449,7 @@ function renderLsstInspector(item, phot, { metadataOnly = false } = {}) {
   }
   const clsEl = document.getElementById('lsstInspClass');
   if (clsEl) {
-    clsEl.textContent = label || `${topCls} · ${pctStr}`;
+    clsEl.textContent = label || summary.label;
     clsEl.style.color = col;
     clsEl.style.borderColor = `${col}44`;
     clsEl.style.background = `${col}14`;
@@ -3336,8 +3474,9 @@ function renderLsstInspector(item, phot, { metadataOnly = false } = {}) {
   const verdictCard = document.getElementById('lsstVerdictCard');
   const unusual = rubinUnusualNote(item);
   let verdictTone = 'verdict-neutral';
-  let verdictTitle = `Top model score · ${topCls} (${pctStr})`;
-  let verdictDesc = [domainReview.note, rubinSetNote(cset, topCls), unusual].filter(Boolean).join(' ');
+  let verdictTitle = `BinML · ${summary.label}`;
+  let verdictDesc = [summary.grouped && `BinML best guess · ${topCls} (${pctStr}).`, summary.note,
+    domainReview.note, rubinSetNote(cset, topCls), unusual].filter(Boolean).join(' ');
 
   if (isFlat) {
     verdictTone = 'verdict-neutral';
@@ -3351,7 +3490,7 @@ function renderLsstInspector(item, phot, { metadataOnly = false } = {}) {
     verdictDesc = 'The latest measurements arrived after the last classification.';
   } else if (domainReview.note || unusual || (cset && !cset.includes(topCls))) {
     verdictTone = unusual ? 'verdict-unusual' : 'verdict-ambiguous';
-    verdictTitle = `Review · ${topCls} (${pctStr})`;
+    verdictTitle = `Review · ${summary.label}`;
   } else if (cset) {
     verdictTone = cset.length > 1 ? 'verdict-ambiguous' : 'verdict-confident';
   }
@@ -3359,11 +3498,12 @@ function renderLsstInspector(item, phot, { metadataOnly = false } = {}) {
   if (!label && item.tns_type === 'SLSN-II' && !Object.hasOwn(probs, 'SLSN-II')) {
     verdictTone = 'verdict-ambiguous';
     verdictTitle = 'TNS classification · SLSN-II';
-    verdictDesc = `This subtype is outside the model’s classes. Top model score · ${topCls} (${pctStr}). ${verdictDesc}`;
+    verdictDesc = `This subtype is outside the model’s classes. BinML · ${summary.label}. ${verdictDesc}`;
   }
   if (verdictCard) verdictCard.className = `verdict-card ${verdictTone}`;
   setText('lsstVerdictHeadline', verdictTitle);
   setText('lsstVerdictDetail', verdictDesc);
+  renderRubinOpinion(item, rawTopCls);
 
   // A display deferral has no class probability. Do not invent a Flat score.
   for (const id of ['lsstPredictionSection', 'lsstProbCurveSection']) {
@@ -3929,7 +4069,7 @@ function renderLsstEpochCutout(epochIdx, { reuseStamps = false } = {}) {
     : 'Detection';
   const fluxText = Number.isFinite(pt.flux) ? ' · ' + pt.flux.toFixed(2) +
     (pt.fluxErr > 0 ? ' ± ' + pt.fluxErr.toFixed(2) : '') + ' nJy' : '';
-  setText('lsstEpochMag', magTxt + fluxText + (pt.negative ? ' · Negative residual' : ''));
+  setText('lsstEpochMag', magTxt + fluxText + (pt.negative ? ' · Fainter than reference' : ''));
   setText('lsstEpochSourceId', pt.dsid ? `diaSourceId ${pt.dsid}` : '');
   setText('lsstEpochCounter', `${epochIdx + 1} / ${pts.length}`);
 
@@ -4336,7 +4476,8 @@ function drawLsstReplay(data, plotEl, metaEl, view = 'calendar') {
   if (timeline) timeline.innerHTML = rubinTimeline(ms, tnsRep);
   setText('lsstReplayNote', early ? 'First 20 observation times, equally spaced.' :
     numbered ? 'Simultaneous measurements share one score.' :
-    partial ? 'Blue shading marks scores still loading.' : '');
+    partial ? 'Blue shading marks scores still loading.' :
+    last?.n_obs > pts.length ? 'Simultaneous measurements share one replay epoch.' : '');
   if (!scored.length || !tracked.length) {
     if (metaEl) metaEl.textContent = partial ? progress : 'No class scores yet';
     // A cached empty history may follow a different object's populated chart.
@@ -4622,6 +4763,7 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
   clearLsstVisitReview();
   document.getElementById('lsstNegativeFluxNote')?.classList.add('hidden');
   setText('lsstGraphSourceNote', '');
+  setText('lsstCountNote', '');
   setText('lsstObsCountBadge', '');
 
   if (state.lsst.antaresAbort) state.lsst.antaresAbort.abort();
@@ -4733,7 +4875,7 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
       byBand[b].de.push(fluxMode ? (Number.isFinite(fluxErr) && fluxErr > 0 ? fluxErr : null) : errV);
       byBand[b].symbol.push(negative ? 'diamond' : 'circle');
       byBand[b].du.push([taiDate, epIdx, dsidV ? 'Check images' : 'No source ID',
-        fluxMode ? 'ΔF (nJy)' : negative ? 'Negative residual · AB mag of |ΔF|' : 'AB mag of |ΔF|']);
+        fluxMode ? 'ΔF (nJy)' : negative ? 'Fainter than reference · AB mag of |ΔF|' : 'AB mag of |ΔF|']);
       visMjds.push(m);
       visPts += 1;
     } else if (lims[i] != null && Number.isFinite(Number(lims[i]))) {
@@ -4752,13 +4894,28 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
     pt.dsid === selected.dsid && pt.band === selected.band && pt.mjd === selected.mjd) : -1;
   if (restoreIdx < 0) resetLsstEpochCutout();
   const hasNegative = epochPts.some(pt => pt.negative);
+  const limits = visPts - epochPts.length;
+  const stored = item.n_dia_sources;
+  if (visPts && (limits || (Number.isSafeInteger(stored) && stored !== epochPts.length))) {
+    const shown = epochPts.length.toLocaleString() + (epochPts.length === 1 ? ' detection' : ' detections');
+    const extra = limits ? ` and ${limits.toLocaleString()} upper limit${limits === 1 ? '' : 's'}` : '';
+    const archive = Number.isSafeInteger(stored) && stored !== epochPts.length
+      ? ` The archive holds ${stored.toLocaleString()} detection${stored === 1 ? '' : 's'} across all dates.` : '';
+    setText('lsstCountNote', `Showing ${shown}${extra}.${archive}`);
+  }
   const note = document.getElementById('lsstNegativeFluxNote');
   if (note) {
-    note.textContent = fluxMode
-      ? 'Values below zero are fainter than the template.' +
-        (omitted ? ' ' + omitted + ' limits or points without signed flux are available in AB mag.' : '')
-      : 'Diamonds mark negative difference flux. Open triangles mark upper limits.';
-    note.classList.toggle('hidden', !hasNegative && !(fluxMode && omitted));
+    const hints = [];
+    if (hasNegative) {
+      hints.push(epochPts.every(pt => pt.negative)
+        ? 'Every detection is fainter than the reference image. Diamonds mark these measurements.'
+        : 'Diamonds mark measurements fainter than the reference image.');
+      if (!fluxMode) hints.push('AB magnitude shows the size of the change.');
+    }
+    if (limits) hints.push('Open triangles mark upper limits.');
+    if (fluxMode && omitted) hints.push(omitted + ' limits or points without signed flux are available in AB mag.');
+    note.textContent = hints.join(' ');
+    note.classList.toggle('hidden', !hints.length);
   }
 
   // Detect authentic Rubin seasonal gaps (>= 60 days between consecutive epochs)
@@ -4814,7 +4971,7 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
     }
   }
 
-  setText('lsstObsCountBadge', `${visPts.toLocaleString()} obs · ${sortedBands.length} band${sortedBands.length === 1 ? '' : 's'}`);
+  setText('lsstObsCountBadge', `${visPts.toLocaleString()} plotted · ${sortedBands.length} band${sortedBands.length === 1 ? '' : 's'}`);
   if (!traces.length) {
     Plotly.react(plotEl, [], {
       paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)', font: PLOTLY_FONT,
@@ -4830,7 +4987,18 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
     margin: phone ? { l: 53, r: 12, t: 64, b: 42 } : { l: 58, r: 16, t: 24, b: 42 },
     font: PLOTLY_FONT,
     hoverlabel: PLOTLY_HOVERLABEL,
-    xaxis: makeObsidianAxis('MJD (TAI)', { tickformat: '.1f', separatethousands: false, ...(phone ? { nticks: 4 } : {}) }),
+    // Preserve distinct times on a single night and while zooming into a longer series.
+    xaxis: makeObsidianAxis('MJD (TAI)', {
+      separatethousands: false, automargin: true, nticks: phone ? 3 : 8,
+      tickformatstops: [
+        { dtickrange: [null, .000001], value: '.9f' },
+        { dtickrange: [.000001, .0001], value: '.6f' },
+        { dtickrange: [.0001, .001], value: '.4f' },
+        { dtickrange: [.001, .01], value: '.3f' },
+        { dtickrange: [.01, .1], value: '.2f' },
+        { dtickrange: [.1, null], value: '.1f' },
+      ],
+    }),
     yaxis: fluxMode
       ? makeObsidianAxis('Difference flux (nJy)', { autorange: true, zeroline: true, zerolinecolor: '#708198' })
       : makeObsidianAxis('AB magnitude of |ΔF|', { autorange: 'reversed' }),
@@ -5649,6 +5817,7 @@ function wireEvents() {
   document.querySelectorAll('#lsstPriorMode .seg-btn').forEach((b) => {
     b.addEventListener('click', () => {
       state.lsst.priorMode = b.dataset.prior;
+      syncRubinOpinionFilter();
       if (state.lsst.status?.alerts) renderRubinCounts(state.lsst.status.alerts);
       document.querySelectorAll('#lsstPriorMode .seg-btn').forEach((x) => x.classList.toggle('active', x.dataset.prior === state.lsst.priorMode));
       refreshLsstAlerts({ skipAutoSelect: true });
