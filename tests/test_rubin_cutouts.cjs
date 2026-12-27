@@ -1855,3 +1855,32 @@ test('touch zooms crowded fields and shared coordinates retain exact selectable 
   assert.equal(offered, 2);
   assert.equal(draws, 1);
 });
+
+test('long Rubin histories negotiate progressive pages and follow bounded warm batches', async () => {
+  const {ctx, lsst, first, last} = replayFixture();
+  const paths = [];
+  ctx.apiJson = async url => {
+    paths.push(url);
+    return paths.length === 1 ? first : last;
+  };
+  await ctx.renderLsstProbCurve({dia_object_id: oid, n_valid_obs: 384, n_dia_sources: 1815});
+  assert.match(paths[0], /prob-curve\?progressive=true$/);
+  assert.match(paths[1], /page=1&revision=abc&progressive=true$/);
+  assert.equal(lsst.probCurveCache[oid].points.length, 26);
+  const joined = {...last, through_page: 2, next_page: 3, points: last.points.slice(0, 2)};
+  const next = ctx.mergeReplayPage(first, joined);
+  assert.equal(next.next_page, 3);
+  assert.throws(() => ctx.mergeReplayPage(first, {...joined, next_page: 4}));
+  assert.throws(() => ctx.mergeReplayPage(first, {...joined, through_page: 0}));
+  assert.throws(() => ctx.mergeReplayPage(first, {...joined, through_page: 41, next_page: 42}));
+});
+
+test('progressive loading tint leaves already scored islands clear in both coordinate modes', () => {
+  const {ctx} = replayFixture();
+  const points = [0,1,3,4,5,8,9].map(epoch => ({epoch,n_obs:epoch+1,mjd:61000+epoch}));
+  for (const numbered of [false,true]) {
+    const shapes = [];
+    ctx.drawReplayIntervals(shapes, [], points, [], true, numbered, false);
+    assert.deepEqual(shapes.map(s => [s.x0,s.x1]), numbered ? [[2,4],[6,9]] : [[61001,61003],[61005,61008]]);
+  }
+});
