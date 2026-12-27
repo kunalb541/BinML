@@ -2743,6 +2743,33 @@ a.epoch-stamp-frame[href]:hover {
 #lsstReplayProgress::-webkit-progress-value { background: var(--c-pspl); border-radius: 4px; }
 #lsstReplayProgress::-moz-progress-bar { background: var(--c-pspl); }
 #lsstProbCurvePlot { width: 100%; height: 282px; margin-top: 6px; }
+#lsstReplayInspect {
+  display: grid;
+  grid-template-columns: auto 72px minmax(108px, 1fr) auto;
+  gap: 4px 10px;
+  align-items: center;
+  font-size: 12px;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  margin: 4px 0 8px;
+}
+#lsstEpochSlider { width: 100%; margin: 0; min-height: 36px; accent-color: var(--c-pspl); cursor: pointer; }
+#lsstEpochInput {
+  min-width: 0;
+  width: 100%;
+  padding: 5px 6px;
+  color: inherit;
+  background: var(--surface-inset);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+#lsstEpochResult { overflow-wrap: anywhere; }
+@container (max-width: 680px) {
+  #lsstReplayInspect { grid-template-columns: auto 78px minmax(60px, 1fr); }
+  #lsstEpochResult { grid-column: 1 / -1; min-height: 2.8em; }
+  #lsstEpochInput { font-size: 16px; }
+  #lsstEpochSlider { min-height: 44px; }
+}
 #lsstReplayNote { font-size: 12px; text-align: center; margin-top: 4px; }
 #lsstReplayNote:empty, #lsstCountNote:empty { display: none; }
 #lsstCountNote, #lsstNegativeFluxNote { margin: 6px 0 0; line-height: 1.55; }

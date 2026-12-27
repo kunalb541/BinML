@@ -1884,3 +1884,96 @@ test('progressive loading tint leaves already scored islands clear in both coord
     assert.deepEqual(shapes.map(s => [s.x0,s.x1]), numbered ? [[2,4],[6,9]] : [[61001,61003],[61005,61008]]);
   }
 });
+
+test('explicit Rubin previews paint before scrolling and load TNS separately only once', async () => {
+  const {ctx, fields, lsst, first, last, renders} = replayFixture();
+  const item = {dia_object_id: oid, n_valid_obs: 384, fink_main_label: 'ANTARES:ANTxyz'};
+  assert.equal(ctx.replayPreviewQuery(item), '?progressive=true&defer_timeline=true');
+  first.tns_report.added_utc = '2026-01-01T00:00:00Z';
+  const part = {...first, tns_report: null, timeline_deferred: true, replay_scope: 'model'};
+  lsst.replayPreview = {item, request: Promise.resolve({part})};
+  const paths = [];
+  let show;
+  ctx.document.addEventListener = () => {};
+  ctx.document.removeEventListener = () => {};
+  ctx.window.IntersectionObserver = class {
+    constructor(cb) { show = () => cb([{isIntersecting: true}]); }
+    observe() {}
+    disconnect() {}
+  };
+  ctx.apiJson = async url => {
+    paths.push(url);
+    if (url.includes('timeline_only')) return {...part, tns_report: first.tns_report};
+    return {...last, replay_scope: 'model'};
+  };
+  const pending = ctx.renderLsstProbCurve(item);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(renders.length > 0);
+  assert.equal(paths.length, 1);
+  assert.match(paths[0], /timeline_only=true&revision=abc/);
+  assert.match(fields.lsstProbTimeline.innerHTML, /2026abc/);
+  show();
+  await pending;
+  assert.equal(paths.length, 2);
+  assert.match(paths[1], /page=1/);
+  assert.equal(lsst.probCurveCache[oid].tns_report.name, '2026abc');
+});
+
+test('replay epoch slider prioritizes an exact missing epoch without advancing the cursor', async () => {
+  const {ctx, first, last, fields} = replayFixture();
+  ctx.setTimeout = fn => fn();
+  const history = {...first, total_epochs: 250, replay_scope: 'model',
+    points: [...first.points.slice(0, 21), {...first.points.at(-1), epoch: 249}]};
+  const ctrl = new AbortController();
+  let pending;
+  const paths = [];
+  ctx.apiJson = url => new Promise(resolve => { paths.push(url); pending = resolve; });
+  const update = ctx.replayInspector('/prob-curve', () => true, ctrl.signal, () => history, true);
+  update();
+  const slider = fields.lsstEpochSlider, output = fields.lsstEpochResult;
+  assert.equal(slider.max, 250);
+  slider.value = '23';
+  await slider.oninput();
+  assert.equal(paths.length, 0);
+  const request = slider.onchange();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(paths[0], /revision=abc&focus_epoch=22$/);
+  pending({...history, point: {...last.points[1], utc: '2026-01-01T00:00:00Z'}});
+  await request;
+  assert.match(output.textContent, /SNIa 90.0%.*2026-01-01.*UTC.*MJD 61022/);
+  assert.equal(history.next_page, 1);
+  assert.equal(history.points.length, 22);
+  fields.lsstEpochInput.value = '1';
+  await fields.lsstEpochInput.onchange();
+  assert.match(output.textContent, /^Flat ·/);
+  assert.equal(paths.length, 1);
+  slider.value = '24';
+  const stale = slider.onchange();
+  await new Promise(resolve => setImmediate(resolve));
+  slider.value = '10';
+  await slider.oninput();
+  pending({...history, point: last.points[2]});
+  await stale;
+  assert.match(output.textContent, /^AGN /);
+  assert.doesNotMatch(output.textContent, /RRL/);
+  ctrl.abort();
+});
+
+test('the epoch picker suppresses stale model results and handles changed histories', async () => {
+  const {ctx, first, last, fields} = replayFixture();
+  ctx.setTimeout = fn => fn();
+  let data = {...first, replay_scope: 'new', total_epochs: 500};
+  const ctrl = new AbortController();
+  const mount = mode => ctx.replayInspector('/prob-curve', () => true, ctrl.signal, () => data, mode);
+  mount(false)();
+  assert.equal(fields.lsstReplayInspect.hidden, true);
+  const update = mount(true);
+  update();
+  ctx.apiJson = async () => ({...data, replay_scope: 'old', point: last.points[1]});
+  fields.lsstEpochInput.value = '23';
+  await fields.lsstEpochInput.onchange();
+  assert.match(fields.lsstEpochResult.textContent, /unavailable/);
+  data = null;
+  update();
+  assert.equal(fields.lsstReplayInspect.hidden, true);
+});

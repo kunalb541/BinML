@@ -3382,9 +3382,25 @@ async function selectLsstObject(oid, { throwOnError = false, openDetail = false 
   state.lsst.selectAbort = ctrl;
   // Keep the highlighted row and its images together until both responses agree.
   state.lsst.pendingOid = oid;
+  state.lsst.replayPreview = null;
+  if (state.lsst.selectedOid !== oid) state.lsst.probCurveAbort?.abort();
   try {
     const [detail, lcRes] = await Promise.all([
-      apiJson(`/api/v1/lsst/alerts/${encodeURIComponent(oid)}`, { signal: ctrl.signal }),
+      apiJson(`/api/v1/lsst/alerts/${encodeURIComponent(oid)}`, { signal: ctrl.signal }).then(item => {
+        // An explicit selection can start the small preview alongside the light
+        // curve and Plotly. List autoselection does not spend model time here.
+        if (openDetail && !ctrl.signal.aborted && item?.dia_object_id === oid &&
+            state.activeView === 'lsst' && !document.hidden && longReplay(item) &&
+            !rubinDisplay(item).label) {
+          const cached = state.lsst.probCurveCache?.[oid];
+          if (!cached || cached.itemUpdatedAt !== item.updated_at) {
+            const request = apiJson(replayEndpoint(oid) + replayPreviewQuery(item), {signal: ctrl.signal})
+              .then(part => ({part}), error => ({error}));
+            state.lsst.replayPreview = {item, request};
+          }
+        }
+        return item;
+      }),
       apiJson(`/api/v1/lsst/alerts/${encodeURIComponent(oid)}/lightcurve?summary=true`, { signal: ctrl.signal }),
     ]);
     if (ctrl.signal.aborted) return;
@@ -3412,6 +3428,8 @@ async function selectLsstObject(oid, { throwOnError = false, openDetail = false 
     renderLsstInspector(detail, lcRes.photometry || {});
   } catch (err) {
     if (ctrl.signal.aborted || err.name === 'AbortError') return;
+    ctrl.abort();
+    state.lsst.replayPreview = null;
     if (throwOnError) throw err;
     showToast(`Could not load Rubin object ${oid}: ${err.message}`);
   } finally {
@@ -4319,6 +4337,104 @@ function replayInView(el, signal) {
   });
 }
 
+function longReplay(item) {
+  return item.n_dia_sources > 120 || item.n_valid_obs > 120;
+}
+
+function replayEndpoint(oid) {
+  return '/api/v1/lsst/alerts/' + encodeURIComponent(oid) + '/prob-curve';
+}
+
+function replayPreviewQuery(item) {
+  if (!longReplay(item)) return '';
+  return '?progressive=true' + (String(item.fink_main_label || '').startsWith('ANTARES:')
+    ? '&defer_timeline=true' : '');
+}
+
+// A targeted score is separate from the paging cursor. The next full batch
+// counts it once and no interpolated point ever enters the chart or milestones.
+function replayInspector(endpoint, current, signal, history, progressive) {
+  const panel = document.getElementById('lsstReplayInspect');
+  const slider = document.getElementById('lsstEpochSlider');
+  const field = document.getElementById('lsstEpochInput');
+  const output = document.getElementById('lsstEpochResult');
+  if (!panel || !slider || !field || !output) return () => {};
+  panel.hidden = true;
+  let selected = null, lookup = null, revision = null;
+  const inspected = new Map();
+  function stop() {
+    lookup?.abort();
+    lookup = null;
+  }
+  signal.addEventListener('abort', stop, {once: true});
+  function show(point) {
+    const stamp = lsstUtcStamp(point.utc);
+    const score = point.n_obs <= 3 || point.is_flat || point.top_class === 'Flat'
+      ? 'Flat' : point.top_class + ' ' + rubinScoreLabel(point.top_prob);
+    output.textContent = score + ' · ' + stamp + ' · MJD ' + point.mjd.toFixed(5);
+  }
+  async function choose(value, commit) {
+    const data = history();
+    if (!current() || !data || revision !== data.revision) return;
+    const epoch = Number(value) - 1;
+    if (!Number.isInteger(epoch) || epoch < 0 || epoch >= data.total_epochs) {
+      field.value = selected + 1;
+      return;
+    }
+    stop();
+    selected = epoch;
+    field.value = slider.value = epoch + 1;
+    const ready = data.points.find(p => p.epoch === epoch) || inspected.get(epoch);
+    if (ready) return show(ready);
+    if (!commit) {
+      output.textContent = 'Release to score this epoch';
+      return;
+    }
+    const target = new AbortController();
+    lookup = target;
+    output.textContent = 'Scoring epoch ' + (epoch + 1).toLocaleString() + '…';
+    try {
+      // Spinner and arrow-key repeats must not queue model requests.
+      await new Promise(resolve => setTimeout(resolve, 150));
+      if (!current() || lookup !== target) return;
+      const url = endpoint + '?progressive=true&revision=' + encodeURIComponent(revision) + '&focus_epoch=' + epoch;
+      const result = await apiJson(url, {signal: target.signal});
+      if (!current() || lookup !== target) return;
+      if (result.dia_object_id !== data.dia_object_id || result.revision !== revision ||
+          result.replay_scope !== data.replay_scope || result.point?.epoch !== epoch) throw Error('Stale epoch');
+      if (inspected.size >= 32) inspected.delete(inspected.keys().next().value);
+      inspected.set(epoch, result.point);
+      show(result.point);
+    } catch (err) {
+      if (current() && lookup === target) output.textContent = err.status === 429
+        ? 'Busy · try this epoch again shortly' : 'Epoch unavailable · try again';
+    } finally {
+      if (lookup === target) lookup = null;
+    }
+  }
+  slider.oninput = () => choose(slider.value, false);
+  slider.onchange = () => choose(slider.value, true);
+  field.onchange = () => choose(field.value, true);
+  return () => {
+    const data = history();
+    panel.hidden = !progressive || !data?.replay_scope || !(data.total_epochs > 120);
+    if (panel.hidden) {
+      stop();
+      revision = selected = null;
+      return;
+    }
+    if (revision !== data.revision) {
+      revision = data.revision;
+      inspected.clear();
+      field.max = slider.max = data.total_epochs;
+      choose(data.total_epochs, false);
+    } else {
+      const ready = data.points.find(p => p.epoch === selected);
+      if (ready) { stop(); show(ready); }
+    }
+  };
+}
+
 async function renderLsstProbCurve(item) {
   if (item && rubinDisplay(item).label) return;
   const plotEl = document.getElementById('lsstProbCurvePlot');
@@ -4362,8 +4478,25 @@ async function renderLsstProbCurve(item) {
       xaxis: { visible: false }, yaxis: { visible: false },
     }, { displayModeBar: false, responsive: true });
   }
-  const endpoint = '/api/v1/lsst/alerts/' + encodeURIComponent(oid) + '/prob-curve';
-  const progressive = item.n_dia_sources > 120 || item.n_valid_obs > 120;
+  const endpoint = replayEndpoint(oid);
+  const progressive = longReplay(item);
+  let preview = state.lsst.replayPreview?.item === item ? state.lsst.replayPreview.request : null;
+  state.lsst.replayPreview = null;
+  const inspect = replayInspector(endpoint, current, ctrl.signal, () => data, progressive);
+  let contextRevision = null;
+  async function fetchContext(first) {
+    contextRevision = first.revision;
+    try {
+      const context = await apiJson(endpoint + '?progressive=true&timeline_only=true&revision=' +
+        encodeURIComponent(first.revision), {signal: ctrl.signal});
+      if (!current() || !data || data.revision !== first.revision ||
+          context.dia_object_id !== oid || context.revision !== data.revision ||
+          context.replay_scope !== data.replay_scope) return;
+      data.tns_report = context.tns_report;
+      data.timeline_deferred = false;
+      if (data.tns_report) redraw();
+    } catch { /* Optional context cannot interrupt a replay. */ }
+  }
   let restarted = false;
   let retries = 0;
   let started = false;
@@ -4371,6 +4504,7 @@ async function renderLsstProbCurve(item) {
     if (controls) controls.hidden = !data.points.length;
     if (zoom) zoom.hidden = data.points.length <= 20;
     drawLsstReplay(data, plotEl, metaEl, view);
+    inspect();
   }
   for (const [button, name] of [[calendar, 'calendar'], [numbered, 'number'], [zoom, 'early']]) {
     if (button) button.onclick = () => {
@@ -4382,18 +4516,30 @@ async function renderLsstProbCurve(item) {
   while (current()) {
     if (data) {
       redraw();
+      if (data.timeline_deferred && contextRevision !== data.revision) fetchContext(data);
       if (data.next_page == null) return;
     }
     // Once the visitor reaches this chart, keep going while they scroll.
     // One request at a time. Stop on selection changes and pause in hidden tabs.
-    if (!started) await replayInView(plotEl, ctrl.signal);
-    started = true;
+    if (!started && (data || !preview)) {
+      await replayInView(plotEl, ctrl.signal);
+      started = true;
+    }
     await waitForVisibleTab(ctrl.signal);
     if (!current()) return;
     const query = data ? '?page=' + data.next_page + '&revision=' + encodeURIComponent(data.revision) : '';
     try {
-      const mode = progressive ? (query ? '&' : '?') + 'progressive=true' : '';
-      const part = await apiJson(endpoint + query + mode, { signal: ctrl.signal });
+      const url = endpoint + (data ? query + (progressive ? '&progressive=true' : '') : replayPreviewQuery(item));
+      let part;
+      if (!data && preview) {
+        const pending = preview;
+        preview = null;
+        const result = await pending;
+        if (result.error) throw result.error;
+        part = result.part;
+      } else {
+        part = await apiJson(url, { signal: ctrl.signal });
+      }
       if (!current()) return;
       retries = 0;
       if (part.dia_object_id !== oid) throw Error('Wrong Rubin object');
@@ -4428,6 +4574,7 @@ async function renderLsstProbCurve(item) {
       if (err.status === 409) {
         delete cache[oid];
         data = null;
+        inspect();
         selectView('calendar');
         if (controls) controls.hidden = true;
         replayProgress(0, 0);
@@ -5431,6 +5578,7 @@ function switchView(name, { skipLsstAutoSelect = false } = {}) {
   const previous = state.activeView;
   if (name !== 'lsst') {
     state.lsst.probCurveAbort?.abort();
+    state.lsst.replayPreview = null;
     state.lsst.antaresAbort?.abort();
   }
   state.activeView = name;
