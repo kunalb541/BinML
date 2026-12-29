@@ -221,7 +221,7 @@ def test_only_nights_that_both_scans_passed_are_checked(store, monkeypatch):
 
 @pytest.mark.parametrize("fault", ["timeout", "short page", "error with status 200"])
 def test_failure_never_gives_a_result_and_the_check_goes_on_later(store, monkeypatch, fault):
-    monkeypatch.setattr(check, "SECONDS", 1e-4)  # Three pieces per cycle.
+    monkeypatch.setattr(check, "SECONDS", 0)  # Three pieces per cycle.
     sky = [(n, NIGHT + n / 300, 10.) for n in range(300)]
     _save(store, sky)
     service = Service(monkeypatch, sky)
