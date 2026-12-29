@@ -235,7 +235,7 @@ def test_lightcurve_summary_keeps_validation_and_original_response(dashboard, mo
 
 def test_visits_share_a_slow_count_but_a_quick_one_stays_live(dashboard, monkeypatch):
     client, store = dashboard
-    count, calls = store.summary_stats, []
+    count, calls = store._summary_stats, []
     status = lambda: client.get("/api/v1/lsst/status").json()["alerts"]
 
     def counted(wait):
@@ -243,9 +243,9 @@ def test_visits_share_a_slow_count_but_a_quick_one_stays_live(dashboard, monkeyp
         time.sleep(wait)
         return count()
 
-    monkeypatch.setattr(store, "summary_stats", lambda: counted(0))
+    monkeypatch.setattr(store, "_summary_stats", lambda: counted(0))
     assert status() == status() and len(calls) == 2
-    monkeypatch.setattr(store, "summary_stats", lambda: counted(.55))
+    monkeypatch.setattr(store, "_summary_stats", lambda: counted(.55))
     first = status()
-    assert first["total_objects"] == 6 and "backfill_audit" in first
+    assert first["total_objects"] == 6 and first["backfill_audit"]["stream_check"]["nights"] == []
     assert status() == first and len(calls) == 3

@@ -52,11 +52,15 @@ def record_backfill_page(store: LSSTAlertStore, cursor: Dict[str, Any],
 
 def backfill_summary(store: LSSTAlertStore) -> Dict[str, Any]:
     """Return recent attempt counts. Repeated offsets can include the same loci."""
+    from .stream_check import stream_summary
+
     ledger = store.get_state(LEDGER_KEY, [])
     return {
         "page_limit": PAGE_LIMIT,
         "recovery": recovery_summary(store),
         "recent_scan": store.get_state(RECENT_KEY, {}),
+        # Reported here because every edit of lsst_api.py discards all prepared replays (replay_cache.scorer_key).
+        "stream_check": stream_summary(store),
         "pages": len(ledger),
         "latest": ledger[-1]["page"] if ledger else None,
         "totals": {key: sum(entry["page"].get(key, 0) for entry in ledger)

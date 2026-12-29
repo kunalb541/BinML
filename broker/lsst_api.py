@@ -83,7 +83,6 @@ from .ingest.fink_lsst import (
 )
 from . import __version__ as BROKER_VERSION
 from .lsst_coverage import backfill_summary
-from .stream_check import stream_summary
 from .catalog_review import catalog_review, catalog_review_summary
 from .rubin_stamps import RubinStamps
 from .catalogs import CatalogMatcher
@@ -596,25 +595,10 @@ def build_lsst_router(
             )
         return scorer
 
-    # The counts read every stored object. Concurrent visits share one result.
-    stats_cache: List[Any] = [0., None]
-    stats_lock = threading.Lock()
-
-    def shared_stats() -> Dict[str, Any]:
-        with stats_lock:
-            if stats_cache[0] <= time.monotonic():
-                started = time.monotonic()
-                stats_cache[1] = store.summary_stats()
-                took = time.monotonic() - started
-                # A quick count stays live. A slow one is kept for up to 30 seconds.
-                stats_cache[0] = time.monotonic() + (30 if took > .5 else 0)
-            return dict(stats_cache[1])
-
     @router.get("/status")
     def lsst_status():
-        stats = shared_stats()
+        stats = store.summary_stats()
         stats["backfill_audit"] = backfill_summary(store)
-        stats["stream_check"] = stream_summary(store)
         stats["catalog_review"] = catalog_review_summary(store)
         stats["catalog_retries"] = store.get_state("catalog_retries", {})
         stats["tns_catalog"] = tns_catalog.catalog_status(store.db_path)

@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import sqlite3
 import threading
+import time
 from typing import Any, Dict, List, Optional, Tuple
 import zlib
 
@@ -274,6 +275,8 @@ class LSSTAlertStore:
         if not self._is_memory:
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self._write_lock = threading.RLock()
+        self._stats_lock = threading.Lock()
+        self._stats: Tuple[float, Dict[str, Any]] = (0., {})
         self._readers = _ThreadReaders(self.db_path, timeout=30.0)
         self._mem_con: Optional[sqlite3.Connection] = None
         if self._is_memory:
@@ -1452,6 +1455,17 @@ class LSSTAlertStore:
                     con.close()
 
     def summary_stats(self) -> Dict[str, Any]:
+        """The public counts. They read every stored object, so concurrent visits share one result."""
+        with self._stats_lock:
+            if self._stats[0] <= time.monotonic():
+                started = time.monotonic()
+                counts = self._summary_stats()
+                took = time.monotonic() - started
+                # A quick count stays live. A slow one is kept for up to 30 seconds.
+                self._stats = (time.monotonic() + (30 if took > .5 else 0), counts)
+            return dict(self._stats[1])
+
+    def _summary_stats(self) -> Dict[str, Any]:
         gal_set = set(LSST_GALACTIC_CLASSES)
         exg_set = set(LSST_EXTRAGALACTIC_CLASSES)
 
