@@ -32,6 +32,7 @@ import numpy as np
 from pipeline.lsst.features_lsst import (
     MAX_SEQ_LEN_LSST,
     encode_lsst_metadata,
+    NJY_TO_FLUXCAL,
     nJy_to_fluxcal,
     tokenize_lsst_lightcurve,
 )
@@ -456,7 +457,7 @@ def tokenize_antares_v2_lsst_locus(
     ra_f = _valid_float(locus_data.get("ra"), -360.0, 360.0)
     dec_f = _valid_float(locus_data.get("dec"), -90.0, 90.0)
     best_rel: Optional[float] = None
-    n_filtered = 0
+    n_filtered = n_unread = 0
     flagged: List[Tuple[Optional[str], float, str, float, float, Optional[str]]] = []
 
     for al in alerts:
@@ -478,6 +479,7 @@ def tokenize_antares_v2_lsst_locus(
         if t is None or fl is None or fe is None or b not in ("u", "g", "r", "i", "z", "y"):
             if require_complete:
                 raise ValueError("Incomplete Rubin photometry")
+            n_unread += 1
             continue
         raw_oid = p.get("lsst_diaSource_diaObjectId")
         if raw_oid is not None:
@@ -666,7 +668,7 @@ def tokenize_antares_v2_lsst_locus(
         "dia_source_id": source_ids,
         "point_dia_object_id": object_ids,
     }
-    if not mjds and flagged:
+    if not mjds and flagged and not n_unread:
         _keep_flagged(tok, flagged)
     return tok
 
@@ -686,12 +688,13 @@ def _keep_flagged(tok, flagged):
     ids, times = {oid for oid, *_ in flagged}, [t for _, t, *_ in flagged if t is not None]
     if len(ids) != 1 or None in ids or not times:
         return
-    rows = sorted((t, b, fl, fe, sid) for _, t, b, fl, fe, sid in flagged if None not in (t, fl, fe))
-    flux, err = nJy_to_fluxcal(np.asarray([r[2] for r in rows], dtype=np.float64), np.asarray([r[3] for r in rows], dtype=np.float64))
+    # A point without a flux or an error is kept as well. The missing value stays empty.
+    rows = sorted((row[1:] for row in flagged if row[1] is not None), key=lambda row: (row[0], row[1], row[4] or ""))
+    flux, err = ([None if r[n] is None else round(float(r[n]) * NJY_TO_FLUXCAL, 4) for r in rows] for n in (2, 3))
     tok["live_meta"].update(dia_object_id=ids.pop(), first_mjd=min(times), latest_mjd=max(times), n_dia_sources=len(flagged))
     tok["raw_photometry"]["flagged"] = {
         "mjd": [r[0] for r in rows], "band": [r[1] for r in rows],
-        "flux_fluxcal": [round(float(x), 4) for x in flux], "flux_err_fluxcal": [round(float(x), 4) for x in err],
+        "flux_fluxcal": flux, "flux_err_fluxcal": err,
         "detected": [True] * len(rows), "dia_source_id": [r[4] for r in rows],
     }
 
@@ -1075,14 +1078,15 @@ def retry_antares_locus(
         if not oid:
             return "failed"
 
-        def saved(epoch):
+        def saved(epoch, usable):
+            """Stored flagged points do not stand for usable ones, which can be older or in another record."""
             return store._exec_read(lambda con: con.execute(
                 """SELECT 1 FROM lsst_alerts WHERE (fink_main_label=? OR dia_object_id IN (?,?))
-                   AND latest_mjd >= ? LIMIT 1""",
-                (f"ANTARES:{locus_id}", locus_id, oid, epoch - 1e-4),
+                   AND latest_mjd >= ? AND (n_valid_obs > 0 OR NOT ?) LIMIT 1""",
+                (f"ANTARES:{locus_id}", locus_id, oid, epoch - 1e-4, usable),
             ).fetchone()) is not None
 
-        if saved(latest):
+        if saved(latest, True):
             return "unchanged"
         alerts = _checked_antares_data(client.get(url + "/alerts"), locus_id, collection=True)
         if stopped():
@@ -1104,7 +1108,7 @@ def retry_antares_locus(
         if meta["dia_object_id"] != oid or meta["antares_locus_id"] != locus_id:
             return "failed"
         # The newest usable Rubin point can predate a ZTF alert or a rejected artifact.
-        if saved(meta["latest_mjd"]):
+        if saved(meta["latest_mjd"], bool(tok.get("n_valid"))):
             return "unchanged"
         score = scorer.score_one(tok)
         if stopped():
