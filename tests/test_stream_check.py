@@ -184,8 +184,10 @@ def test_a_sync_cycle_checks_a_finished_night(store, monkeypatch):
     monkeypatch.setattr(sync, "enrich_batch_sync", lambda *_a, **_k: nothing)
     monkeypatch.setattr(sync, "retry_one", lambda *_a, **_k: None)
     store.set_state(sync.CURSOR, dict(mjd_lo=sync.MIN_MJD, mjd_hi=NIGHT, offset=0, done=True))
+    monkeypatch.setattr(sync, "sync_solar_system", lambda *_a: 7)
     cycle = sync.sync_once(store, SimpleNamespace(), None, Event(), 0)
     assert _numbers(cycle["stream_check"]) == (30, 29, 1, 0) and cycle["errors"] == 0 and _queue(store) == {"ANT0"}
+    assert cycle["solar_system"] == 7
 
 
 def test_lasting_loss_is_reported_and_not_read_forever(store, monkeypatch):

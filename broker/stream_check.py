@@ -38,12 +38,11 @@ def _date(night):
     return (_ZERO + timedelta(days=night)).strftime("%Y-%m-%d")
 
 
-def _ask(client, piece, offset, limit):
+def _ask(client, piece, offset, limit, ids):
     """One page of a piece in the order of the ANTARES IDs, and the size of the whole piece."""
     lo, hi, ra = piece
     query = _build_antares_es_query("rubin_all", mjd_lo=lo, mjd_hi=hi, ra=ra)
-    # The site stores objects outside the Solar System only.
-    query["query"]["bool"]["must"].append({"exists": {"field": "properties.survey.lsst.dia_object_id"}})
+    query["query"]["bool"]["must"].append({"exists": {"field": "properties.survey.lsst." + ids}})
     reply = client.get(ANTARES_V2_API_BASE + "/loci", params=dict(
         elasticsearch_query=json.dumps(query), sort="locus_id", offset=offset, limit=limit))
     reply.raise_for_status()
@@ -52,15 +51,15 @@ def _ask(client, piece, offset, limit):
     if (packet.get("error") or packet.get("errors") or type(count) is not int or not isinstance(rows, list)
             or len(rows) != min(limit, max(0, count - offset))):
         raise ValueError("Incomplete ANTARES page")
-    return count, [_identity(row) for row in rows]
+    return count, [_identity(row, ids) for row in rows]
 
 
-def _identity(row):
+def _identity(row, key):
     """(ANTARES ID, Rubin IDs, newest time) of one row. A row without them has no Rubin IDs."""
     try:
         loc = row["locus"] if isinstance(row.get("locus"), dict) else row
         props = loc["properties"]
-        ids = props["survey"]["lsst"]["dia_object_id"]
+        ids = props["survey"]["lsst"][key]
         ids = [_exact_rubin_id(oid) for oid in (ids if isinstance(ids, list) else [ids])]
         lid = loc.get("locus_id") or loc["id"]
         if isinstance(lid, str) and ids and all(ids):
@@ -70,14 +69,15 @@ def _identity(row):
     return None, [], 0.
 
 
-def _listed(client, piece):
-    """All objects of one piece. None if there are too many, or if some moved while they were read."""
-    count, _ = _ask(client, piece, 0, 1)
+def _listed(client, piece, ids="dia_object_id"):
+    """All objects of one piece. None if there are too many, or if some moved while they were read.
+    Solar System objects have IDs of their own."""
+    count, _ = _ask(client, piece, 0, 1, ids)
     if count >= CAP:
         return None
     rows = []
     for offset in range(0, count, ROWS):
-        size, page = _ask(client, piece, offset, ROWS)
+        size, page = _ask(client, piece, offset, ROWS, ids)
         if size != count:
             return None
         rows += page

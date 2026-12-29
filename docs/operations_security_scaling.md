@@ -74,7 +74,11 @@ A search that fails three times while ANTARES answers others is read in halves. 
 
 Every edit of `broker/lsst_api.py` discards all prepared replays, because `replay_cache.scorer_key` includes the file. Put status and ingestion code elsewhere.
 
-Two kinds of alerts are still not stored: Solar System objects, and objects whose points all carry an artifact flag.
+An object whose points all carry an artifact flag (saturated, trailed or off the image) is stored as `Flat` with `n_valid_obs` 0. Its points are kept under `flagged` in the light curve, apart from the usable ones, so no model reads them. The first usable point replaces the entry.
+
+Solar System objects have a table of their own, `lsst_solar_system`, and are not classified. ANTARES files an alert by its position, so one asteroid is spread over many of its records. The worker therefore takes only the Solar System IDs of each night from ANTARES, newest night first, and reads the whole light curve of each object from Fink, 20 objects per request. It spends up to 40 seconds of each cycle on this. An object is read again when a later night lists it. An object that Fink does not return stays in the queue and is asked for again, at least weekly. These objects do not count towards `BINML_LSST_MAX_OBJECTS`, but the 5 GB disk limit applies. A shorter answer never replaces a stored light curve.
+
+`alerts.backfill_audit.solar_system` in `/api/v1/lsst/status` holds the number of stored objects and alerts, the objects still waiting, the nights listed so far, and `fink_alerts`, Fink's own total. The stored number should reach Fink's once `waiting` is 0. `/api/v1/lsst/solar-system` lists the objects, and `/api/v1/lsst/solar-system/{ss_object_id}` with `/lightcurve`, `/photometry.csv` and `/cutout` returns one of them. In the dashboard they are the entry "Solar System" of the class menu.
 
 The counts in `/api/v1/lsst/status` read every stored object. When that takes longer than half a second, visits within the next 30 seconds share the result.
 

@@ -51,6 +51,7 @@ from .engine import BrokerEngine
 from .ingest.roman_live import normalize_roman_band, parse_rapid_alert_packet
 from .lsst_api import _adapt_tok_meta_for_scorer, build_lsst_router
 from .lsst_sync import sync_once
+from .solar_system import build_solar_router
 from .periodogram import generalized_lomb_scargle
 from .roman_v2_scorer import OnnxRomanV2Scorer
 from .simulator import EVENT_PRESETS, simulate_event
@@ -603,6 +604,7 @@ def create_app(engine: BrokerEngine) -> FastAPI:
     )
 
     app.include_router(lsst_router)
+    app.include_router(build_solar_router(lsst_store))
 
     # The dashboard policy blocks the default docs bootstrap. Limit the
     # exception to scripts in the server-generated documentation templates.

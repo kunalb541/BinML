@@ -144,6 +144,19 @@ _OPINION_ELIGIBLE = """model_stage = 'v9.1' AND enriched_mjd = latest_mjd
     AND dia_object_id NOT GLOB '*[^0-9]*'"""
 
 
+def _init_solar_system(con: sqlite3.Connection) -> None:
+    con.executescript("""
+        CREATE TABLE IF NOT EXISTS lsst_solar_system (
+            ss_object_id TEXT PRIMARY KEY, name TEXT, ra_deg REAL, dec_deg REAL, first_mjd REAL, latest_mjd REAL,
+            n_points INTEGER NOT NULL DEFAULT 0, seen_mjd REAL NOT NULL, due INTEGER,
+            failures INTEGER NOT NULL DEFAULT 0, updated_at TEXT, lc_blob BLOB
+        );
+        CREATE INDEX IF NOT EXISTS idx_solar_due ON lsst_solar_system(failures, due) WHERE due IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_solar_latest ON lsst_solar_system(latest_mjd DESC, ss_object_id) WHERE n_points > 0;
+        CREATE INDEX IF NOT EXISTS idx_solar_points ON lsst_solar_system(n_points DESC, ss_object_id) WHERE n_points > 0;
+    """)
+
+
 def _init_second_opinion(con: sqlite3.Connection) -> None:
     # Keep the index and advisory data separate from the primary score. A
     # legacy writer must invalidate the advisory even in a rolling upgrade.
@@ -420,6 +433,7 @@ class LSSTAlertStore:
                 init_recovery(con)
                 init_history(con)
                 _init_second_opinion(con)
+                _init_solar_system(con)
                 con.execute("""CREATE INDEX IF NOT EXISTS idx_lsst_vsx_review
                     ON lsst_alerts(latest_mjd DESC, dia_object_id)
                     WHERE vsx_type IS NOT NULL AND top_prob_sky >= 0.90

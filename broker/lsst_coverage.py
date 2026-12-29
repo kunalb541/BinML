@@ -52,6 +52,7 @@ def record_backfill_page(store: LSSTAlertStore, cursor: Dict[str, Any],
 
 def backfill_summary(store: LSSTAlertStore) -> Dict[str, Any]:
     """Return recent attempt counts. Repeated offsets can include the same loci."""
+    from .solar_system import solar_summary
     from .stream_check import stream_summary
 
     ledger = store.get_state(LEDGER_KEY, [])
@@ -61,6 +62,7 @@ def backfill_summary(store: LSSTAlertStore) -> Dict[str, Any]:
         "recent_scan": store.get_state(RECENT_KEY, {}),
         # Reported here because every edit of lsst_api.py discards all prepared replays (replay_cache.scorer_key).
         "stream_check": stream_summary(store),
+        "solar_system": solar_summary(store),
         "pages": len(ledger),
         "latest": ledger[-1]["page"] if ledger else None,
         "totals": {key: sum(entry["page"].get(key, 0) for entry in ledger)
