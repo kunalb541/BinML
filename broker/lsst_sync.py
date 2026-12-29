@@ -57,6 +57,21 @@ def next_slice(cursor, result, *, floor=MIN_MJD):
                 offset=0, done=lo <= floor)
 
 
+def _next_cursor(cursor, page, healthy, floor=MIN_MJD):
+    """The position after one page. A failed search is tried again at the same position.
+
+    If the same search fails three times while ANTARES answers others, half of
+    the interval is read first. Nothing is skipped.
+    """
+    clean = {key: value for key, value in cursor.items() if key != "failed"}
+    if page.get("by_tag"):
+        return next_slice(clean, page, floor=floor)
+    failed = cursor.get("failed", 0) + bool(healthy)
+    if failed >= 3:
+        return next_slice(clean, dict(es_total_hits=9500), floor=floor)
+    return dict(clean, failed=failed) if failed else clean
+
+
 def _recent_window(store, previous, newest):
     """Freeze a second, independent interval before advancing the fast poll.
 
@@ -91,17 +106,16 @@ def _recent_window(store, previous, newest):
     return state
 
 
-def _advance_recent(store, state, page, audit):
+def _advance_recent(store, state, page, audit, healthy=False):
     state["last_page"] = audit
     for key in ("scored", "extra_objects", "scanned", "failed", "fetch_errors"):
         state[key] = state.get(key, 0) + audit.get(key, 0)
-    if page.get("by_tag"):
-        nxt = next_slice(state["cursor"], page, floor=state["floor_mjd"])
-        if nxt["done"]:
-            state.update(through_mjd=state["target_mjd"], cursor=None,
-                         completed_utc=utc_now_iso(), revisit_after=int(time.time()) + 3600)
-        else:
-            state["cursor"] = nxt
+    nxt = _next_cursor(state["cursor"], page, healthy, floor=state["floor_mjd"])
+    if nxt.get("done"):
+        state.update(through_mjd=state["target_mjd"], cursor=None,
+                     completed_utc=utc_now_iso(), revisit_after=int(time.time()) + 3600)
+    else:
+        state["cursor"] = nxt
     store.set_state(RECENT_KEY, state)
 
 
@@ -153,14 +167,15 @@ def _scan_page(store, scorer, stop, cap, stats, recent, watermark):
         if not stop.is_set():
             audit = record_backfill_page(store, cur, page, recent=check_recent)
             stats[kind + "_page"] = audit
+            healthy = stats.get("antares_head_errors") == 0
             if check_recent:
-                _advance_recent(store, recent, page, audit)
-            elif page.get("by_tag"):
-                nxt = next_slice(cur, page)
+                _advance_recent(store, recent, page, audit, healthy)
+            else:
+                nxt = _next_cursor(cur, page, healthy)
                 store.set_state(CURSOR, nxt)
-                store.set_state("antares_backfill_phase", "live" if nxt["done"] else "mjd_sweep")
+                store.set_state("antares_backfill_phase", "live" if nxt.get("done") else "mjd_sweep")
                 store.set_state("antares_backfill_offset", nxt["offset"])
-                stats["advanced"] = nxt != cur
+                stats["advanced"] = bool(page.get("by_tag")) and nxt != cur
         # Leave a failing service alone until the next cycle.
         return bool(page.get("by_tag")) and page["errors"] <= page["scored"]
     except Exception:
@@ -197,7 +212,7 @@ def sync_once(store, scorer, matcher, stop, cap):
             mjd_lo_exclusive=watermark is not None, skip_solar_system=True,
             stop_event=stop, skip_existing=True, max_workers=4,
         )
-        stats["antares_head"] = head["scored"]
+        stats["antares_head"], stats["antares_head_errors"] = head["scored"], head["errors"]
         stats["errors"] += head["errors"]
         newest = head.get("newest_mjd_seen")
         if not stop.is_set():

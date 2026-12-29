@@ -2,6 +2,7 @@
 from contextlib import closing
 import json
 import sqlite3
+import time
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -96,6 +97,8 @@ def test_shutdown_and_cap_never_consume_a_job(store, monkeypatch):
 
 def _setup(db, monkeypatch, done=True):
     monkeypatch.setattr(sync, "SCAN_SECONDS", 0)  # One page per cycle, so that each step can be checked.
+    # The night check asks ANTARES. tests/test_stream_check.py covers it without the network.
+    monkeypatch.setattr(sync, "check_stream", lambda *_a, **_k: None)
     db.set_state(sync.CURSOR, dict(mjd_lo=60980, mjd_hi=60994, offset=70, done=done))
     db.set_state("antares_head_mjd_watermark", 61000.0)
     monkeypatch.setattr(sync, "poll_live_fink_lsst", lambda *a, **k: {"scored": 0})
@@ -242,3 +245,42 @@ def test_failing_search_and_full_disk_end_the_pass(store, monkeypatch):
     monkeypatch.setattr(sync, "_disk_full", lambda _store: True)
     cycle = _cycle(store)
     assert cycle["scan_paused"] == "disk" and calls.call_count == 3
+
+
+@pytest.mark.parametrize("done", [True, False])
+def test_a_search_that_keeps_failing_is_read_in_halves(store, monkeypatch, done):
+    """The provider answers other searches, but never the page at the saved position."""
+    objects = {f"ANT{i}": 60981 + i / 100 for i in range(1200)}
+    saved, head_errors = set(), [0]
+
+    def poll(*_a, tags, mjd_lo=None, mjd_hi=None, start_offset=0, **_k):
+        if tags != ("rubin_all",):
+            return dict(newest_mjd_seen=61000.0, scored=0, errors=head_errors[0])
+        rows = sorted((lid for lid, mjd in objects.items() if mjd_lo <= mjd < mjd_hi), key=objects.get, reverse=True)
+        if start_offset >= 600 or head_errors[0]:
+            return dict(polled_at="now", by_tag={}, errors=1, scored=0, next_offset=start_offset, reached_end=False,
+                        es_total_hits=None, audit=_page()["audit"])
+        saved.update(rows[:600])
+        return _page(done=len(rows) <= 600, offset=min(600, len(rows))) | dict(es_total_hits=len(rows), scored=0)
+
+    _setup(store, monkeypatch)
+    monkeypatch.setattr(sync, "poll_live_antares_lsst", poll)
+    start = dict(mjd_lo=60980, mjd_hi=60994, offset=0, done=False)
+    if done:  # The same path for the recent interval.
+        store.set_state(sync.RECENT_KEY, dict(through_mjd=60980, target_mjd=61000.0, floor_mjd=60980, cursor=start))
+    else:
+        store.set_state(sync.CURSOR, start)
+        store.set_state(sync.RECENT_KEY, dict(through_mjd=61000.0, revisit_after=time.time() + 9e9))
+    # During an outage of the whole service nothing is divided.
+    head_errors[0] = 1
+    for _ in range(5):
+        _cycle(store)
+    now = lambda: store.get_state(sync.RECENT_KEY)["cursor"] if done else store.get_state(sync.CURSOR)
+    assert now() == start
+    head_errors[0] = 0
+    for _ in range(4):
+        _cycle(store)
+    assert now()["mjd_lo"] == 60987 and now()["mjd_hi"] == 60994 and now()["offset"] == 0
+    for _ in range(30):
+        _cycle(store)
+    assert saved == set(objects)
