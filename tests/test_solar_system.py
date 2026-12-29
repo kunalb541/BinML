@@ -36,7 +36,7 @@ def world(monkeypatch):
     """`sky` is what ANTARES lists: (IDs, time). `curves` is what Fink holds."""
     with closing(LSSTAlertStore(":memory:")) as store:
         store.set_state(solar.RECENT_KEY, dict(through_mjd=NIGHT + 1.2))
-        w = SimpleNamespace(store=store, sky=[([A], NIGHT + .5)], curves={}, asked=[], bad=set(), down=False, png=[])
+        w = SimpleNamespace(store=store, sky=[([A], NIGHT + .5)], curves={}, asked=[], bad=set(), down=False)
 
         def answer(request):
             body = json.loads(request.content)
@@ -50,14 +50,15 @@ def world(monkeypatch):
                 return httpx.Response(400, json=dict(status="error"))
             return httpx.Response(200, json=[row for name in names for row in w.curves.get(_id(name), ())])
 
-        def listed(_client, piece, ids):
-            assert ids == "ss_object_id"
+        def listed(_client, piece, ids, cap):
+            assert ids == "ss_object_id" and cap == 1001  # One page for each piece.
             lo, hi, ra = piece
             assert ra is None
-            return [(f"ANT{n}", oids, mjd) for n, (oids, mjd) in enumerate(w.sky) if lo <= mjd < hi]
+            return [(f"ANT{n}", oids, mjd, 0) for n, (oids, mjd) in enumerate(w.sky) if lo <= mjd < hi]
 
+        w.answer = answer
         real = httpx.Client
-        monkeypatch.setattr(solar.httpx, "Client", lambda **_: real(transport=httpx.MockTransport(answer)))
+        monkeypatch.setattr(solar.httpx, "Client", lambda **options: real(transport=httpx.MockTransport(lambda request: w.answer(request)), **options))
         monkeypatch.setattr(solar, "_listed", listed)
         monkeypatch.setattr(solar, "FIRST_NIGHT", NIGHT - 1)
 
@@ -108,7 +109,7 @@ def test_nights_are_listed_once_and_a_later_detection_reads_the_object_again(wor
     world.curves = {A: [_point(A, 1, NIGHT + .5)], B: [_point(B, 2, NIGHT - .5)]}
     assert world.step() == 2
     summary = solar.solar_summary(world.store)
-    assert summary == dict(objects=2, alerts=2, waiting=0, unnamed=0, fink_alerts=7, nights_listed=2,
+    assert summary == dict(objects=2, alerts=2, waiting=0, behind=0, unreadable=0, fink_alerts=7, nights_listed=2,
                            complete_from_mjd=NIGHT - 1, complete_to_mjd=NIGHT + 1)
     world.store.set_state(solar.RECENT_KEY, dict(through_mjd=NIGHT + 2.2))
     world.sky.append(([B], NIGHT + 1.5))
@@ -117,38 +118,165 @@ def test_nights_are_listed_once_and_a_later_detection_reads_the_object_again(wor
     assert world.row(B)["n_points"] == 2 and solar.solar_summary(world.store)["nights_listed"] == 3
 
 
-def test_one_unknown_name_does_not_hold_up_the_others(world):
-    world.sky = [([A, B, C], NIGHT + .5)]
-    world.curves = {oid: [_point(oid, n, NIGHT + .5)] for n, oid in enumerate((A, B, C))}
-    world.bad = {NAMES[1]}
-    assert world.step() == 0 and len(world.asked) == 1
-    for _ in range(3):
-        world.step()
-    assert world.row(A)["n_points"] == world.row(C)["n_points"] == 1
-    lost = world.row(B)
-    assert lost["n_points"] == 0 and lost["failures"] > 1 and lost["due"] > time.time()  # Still waiting, never dropped.
+def _list(world, *ids, mjd=NIGHT + .5):
+    solar._enqueue(world.store, [("ANT", list(ids), mjd, 0)])
+
+
+def _fetch(world, seconds=40.):
+    """One reading step on its own, with the state that it leaves for the next one."""
+    state = world.store.get_state(solar.STATE, {})
+    with solar.httpx.Client() as client:
+        count = solar._fetch_due(world.store, state, client, threading.Event(), time.monotonic() + seconds)
+    world.store.set_state(solar.STATE, state)
+    return count
+
+
+def test_one_unknown_name_is_found_and_does_not_hold_up_the_others(world):
+    many = [_id(f"K{n:06d}") for n in range(40)]
+    world.curves = {oid: [_point(oid, n, NIGHT + .5)] for n, oid in enumerate(many)}
+    world.bad = {"K000013"}
+    _list(world, *many)
+    assert _fetch(world) == 39
+    lost = world.row(many[13])
+    assert lost["n_points"] == 0 and lost["failures"] == 1 and lost["due"] > time.time()  # Still waiting, never dropped.
+    assert [world.row(oid)["failures"] for oid in many].count(0) == 39 and len(world.asked) < 20
     assert solar.solar_summary(world.store)["waiting"] == 1
-    world.bad = set()
+    # It is asked for alone from now on, also after it was listed again.
+    _list(world, many[13], *many[:3], mjd=NIGHT + .6)
+    world.asked.clear()
+    assert _fetch(world) == 3 and sorted(map(len, world.asked)) == [1, 3]
+    world.bad, world.curves[many[13]] = set(), [_point(many[13], 99, NIGHT + .6)]
     world.step()
-    assert world.row(B)["n_points"] == 1 and world.row(B)["due"] is None
+    assert world.row(many[13])["n_points"] == 1 and world.row(many[13])["due"] is None
 
 
-def test_an_outage_pauses_the_reading_and_loses_nothing(world):
-    world.curves[A], world.down = [_point(A, 1, NIGHT + .5)], True
+def test_new_objects_cannot_keep_a_retry_waiting_nor_the_reverse(world):
+    class Once:
+        """Lets one request through and then stops the step."""
+        done = False
+
+        def is_set(self):
+            self.done, before = True, self.done
+            return before
+
+    fresh = [_id(f"J{n:06d}") for n in range(8)]
+    world.curves = {oid: [_point(oid, 1, NIGHT + .5)] for oid in (A, *fresh)}
+    _list(world, A)
+    world.store._exec_write(lambda con: con.execute("UPDATE lsst_solar_system SET due=1, failures=1"))
+    state, order = {}, []
+    with solar.httpx.Client() as client:
+        for oid in fresh:
+            _list(world, oid)  # One new object arrives before every request.
+            solar._fetch_due(world.store, state, client, Once(), time.monotonic() + 40)
+            order.append(world.row(A)["n_points"])
+    assert order[1] == 1 and len(world.asked) == 8
+    retries = [_id(f"K{n:06d}") for n in range(9)]  # Many retries that never succeed, and new objects.
+    _list(world, *retries, *fresh, mjd=NIGHT + .7)
+    world.store._exec_write(lambda con: con.execute("UPDATE lsst_solar_system SET due=1, failures=5 WHERE n_points=0"))
+    world.asked.clear()
+    with solar.httpx.Client() as client:
+        for _ in range(2):
+            solar._fetch_due(world.store, state, client, Once(), time.monotonic() + 40)
+    assert sorted(map(len, world.asked)) == [1, 8]
+
+
+def test_an_outage_pauses_the_reading_and_blames_no_object(world):
+    world.sky, world.down = [([A, B, C], NIGHT + .5)], True
+    world.curves = {oid: [_point(oid, 1, NIGHT + .5)] for oid in (A, B, C)}
     world.step()
     assert world.step(wait=False) is None and len(world.asked) == 1
+    assert [world.row(oid)["failures"] for oid in (A, B, C)] == [0, 0, 0]
     world.down = False
-    assert world.step() == 1 and world.row(A)["n_points"] == 1
+    assert world.step() == 3
 
 
-def test_a_shorter_answer_never_replaces_a_stored_light_curve(world):
-    world.curves[A] = [_point(A, 1, NIGHT + .1), _point(A, 2, NIGHT + .5)]
-    assert world.step() == 1
-    world.store._exec_write(lambda con: con.execute("UPDATE lsst_solar_system SET due=1"))
-    world.curves[A] = world.curves[A][:1]
-    world.step()
+def test_a_request_that_is_too_large_is_tried_again_in_halves(world):
+    many = [_id(f"K{n:06d}") for n in range(20)]
+    world.curves = {oid: [_point(oid, n, NIGHT + .5)] for n, oid in enumerate(many)}
+    answer, sizes = world.answer, []
+
+    def slow(request):
+        names = json.loads(request.content)["n_or_d"].split(",")
+        sizes.append(len(names))
+        if len(names) > 6:
+            raise httpx.ReadTimeout("slow")
+        return answer(request)
+
+    world.answer = slow
+    _list(world, *many)
+    for _ in range(9):
+        _fetch(world)
+    assert sizes[:3] == [20, 10, 5] and solar.solar_summary(world.store) | dict(objects=20, waiting=0) == solar.solar_summary(world.store)
+    # Objects with long light curves share a request with fewer others.
+    world.store._exec_write(lambda con: con.execute("UPDATE lsst_solar_system SET due=1, n_points=4000"))
+    assert len(solar._next_batch(world.store, {})) == 2
+    world.store._exec_write(lambda con: con.execute("UPDATE lsst_solar_system SET n_points=20000"))
+    assert len(solar._next_batch(world.store, {})) == 1
+
+
+def test_an_outdated_answer_never_removes_or_empties_a_point(world):
+    world.curves[A] = [_point(A, 1, NIGHT - 1.), _point(A, 2, NIGHT + .1)]
+    _list(world, A, mjd=NIGHT + .1)
+    assert _fetch(world) == 1
+    # Fink answers a newer sighting with as many points as before, but old ones, and one of them without its flux.
+    world.curves[A] = [_point(A, 3, NIGHT - 2.), _point(A, 1, NIGHT - 1., **{"r:psfFlux": None, "r:reliability": .5})]
+    _list(world, A)
+    for tries in (1, 2, 0):
+        assert _fetch(world) == 1 and world.row(A)["failures"] == tries
+        world.store._exec_write(lambda con: con.execute("UPDATE lsst_solar_system SET due=1 WHERE due IS NOT NULL"))
+    curve = solar._stored_curve(world.store, A)
+    assert curve["mjd"] == [NIGHT - 2., NIGHT - 1., NIGHT + .1] and None not in curve["flux_fluxcal"]
+    assert curve["reliability"] == [1., .5, 1.]  # A newer value of a stored point counts.
     row = world.row(A)
-    assert row["n_points"] == 2 and row["failures"] > 0 and row["due"] > time.time()
+    assert row["latest_mjd"] == NIGHT + .1 and row["n_points"] == 3 and row["due"] is None
+    summary = solar.solar_summary(world.store)
+    assert summary["behind"] == 1 and summary["waiting"] == 0  # Given up for now, but not silently.
+    world.curves[A] = [_point(A, 4, NIGHT + .8)]
+    _list(world, A, mjd=NIGHT + .8)
+    assert _fetch(world) == 1 and world.row(A)["n_points"] == 4 and solar.solar_summary(world.store)["behind"] == 0
+
+
+def test_a_known_object_without_an_answer_keeps_its_light_curve_and_its_place_in_the_queue(world):
+    world.curves[A] = [_point(A, 1, NIGHT + .1)]
+    _list(world, A, mjd=NIGHT + .1)
+    assert _fetch(world) == 1
+    del world.curves[A]
+    _list(world, A)
+    assert _fetch(world) == 0
+    row = world.row(A)
+    assert row["n_points"] == 1 and row["failures"] == 1 and row["due"] > time.time()
+
+
+@pytest.mark.parametrize("listing, counting, reading", [
+    (22, 14, 20), (4, 14, 20), (22, 1, 12), (9, 19, 12), (100, 100, 100), (.5, .5, .5), (6, 2, 14)])
+def test_no_service_uses_the_time_of_the_other_or_of_the_next_step(world, monkeypatch, listing, counting, reading):
+    clock, answer = [1000.], world.answer
+    monkeypatch.setattr(solar.time, "monotonic", lambda: clock[0])
+
+    def spend(request, seconds):
+        left = min(request.extensions["timeout"].values())
+        clock[0] += min(seconds, left)
+        if seconds > left:
+            raise httpx.ReadTimeout("too slow", request=request)
+
+    def timed(request):
+        spend(request, counting if request.url.path.endswith("/statistics") else reading)
+        return answer(request)
+
+    def listed(client, piece, *_):
+        if round(piece[0] * 12) % 3 == 0:  # Three pieces are read at the same time.
+            client.get("https://antares.test/listing")
+        return []
+
+    world.answer = lambda request: (spend(request, listing) or httpx.Response(200)) if "listing" in request.url.path else timed(request)
+    monkeypatch.setattr(solar, "_listed", listed)
+    world.curves = {oid: [_point(oid, 1, NIGHT + .5)] for oid in (A, B, C)}
+    _list(world, A, B, C)
+    for _ in range(6):
+        before = clock[0]
+        world.step()
+        assert clock[0] - before <= solar.SECONDS + 1e-6
+    assert (solar.solar_summary(world.store)["objects"] == 3) == (reading <= solar.SECONDS / 2)
 
 
 def test_an_object_that_fink_does_not_have_yet_is_asked_for_again_three_times_at_most(world):
@@ -156,6 +284,16 @@ def test_an_object_that_fink_does_not_have_yet_is_asked_for_again_three_times_at
     for tries in range(1, 6):
         world.step()
     assert len(world.asked) == 3 and world.row(A)["due"] is None and world.row(A)["n_points"] == 1
+    assert solar.solar_summary(world.store)["behind"] == 1
+
+
+def test_the_queue_and_the_counts_use_their_indexes(world):
+    plans = {"idx_solar_alone": "SELECT ss_object_id FROM lsst_solar_system WHERE due <= 5 AND (failures > 0 AND n_points = 0) ORDER BY due, ss_object_id LIMIT 1",
+             "idx_solar_due": "SELECT ss_object_id FROM lsst_solar_system WHERE due <= 5 AND NOT (failures > 0 AND n_points = 0) ORDER BY due, ss_object_id LIMIT 20",
+             "idx_solar_behind": "SELECT count(*) FROM lsst_solar_system INDEXED BY idx_solar_behind WHERE due IS NULL AND n_points > 0 AND latest_mjd < seen_mjd - 0.001"}
+    for index, query in plans.items():
+        plan = world.store._exec_read(lambda con: " ".join(row[3] for row in con.execute("EXPLAIN QUERY PLAN " + query)))
+        assert index in plan, plan
 
 
 def test_the_list_sorts_searches_and_pages(world):
@@ -213,17 +351,10 @@ def test_an_outage_of_one_service_does_not_stop_the_other(world, monkeypatch):
     assert world.store.get_state(solar.STATE)["newest"] == NIGHT + 1
 
 
-def test_every_cycle_gets_further_however_little_time_it_has(world, monkeypatch):
-    monkeypatch.setattr(solar, "SECONDS", 0)
-    world.sky = [([A], NIGHT + .1)]
-    world.curves[A] = [_point(A, 1, NIGHT + .1)]
-    assert world.step() == 1 and len(world.store.get_state(solar.STATE)["job"]["todo"]) == 9
-
-
-def test_a_listed_object_without_a_readable_id_is_counted_and_blocks_nothing(world, monkeypatch):
+def test_unreadable_ids_are_counted_and_hide_neither_the_night_nor_their_neighbours(world, monkeypatch):
     listed = solar._listed
-    monkeypatch.setattr(solar, "_listed", lambda client, piece, ids: listed(client, piece, ids) + (
-        [(None, [], 0.)] if piece[0] == NIGHT else []))
-    world.curves[A] = [_point(A, 1, NIGHT + .5)]
-    assert world.step() == 1 and solar.solar_summary(world.store)["unnamed"] == 1
+    monkeypatch.setattr(solar, "_listed", lambda client, piece, *rest: listed(client, piece, *rest) + (
+        [(None, [], 0., 3), ("ANT9", [B], NIGHT + .01, 1)] if piece[0] == NIGHT else []))
+    world.curves = {A: [_point(A, 1, NIGHT + .5)], B: [_point(B, 2, NIGHT + .01)]}
+    assert world.step() == 2 and solar.solar_summary(world.store)["unreadable"] == 4
     assert world.store.get_state(solar.STATE)["oldest"] == NIGHT - 1

@@ -2858,11 +2858,12 @@ function renderRubinCounts(alerts) {
 // The latest finished night whose Rubin objects were looked up here one by one.
 function rubinNightCheck(check) {
   const night = check?.nights?.[0];
-  if (!night || !(night.listed > 0)) return '';
+  if (!night || !(night.listed > 0 || night.unreadable > 0)) return '';
   const day = new Date(`${night.night}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
   const objects = `${Number(night.listed).toLocaleString()} objects`;
-  if (night.missing === 0 && night.stored === night.listed) return ` · ${day} night: all ${objects} stored`;
-  return ` · ${day} night: ${Number(night.missing).toLocaleString()} of ${objects} missing`;
+  const unreadable = night.unreadable > 0 ? `, ${Number(night.unreadable).toLocaleString()} unreadable` : '';
+  if (night.missing === 0 && night.stored === night.listed) return ` · ${day} night: ${unreadable ? '' : 'all '}${objects} stored${unreadable}`;
+  return ` · ${day} night: ${Number(night.missing).toLocaleString()} of ${objects} missing${unreadable}`;
 }
 
 async function refreshLsstStatus() {

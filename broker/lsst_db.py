@@ -151,7 +151,10 @@ def _init_solar_system(con: sqlite3.Connection) -> None:
             n_points INTEGER NOT NULL DEFAULT 0, seen_mjd REAL NOT NULL, due INTEGER,
             failures INTEGER NOT NULL DEFAULT 0, updated_at TEXT, lc_blob BLOB
         );
-        CREATE INDEX IF NOT EXISTS idx_solar_due ON lsst_solar_system(failures, due) WHERE due IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_solar_due ON lsst_solar_system(due) WHERE due IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_solar_alone ON lsst_solar_system(due) WHERE failures > 0 AND n_points = 0;
+        CREATE INDEX IF NOT EXISTS idx_solar_behind ON lsst_solar_system(ss_object_id)
+            WHERE due IS NULL AND n_points > 0 AND latest_mjd < seen_mjd - 0.001;
         CREATE INDEX IF NOT EXISTS idx_solar_latest ON lsst_solar_system(latest_mjd DESC, ss_object_id) WHERE n_points > 0;
         CREATE INDEX IF NOT EXISTS idx_solar_points ON lsst_solar_system(n_points DESC, ss_object_id) WHERE n_points > 0;
     """)

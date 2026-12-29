@@ -9,6 +9,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 import csv
 import io
+from itertools import accumulate
 import logging
 import re
 import time
@@ -25,14 +26,15 @@ from .ingest.fink_lsst import FINK_LSST_API_BASE, _safe_json_list
 from .lsst_coverage import RECENT_KEY
 from .lsst_db import _compress_json, _decompress_json
 from .rubin_stamps import Detection, RubinStamps
-from .stream_check import FIRST_NIGHT, _divide, _listed
+from .stream_check import FIRST_NIGHT, ROWS, _divide, _listed
 
 LOG = logging.getLogger(__name__)
 STATE = "rubin_solar_system_v1"
 BATCH = 20  # Objects in one Fink request: 7 to 14 seconds.
-SECONDS = 40.0  # Longest part of one sync cycle spent on this. The rest follows in the next one.
+POINTS = 10_000  # Known points in one Fink request. Its answer must stay below 10 MB.
+SECONDS = 40.0  # Time of one step. The rest follows in the next sync cycle.
+ROOM = 15.0  # A Fink request starts only with this much time left.
 PAUSE = 600
-MAX_POINTS = 5000  # Keeps a stored light curve below 1 MB. The largest had 612 points in December 2026.
 _COLUMNS = ("diaSourceId", "ssObjectId", "designation", "midpointMjdTai", "band", "psfFlux", "psfFluxErr",
             "ra", "dec", "reliability", "glint_trail", "pixelFlags_saturated", "pixelFlags_offimage")
 _FIELDS = "ss_object_id, name, ra_deg, dec_deg, first_mjd, latest_mjd, n_points, updated_at"
@@ -48,13 +50,14 @@ def packed_name(ss_object_id):
 def _enqueue(store, rows):
     """Note every listed object, and fetch it again if it was seen later than before."""
     seen = {}
-    for _, ids, newest in rows:
+    for _, ids, newest, _ in rows:
         for oid in ids:
             seen[oid] = max(newest, seen.get(oid, 0.))
     now = int(time.time())
     store._exec_write(lambda con: con.executemany("""
         INSERT INTO lsst_solar_system(ss_object_id, seen_mjd, due) VALUES(?, ?, ?)
-        ON CONFLICT(ss_object_id) DO UPDATE SET seen_mjd=excluded.seen_mjd, due=excluded.due, failures=0
+        ON CONFLICT(ss_object_id) DO UPDATE SET seen_mjd=excluded.seen_mjd, due=excluded.due,
+            failures=CASE WHEN n_points > 0 THEN 0 ELSE failures END
         WHERE excluded.seen_mjd > lsst_solar_system.seen_mjd + 1e-4""",
         [(oid, mjd, now) for oid, mjd in seen.items()]))
 
@@ -80,9 +83,10 @@ def _list_nights(store, state, through, client, stop, until):
                     return
                 job = state["job"] = dict(night=night, todo=[[night + n / 12, night + (n + 1) / 12, None] for n in range(12)])
             pieces = job["todo"][:3]
-            found = list(pool.map(lambda piece: _listed(client, piece, "ss_object_id"), pieces))
+            # At most one page for each piece, so that every round is short.
+            found = list(pool.map(lambda piece: _listed(client, piece, "ss_object_id", ROWS + 1), pieces))
             # An object without a readable ID cannot be fetched. It is counted, so that it does not vanish.
-            state["unnamed"] = state.get("unnamed", 0) + sum(lid is None for rows in found for lid, _, _ in rows or ())
+            state["unreadable"] = state.get("unreadable", 0) + sum(row[-1] for rows in found for row in rows or ())
             _enqueue(store, [row for rows in found for row in rows or ()])
             job["todo"] = job["todo"][3:] + [part for piece, rows in zip(pieces, found) if rows is None
                                              for part in _divide(piece)]
@@ -95,8 +99,8 @@ def _list_nights(store, state, through, client, stop, until):
                 return
 
 
-def _curve(rows):
-    """One light curve, oldest point first. Flagged points and points without a flux stay in it."""
+def _points(rows):
+    """Fink's rows as points by detection ID. Flagged points and points without a flux are kept."""
     points = {}
     for row in rows:
         sid, t = _exact_rubin_id(row.get("r:diaSourceId")), _valid_float(row.get("r:midpointMjdTai"), 40000., 90000.)
@@ -104,65 +108,99 @@ def _curve(rows):
             continue
         flux, error = _valid_float(row.get("r:psfFlux")), _valid_float(row.get("r:psfFluxErr"), 1e-9, 1e15)
         points[sid] = dict(
-            mjd=t, band=str(row.get("r:band")), flux_fluxcal=None if flux is None else round(flux * NJY_TO_FLUXCAL, 4),
+            mjd=t, band=row.get("r:band"), flux_fluxcal=None if flux is None else round(flux * NJY_TO_FLUXCAL, 4),
             flux_err_fluxcal=None if error is None else round(error * NJY_TO_FLUXCAL, 4), detected=True, dia_source_id=sid,
             ra=_valid_float(row.get("r:ra"), 0., 360.), dec=_valid_float(row.get("r:dec"), -90., 90.),
             reliability=_valid_float(row.get("r:reliability"), 0., 1.),
             flagged=any(row.get("r:" + key) for key in ("glint_trail", "pixelFlags_saturated", "pixelFlags_offimage")))
-    kept = sorted(points.values(), key=lambda point: (point["mjd"], int(point["dia_source_id"])))
-    return {key: [point[key] for point in kept] for key in kept[0]} if kept else None
+    return points
+
+
+def _merged(stored, points):
+    """Every point of both light curves, oldest first. Fink's answer can be old or incomplete, so a stored point
+    never disappears, and a missing value never replaces a measured one."""
+    merged = {point["dia_source_id"]: point for point in
+              (dict(zip(stored, values)) for values in zip(*stored.values()))} if stored else {}
+    for sid, point in points.items():
+        before = merged.get(sid, {})
+        merged[sid] = {key: before.get(key) if value is None else value for key, value in point.items()}
+    return sorted(merged.values(), key=lambda point: (point["mjd"], int(point["dia_source_id"])))
 
 
 def _save(store, waiting, rows):
-    """Keep a new light curve, or ask again later: after ten minutes, then ever less often, at least weekly."""
-    now, curve = int(time.time()), _curve(rows)
-    if not curve or len(curve["mjd"]) < waiting["n_points"]:
+    """Add the points of one answer. Without any, ask again later: after ten minutes, then ever less often, at least weekly."""
+    oid, now, points = waiting["ss_object_id"], int(time.time()), _points(rows)
+    if not points:
         store._exec_write(lambda con: con.execute(
             "UPDATE lsst_solar_system SET failures=failures+1, due=? WHERE ss_object_id=?",
-            (now + min(7 * 86400, 600 * 2 ** min(waiting["failures"], 10)), waiting["ss_object_id"])))
+            (now + min(7 * 86400, 600 * 2 ** min(waiting["failures"], 10)), oid)))
         return False
+    kept = _merged(_stored_curve(store, oid), points)
     designation, name = (str(rows[0].get(key) or "").strip() for key in ("r:designation", "f:sso_name"))
     if name and designation and name != designation:
         name = f"{name} ({designation})"
-    # Fink can be behind. The time can also belong to a star at the same position, so stop after three tries.
-    behind = curve["mjd"][-1] < waiting["seen_mjd"] - 1e-3 and waiting["failures"] < 2
+    place = next((point for point in reversed(kept) if None not in (point["ra"], point["dec"])), kept[-1])
+    # Fink can be behind. The listed time can also belong to a star at the same position. After three
+    # tries the object rests until it is seen again, and the status counts it as `behind`.
+    tries = waiting["failures"] if waiting["n_points"] else 0
+    again = kept[-1]["mjd"] < waiting["seen_mjd"] - 1e-3 and tries < 2
     store._exec_write(lambda con: con.execute("""
-        UPDATE lsst_solar_system SET name=?, ra_deg=?, dec_deg=?, first_mjd=?, latest_mjd=?, n_points=?, updated_at=?,
-            lc_blob=?, failures=?, due=? WHERE ss_object_id=?""", (
-        name or designation or packed_name(waiting["ss_object_id"]), curve["ra"][-1], curve["dec"][-1],
-        curve["mjd"][0], curve["mjd"][-1], len(curve["mjd"]), utc_now_iso(),
-        _compress_json({key: values[-MAX_POINTS:] for key, values in curve.items()}),
-        waiting["failures"] + 1 if behind else 0, now + 21600 if behind else None, waiting["ss_object_id"])))
+        UPDATE lsst_solar_system SET name=COALESCE(?, name, ?), ra_deg=?, dec_deg=?, first_mjd=?, latest_mjd=?,
+            n_points=?, updated_at=?, lc_blob=?, failures=?, due=? WHERE ss_object_id=?""", (
+        name or designation or None, packed_name(oid), place["ra"], place["dec"], kept[0]["mjd"], kept[-1]["mjd"],
+        len(kept), utc_now_iso(), _compress_json({key: [point[key] for point in kept] for key in kept[0]}),
+        tries + 1 if again else 0, now + 21600 if again else None, oid)))
     return True
 
 
-def _fetch_due(store, client, stop, until):
-    """Read the light curves of the waiting objects. Fink refuses a whole request if it does not know one of
-    the names, so an object that failed before is asked for alone."""
+def _next_batch(store, state):
+    """The objects of the next request, those that wait longest first.
+
+    Fink refuses a whole request if it does not know one of the names. An object that Fink did not return is
+    therefore asked for alone. These requests take turns with the others, so neither kind waits for the other."""
+    turn = not state.get("alone")
+    for alone in (turn, not turn):
+        rows = store._exec_read(lambda con: [dict(row) for row in con.execute(f"""
+            SELECT ss_object_id, seen_mjd, failures, n_points FROM lsst_solar_system
+            WHERE due <= ? AND {"" if alone else "NOT "}(failures > 0 AND n_points = 0) ORDER BY due, ss_object_id LIMIT ?""",
+            (int(time.time()), 1 if alone else state.get("batch", BATCH)))])
+        if rows:
+            state["alone"] = alone
+            sizes = accumulate(row["n_points"] for row in rows)
+            return [row for n, (row, size) in enumerate(zip(rows, sizes)) if not n or size <= POINTS]
+    return []
+
+
+def _fetch_due(store, state, client, stop, until):
+    """Read light curves for as long as another request should fit into the time."""
     fetched = 0
-    while not stop.is_set():
-        rows = store._exec_read(lambda con: [dict(row) for row in con.execute("""
-            SELECT ss_object_id, seen_mjd, failures, n_points FROM lsst_solar_system WHERE due <= ?
-            ORDER BY failures, due LIMIT ?""", (int(time.time()), BATCH))])
-        rows = [row for row in rows if not row["failures"]] or rows[:1]
+    while not stop.is_set() and time.monotonic() + ROOM <= until:
+        rows = _next_batch(store, state)
         if not rows:
             break
-        groups, broken = {}, None
+        groups, refused, broken = {}, False, None
         try:
             reply = client.post(f"{FINK_LSST_API_BASE}/api/v1/sso", json={
                 "n_or_d": ",".join(packed_name(row["ss_object_id"]) or row["ss_object_id"] for row in rows),
                 "columns": ",".join("r:" + key for key in _COLUMNS), "output-format": "json"})
-            if reply.status_code != 400:  # Fink's answer to an unknown name
+            refused = reply.status_code == 400  # Fink's answer to an unknown name
+            if not refused:
                 reply.raise_for_status()
                 for point in _safe_json_list(reply, strict=True):
                     groups.setdefault(_exact_rubin_id(point.get("r:ssObjectId")), []).append(point)
         except (httpx.HTTPError, ValueError) as exc:
-            groups, broken = {}, exc
-        fetched += sum(_save(store, row, groups.get(row["ss_object_id"], [])) for row in rows)
+            broken = exc
+        if len(rows) > 1 and (refused or broken):
+            # No object is to blame yet. A smaller request finds the unknown name, or gets through a slow service.
+            state["batch"] = len(rows) // 2
+            if isinstance(broken, httpx.TimeoutException):
+                break
+        else:
+            fetched += sum(_save(store, row, [] if broken else groups.get(row["ss_object_id"], [])) for row in rows)
+            if not state["alone"]:
+                state["batch"] = min(BATCH, 2 * state.get("batch", BATCH))
         if broken:
             raise broken
-        if time.monotonic() >= until:
-            break
     return fetched
 
 
@@ -176,30 +214,44 @@ def _fink_alerts(client):
         return None
 
 
+def _within(until):
+    """A client whose requests must end when the time of this part is over."""
+    def limit(request):
+        left = until - time.monotonic()
+        if left <= 0:
+            raise httpx.ReadTimeout("The time of this step is over", request=request)
+        request.extensions = dict(request.extensions, timeout=httpx.Timeout(left).as_dict())
+
+    return httpx.Client(follow_redirects=True, event_hooks={"request": [limit]})
+
+
 def sync_solar_system(store, stop):
-    """One bounded step. Returns the number of light curves read. Each service rests for ten minutes after
-    a failure, without holding up the other one."""
+    """One step of about SECONDS. Returns the number of light curves read.
+
+    ANTARES has the first half of the time, and Fink has what is left, at least the other half. Each service
+    rests for ten minutes after a failure, without holding up the other one."""
     state = store.get_state(STATE, {})
     through = store.get_state(RECENT_KEY, {}).get("through_mjd")  # The scan of new alerts comes first.
     if not through:
         return None
     start, fetched = time.monotonic(), None
-    with httpx.Client(timeout=30.0, follow_redirects=True) as client:
-        if not stop.is_set() and time.time() >= state.get("list_after", 0):
-            before = state.get("newest"), state.get("oldest")
-            try:
+    if not stop.is_set() and time.time() >= state.get("list_after", 0):
+        try:
+            with _within(start + SECONDS / 2) as client:
                 _list_nights(store, state, through, client, stop, start + SECONDS / 4)
-            except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
-                LOG.warning("Solar System list deferred (%s)", type(exc).__name__)
-                state["list_after"] = int(time.time()) + PAUSE
-            if (state.get("newest"), state.get("oldest")) != before:
-                state["fink_alerts"] = _fink_alerts(client) or state.get("fink_alerts")
-        if not stop.is_set() and time.time() >= state.get("read_after", 0):
-            try:
-                fetched = _fetch_due(store, client, stop, start + SECONDS)
-            except (httpx.HTTPError, ValueError) as exc:
-                LOG.warning("Solar System light curves deferred (%s)", type(exc).__name__)
-                state["read_after"] = int(time.time()) + PAUSE
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            LOG.warning("Solar System list deferred (%s)", type(exc).__name__)
+            state["list_after"] = int(time.time()) + PAUSE
+    if not stop.is_set() and time.time() >= state.get("read_after", 0):
+        try:
+            with _within(start + SECONDS) as client:
+                if time.time() >= state.get("count_after", 0) and time.monotonic() + ROOM <= start + SECONDS:
+                    state["count_after"] = int(time.time()) + 21600
+                    state["fink_alerts"] = _fink_alerts(client) or state.get("fink_alerts")
+                fetched = _fetch_due(store, state, client, stop, start + SECONDS)
+        except (httpx.HTTPError, ValueError) as exc:
+            LOG.warning("Solar System light curves deferred (%s)", type(exc).__name__)
+            state["read_after"] = int(time.time()) + PAUSE
     store.set_state(STATE, state)
     return fetched
 
@@ -207,11 +259,14 @@ def sync_solar_system(store, stop):
 def solar_summary(store):
     """Public numbers. `alerts` reaches `fink_alerts` when nothing is missing."""
     state = store.get_state(STATE, {})
-    objects, alerts, waiting = store._exec_read(lambda con: tuple(con.execute("""
+    objects, alerts, waiting, behind = store._exec_read(lambda con: tuple(con.execute("""
         SELECT (SELECT count(*) FROM lsst_solar_system WHERE n_points > 0),
                (SELECT coalesce(sum(n_points), 0) FROM lsst_solar_system WHERE n_points > 0),
-               (SELECT count(*) FROM lsst_solar_system WHERE due IS NOT NULL)""").fetchone()))
-    return dict(objects=objects, alerts=alerts, waiting=waiting, unnamed=state.get("unnamed", 0), fink_alerts=state.get("fink_alerts"),
+               (SELECT count(*) FROM lsst_solar_system WHERE due IS NOT NULL),
+               (SELECT count(*) FROM lsst_solar_system INDEXED BY idx_solar_behind
+                WHERE due IS NULL AND n_points > 0 AND latest_mjd < seen_mjd - 0.001)""").fetchone()))
+    return dict(objects=objects, alerts=alerts, waiting=waiting, behind=behind,
+                unreadable=state.get("unreadable", 0), fink_alerts=state.get("fink_alerts"),
                 nights_listed=state["newest"] - state["oldest"] + 1 if state.get("newest") else 0,
                 complete_from_mjd=state.get("oldest"), complete_to_mjd=state["newest"] + 1 if state.get("newest") else None)
 

@@ -156,7 +156,49 @@ def test_unusual_rows_are_counted_and_never_taken_for_stored_objects(store, monk
         3: row("ANT3", [_oid(3)])})
     _save(store, [sky[0], sky[1], sky[2], sky[4]])
     _save(store, [sky[3]], ids=lambda n: f"ANT{n}")  # Stored under its ANTARES ID.
-    assert _numbers(_night(store)) == (6, 4, 2, 0) and _queue(store) == {"ANT0"}
+    record = _night(store)
+    assert _numbers(record) == (5, 4, 1, 0) and record["unreadable"] == 1 and _queue(store) == {"ANT0", "ANT1"}
+    assert check.stream_summary(store)["unreadable"] == 1
+
+
+def _row(lid, ids, when=NIGHT + .02):
+    return dict(locus_id=lid, properties=dict(newest_alert_observation_time=when, survey={"lsst": {"dia_object_id": ids}}))
+
+
+def test_an_unreadable_value_does_not_hide_the_ids_next_to_it(store, monkeypatch):
+    sky = [(n, NIGHT + .02, 10.) for n in range(4)]
+    Service(monkeypatch, sky, rows={
+        0: _row("ANT0", [_oid(0), 170000000000000001.5, _oid(1)]),  # Two lost objects beside an unreadable ID.
+        1: _row(None, [_oid(2)]),  # A lost object in a row without an ANTARES ID.
+        2: _row("ANT2", [_oid(3)], when=None),
+        3: "no record"})
+    _save(store, [(3, NIGHT + .02, 10.)])
+    record = _night(store)
+    assert _numbers(record) == (4, 1, 3, 0) and _queue(store) == {"ANT0", "ANT2"}
+    assert record["unreadable"] == 6  # One ID, one ANTARES ID, one time, and all three of the last row.
+
+
+@pytest.mark.parametrize("seconds", [45., 0])  # 0: three pieces per cycle, so the night is resumed three times.
+@pytest.mark.parametrize("saved", [True, False])
+def test_an_id_in_several_rows_counts_once_a_night(store, monkeypatch, seconds, saved):
+    monkeypatch.setattr(check, "SECONDS", seconds)
+    sky = [(1, NIGHT + .02, 45.), (2, NIGHT + .82, 45.), (3, NIGHT + .5, 45.)]
+    Service(monkeypatch, sky, rows={1: _row("ANT1", [_oid(1), _oid(1)]), 2: _row("ANT2", [_oid(1)], NIGHT + .82)})
+    _save(store, [(3, NIGHT + .5, 45.)] + [(1, NIGHT + .82, 45.)] * saved)
+    record = _night(store)
+    assert _numbers(record) == ((2, 2, 0, 0) if saved else (2, 1, 1, 0)) and record["unreadable"] == 0
+    assert _queue(store) == (set() if saved else {"ANT1", "ANT2"})  # Each row holds a part of the alerts.
+    assert store.get_state(check.SEEN) is None  # Nothing is left over for the next night.
+    if not saved:
+        _save(store, [(1, NIGHT + .82, 45.)])
+        assert _numbers(_night(store)) == (2, 2, 0, 0)
+
+
+def test_the_status_page_never_reads_the_list_of_ids(store, monkeypatch):
+    monkeypatch.setattr(check, "SECONDS", 0)
+    Service(monkeypatch, [(n, NIGHT + .02, 10.) for n in range(50)])
+    assert check.check_stream(store, Event(), history=dict(mjd_hi=NIGHT)) is None
+    assert len(check._seen(store)) == 50 and "1700000000000000" not in json.dumps(store.get_state(check.STATE))
 
 
 def test_objects_that_move_while_they_are_read_do_not_hide_a_loss(store, monkeypatch):
