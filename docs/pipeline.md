@@ -29,7 +29,7 @@ planetary-mass-ratio systems; it is not a planet-only label.
 ## The 6 pipeline stages
 
 Data flows: **generate → bin → memmap/mix → train → evaluate → plot**. Each stage is a
-runnable module (`python -m pipeline.<module>`).
+runnable module. For example, `python -m pipeline.run_shard --help` lists the simulation options.
 
 ```
 run_shard        raw light-curve shards  (HDF5, ~312 MB each)
@@ -62,7 +62,7 @@ plot_evolution_cloud   per-event probability-evolution plots
 | `photometry.py` | per-band SED, bulge extinction, blending, flux-space noise, detectability |
 | `assemble.py` | **the heart** — windows an event, samples all 3 bands, applies noise, and applies the adopted detectability-conditioned label policy; also computes truth-informed, noise-free `t_anom` |
 | `writer.py` | HDF5 shard writer; defines `PARAM_FIELDS` (the per-event parameter vector, incl. `t_anom`) |
-| `cache.py` | raw shard → compact cache (min/max-pooled tokens that preserve caustic extrema exactly) |
+| `cache.py` | raw shard → compact cache (binned means and extrema, stored as baseline-relative fp16 values) |
 | `model.py` | the classifier — conv stem with non-learned min/max carry lanes → SDPA transformer over 156 tokens, ~505k params |
 
 ### Stage modules (CLIs)
@@ -85,64 +85,67 @@ plot_evolution_cloud   per-event probability-evolution plots
 
 ---
 
-## Quick start — train & evaluate locally
+## Local training and evaluation
 
-Install the full optional dependency set before running the simulation or paper pipeline:
+Run these steps in one shell from the repository root in a fresh Python environment.
+The `all` extra installs the simulation and plotting dependencies, including VBBinaryLensing.
+See the [paper build](../paper/README.md) for separate requirements to reproduce the manuscript.
+
+### Generate two independent sets
+
+This example runs two full simulation shards and can take substantial CPU time. It uses
+the same shard index with two different seed bases. Each shard gets seed
+`seed_base + 7919 × shard`. Changing only the directory would reproduce the same events.
+Use a fresh directory and record its location.
 
 ```bash
-pip install -e ".[all]"
+python -m pip install -e ".[all]"
+work=$(mktemp -d)
+echo "$work"
+mkdir -p "$work/cache" "$work/test_cache" "$work/runs"
+
+python -m pipeline.run_shard --shard 0 --n-shards 1 --seed-base 20260720 --out "$work/raw"
+python -m pipeline.run_shard --shard 0 --n-shards 1 --seed-base 900000000 --out "$work/test_raw"
+
+python -m pipeline.cache --in-dir "$work/raw" --out "$work/cache/shard_00000.h5"
+python -m pipeline.cache --in-dir "$work/test_raw" --out "$work/test_cache/shard_00000.h5"
+python -m pipeline.to_memmap --in-dir "$work/cache" --out "$work/mm"
+python -m pipeline.to_memmap --in-dir "$work/test_cache" --out "$work/mm_test"
 ```
 
-This includes `numpy`, `scipy`, `h5py`, `torch`, plotting/evaluation packages, and
-`VBBinaryLensing`. The simulator and paper build must not proceed with a single-lens fallback.
+### Train and fine-tune
 
-**1. Generate a little data** (one shard ≈ 7,500 events across all 6 classes):
+The first command writes the starting checkpoint for the second. Keep the output paths
+distinct. See [training](training.md) for resuming an interrupted run.
+
 ```bash
-python -m pipeline.run_shard --shard 0 --n-shards 1 --out data/raw
+python -m pipeline.train --cache "$work/mm" --out "$work/runs/base.pt" \
+  --epochs 6 --batch-size 384 --device cpu
+
+python -m pipeline.train --cache "$work/mm" --out "$work/runs/binml.pt" \
+  --init-weights "$work/runs/base.pt" --truncate-aug 0.5 --alpha-nonpspl 1.0 \
+  --lr 5e-5 --epochs 6 --device cpu
 ```
 
-**2. Bin it to a training cache.** `run_bin`/`run_bineval` are for *distributed* S3 runs (they
-probe `aws s3api`); **locally**, call `build_cache` directly:
+### Evaluate and plot
+
+The evaluator chooses the operating threshold on a validation slice of `mm_test`
+and applies that threshold to the remaining test rows. Keep the separate generation
+stream out of model fitting and model selection. These example seeds illustrate the
+workflow. The [reported split](leakage_audit.md) used a larger pool.
+
 ```bash
-python -c "from pipeline.cache import build_cache; import glob; \
-build_cache(sorted(glob.glob('data/raw/*.h5')), 'data/cache/shard_00000.h5')"
+python -m pipeline.evaluate --ckpt "$work/runs/binml.pt" --cache "$work/mm_test" \
+  --out "$work/eval" --device cpu
+python -m pipeline.plots --preds "$work/eval" --cache "$work/mm_test" \
+  --out "$work/figures" --ckpt "$work/runs/binml.pt" --device cpu
+python -m pipeline.plot_evolution_cloud --cache "$work/test_cache/shard_00000.h5" \
+  --ckpt "$work/runs/binml.pt" --class-idx 2 --n 50 --out "$work/evolution" --device cpu
 ```
 
-**3. Convert to a training memmap:**
-```bash
-python -m pipeline.to_memmap --in-dir data/cache --out data/mm
-```
-
-**4. Train (or fine-tune):**
-```bash
-# from scratch
-python -m pipeline.train --cache data/mm --out runs/binml.pt \
-  --epochs 6 --batch-size 384 --device mps
-
-# warm-start fine-tune with partial-season cascade augmentation
-python -m pipeline.train --cache data/mm --out runs/binml.pt \
-  --init-weights runs/base.pt --truncate-aug 0.5 --alpha-nonpspl 1.0 \
-  --lr 5e-5 --epochs 6 --resume
-```
-
-**5. Evaluate on a held-out cache** (must be disjoint — use different shard indices):
-```bash
-python -m pipeline.evaluate --ckpt runs/binml.pt --cache data/mm_test \
-  --out eval/binml --device mps
-```
-
-**6. Make the figures:**
-```bash
-# 14-figure diagnostic suite (pass --ckpt to also get the temporal figures 13/14)
-python -m pipeline.plots --preds eval/binml --cache data/mm_test \
-  --out figures/binml --ckpt runs/binml.pt
-
-# per-event probability-evolution plots (50 of class 2 = NonPSPL)
-python -m pipeline.plot_evolution_cloud --cache data/cache/shard_00000.h5 \
-  --ckpt runs/binml.pt --class-idx 2 --n 50 --out figures/evolution
-```
-
----
+The last command requests up to 50 NonPSPL examples. The learning rates, epoch counts
+and small data volumes above illustrate the pipeline. Use the paper's training history
+when interpreting the released weights.
 
 ## Key concepts you need to read the numbers
 
@@ -152,7 +155,7 @@ python -m pipeline.plot_evolution_cloud --cache data/cache/shard_00000.h5 \
   floor is a modelling choice and has not been validated on Roman data.
 
 - **The partial-season cascade (`t_anom`).** For truncation augmentation,
-  `train._apply_truncation` relabels a binary PSPL before `t_anom` and NonPSPL after it. This onset
+  a binary can remain Flat until the event is detectable. For detectable examples, `train._apply_truncation` uses PSPL before `t_anom` and NonPSPL after onset. This onset
   is computed from injected, noise-free binary-versus-PSPL deviations and is unavailable to a
   live broker. The stored validation scan samples revealed seasons every 0.5 days; among
   nonpremature detections its median lag is +5 days. The matched 400-event ablation is an
@@ -184,10 +187,12 @@ python -m pipeline.plot_evolution_cloud --cache data/cache/shard_00000.h5 \
 
 ## Distributed runs (AWS)
 
-Generation/binning/inference scale out across free-tier spot instances. The orchestration
-scripts (fleet launchers, controller) are operational and account-specific, kept out of the
-public tree. The modules themselves take `--bucket`/`--seed-base`/`--worker`/`--workers` so the
-same code runs one shard locally or thousands in-region.
+For local work use `pipeline.cache`. The distributed [binning](../pipeline/run_bin.py)
+and [inference](../pipeline/run_bineval.py) modules use S3 and the AWS CLI. Inspect
+each module's `--help` for its shard and worker arguments. Keep a manifest of seed bases,
+shard IDs, generator settings, software revision and checkpoint hash for each run.
+Compute, storage and transfers can incur charges. Review the [planning notes](aws_v2_credits_plan.md)
+before provisioning anything.
 
 ## Scope of reproducibility
 

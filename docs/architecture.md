@@ -28,10 +28,11 @@ Each event is three separately-sampled light curves:
 Each band is binned into fixed-length token slots (`cache.py`). Every token carries **five
 channels**: `mean, min, max, frac, mask` —
 
-- **mean / min / max** — the baseline-relative magnitude deviation in the bin. Keeping **min and
-  max separately** is essential: a caustic crossing is a single narrow spike, and averaging it
-  into the bin mean would erase it. Min/max preserve the extrema exactly (0.0 mmag loss vs
-  ~2910 mmag for naive striding).
+- **mean / min / max** describe the deviation from baseline within each bin. A narrow
+  caustic crossing can have a large extremum even when it barely changes the mean.
+  The cache stores these summaries in fp16, which rounds the values. It discards
+  the ordering of measurements inside a bin.
+
 - **frac** — fraction of the bin that was actually observed.
 - **mask** — whether the token has any data (bands drop out under extinction).
 
@@ -76,9 +77,10 @@ slightly worse than the flat 6-way head, so the flat head ships.
 - **Small (505k params) on purpose.** The training set contains millions of simulated events and
   survey-scale repeated inference rewards a compact model. No matched large-model ablation was run,
   so this is a design motivation rather than evidence that a larger model would memorise.
-- **The conv stem does the compute saving** — attention runs over 156 tokens, not 7488 raw
-  epochs, while min/max pooling loses none of the caustic information that separates NonPSPL from
-  PSPL.
+- **Computational cost.** Attention operates on 156 tokens derived from 7,488
+  scheduled samples. The separate minimum and maximum channels retain information
+  about narrow peaks, while their exact timing within a bin is lost.
+
 - **Multi-band by construction** — colour can discriminate achromatic microlensing from the
   simulated chromatic contaminants, and presence masking lets the API accept F146-only input. That
   architectural support is not a claim of performance equivalence to three-band input.
