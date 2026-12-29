@@ -21,6 +21,10 @@ scale, it goes in `pipeline/`.
 
 ## Development setup
 
+Maintainers who already share a checkout should follow the
+[worktree and handoff guide](docs/agent_handoff.md) before starting a second task.
+The setup below is for a fresh checkout.
+
 BinML CI tests Python **3.10** and **3.11** (full suite) plus **3.12** and **3.14** (preflight). We recommend a fresh virtual environment.
 
 ```bash
