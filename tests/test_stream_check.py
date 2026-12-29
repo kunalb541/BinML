@@ -23,57 +23,174 @@ def store():
         yield db
 
 
-def _save(db, rows):
+def _oid(number):
+    return str(170000000000000000 + number)
+
+
+def _save(db, rows, ids=_oid):
     text = ("top_class_sky", "top_class_pl", "probs_sky_json", "probs_pl_json", "superclass_sky_json",
             "conformal_set_sky_json", "conformal_set_pl_json", "updated_at")
     db._exec_write(lambda c: c.executemany(
-        f"INSERT INTO lsst_alerts(dia_object_id,latest_mjd,ra_deg,top_prob_sky,top_prob_pl,{','.join(text)}) "
-        f"VALUES(?,?,?,0,0,{','.join(['?'] * len(text))})", [(*row, *[""] * len(text)) for row in rows]))
+        f"INSERT OR REPLACE INTO lsst_alerts(dia_object_id,latest_mjd,ra_deg,top_prob_sky,top_prob_pl,{','.join(text)}) "
+        f"VALUES(?,?,?,0,0,{','.join(['?'] * len(text))})",
+        [(ids(n), mjd, ra, *[""] * len(text)) for n, mjd, ra in rows]))
 
 
-def _service(monkeypatch, sky, calls=None):
-    """ANTARES counts, capped as the real service does."""
-    def listed(_client, piece):
-        lo, hi, ra = piece
-        west, east = ra or (0, 360.1)
-        if calls is not None:
-            calls.append(piece)
-        return min(check.CAP, sum(lo <= mjd < hi and west <= r < east for _, mjd, r in sky))
-    monkeypatch.setattr(check, "_listed", listed)
-    monkeypatch.setattr(check, "_fink_totals", lambda *_a: dict(fink_objects=len(sky), fink_alerts=len(sky) + 5))
+class Service:
+    """ANTARES for (number, time, right ascension) rows: filters, sorts, pages and counts to 10,000."""
+
+    def __init__(self, monkeypatch, sky, rows=None):
+        self.sky, self.asked, self.rows, self.before = sky, [], rows or {}, lambda _params: None
+        real = httpx.Client
+        monkeypatch.setattr(check.httpx, "Client", lambda **_: real(transport=httpx.MockTransport(lambda request: self.answer(request))))
+
+    def row(self, number, mjd):
+        return self.rows.get(number) or dict(locus=dict(locus_id=f"ANT{number}", properties=dict(
+            newest_alert_observation_time=mjd, survey={"lsst": {"dia_object_id": [_oid(number)]}})))
+
+    def answer(self, request):
+        if request.method == "POST":
+            return httpx.Response(200, json=[{"f:objects": len(self.sky), "f:alerts": len(self.sky) + 5}])
+        params = request.url.params
+        self.asked.append(params)
+        self.before(params)
+        must = json.loads(params["elasticsearch_query"])["query"]["bool"]["must"]
+        ranges = {key: limits for clause in must for key, limits in clause.get("range", {}).items()}
+        time_, ra = ranges["properties.newest_alert_observation_time"], ranges.get("ra", {})
+        found = sorted((f"ANT{n}", n, mjd) for n, mjd, r in self.sky if time_["gte"] <= mjd < time_["lt"]
+                       and ra.get("gte", 0) <= r < ra.get("lt", 361))
+        assert params["sort"] == "locus_id" and {"exists": {"field": "properties.survey.lsst.dia_object_id"}} in must
+        start, limit = int(params["offset"]), int(params["limit"])
+        assert start + limit <= 10000
+        return httpx.Response(200, json=dict(meta=dict(count=min(10000, len(found))),
+                                             data=[self.row(n, mjd) for _, n, mjd in found[start:start + limit]]))
 
 
-def test_missing_objects_are_found_read_again_and_counted_again(store, monkeypatch):
-    # One exposure with more objects than ANTARES counts, and a quiet part of the night.
-    sky = [(f"a{i}", NIGHT + .2, 100 + i / 1000) for i in range(12000)]
-    sky += [(f"b{i}", NIGHT + .3 + i / 1e5, 50.) for i in range(400)]
-    lost = [row for row in sky if row[0] in {f"b{i}" for i in range(100, 160)}]
-    _save(store, [row for row in sky if row not in lost])
-    _service(monkeypatch, sky)
-    history = dict(mjd_hi=NIGHT - 5)
-    record = check.check_stream(store, Event(), history=history)
-    assert (record["listed"], record["stored"], record["missing"], record["rereads"]) == (12400, 12340, 60, 1)
+def _night(store, history=None):
+    """Check until the night is finished, whatever the time between two cycles."""
+    for _ in range(400):
+        state = store.get_state(check.STATE, {})
+        store.set_state(check.STATE, dict(state, due=0))
+        record = check.check_stream(store, Event(), history=history or dict(mjd_hi=NIGHT))
+        if record:
+            return record
+    raise AssertionError("The night was never finished")
+
+
+def _queue(store):
+    return {row[0] for row in store._exec_read(lambda c: c.execute("SELECT locus_id FROM lsst_locus_retry").fetchall())}
+
+
+def _numbers(record):
+    return tuple(record[key] for key in ("listed", "stored", "missing", "older"))
+
+
+def test_other_objects_cannot_hide_lost_ones(store, monkeypatch):
+    # As many stored objects as listed ones, in the same place at the same time, but none of them is listed.
+    sky = [(n, NIGHT + .2, 100.) for n in range(100)]
+    _save(store, [(n + 1000, mjd, ra) for n, mjd, ra in sky])
+    Service(monkeypatch, sky)
+    assert _numbers(_night(store)) == (100, 0, 100, 0)
     summary = check.stream_summary(store)
-    assert summary["nights"][0]["night"] == "2025-11-21" and summary["nights"][0]["complete"] == .9951
-    assert summary["rereading"] and summary["nights"][0]["fink_alerts"] == 12405
-    # The scan receives the piece with the loss, and the completed interval does not move.
+    assert summary["missing"] == 100 and summary["rereading"] and _queue(store) == {f"ANT{n}" for n in range(100)}
+    assert "ANT" not in json.dumps(summary) and "complete" not in json.dumps(summary)
+
+
+def test_one_lost_object_in_a_crowded_night_is_named_fetched_and_checked_again(store, monkeypatch):
+    # One exposure with more objects than ANTARES counts, and a quiet part of the night.
+    sky = [(n, NIGHT + .2, 100 + n / 4000) for n in range(12000)]
+    sky += [(20000 + n, NIGHT + .3 + n / 1e5, 50.) for n in range(400)]
+    _save(store, [row for row in sky if row[0] != 7777])
+    service = Service(monkeypatch, sky)
+    record = _night(store)
+    assert _numbers(record) == (12400, 12399, 1, 0) and record["rereads"] == 1 and record["fink_alerts"] == 12405
+    assert _queue(store) == {"ANT7777"} and check.stream_summary(store)["nights"][0]["night"] == "2025-11-21"
+    # The recovery queue gets time to fetch it.
+    asked = len(service.asked)
+    assert store.get_state(check.STATE)["due"] > time.time() + check.PAUSE
+    assert check.check_stream(store, Event(), history=dict(mjd_hi=NIGHT)) is None and len(service.asked) == asked
+    _save(store, [row for row in sky if row[0] == 7777])
+    assert _numbers(_night(store)) == (12400, 12400, 0, 0)
+    summary = check.stream_summary(store)
+    assert summary["missing"] == 0 and not summary["rereading"] and summary["nights_checked"] == 1
+
+
+def test_many_lost_objects_go_back_to_the_scan(store, monkeypatch):
+    sky = [(n, NIGHT + .3 + n / 1e5, 50.) for n in range(3000)]
+    lost = sky[1000:1600]
+    _save(store, [row for row in sky if row not in lost])
+    Service(monkeypatch, sky)
+    assert _numbers(_night(store)) == (3000, 2400, 600, 0) and not _queue(store)
+    # The scan receives the part with the loss, and the completed interval does not move.
+    history = dict(mjd_hi=NIGHT)
     assert check.check_stream(store, Event(), history=history) is None
     recent = sync._recent_window(store, NIGHT + 1.2, NIGHT + 1.2)
     cursor = recent["cursor"]
     assert cursor["mjd_lo"] <= lost[0][1] and lost[-1][1] < cursor["mjd_hi"] and recent["floor_mjd"] == cursor["mjd_lo"]
-    assert cursor["mjd_hi"] - cursor["mjd_lo"] < .1
+    assert cursor["mjd_hi"] - cursor["mjd_lo"] < .2
     assert check.check_stream(store, Event(), history=history) is None  # Still being read.
     _save(store, lost)
     page = dict(by_tag={"rubin_all": 60}, es_total_hits=400, next_offset=400, reached_end=True, scored=60)
     sync._advance_recent(store, recent, page, {})
     assert store.get_state(sync.RECENT_KEY)["through_mjd"] == NIGHT + 1.2
     record = check.check_stream(store, Event(), history=history)
-    assert record["missing"] == 0 and record["rereads"] == 1 and not check.stream_summary(store)["rereading"]
+    assert _numbers(record) == (3000, 3000, 0, 0) and record["rereads"] == 1
+
+
+def test_stored_objects_with_a_newer_alert_are_fetched_too(store, monkeypatch):
+    sky = [(n, NIGHT + .5, 10.) for n in range(20)]
+    _save(store, [(n, mjd - (.1 if n < 3 else 0), ra) for n, mjd, ra in sky])
+    Service(monkeypatch, sky)
+    assert _numbers(_night(store)) == (20, 20, 0, 3) and _queue(store) == {"ANT0", "ANT1", "ANT2"}
+
+
+def test_unusual_rows_are_counted_and_never_taken_for_stored_objects(store, monkeypatch):
+    def row(lid, ids):
+        return dict(locus_id=lid, properties=dict(newest_alert_observation_time=NIGHT + .5,
+                                                  survey={"lsst": {"dia_object_id": ids}}))
+    sky = [(n, NIGHT + .5, 10.) for n in range(5)]
+    Service(monkeypatch, sky, rows={
+        0: row("ANT0", [_oid(0), _oid(90)]),  # Two objects at one place. The second is lost.
+        1: row("ANT1", [170000000000000001.5]),  # No exact ID.
+        2: row("ANT2", [int(_oid(2))]),
+        3: row("ANT3", [_oid(3)])})
+    _save(store, [sky[0], sky[1], sky[2], sky[4]])
+    _save(store, [sky[3]], ids=lambda n: f"ANT{n}")  # Stored under its ANTARES ID.
+    assert _numbers(_night(store)) == (6, 4, 2, 0) and _queue(store) == {"ANT0"}
+
+
+def test_objects_that_move_while_they_are_read_do_not_hide_a_loss(store, monkeypatch):
+    sky = sorted(((n, NIGHT + .2 + n / 1e5, 10.) for n in range(2500)), key=lambda row: f"ANT{row[0]}")
+    # The first row is observed again between two pages. The rows behind it move up,
+    # and the lost object slips from the second page to the first, which was read before.
+    lost = sky[1000]
+    _save(store, [row for row in sky if row != lost])
+    service = Service(monkeypatch, sky)
+
+    def observed_again(params):
+        if params["offset"] == "1000" and len(service.sky) == 2500:
+            service.sky = service.sky[1:]
+    service.before = observed_again
+    assert _numbers(_night(store)) == (2499, 2498, 1, 0) and _queue(store) == {f"ANT{lost[0]}"}
+
+
+def test_a_sync_cycle_checks_a_finished_night(store, monkeypatch):
+    sky = [(n, NIGHT + .2, 10.) for n in range(30)]
+    _save(store, sky[1:])
+    Service(monkeypatch, sky)
+    nothing = dict(scored=0, errors=0)
+    monkeypatch.setattr(sync, "poll_live_antares_lsst", lambda *_a, **_k: dict(nothing, newest_mjd_seen=None))
+    monkeypatch.setattr(sync, "poll_live_fink_lsst", lambda *_a, **_k: nothing)
+    monkeypatch.setattr(sync, "enrich_batch_sync", lambda *_a, **_k: nothing)
+    monkeypatch.setattr(sync, "retry_one", lambda *_a, **_k: None)
+    store.set_state(sync.CURSOR, dict(mjd_lo=sync.MIN_MJD, mjd_hi=NIGHT, offset=0, done=True))
+    cycle = sync.sync_once(store, SimpleNamespace(), None, Event(), 0)
+    assert _numbers(cycle["stream_check"]) == (30, 29, 1, 0) and cycle["errors"] == 0 and _queue(store) == {"ANT0"}
 
 
 def test_lasting_loss_is_reported_and_not_read_forever(store, monkeypatch):
-    _service(monkeypatch, [(f"a{i}", NIGHT + .2, 10.) for i in range(300)])
-    nights = {str(n): dict(listed=0, missing=0) for n in range(check.FIRST_NIGHT, NIGHT)}
+    Service(monkeypatch, [(n, NIGHT + .2, 10.) for n in range(300)])
+    nights = {str(n): dict(listed=0, stored=0, missing=0, older=0) for n in range(check.FIRST_NIGHT, NIGHT)}
     store.set_state(check.STATE, dict(nights=nights))
     rereads = 0
     for _ in range(8):
@@ -82,15 +199,14 @@ def test_lasting_loss_is_reported_and_not_read_forever(store, monkeypatch):
             rereads += 1
     assert rereads == check.MAX_REREADS
     summary = check.stream_summary(store)
-    assert summary["missing"] == 300 and summary["nights"][0]["complete"] == 0 and not summary["rereading"]
+    assert summary["missing"] == 300 and summary["stored"] == 0 and not summary["rereading"]
 
 
 def test_only_nights_that_both_scans_passed_are_checked(store, monkeypatch):
-    calls = []
-    _service(monkeypatch, [], calls)
+    service = Service(monkeypatch, [])
     # The history scan is in the middle of the night before.
     assert check.check_stream(store, Event(), history=dict(mjd_hi=NIGHT - .5))["listed"] == 0
-    assert {int(piece[0]) for piece in calls} == {NIGHT}
+    assert all(f'"gte": {NIGHT}' in params["elasticsearch_query"] for params in service.asked) and len(service.asked) == 12
     state = store.get_state(check.STATE)
     assert state["due"] > time.time()
     state["due"] = 0
@@ -101,21 +217,31 @@ def test_only_nights_that_both_scans_passed_are_checked(store, monkeypatch):
     assert check.check_stream(store, Event(), history=dict(done=True)) is None
 
 
-def test_failure_keeps_the_count_and_waits(store, monkeypatch):
-    sky = [(f"a{i}", NIGHT + i / 300, 10.) for i in range(300)]
+@pytest.mark.parametrize("fault", ["timeout", "short page", "error with status 200"])
+def test_failure_never_gives_a_result_and_the_check_goes_on_later(store, monkeypatch, fault):
+    monkeypatch.setattr(check, "SECONDS", 1e-4)  # Three pieces per cycle.
+    sky = [(n, NIGHT + n / 300, 10.) for n in range(300)]
     _save(store, sky)
-    _service(monkeypatch, sky)
-    good = check._listed
-    def down(*_a):
-        raise httpx.ReadTimeout("down")
-    monkeypatch.setattr(check, "_listed", down)
-    assert check.check_stream(store, Event(), history=dict(mjd_hi=NIGHT)) is None
+    service = Service(monkeypatch, sky)
+    history, answer = dict(mjd_hi=NIGHT), service.answer
+    assert check.check_stream(store, Event(), history=history) is None
+    assert check.stream_summary(store)["checking"] == "2025-11-21"
+
+    def broken(request):
+        if fault == "timeout":
+            raise httpx.ReadTimeout("down")
+        reply = answer(request).json()
+        if fault == "short page":
+            return httpx.Response(200, json=dict(reply, data=reply["data"][:-1]))
+        return httpx.Response(200, json=dict(reply, errors=[{"status": 503}]))
+    service.answer = broken
+    assert check.check_stream(store, Event(), history=history) is None
     state = store.get_state(check.STATE)
-    assert len(state["job"]["todo"]) == 12 and state["due"] > time.time()
-    monkeypatch.setattr(check, "_listed", good)
-    assert check.check_stream(store, Event(), history=dict(mjd_hi=NIGHT)) is None
-    store.set_state(check.STATE, dict(state, due=0))
-    assert check.check_stream(store, Event(), history=dict(mjd_hi=NIGHT))["stored"] == 300
+    assert len(state["job"]["todo"]) == 9 and state["job"]["record"]["listed"] == 75 and state["due"] > time.time()
+    assert check.stream_summary(store)["nights"] == []
+    service.answer = answer
+    assert check.check_stream(store, Event(), history=history) is None  # Waits.
+    assert _numbers(_night(store)) == (300, 300, 0, 0)
 
 
 def _locus(number, alerts=2, catalogs=()):

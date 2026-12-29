@@ -1,10 +1,10 @@
 """Does the site hold every Rubin object? Checks one finished night at a time.
 
-A night is checked once both scans have passed it. The objects that ANTARES lists for the night are
-counted in pieces and compared with the stored objects of the same piece. A piece that lacks objects
-is handed back to the scan, at most twice, and the night is counted again. Counts need one small
-request for up to 9,999 objects. Fink's own totals for the night are kept next to them, so that a
-loss at ANTARES would show as well.
+A night is checked once both scans have passed it. The Rubin ID of every object that ANTARES lists
+for the night is looked up in the store. Equal numbers prove nothing: another object can take the
+place of a lost one. Lost objects go to the recovery queue, or back to the scan if there are many,
+at most twice, and the night is checked again. Fink's own totals for the night are kept next to the
+result, so that a loss at ANTARES would show as well.
 """
 from __future__ import annotations
 
@@ -17,16 +17,19 @@ import time
 import httpx
 
 from .db import utc_now_iso
-from .ingest.antares_lsst import ANTARES_V2_API_BASE, _build_antares_es_query
+from .ingest.antares_lsst import ANTARES_V2_API_BASE, _build_antares_es_query, _exact_rubin_id, _safe_json_obj
 from .ingest.fink_lsst import FINK_LSST_API_BASE
 from .lsst_coverage import RECENT_KEY
+from .lsst_recovery import enqueue
 
 LOG = logging.getLogger(__name__)
 STATE = "rubin_stream_check_v1"
 FIRST_NIGHT = 60980
 CAP = 10_000  # ANTARES counts no further than this.
+ROWS = 1000  # Objects in one request, about 3 MB.
+QUEUE = 200  # Up to this many lost objects are fetched one by one.
 MAX_REREADS = 2
-SECONDS = 45.0  # Longest part of one sync cycle spent on counting. The rest follows in the next one.
+SECONDS = 45.0  # Longest part of one sync cycle spent on this. The rest follows in the next one.
 PAUSE = 1800
 _ZERO = datetime(1858, 11, 17, tzinfo=timezone.utc)
 
@@ -35,27 +38,79 @@ def _date(night):
     return (_ZERO + timedelta(days=night)).strftime("%Y-%m-%d")
 
 
-def _listed(client, piece):
+def _ask(client, piece, offset, limit):
+    """One page of a piece in the order of the ANTARES IDs, and the size of the whole piece."""
     lo, hi, ra = piece
     query = _build_antares_es_query("rubin_all", mjd_lo=lo, mjd_hi=hi, ra=ra)
     # The site stores objects outside the Solar System only.
     query["query"]["bool"]["must"].append({"exists": {"field": "properties.survey.lsst.dia_object_id"}})
-    reply = client.get(ANTARES_V2_API_BASE + "/loci",
-                       params=dict(elasticsearch_query=json.dumps(query), offset=0, limit=1))
+    reply = client.get(ANTARES_V2_API_BASE + "/loci", params=dict(
+        elasticsearch_query=json.dumps(query), sort="locus_id", offset=offset, limit=limit))
     reply.raise_for_status()
-    count = reply.json()["meta"]["count"]
-    if type(count) is not int or count < 0:
-        raise ValueError("Malformed ANTARES count")
-    return count
+    packet = _safe_json_obj(reply)
+    count, rows = (packet.get("meta") or {}).get("count"), packet.get("data")
+    if (packet.get("error") or packet.get("errors") or type(count) is not int or not isinstance(rows, list)
+            or len(rows) != min(limit, max(0, count - offset))):
+        raise ValueError("Incomplete ANTARES page")
+    return count, [_identity(row) for row in rows]
 
 
-def _stored(store, piece):
-    lo, hi, ra = piece
-    west, east = ra or (0., 360.)
-    # The outer edge stays open, as in the ANTARES query.
-    return store._exec_read(lambda c: c.execute(
-        "SELECT count(*) FROM lsst_alerts WHERE latest_mjd>=? AND latest_mjd<? AND ra_deg>=? AND ra_deg<?",
-        (lo, hi, west, east if east < 360 else 361.)).fetchone())[0]
+def _identity(row):
+    """(ANTARES ID, Rubin IDs, newest time) of one row. A row without them has no Rubin IDs."""
+    try:
+        loc = row["locus"] if isinstance(row.get("locus"), dict) else row
+        props = loc["properties"]
+        ids = props["survey"]["lsst"]["dia_object_id"]
+        ids = [_exact_rubin_id(oid) for oid in (ids if isinstance(ids, list) else [ids])]
+        lid = loc.get("locus_id") or loc["id"]
+        if isinstance(lid, str) and ids and all(ids):
+            return lid, ids, float(props["newest_alert_observation_time"])
+    except (KeyError, TypeError, ValueError, AttributeError):
+        pass
+    return None, [], 0.
+
+
+def _listed(client, piece):
+    """All objects of one piece. None if there are too many, or if some moved while they were read."""
+    count, _ = _ask(client, piece, 0, 1)
+    if count >= CAP:
+        return None
+    rows = []
+    for offset in range(0, count, ROWS):
+        size, page = _ask(client, piece, offset, ROWS)
+        if size != count:
+            return None
+        rows += page
+    named = [lid for lid, _, _ in rows if lid]
+    return rows if len(set(named)) == len(named) else None
+
+
+def _compare(store, rows):
+    """Look up every listed Rubin ID. Returns the counts and the ANTARES IDs that need another reading."""
+    keys = sorted({key for lid, ids, _ in rows for key in (lid, *ids) if key})
+
+    def look(con):
+        return {row[0]: row[1] or 0. for n in range(0, len(keys), 500) for row in con.execute(
+            "SELECT dia_object_id, latest_mjd FROM lsst_alerts WHERE dia_object_id IN (%s)"
+            % ",".join("?" * len(keys[n:n + 500])), keys[n:n + 500])}
+
+    saved, seen, again = store._exec_read(look), set(), []
+    counts = dict(listed=0, stored=0, missing=0, older=0)
+    for lid, ids, newest in rows:
+        new = [oid for oid in ids if oid not in seen]
+        seen.update(new)
+        # An object without a Rubin ID in its alerts is stored under its ANTARES ID.
+        times = [saved.get(oid, saved.get(lid) if len(ids) == 1 else None) for oid in ids]
+        lost = sum(time is None for oid, time in zip(ids, times) if oid in new)
+        counts["listed"] += len(new) if lid else 1
+        counts["missing"] += lost if lid else 1
+        counts["stored"] += len(new) - lost
+        # A locus with several objects has the newest time of one of them.
+        old = bool(ids) and None not in times and max(times) < newest - 1e-4
+        counts["older"] += old
+        if lid and (lost or old):
+            again.append(lid)
+    return counts, again
 
 
 def _divide(piece):
@@ -101,37 +156,41 @@ def next_gap(store):
     return gap
 
 
-def _count(store, job, client, pool):
+def _check(store, job, client, pool):
     """Compare the next pieces of a night. A failed request leaves the job as it was."""
-    pieces = job["todo"][:24]
-    counts = list(pool.map(lambda piece: _listed(client, piece), pieces))
-    more = [part for piece, listed in zip(pieces, counts) if listed >= CAP for part in _divide(piece)]
-    job["todo"] = job["todo"][24:] + more
-    for piece, listed in zip(pieces, counts):
-        if listed >= CAP:
+    pieces = job["todo"][:3]
+    found = list(pool.map(lambda piece: _listed(client, piece), pieces))
+    more = [part for piece, rows in zip(pieces, found) if rows is None for part in _divide(piece)]
+    job["todo"] = job["todo"][3:] + more
+    for piece, rows in zip(pieces, found):
+        if rows is None:
             continue
-        stored = _stored(store, piece)
-        missing = max(0, listed - stored)
-        for key, value in (("listed", listed), ("stored", stored), ("missing", missing)):
+        counts, again = _compare(store, rows)
+        for key, value in counts.items():
             job["record"][key] += value
-        # A few objects always wait for a second attempt in the recovery queue.
-        if missing > max(5, listed // 200):
+        if counts["missing"] or counts["older"]:
             job["gaps"].append(piece[:2])
+            job["again"] = (job["again"] + again)[:QUEUE + 1]
 
 
-def _finish(state, job, totals):
+def _finish(store, state, job, totals):
     record = dict(job["record"], checked_utc=utc_now_iso(), **totals)
-    gaps = []
-    for lo, hi in sorted(job["gaps"]):
-        if gaps and lo <= gaps[-1][1]:
-            gaps[-1][1] = max(hi, gaps[-1][1])
-        else:
-            gaps.append([lo, hi])
-    if gaps and record["rereads"] < MAX_REREADS:
+    now = int(time.time())
+    state["due"] = now + PAUSE
+    if job["gaps"] and record["rereads"] < MAX_REREADS:
         record["rereads"] += 1
-        state.update(gaps=gaps, again=job["night"])
-    else:
-        state["due"] = int(time.time()) + PAUSE
+        state["again"] = job["night"]
+        if job["again"] and len(job["again"]) <= QUEUE:
+            store._exec_write(lambda con: enqueue(con, job["again"], now))
+            state["due"] += 30 * len(job["again"])  # The worker needs about half a minute for each.
+        else:
+            gaps = []
+            for lo, hi in sorted(job["gaps"]):
+                if gaps and lo <= gaps[-1][1] + .01:
+                    gaps[-1][1] = max(hi, gaps[-1][1])
+                else:
+                    gaps.append([lo, hi])
+            state.update(gaps=gaps, due=0)
     state["nights"][str(job["night"])] = record
     state["job"] = None
     return record
@@ -142,7 +201,7 @@ def check_stream(store, stop, *, history=None):
     state = store.get_state(STATE, {})
     nights = state.setdefault("nights", {})
     recent = store.get_state(RECENT_KEY, {})
-    # Count only while no interval is being read.
+    # Compare only while no interval is being read.
     if (stop.is_set() or time.time() < state.get("due", 0) or recent.get("cursor") or state.get("gaps")
             or not recent.get("through_mjd")):
         return None
@@ -157,20 +216,20 @@ def check_stream(store, stop, *, history=None):
             night = _next_night(nights, recent["through_mjd"], swept)
         if night is None:
             return None
-        job = dict(night=night, todo=[[night + n / 12, night + (n + 1) / 12, None] for n in range(12)], gaps=[],
-                   record=dict(listed=0, stored=0, missing=0, rereads=rereads))
+        job = dict(night=night, todo=[[night + n / 12, night + (n + 1) / 12, None] for n in range(12)], gaps=[], again=[],
+                   record=dict(listed=0, stored=0, missing=0, older=0, rereads=rereads))
     until = time.monotonic() + SECONDS
     record = None
     try:
         with httpx.Client(timeout=20.0, follow_redirects=True) as client, ThreadPoolExecutor(3) as pool:
             while job["todo"] and not stop.is_set() and time.monotonic() < until:
-                _count(store, job, client, pool)
+                _check(store, job, client, pool)
             if not job["todo"]:
-                record = _finish(state, job, _fink_totals(client, job["night"]))
+                record = _finish(store, state, job, _fink_totals(client, job["night"]))
             else:
                 state["job"] = job
     except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
-        # The counted pieces are kept. Leave the service alone for ten minutes.
+        # The compared pieces are kept. Leave the service alone for ten minutes.
         LOG.warning("Rubin stream check deferred (%s)", type(exc).__name__)
         state.update(job=job, due=int(time.time()) + 600)
     store.set_state(STATE, state)
@@ -180,16 +239,13 @@ def check_stream(store, stop, *, history=None):
 
 
 def stream_summary(store):
-    """Public numbers: the last seven checked nights and the totals."""
+    """Public numbers: the last seven checked nights and the totals. No object IDs."""
     state = store.get_state(STATE, {})
     nights = {night: r for night, r in state.get("nights", {}).items() if r["listed"]}
-
-    def public(night):
-        record = nights[night]
-        share = 1 - record["missing"] / record["listed"]
-        return dict(record, night=_date(int(night)), complete=int(share * 10000) / 10000)
-
     order = sorted(nights, key=int, reverse=True)
-    listed, missing = (sum(r[key] for r in nights.values()) for key in ("listed", "missing"))
-    return dict(nights_checked=len(nights), listed=listed, missing=missing,
-                rereading=bool(state.get("gaps") or state.get("again")), nights=[public(n) for n in order[:7]])
+    job = state.get("job")
+    return dict(nights_checked=len(nights),
+                **{key: sum(r[key] for r in nights.values()) for key in ("listed", "stored", "missing", "older")},
+                checking=_date(job["night"]) if job else None,
+                rereading=bool(state.get("gaps") or state.get("again")),
+                nights=[dict(nights[night], night=_date(int(night))) for night in order[:7]])

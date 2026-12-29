@@ -66,7 +66,13 @@ ANTARES lets a query page to its first 9,950 results. The scans halve a time int
 
 Four of five objects have at most three alerts. The scans read their points from Fink, up to 100 objects per request, and use a history only if it has as many alerts as ANTARES reports, with the same newest alert. All other objects, and all objects while Fink is unavailable, are read from ANTARES one by one. Up to ten objects from the recovery queue are tried again in each cycle.
 
-Each finished night is checked once both scans have passed it. The worker counts the objects that ANTARES lists, in pieces of the night, and compares them with the stored objects. A piece that lacks more than five objects and more than 0.5% is read again, at most twice, and the night is counted again. `alerts.stream_check` in `/api/v1/lsst/status` holds the last seven checked nights with the listed, stored and missing objects and Fink's own totals, and the dashboard shows the latest one. ANTARES files an object under its newest alert, so its number for a night falls when objects are observed again, and is lower than Fink's.
+Each finished night is checked once both scans have passed it. The worker reads the Rubin ID of every object that ANTARES lists for the night, about 1,000 per request, and looks each one up in the database. Equal numbers are not enough: another object can take the place of a lost one. Up to 200 lost objects, or stored objects with a newer alert, go to the recovery queue. If there are more, the scan reads that part of the night again. Then the night is checked again, at most twice. A page that is short or carries an error gives no result, and the check goes on ten minutes later. It uses at most about a minute of a cycle and roughly 0.8 GB of downloads for a night of 290,000 objects.
+
+`alerts.backfill_audit.stream_check` in `/api/v1/lsst/status` holds the last seven checked nights: objects listed, stored, missing and `older` (stored, but ANTARES has a newer alert), and Fink's own totals. The dashboard shows the latest night and says that all objects are stored only if none is missing. ANTARES files an object under its newest alert, so its number for a night falls when objects are observed again, and is lower than Fink's.
+
+A search that fails three times while ANTARES answers others is read in halves. Nothing is skipped. If the whole service fails, the scans wait at their positions.
+
+Every edit of `broker/lsst_api.py` discards all prepared replays, because `replay_cache.scorer_key` includes the file. Put status and ingestion code elsewhere.
 
 Two kinds of alerts are still not stored: Solar System objects, and objects whose points all carry an artifact flag.
 
