@@ -58,6 +58,10 @@ Check both containers and compare several cycles. In the Lightsail console inspe
 
 Recent and historical scans alternate within a shared allowance of up to 60 objects per cycle. With v9.1 enabled and at least 100 eligible records pending, the worker reduces that allowance to 2–10. At `BINML_LSST_MAX_OBJECTS=250000` stored objects, interval scans and targeted recovery pause while the fast polls continue. Check this threshold before investigating a stalled scan. Repeated scans count the same object more than once. A completed interval can still have unresolved IDs.
 
+ANTARES lets a query page to its first 9,950 results. The scans halve a time interval until it fits. All alerts of one exposure share one time, so a crowded field can hold more objects than that in an interval that cannot be halved again. The scan then reads the first 9,950 and moves on. `backfill_audit.recent_scan.unreached` in `/api/v1/lsst/status` counts the objects left behind. The true number can be higher because ANTARES may stop counting at 10,000. An object left behind is found again when Rubin next observes it.
+
+The counts in `/api/v1/lsst/status` read every stored object. When that takes longer than half a second, visits within the next 30 seconds share the result.
+
 A previous connection leak exhausted file descriptors and filled the disk with repeated errors. Current SQLite readers close with their threads. Each container rotates three 10 MB log files. If disk space falls, check Docker logs, database sizes and local backup retention before intervening. Preserve the databases, their WAL files and the saved scan positions.
 
 ### Recreate or roll back the split deployment
