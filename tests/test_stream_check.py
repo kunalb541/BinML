@@ -23,6 +23,11 @@ def store():
         yield db
 
 
+@pytest.fixture(autouse=True)
+def fink_is_up(monkeypatch):
+    monkeypatch.setattr(sparse, "_rests_until", 0.)  # A failure in one test must not reach the next one.
+
+
 def _oid(number):
     return str(170000000000000000 + number)
 
@@ -203,15 +208,15 @@ def test_the_status_page_never_reads_the_list_of_ids(store, monkeypatch):
 
 def test_objects_that_move_while_they_are_read_do_not_hide_a_loss(store, monkeypatch):
     sky = sorted(((n, NIGHT + .2 + n / 1e5, 10.) for n in range(2500)), key=lambda row: f"ANT{row[0]}")
-    # The first row is observed again between two pages. The rows behind it move up,
-    # and the lost object slips from the second page to the first, which was read before.
+    # The first row is observed again while the night is read. The rows behind it move up.
     lost = sky[1000]
     _save(store, [row for row in sky if row != lost])
     service = Service(monkeypatch, sky)
 
     def observed_again(params):
-        if params["offset"] == "1000" and len(service.sky) == 2500:
-            service.sky = service.sky[1:]
+        assert params["offset"] == "0"  # No row can slip from one page to another.
+        if params["limit"] == "1000" and len(service.sky) == 2500:
+            service.sky = [row for row in sky if row != sky[0]]
     service.before = observed_again
     assert _numbers(_night(store)) == (2499, 2498, 1, 0) and _queue(store) == {f"ANT{lost[0]}"}
 
@@ -259,6 +264,105 @@ def test_only_nights_that_both_scans_passed_are_checked(store, monkeypatch):
     recent = store.get_state(check.RECENT_KEY)
     store.set_state(check.RECENT_KEY, dict(recent, cursor=dict(mjd_hi=2)))
     assert check.check_stream(store, Event(), history=dict(done=True)) is None
+
+
+def test_alerts_that_arrive_late_are_found_by_a_second_look(store, monkeypatch):
+    end, now = (NIGHT + 1 - 40587) * 86400, [0]
+    monkeypatch.setattr(check, "time", SimpleNamespace(time=lambda: now[0], monotonic=time.monotonic))
+    store.set_state(check.RECENT_KEY, dict(through_mjd=NIGHT + 1.2, cursor=None))
+    sky = [(n, NIGHT + .2, 10.) for n in range(20)]
+    _save(store, sky[:15])
+    service = Service(monkeypatch, sky[:15])
+    history = dict(mjd_hi=NIGHT)
+    now[0] = end + 43200
+    assert _numbers(check.check_stream(store, Event(), history=history)) == (15, 15, 0, 0)
+    service.sky = sky  # Five objects arrive a day later. The scan has passed the night.
+    now[0] = end + 2 * 86400
+    assert check.check_stream(store, Event(), history=history) is None
+    now[0] = end + 3 * 86400
+    assert _numbers(check.check_stream(store, Event(), history=history)) == (20, 15, 5, 0)
+    assert _queue(store) == {f"ANT{n}" for n in range(15, 20)}
+    # The queue is slow. The number is not frozen after the last reread.
+    for _ in range(check.MAX_REREADS):
+        now[0] += 7 * 3600
+        assert check.check_stream(store, Event(), history=history)["missing"] == 5
+    now[0] += 86400
+    assert check.check_stream(store, Event(), history=history) is None
+    _save(store, sky)
+    now[0] += 4 * 86400
+    assert _numbers(check.check_stream(store, Event(), history=history)) == (20, 20, 0, 0)
+    now[0] += 90 * 86400
+    assert check.check_stream(store, Event(), history=history) is None  # Complete. Not read again.
+    assert "look" not in json.dumps(check.stream_summary(store))
+
+
+@pytest.mark.parametrize("seconds", [45., 0])
+def test_a_search_that_always_fails_does_not_hold_up_the_night(store, monkeypatch, seconds):
+    monkeypatch.setattr(check, "SECONDS", seconds)
+    sky = [(n, NIGHT + n / 300, 10.) for n in range(300)]
+    _save(store, [row for row in sky if row[0] != 200])
+    service = Service(monkeypatch, sky)
+    broken, answer = NIGHT + 100 / 300, service.answer
+
+    def fails_there(request):
+        if request.method == "GET":
+            must = json.loads(request.url.params["elasticsearch_query"])["query"]["bool"]["must"]
+            ranges = {key: limits for clause in must for key, limits in clause.get("range", {}).items()}
+            when, ra = ranges["properties.newest_alert_observation_time"], ranges.get("ra", {})
+            if when["gte"] <= broken < when["lt"] and ra.get("gte", 0) <= 10. < ra.get("lt", 361):
+                return httpx.Response(500)
+        return answer(request)
+    service.answer = fails_there
+    record = _night(store)
+    assert _numbers(record) == (299, 298, 1, 0) and record["unreadable"] == 1  # The other lost object is found.
+    summary = check.stream_summary(store)
+    assert summary["unreadable"] == 1 and summary["failing"] == 0 and summary["rereading"]
+
+
+def test_newer_alerts_of_another_survey_are_no_loss(store, monkeypatch):
+    sky = [(n, NIGHT + .5, 10.) for n in range(3)]
+    rows = {n: _row(f"ANT{n}", [_oid(n)], NIGHT + .5) for n in range(3)}
+    for n, newest in enumerate(("ztf_candidate:3503", "lsst:17", "ztf_candidate:3504")):
+        rows[n]["properties"]["newest_alert_id"] = newest
+    Service(monkeypatch, sky, rows=rows)
+    _save(store, [(0, NIGHT - 2, 10.), (1, NIGHT - 2, 10.)])
+    assert _numbers(_night(store)) == (3, 2, 1, 1) and _queue(store) == {"ANT1", "ANT2"}
+
+
+def test_a_night_that_only_fink_lists_is_shown(store, monkeypatch):
+    service = Service(monkeypatch, [])
+    answer = service.answer
+    service.answer = lambda request: (httpx.Response(200, json=[{"f:objects": 290000, "f:alerts": 400000}])
+                                      if request.method == "POST" else answer(request))
+    assert _numbers(_night(store)) == (0, 0, 0, 0)
+    night, = check.stream_summary(store)["nights"]
+    assert night["listed"] == 0 and night["fink_objects"] == 290000
+
+
+def test_an_unsafe_antares_id_is_not_queued(store, monkeypatch):
+    Service(monkeypatch, [(1, NIGHT + .5, 10.)], rows={1: _row("ANT1/../../x", [_oid(1)], NIGHT + .5)})
+    record = _night(store)
+    assert _numbers(record) == (1, 0, 1, 0) and record["unreadable"] == 1 and not _queue(store)
+
+
+def test_an_answer_that_trickles_in_ends_with_the_time():
+    class Drip(httpx.SyncByteStream):
+        def __iter__(self):
+            for _ in range(20):
+                time.sleep(.02)
+                yield b" "
+
+    def ask(until):
+        with check.within(until) as client:
+            client._transport = httpx.MockTransport(lambda _r: httpx.Response(200, stream=Drip()))
+            return client.get("https://antares.example/loci")
+    began = time.monotonic()
+    with pytest.raises(httpx.ReadTimeout):
+        ask(began + .1)
+    assert time.monotonic() - began < 1
+    with pytest.raises(httpx.ReadTimeout):
+        ask(began)
+    assert len(ask(began + 60).content) == 20
 
 
 @pytest.mark.parametrize("fault", ["timeout", "short page", "error with status 200"])
@@ -324,8 +428,11 @@ def test_only_matching_histories_are_used():
         many = [_locus(1000 + i) for i in range(230)]
         sparse.fetch_sparse_histories(many, client)
         assert [len(ids) for ids in asked[1:]] == [100, 100, 30]
-    with httpx.Client(transport=httpx.MockTransport(lambda _r: httpx.Response(503))) as client:
+    asked.clear()
+    with httpx.Client(transport=httpx.MockTransport(lambda _r: asked.append(1) or httpx.Response(503))) as client:
         assert sparse.fetch_sparse_histories(loci, client) == {}
+        # The next pages do not wait for Fink again.
+        assert sparse.fetch_sparse_histories(loci, client) == {} and len(asked) == 1
 
 
 def test_catalogs_that_the_reader_ignores_need_no_request():
@@ -369,3 +476,22 @@ def test_scan_page_stores_the_same_objects_with_and_without_fink(store, monkeypa
     assert {oid[-3:]: len(phot["mjd"]) for oid, phot in saved.items()} == {"201": 2, "202": 2, "203": 5}
     assert "/ANT203/alerts" in asked and "/ANT202/catalog-matches" in asked
     assert ("/ANT201/alerts" in asked) is not fink_works and ("/ANT201/catalog-matches" in asked) is not fink_works
+
+
+def test_a_known_object_with_a_newer_ztf_alert_is_not_counted_as_new(store, monkeypatch):
+    # Otherwise the scan would read an interval with such objects again and again.
+    locus = _locus(301)
+    locus["properties"].update(newest_alert_id="ztf_candidate:3503", newest_alert_observation_time=61003., num_alerts=3)
+    alerts = [sparse._alert(row) for row in _points(301)]
+    monkeypatch.setattr(ant, "fetch_antares_lsst_loci", lambda *_a, **_k: [locus])
+    monkeypatch.setattr(ant, "fetch_antares_locus_alerts_and_cats", lambda *_a, **_k: (alerts, []))
+    monkeypatch.setattr(store, "upsert_alert", lambda **_k: None)
+    scorer, known = SimpleNamespace(is_v2=True, score_one=lambda _tok: {}), {}
+    monkeypatch.setattr(store, "get_known_antares_loci", lambda: known)
+    scored = []
+    for saved in (None, 61000.1, 61000.2):
+        if saved:
+            known["ANT301"] = saved
+        page = ant.poll_live_antares_lsst(store, scorer, tags=("rubin_all",), per_tag=60, max_total=60, audit_backfill=True)
+        scored.append((page["scored"], page["errors"]))
+    assert scored == [(1, 0), (1, 0), (0, 0)]
