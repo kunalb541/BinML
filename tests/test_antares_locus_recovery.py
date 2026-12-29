@@ -183,6 +183,8 @@ def test_audited_page_preserves_retry_id_on_bad_counts(run, monkeypatch, bad_cou
         run.alerts["meta"]["count"] = 2 if bad_count == "response" else True
     loc = dict(locus_id=LID, properties=run.props)
     monkeypatch.setattr(ant, "fetch_antares_lsst_loci", lambda *a, **kw: [loc])
+    # The history comes from ANTARES here. tests/test_stream_check.py covers the batches from Fink.
+    monkeypatch.setattr("broker.ingest.sparse_lsst.fetch_sparse_histories", lambda *_a: {})
     monkeypatch.setattr(ant.httpx, "Client", lambda **kw: run.client)
     page = ant.poll_live_antares_lsst(run.store, run.scorer, tags=("rubin_all",), audit_backfill=True)
     assert page["errors"] == 1 and page["scored"] == 0
