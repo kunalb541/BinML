@@ -203,6 +203,37 @@ def test_newer_schema_stops_without_losing_alerts(stream):
         assert stream.committed == 0
 
 
+@pytest.mark.parametrize("fault", ["poll", "time"])
+def test_failure_before_the_database_rereads_the_batch(stream, tmp_path, monkeypatch, fault):
+    stream.log = [b"\x00good!!"]
+    poll, failed = stream.poll, []
+
+    def lost_connection(self, timeout):
+        if self.pos == 1 and not failed:
+            failed.append(True)
+            raise RuntimeError("connection lost")
+        return poll(self, timeout)
+
+    def bad_time(*_a, **_k):
+        raise RuntimeError("bad time")
+
+    cfg = BrokerConfig(db_path=str(tmp_path / "roman.db"), mode="live", live_source="rapid_kafka")
+    engine = BrokerEngine(config=cfg, ingestor=RapidKafkaIngestor("host:9096", ["t"]))
+    try:
+        with monkeypatch.context() as m:
+            if fault == "poll":
+                m.setattr(stream, "poll", lost_connection)
+            else:
+                m.setattr("broker.engine.np.max", bad_time)
+            with pytest.raises(RuntimeError):
+                engine.step_live()
+        assert stream.committed == 0
+        result = engine.step_live()
+        assert (result["n_events_updated"], result["n_new_points"], stream.committed) == (1, 6, 1)
+    finally:
+        engine.db.close()
+
+
 def test_failed_database_write_rereads_the_batch(stream, tmp_path, monkeypatch):
     stream.log = [b"\x00good!!"]
     cfg = BrokerConfig(db_path=str(tmp_path / "roman.db"), mode="live", live_source="rapid_kafka")
