@@ -76,7 +76,7 @@ The second condition fails whatever the fits say. 99 of the 125 flagged simulate
 those. So at least 79.2% are kept, and the limit was 50%. The first condition holds with the fits below, which are provisional.
 
 13,551 new simulations (3,394 lenses: 2,249 single and 1,145 binary) and the same 4,008 real objects. Numbers are in `results_lens_wait_protocol.json`, made by
-`lens_fit_report.py --wait`.
+`lens_fit_report.py --wait`. The counts of single and binary lenses are in `results_lens_wait.json`.
 
 **This table is provisional.** Its fits were also made before the reference flux was corrected and were not run again. Which objects were flagged, and which have
 later points, does not depend on the fits.
@@ -122,3 +122,5 @@ Found in a second review by Codex. No number in the result files changed.
    measurement error. The text now says so. The code did not change.
 3. **Binary lenses.** The text said that all simulated lenses follow the fitted formula. Only the single ones do.
 4. **Rival models.** The text said that no better rival model could tell the false lenses apart. Only three rivals were tried, so that was too strong.
+5. **Provisional labels.** Both tables and the shares of simulated events in the text are now marked as provisional. The result of the follow-up now begins with the
+   part that needs no fit. In the section of 29 December, 79% became 79.2%, and the note on the tables and the last paragraph were added.
