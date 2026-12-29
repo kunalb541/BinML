@@ -95,6 +95,7 @@ def test_shutdown_and_cap_never_consume_a_job(store, monkeypatch):
 
 
 def _setup(db, monkeypatch, done=True):
+    monkeypatch.setattr(sync, "SCAN_SECONDS", 0)  # One page per cycle, so that each step can be checked.
     db.set_state(sync.CURSOR, dict(mjd_lo=60980, mjd_hi=60994, offset=70, done=done))
     db.set_state("antares_head_mjd_watermark", 61000.0)
     monkeypatch.setattr(sync, "poll_live_fink_lsst", lambda *a, **k: {"scored": 0})
@@ -176,43 +177,68 @@ def test_recent_scan_clamps_subdivision_to_its_own_floor():
     assert sync.next_slice(lower, {"reached_end": True}, floor=61000)["done"]
 
 
-def test_one_crowded_exposure_does_not_stop_the_scan():
+def test_one_crowded_exposure_is_divided_on_the_sky():
     # The width at which the live scan stood still on 2026-12-28.
     window = dict(mjd_hi=61400.195912684576, mjd_lo=61400.19591263453, offset=0, done=False)
-    page = lambda offset, **kw: dict(es_total_hits=12000, next_offset=offset, reached_end=False, **kw)
-    assert sync.next_slice(window, page(60), floor=61400) == dict(window, offset=60)
-    assert sync.next_slice(window, page(9900), floor=61400) == dict(window, offset=9900)
-    below = sync.next_slice(window, page(ant.ANTARES_MAX_ES_OFFSET), floor=61400)
-    assert below["mjd_hi"] == window["mjd_lo"] and below["offset"] == 0 and not below["done"]
-    # Time still divides a wider interval, whatever the position in it.
-    wide = dict(mjd_lo=61000, mjd_hi=61004, offset=9900, done=False)
-    assert sync.next_slice(wide, page(ant.ANTARES_MAX_ES_OFFSET))["mjd_lo"] == 61002
+    crowded, last = dict(es_total_hits=12000, next_offset=60), dict(es_total_hits=5000, reached_end=True)
+    west = sync.next_slice(window, crowded, floor=61400)
+    assert west == dict(window, ra=[0, 180])
+    assert sync.next_slice(west, crowded, floor=61400)["ra"] == [0, 90]
+    east = sync.next_slice(dict(west, ra=[0, 90]), last, floor=61400)
+    assert east == dict(window, ra=[90, 270])
+    east = sync.next_slice(east, last, floor=61400)
+    assert east["ra"] == [270, 360]
+    below = sync.next_slice(east, last, floor=61400)
+    assert below["mjd_hi"] == window["mjd_lo"] and "ra" not in below and not below["done"]
+    # Time still divides a wider interval.
+    assert sync.next_slice(dict(mjd_lo=61000, mjd_hi=61004, offset=0), crowded)["mjd_lo"] == 61002
+    query = lambda ra: json.dumps(ant._build_antares_es_query("rubin_all", mjd_lo=1, mjd_hi=2, ra=ra))
+    assert '{"ra": {"lt": 90.0}}' in query([0, 90]) and '{"ra": {"gte": 270.0}}' in query([270, 360])
+    assert '{"ra": {"gte": 90.0, "lt": 270.0}}' in query([90, 270]) and '"ra"' not in query(None)
 
 
-def test_recent_scan_passes_a_crowded_exposure_and_counts_the_rest(store, monkeypatch):
-    crowded, floor = 61000.9, 61000.0 - 15 / 1440
-    times = {f"ANT{i}": crowded for i in range(12000)}
+@pytest.mark.parametrize("seconds", [0, 60])
+def test_recent_scan_leaves_nothing_behind(store, monkeypatch, seconds):
+    """A crowded exposure, and objects that Rubin observes again while the scan is running."""
+    times = {f"ANT{i}": 61000.9 for i in range(12000)}
     times |= {f"ANTlow{i}": 61000.0 + i / 100 for i in range(90)}
-    times |= {f"ANThigh{i}": 61000.9 + i / 1000 for i in range(1, 100)}
-    order = sorted(times, key=times.get, reverse=True)
-    seen = set()
+    times |= {f"ANThigh{i}": 61000.9 + i / 20000 for i in range(1, 1800)}
+    ra = {lid: (i * 0.6180339887 % 1) * 3.5 + 150 for i, lid in enumerate(times)}
+    everything, saved, pages = set(times), {}, []
 
-    def poll(*_a, tags, mjd_lo=None, mjd_hi=None, start_offset=0, **_k):
+    def poll(*_a, tags, mjd_lo=None, mjd_hi=None, start_offset=0, ra=(0, 360), positions=ra, **_k):
         if tags != ("rubin_all",):
             return dict(newest_mjd_seen=61001.0, scored=0, errors=0)
-        rows = [lid for lid in order if mjd_lo <= times[lid] < mjd_hi]
-        stop = min(start_offset + 600, ant.ANTARES_MAX_ES_OFFSET)
-        seen.update(rows[start_offset:stop])
-        return _page(done=stop >= len(rows), offset=min(stop, len(rows))) | dict(es_total_hits=len(rows))
+        rows = sorted((lid for lid in times if mjd_lo <= times[lid] < mjd_hi and ra[0] <= positions[lid] < ra[1]),
+                      key=lambda lid: (-times[lid], lid))
+        end = min(start_offset + 600, ant.ANTARES_MAX_ES_OFFSET)
+        new = [lid for lid in rows[start_offset:end] if saved.get(lid) != times[lid]]
+        saved.update({lid: times[lid] for lid in new})
+        pages.append(len(new))
+        # Fifty objects already read are observed again, beyond the frozen interval.
+        for lid in rows[:50] if len(pages) % 4 == 0 and len(pages) < 60 else ():
+            times[lid] = saved[lid] = 61002.0 + len(pages) / 1000
+        return _page(done=end >= len(rows), offset=min(end, len(rows))) | dict(es_total_hits=len(rows), scored=len(new))
 
     _setup(store, monkeypatch)
+    monkeypatch.setattr(sync, "SCAN_SECONDS", seconds)
     monkeypatch.setattr(sync, "poll_live_antares_lsst", poll)
-    for cycle in range(400):
+    for cycle in range(1, 500):
         assert _cycle(store)["errors"] == 0
-        state = store.get_state(sync.RECENT_KEY)
-        if not state["cursor"]:
+        if not store.get_state(sync.RECENT_KEY)["cursor"]:
             break
-    assert state["through_mjd"] == 61001.0 and state["floor_mjd"] == pytest.approx(floor)
-    assert {lid for lid in times if times[lid] != crowded} <= seen
-    assert len(seen) == ant.ANTARES_MAX_ES_OFFSET + 189
-    assert state["unreached"] == 12000 - ant.ANTARES_MAX_ES_OFFSET
+    assert store.get_state(sync.RECENT_KEY)["through_mjd"] == 61001.0
+    assert set(saved) == everything
+    assert cycle == (1 if seconds else len(pages))
+
+
+def test_failing_search_and_full_disk_end_the_pass(store, monkeypatch):
+    _setup(store, monkeypatch, done=False)
+    monkeypatch.setattr(sync, "SCAN_SECONDS", 60)
+    calls = MagicMock(side_effect=[dict(newest_mjd_seen=None, scored=0, errors=0), _page(errors=1, offset=70)] * 2)
+    monkeypatch.setattr(sync, "poll_live_antares_lsst", calls)
+    cycle = _cycle(store)
+    assert cycle["errors"] == 1 and cycle["scan_pages"] == 1 and store.get_state(sync.CURSOR)["offset"] == 70
+    monkeypatch.setattr(sync, "_disk_full", lambda _store: True)
+    cycle = _cycle(store)
+    assert cycle["scan_paused"] == "disk" and calls.call_count == 3

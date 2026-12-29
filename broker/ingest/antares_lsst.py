@@ -132,6 +132,7 @@ def _build_antares_es_query(
     mjd_lo: Optional[float] = None,
     mjd_hi: Optional[float] = None,
     mjd_lo_exclusive: bool = False,
+    ra: Optional[Sequence[float]] = None,
 ) -> Dict[str, Any]:
     base_spec = _ANTARES_LSST_QUERY_SPECS.get(tag) or {"query": {"term": {"tags": tag}}}
     if mjd_lo is None and mjd_hi is None:
@@ -142,12 +143,15 @@ def _build_antares_es_query(
     if mjd_hi is not None:
         range_cond["lt"] = float(mjd_hi)
     base_q = base_spec.get("query") or {"match_all": {}}
+    # The outer edges stay open, so no position can fall outside every part.
+    ra_cond = {k: float(v) for k, v, edge in zip(("gte", "lt"), ra or (), (0, 360)) if v != edge}
     return {
         "query": {
             "bool": {
                 "must": [
                     base_q,
                     {"range": {"properties.newest_alert_observation_time": range_cond}},
+                    *([{"range": {"ra": ra_cond}}] if ra_cond else []),
                 ]
             }
         }
@@ -169,6 +173,7 @@ def fetch_antares_lsst_loci(
     mjd_lo: Optional[float] = None,
     mjd_hi: Optional[float] = None,
     mjd_lo_exclusive: bool = False,
+    ra: Optional[Sequence[float]] = None,
     skip_solar_system: bool = True,
     stop_event: Optional[threading.Event] = None,
     out_meta: Optional[Dict[str, Any]] = None,
@@ -177,7 +182,7 @@ def fetch_antares_lsst_loci(
     own = client is None
     cli = client or httpx.Client(timeout=20.0, follow_redirects=True)
     base = api_base.rstrip("/")
-    es_q = _build_antares_es_query(tag, mjd_lo=mjd_lo, mjd_hi=mjd_hi, mjd_lo_exclusive=mjd_lo_exclusive)
+    es_q = _build_antares_es_query(tag, mjd_lo=mjd_lo, mjd_hi=mjd_hi, mjd_lo_exclusive=mjd_lo_exclusive, ra=ra)
     out: List[Dict[str, Any]] = []
     seen = set()
     duplicates = 0
@@ -269,8 +274,8 @@ def fetch_antares_lsst_loci(
                     if snapshot and mixed_complete and mixed_complete(lid, snapshot):
                         duplicates += 1
                         continue
-                elif skip_known and lid in skip_known:
-                    if row_mjd is None or row_mjd <= skip_known[lid] + 1e-4:
+                elif skip_known and (saved_mjd := skip_known.get(lid)) is not None:
+                    if row_mjd is None or row_mjd <= saved_mjd + 1e-4:
                         duplicates += 1
                         continue
                 if remaining is not None:
@@ -1095,6 +1100,7 @@ def poll_live_antares_lsst(
     mjd_lo: Optional[float] = None,
     mjd_hi: Optional[float] = None,
     mjd_lo_exclusive: bool = False,
+    ra: Optional[Sequence[float]] = None,
     skip_solar_system: bool = True,
     audit_backfill: bool = False,
 ) -> Dict[str, Any]:
@@ -1141,6 +1147,7 @@ def poll_live_antares_lsst(
                     mjd_lo=mjd_lo,
                     mjd_hi=mjd_hi,
                     mjd_lo_exclusive=mjd_lo_exclusive,
+                    ra=ra,
                     skip_solar_system=skip_solar_system,
                     stop_event=stop_event,
                     out_meta=meta_out,

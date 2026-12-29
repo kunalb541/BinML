@@ -56,9 +56,13 @@ Compare the object-specific first and latest observation times, signed fluxes an
 
 Check both containers and compare several cycles. In the Lightsail console inspect CPU utilization and remaining burst capacity for the same period. Confirm exactly one scheduled ingestor and `BINML_LSST_AUTO_POLL_MINUTES=0` on the web app. The worker has half a CPU and 700 MiB of memory. Its 25-second interval starts after each cycle. Catalog repairs and targeted recovery share that interval. The public **Sync** button adds a separate quick ANTARES poll.
 
-Recent and historical scans alternate within a shared allowance of up to 60 objects per cycle. With v9.1 enabled and at least 100 eligible records pending, the worker reduces that allowance to 2–10. At `BINML_LSST_MAX_OBJECTS=250000` stored objects, interval scans and targeted recovery pause while the fast polls continue. Check this threshold before investigating a stalled scan. Repeated scans count the same object more than once. A completed interval can still have unresolved IDs.
+No Rubin object is left out. Objects with fewer than four usable points are stored and shown as Flat.
 
-ANTARES lets a query page to its first 9,950 results. The scans halve a time interval until it fits. All alerts of one exposure share one time, so a crowded field can hold more objects than that in an interval that cannot be halved again. The scan then reads the first 9,950 and moves on. `backfill_audit.recent_scan.unreached` in `/api/v1/lsst/status` counts the objects left behind. The true number can be higher because ANTARES may stop counting at 10,000. An object left behind is found again when Rubin next observes it.
+Recent and historical scans alternate in pages of up to 60 objects. After the first page a cycle keeps reading for `BINML_LSST_SCAN_SECONDS` (default 120, 0 means one page per cycle). It stops early when a search fails or when more objects of a page fail than succeed. With v9.1 enabled and at least 100 eligible records pending, a page is limited to 2–10 objects and refinement runs between pages. Lower the setting if the host runs out of burst credit.
+
+Scans pause at `BINML_LSST_MAX_OBJECTS` stored objects (0 means no limit) and when less than 5 GB of disk is free, while the fast polls continue. `last_sync_cycle.scan_paused` in `/api/v1/lsst/status` then names the reason. Check it before investigating a stalled scan. A completed interval can still have unresolved IDs. They stay in the recovery queue.
+
+ANTARES lets a query page to its first 9,950 results. The scans halve a time interval until it fits. All alerts of one exposure share one time, so a crowded exposure is divided by right ascension instead. An object observed again leaves the interval, and the rows behind it move up past the saved position. An interval of several pages is therefore read again, up to three times, until nothing new turns up.
 
 The counts in `/api/v1/lsst/status` read every stored object. When that takes longer than half a second, visits within the next 30 seconds share the result.
 
