@@ -1,7 +1,8 @@
 """Does a single lens explain a short Rubin light curve, and better than simpler stories?
 
 A lens only magnifies light that was there before. In difference photometry the change in each band is therefore
-`source * (magnification - 1)`, with one magnification for all bands and a source no brighter than the reference image.
+`source * (magnification - 1)`, with one magnification for all bands. The source may be no brighter than 1.1 times the
+reference image plus 0.3 times the median measurement error, in each band. There is no binary lens among the models.
 Three rivals: nothing changed (a constant per band), a drift (a line per band), and an outburst that rises and fades
 exponentially, with any brightness per band and no need for light beforehand.
 
@@ -78,6 +79,7 @@ def fit(t, band, diff, err, reference) -> dict:
             constant, line = (constant + r, line) if degree == 0 else (constant, line + r)
     end = t[-1] if t[-1] > 0 else 1.0
     peak = np.r_[-40, -25, -15, -8, np.linspace(-3, end + 3, 24), end + np.array([8, 15, 25, 40])]
+    # ceiling for the source in each band, a little above the reference image; a missing reference counts as zero
     limit = {k: 1.1 * before[k] + 0.3 * np.median(err[band == k]) for k in bands}
     free = {k: np.inf for k in bands}
     lens, p = search(magnification, t, band, diff, w, limit, (peak, np.log(T_E), U_0), (-300, np.log(1), 0.003), (end + 300, np.log(500), 2.0))

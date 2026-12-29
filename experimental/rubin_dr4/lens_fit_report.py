@@ -94,8 +94,9 @@ def waiting(sims: pd.DataFrame, real: pd.DataFrame, labels: pd.DataFrame) -> dic
             new = n > x.n.to_numpy(float)
             table[f"{day} days"] = dict(with_later_points=int(new.sum()), protocol=kept(fits | ~new, x.cell), fit_required_of_all=kept(fits, x.cell))
         out[name] = table
-    last = {name: out[name]["90 days"]["protocol"]["percent"] for name in parts}
-    out["useful"] = {"at least 80% of the lenses kept": last["simulated lenses"] >= 80, "at most half of the others kept": last["simulated, not lenses"] <= 50}
+    lenses, others = (out[name]["90 days"]["protocol"] for name in ("simulated lenses", "simulated, not lenses"))
+    # whole counts decide, because the percentages in the table are rounded
+    out["useful"] = {"at least 80% of the lenses kept": 100 * lenses["kept"] >= 80 * lenses["n"], "at most half of the others kept": 2 * others["kept"] <= others["n"]}
     return out
 
 

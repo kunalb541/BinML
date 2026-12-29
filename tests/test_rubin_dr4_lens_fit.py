@@ -29,7 +29,7 @@ def test_a_lens_passes_and_its_shape_is_recovered():
     assert f["peak_day"] + T[0] == pytest.approx(12, abs=1)
 
 
-def test_the_source_cannot_be_brighter_than_the_reference_image():
+def test_the_source_cannot_be_much_brighter_than_the_reference_image():
     """On blank sky a lens would need a magnification of hundreds. (A moderately faint source is a true degeneracy.)"""
     change = lens(8000.0, u_0=0.6)
     assert judge(change, 10000)[1]
@@ -113,16 +113,36 @@ def test_a_look_after_30_days_does_not_see_later_reference_images(workers, monke
     assert seen == [100.0, 900.0, 1300.0]
 
 
-def test_objects_without_later_points_count_as_kept():
+GOOD, BAD = 1.0, 1e4
+
+
+def follow_up(looks: dict) -> dict:
+    """The follow-up report. `looks` holds the number of points and the misfit of every flagged simulated object, by class."""
     from experimental.rubin_dr4.lens_fit_report import waiting
-    good, bad = 1.0, 1e4
-    look = lambda n, misfit: {f"{k}_{d}": v for d in (60, 90) for k, v in (("n", n), ("bands", 1), ("lens", misfit))}
-    sims = pd.DataFrame([dict(kind=k, patch=f"cell_{i}_1", full=9.0, n=8, **look(n, misfit))
-                         for k in ("uLens-Single", "SNIa") for i, (n, misfit) in enumerate([(8, bad), (12, bad), (12, good), (8, good)])])
-    real = pd.DataFrame([dict(id=i, full=i / 100, n=8, **look(8, good)) for i in range(200)])
-    labels = pd.DataFrame(dict(group="agn", cell="c", dev=False), index=range(200))
-    table = waiting(sims, real, labels)
+    later = lambda n, misfit: {f"{k}_{d}": v for d in (60, 90) for k, v in (("n", n), ("bands", 1), ("lens", misfit))}
+    sims = pd.DataFrame([dict(kind=k, patch=f"cell_{i % 4}_1", full=9.0, n=8, **later(*x)) for k, rows in looks.items() for i, x in enumerate(rows)])
+    real = pd.DataFrame([dict(id=i, full=i / 100, n=8, **later(8, GOOD)) for i in range(200)])
+    return waiting(sims, real, pd.DataFrame(dict(group="agn", cell="c", dev=False), index=range(200)))
+
+
+def test_objects_without_later_points_count_as_kept():
+    looks = [(8, BAD), (12, BAD), (12, GOOD), (8, GOOD)]
+    table = follow_up({"uLens-Single": looks, "SNIa": looks})
     for name in ("simulated lenses", "simulated, not lenses"):
         x = table[name]["90 days"]
         assert x["with_later_points"] == 2 and x["protocol"]["kept"] == 3 and x["fit_required_of_all"]["kept"] == 2
     assert table["useful"] == {"at least 80% of the lenses kept": False, "at most half of the others kept": False}
+
+
+@pytest.mark.parametrize("lenses, others, shown, useful", [
+    (2183, 1000, (80.0, 50.0), (False, True)),  # 79.96% of 2,730
+    (2184, 1000, (80.0, 50.0), (True, True)),  # exactly 80%
+    (2184, 1001, (80.0, 50.0), (True, False)),  # 50.02% of 2,001
+])
+def test_whole_counts_decide_and_not_the_rounded_percentages(lenses, others, shown, useful):
+    looks = lambda kept, n: [(12, GOOD)] * kept + [(12, BAD)] * (n - kept)
+    table = follow_up({"uLens-Single": looks(lenses, 2730), "SNIa": looks(others, 2001)})
+    rows = [table[name]["90 days"]["protocol"] for name in ("simulated lenses", "simulated, not lenses")]
+    assert [(x["kept"], x["n"]) for x in rows] == [(lenses, 2730), (others, 2001)]
+    assert tuple(x["percent"] for x in rows) == shown
+    assert tuple(table["useful"].values()) == useful
