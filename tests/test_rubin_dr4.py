@@ -515,12 +515,18 @@ def test_the_shipped_model_gives_known_answers(rows, gaia, category, guess, prob
 
 
 @pytest.mark.parametrize("listed, name", M.LISTED.items())
-def test_a_star_type_listed_by_gaia_is_taken_over(listed, name):
+def test_a_star_type_listed_by_gaia_names_the_answer_but_not_the_probabilities(listed, name):
     before, r = (shipped().score(SAYS_SNIA, SHIFTED, {**STAR, "phot_variable_best_class": t}) for t in (None, listed))
-    assert r["category"] == r["set_95"][0] == r["facts"]["gaia"]["listed_type"] == name and before["facts"]["gaia"]["listed_type"] is None
-    assert sum(r["probabilities"].values()) == pytest.approx(1)
-    for c in M.OUT:
-        assert r["probabilities"][c] == pytest.approx((1 - M.LISTED_SHARE) * before["probabilities"][c] + M.LISTED_SHARE * (c == name))
+    assert r["category"] == r["facts"]["gaia"]["listed_type"] == name and r["category_source"] == "gaia_dr4"
+    assert before["facts"]["gaia"]["listed_type"] is None and before["category_source"] == "model"
+    assert r["probabilities"] == before["probabilities"] and r["set_95"] == before["set_95"]
+    assert r["category_prob"] == pytest.approx(before["probabilities"][name])  # the model's own view, however low
+
+
+def test_a_cataclysmic_variable_in_gaia_is_evidence_and_no_dwarf_nova():
+    before, r = (shipped().score(SAYS_SNIA, SHIFTED, {**STAR, "phot_variable_best_class": t}) for t in (None, "CV"))
+    assert r["facts"]["gaia"].pop("listed_type") == "cataclysmic variable" and before["facts"]["gaia"].pop("listed_type") is None
+    assert r == before
 
 
 @pytest.mark.parametrize("over", [{"phot_variable_best_class": "AGN"}, {"phot_variable_best_class": "SOLARLIKE"}, {"phot_variable_best_class": "RR", "sep": 0.71}])
@@ -540,28 +546,56 @@ def test_a_known_quasar_is_never_a_residual():
     np.testing.assert_array_equal(q[0, :11], p[0, :11])  # a supernova in a quasar host stays possible
 
 
-def test_height_above_the_disc_is_a_lower_limit_in_kpc():
+def test_height_above_the_disc_in_kpc():
     pole, centre = (192.85948, 27.12825), (266.40500, -28.93617)
     assert M.disc_height(15.5, *pole) == pytest.approx(1.0) and M.disc_height(20.5, *pole) == pytest.approx(10.0)  # 5.5 mag at 10 pc
     assert M.disc_height(20.5, *centre) < 0.01
 
 
-def test_a_dwarf_nova_far_outside_the_disc_is_something_else():
-    p = np.full((4, len(M.OUT)), 0.5 / (len(M.OUT) - 1))
-    i = M.OUT.index("Dwarf-Nova")
-    p[:, i] = 0.5
-    g = gaia(list("abcd"), sep=[np.nan, np.nan, 0.2, 0.9])
-    q = M.drop_distant_novae(p, g, [5.1, 4.9, 50.0, np.nan])
-    np.testing.assert_allclose(q.sum(1), 1)
-    assert q[0, i] == 0 and np.ptp(np.delete(q[0], i)) < 1e-12  # the others keep their proportions
-    np.testing.assert_allclose(q[1:], p[1:])  # near the disc, matched by Gaia, or without a brightness
+SAYS_NOVA = {**{c: 0.0 for c in M.LIVE}, "Dwarf-Nova": 1.0}
+HIGH, LOW = (150.0, 2.2), (266.4, -28.9)
 
 
-def test_the_scorer_checks_the_distance_only_with_a_position():
+def test_the_height_of_a_dwarf_nova_is_a_note_and_never_changes_the_answer():
     burst = light_curve([90, 60, 9000, 80, -40, 70, 30, -60], template=300.0, science=300.0)
-    says = {**{c: 0.01 for c in M.LIVE}, "Dwarf-Nova": 0.81}
-    free, disc, high = (shipped().score(says, burst, None, where)["probabilities"]["Dwarf-Nova"] for where in (None, (266.4, -28.9), (150.0, 2.2)))
-    assert free == disc > 0 == high
+    burst[2]["r:scienceFlux"] = 9300.0
+    free, low, high = (shipped().score(SAYS_NOVA, burst, None, where) for where in (None, LOW, HIGH))
+    kpc = [r["facts"].pop("dwarf_nova_height_kpc") for r in (free, low, high)]
+    assert free == low == high and high["category"] == "Dwarf-Nova"
+    assert kpc[0] is None and kpc[1] < 0.1 and kpc[2] == pytest.approx(M.disc_height(31.4 - 2.5 * np.log10(9300), *HIGH), abs=0.01)
+    near = shipped().score(SAYS_NOVA, burst, {**BLANK, "sep": 0.2}, HIGH)
+    assert near["facts"]["dwarf_nova_height_kpc"] is None  # Gaia sees the star, so its brightness is no puzzle
+
+
+def test_a_source_that_only_fades_says_nothing_about_the_height():
+    """The reference image can hold the outburst. All differences are then negative, and their size is not the peak."""
+    faded = light_curve([-900, -950, -870, -910, -940, -890, -920, -900], template=1000.0, science=90.0)
+    free, high = (shipped().score(SAYS_NOVA, faded, None, where) for where in (None, HIGH))
+    assert free == high and high["facts"]["share_fainter"] == 1 and high["facts"]["dwarf_nova_height_kpc"] is None
+    assert high["category"] == "Dwarf-Nova"
+
+
+def test_the_report_judges_the_answers_that_the_broker_gives():
+    listed = {**STAR, "phot_variable_best_class": "RR"}
+    r = shipped().score(SAYS_SNIA, SHIFTED, listed)
+    p = np.array([[r["probabilities"][c] for c in M.OUT]])
+    _, called, from_catalog = M.final(p, pd.DataFrame([listed]))
+    assert (M.CATEGORY[called[0]], bool(from_catalog[0])) == (r["category"], True)
+
+
+def test_the_final_report_splits_labels_that_come_from_gaia():
+    from experimental.rubin_dr4.final_report import report
+    ix = list("abcde")
+    p = np.zeros((5, len(M.OUT)))
+    p[:, M.OUT.index("EB")] = 1.0
+    g = gaia(ix, sep=[0.1, 0.1, 0.1, np.nan, 0.1])
+    g["phot_variable_best_class"] = ["RR", "RR", None, None, "RR"]
+    labels = pd.DataFrame(dict(domain="variable", cls="RRL", source=["gaia_dr4_var", "vsx", "vsx", "vsx", "vsx"], cell=ix,
+                               dev=[False, False, False, False, True], weak_transient=False), index=ix)
+    r = report(p, g, labels)
+    assert (r["objects"], r["with_a_label"], r["labels_from_gaia"], r["answers_from_the_catalog"]) == (5, 4, 1, 3)
+    rate = {k: (v["learned"]["rate"], v["final"]["rate"], v["final"]["n"]) for k, v in r["classes"]["RRL"].items()}
+    assert rate == {"label from Gaia": (0, 1, 1), "label from elsewhere": (0, pytest.approx(1 / 3), 3), "label from elsewhere, no Gaia match": (0, 0, 1)}
 
 
 def test_the_evaluated_part_does_not_see_the_listed_type(fitted):

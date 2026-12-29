@@ -18,7 +18,7 @@ import pandas as pd
 from broker.second_opinion import VERSION
 from broker.second_opinion import stage as M
 from broker.second_opinion import trees as T
-from broker.second_opinion.features import object_features, physics_flags
+from broker.second_opinion.features import ZP_NJY, object_features, physics_flags
 
 GAIA_COLUMNS = ("sep", "parallax", "parallax_error", "pmra", "pmra_error", "pmdec", "pmdec_error", "phot_g_mean_mag", "bp_rp",
                 "classprob_dsc_combmod_quasar", "classprob_dsc_combmod_galaxy", "ruwe", "phot_g_n_obs", "phot_g_mean_flux_over_error")
@@ -51,7 +51,9 @@ def facts(x: pd.DataFrame, gaia: pd.DataFrame) -> dict:
         star = dict(sep_arcsec=number(g.sep), g_mag=number(g.phot_g_mean_mag), motion_mas_yr=number(np.hypot(g.pmra, g.pmdec)),
                     motion_sigma=number(np.hypot(g.pmra / g.pmra_error, g.pmdec / g.pmdec_error)), parallax_mas=number(g.parallax),
                     parallax_sigma=number(g.parallax / g.parallax_error), quasar_prob=number(g.classprob_dsc_combmod_quasar),
-                    matched=bool(g.sep <= M.MATCH_ARCSEC), in_milky_way=bool(M.star_flag(gaia).iloc[0]), listed_type=M.listed_type(gaia).iloc[0])
+                    matched=bool(g.sep <= M.MATCH_ARCSEC), in_milky_way=bool(M.star_flag(gaia).iloc[0]))
+        name = gaia[GAIA_TYPE].iloc[0]
+        star["listed_type"] = (M.LISTED.get(name) or M.BROADER.get(name)) if star["matched"] else None
     return dict(detections=int(f["n"]), nights=int(f["n_nights"]), days=number(f["span"]), share_brighter=number(f["frac_pos"]),
                 share_fainter=number(f["frac_neg"]), both_signs=bool(flags["flip"]), brightenings=int(f["episodes_pos"]),
                 months_apart=bool(flags["long"]), gaia=star)
@@ -72,8 +74,8 @@ class PhysicsStage:
         Path(path).write_bytes(gzip.compress(json.dumps(self.model, separators=(",", ":")).encode(), mtime=0))
 
     def table(self, live: np.ndarray, x: pd.DataFrame, gaia: pd.DataFrame) -> np.ndarray:
-        """What the learned parts say, in `stage.OUT` order, for many objects. `score` adds what Gaia already knows about the source. That
-        is left out here because most reference labels are those same Gaia classes, so a test that used them would always pass."""
+        """What the learned parts say, in `stage.OUT` order, for many objects. `stage.final` adds what Gaia already knows about the source.
+        That is left out here because most reference labels are those same Gaia classes, so a test that used them would always pass."""
         m = self.model
         a = x[list(M.PHOTOMETRY)].astype(float)
         near = (gaia.sep <= M.MATCH_ARCSEC).to_numpy()
@@ -88,7 +90,7 @@ class PhysicsStage:
         """One object. None means that there is nothing to add: the live model gave no class ("Flat"), or there are
         fewer than 3 detections. Missing input raises an error, so that a failed request or a wiring mistake cannot
         pass as an answer. `gaia=None` means that Gaia has no source there, not that the lookup failed. `position` is
-        (ra, dec) in degrees. Without it a dwarf nova is not checked for its distance."""
+        (ra, dec) in degrees. It never changes the answer, a dwarf nova without a Gaia match only gets a note about its height."""
         if not isinstance(live, dict):
             raise TypeError("live must be a dictionary of class probabilities")
         if "Flat" in live:
@@ -120,12 +122,17 @@ class PhysicsStage:
         g = pd.DataFrame([gaia or {}], columns=GAIA_COLUMNS, index=x.index).apply(pd.to_numeric, errors="coerce").astype(float)
         p = self.table(M.live_matrix(pd.Series([live])), x.reindex(columns=M.PHOTOMETRY), g)  # short light curves have no variability timescale
         g[GAIA_TYPE] = pd.Series([(gaia or {}).get(GAIA_TYPE)], index=x.index, dtype=object)
-        p = M.keep_quasars(p, g)
-        if position is not None:
-            p = M.drop_distant_novae(p, g, M.disc_height(x["peak_mag"], *map(float, position)))
-        p = M.use_listed(p, M.listed_type(g))
-        top = str(M.decide(p)[0])
+        p, called, from_catalog = M.final(p, g)
+        top = str(called[0])
         category = M.CATEGORY[top]
-        return dict(model=VERSION, category=category, category_prob=float(M.by_category(p)[0, M.CATEGORIES.index(category)]),
+        found = facts(x, g)
+        found["dwarf_nova_height_kpc"] = None
+        # A brightening is needed: a source that only fades says nothing about how bright an outburst would look.
+        if position is not None and category == "Dwarf-Nova" and x["frac_pos"].iloc[0] > 0 and not (g.sep <= M.MATCH_ARCSEC).iloc[0]:
+            brightest = d["scienceFlux"].max()  # total light, not the difference
+            if brightest > 0:
+                found["dwarf_nova_height_kpc"] = round(float(M.disc_height(ZP_NJY - 2.5 * np.log10(brightest), *map(float, position))), 2)
+        return dict(model=VERSION, category=category, category_source="gaia_dr4" if from_catalog[0] else "model",
+                    category_prob=float(M.by_category(p)[0, M.CATEGORIES.index(category)]),
                     best_guess=top if top != category else None, set_95=M.confidence_set(p[0]),
-                    probabilities={c: float(v) for c, v in zip(M.OUT, p[0])}, facts=facts(x, g))
+                    probabilities={c: float(v) for c, v in zip(M.OUT, p[0])}, facts=found)

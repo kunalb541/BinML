@@ -8,8 +8,8 @@ through host catalogues. This stage takes the score as the site stores it and
   1. adds two outputs, "Residual" and "Other star" (a real stellar variable outside the 20 classes),
   2. splits AGN from transients with alert physics and the live score together,
   3. re-ranks AGN and the four variable classes that have enough independent labels,
-  4. takes over the type of a variable star that Gaia DR4 has already classified, never calls a sure Gaia quasar a residual, and
-     never names a dwarf nova that would have to lie far outside the disc of the Milky Way.
+  4. names the type of a variable star that Gaia DR4 has already classified, and never calls a sure Gaia quasar a residual.
+     The catalogue type stays apart from the probabilities, which remain the model's own.
 
 Fixed by construction, not learned:
 
@@ -39,11 +39,11 @@ RANKED = ("AGN", "RRL", "EB", "Delta-Scuti", "Dwarf-Nova")
 RANK_LABELS = RANKED + ("other",)
 # Star types of Gaia DR4 (`phot_variable_best_class`) that answer the question on their own. AGN is not one of them, because a
 # supernova or a tidal disruption can happen in an active galaxy. Solar-like and other weak variability does not explain an alert.
-LISTED = {"RR": "RRL", "ECL": "EB", "DSCT|SXPHE": "Delta-Scuti", "CEP": "Cepheid", "CV": "Dwarf-Nova"}
-LISTED_SHARE = 0.95  # right for 1,076 of 1,097 such stars with a specific VSX type, see experimental/rubin_dr4/README.md
+LISTED = {"RR": "RRL", "ECL": "EB", "DSCT|SXPHE": "Delta-Scuti", "CEP": "Cepheid"}
+# Shown as evidence only: Gaia's class holds every kind of cataclysmic variable, dwarf novae are one of them.
+BROADER = {"CV": "cataclysmic variable"}
 QUASAR = 0.9  # Gaia's quasar probability from which on the source is taken for one
-OUTBURST_MV = 5.5  # absolute magnitude of the faintest dwarf novae in outburst, so distances from it are lower limits
-DISC_KPC = 5.0  # five times the scale height of old cataclysmic variables
+OUTBURST_MV = 5.5  # absolute magnitude of the faintest dwarf novae at the peak of an outburst
 MATCH_ARCSEC = 0.7
 PARALLAX_SIGMA = 5.0
 MOTION_SIGMA = 6.0
@@ -170,29 +170,22 @@ def keep_quasars(p: np.ndarray, gaia: pd.DataFrame) -> np.ndarray:
 
 
 def disc_height(peak_mag, ra, dec) -> np.ndarray:
-    """Least height in kpc above the Galactic plane of a dwarf nova in outburst at this brightness (degrees, J2000)."""
+    """Height in kpc above the Galactic plane of a dwarf nova that peaks at this total brightness (degrees, J2000).
+
+    Only a note for the reader. The peak may have been missed or lie in the reference image, and the nova is then nearer."""
     ra, dec, pole = np.radians(ra), np.radians(dec), np.radians(27.12825)
     sin_b = np.sin(dec) * np.sin(pole) + np.cos(dec) * np.cos(pole) * np.cos(ra - np.radians(192.85948))
     return 10 ** ((np.asarray(peak_mag, dtype=float) - OUTBURST_MV + 5) / 5) / 1000 * np.abs(sin_b)
 
 
-def drop_distant_novae(p: np.ndarray, gaia: pd.DataFrame, height) -> np.ndarray:
-    """Dwarf novae belong to the disc. Without a Gaia match, one that would be too far above it is something else."""
-    out = np.array(p, dtype=float)
-    far = ~(gaia.sep <= MATCH_ARCSEC).to_numpy(bool) & (np.asarray(height, dtype=float) > DISC_KPC)
-    out[far, OUT.index("Dwarf-Nova")] = 0.0
-    out[far] /= out[far].sum(1, keepdims=True)
-    return out
+def final(p: np.ndarray, gaia: pd.DataFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """What the broker reports: the model's probabilities, the called class, and whether Gaia's catalogue made the call.
 
-
-def use_listed(p: np.ndarray, listed) -> np.ndarray:
-    """Give a listed star type `LISTED_SHARE` of the probability. The rest keeps its proportions."""
-    out = np.array(p, dtype=float)
-    for row, name in zip(out, listed):
-        if name is not None:
-            row *= 1 - LISTED_SHARE
-            row[OUT.index(name)] += LISTED_SHARE
-    return out
+    The offline report calls this too, so that it judges the answers the broker would give."""
+    p = keep_quasars(p, gaia)
+    listed = listed_type(gaia).to_numpy(object)
+    from_catalog = np.array([name is not None for name in listed], dtype=bool)
+    return p, np.where(from_catalog, listed, decide(p)), from_catalog
 
 
 def by_category(p: np.ndarray) -> np.ndarray:

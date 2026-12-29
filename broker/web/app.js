@@ -3018,15 +3018,20 @@ function renderRubinOpinion(item, cls) {
   const agrees = rubinCategory(cls) === so.category;
   el.className = 'rubin-opinion' + (agrees ? '' : ' differs');
   setText('lsstOpinionState', agrees ? 'Same category' : 'Different category');
-  setText('lsstOpinionResult', `${so.category} (${rubinScoreLabel(so.category_prob)})`);
+  const cataloged = so.category_source === 'gaia_dr4';
+  setText('lsstOpinionResult', cataloged ? `${so.category} (from Gaia DR4)` : `${so.category} (${rubinScoreLabel(so.category_prob)})`);
   const facts = so.facts || {};
   const details = [];
+  if (cataloged) details.push(`Without the catalog ${rubinScoreLabel(so.category_prob)}`);
   if (so.best_guess && rubinCategory(so.best_guess) === so.category) details.push(`Best guess · ${so.best_guess}`);
   if (so.category === 'Residual') details.push('Possible subtraction artifact');
   if (facts.both_signs) details.push('Brighter and fainter than the reference');
   if (facts.gaia?.matched && Number.isFinite(facts.gaia.sep_arcsec)) {
     details.push(`Gaia DR4 match ${facts.gaia.sep_arcsec.toFixed(2)}″ away`);
     if (typeof facts.gaia.listed_type === 'string') details.push(`Gaia DR4 lists it as ${facts.gaia.listed_type}`);
+  }
+  if (so.category === 'Dwarf-Nova' && facts.dwarf_nova_height_kpc > 5) {
+    details.push(`Doubtful · about ${facts.dwarf_nova_height_kpc.toFixed(0)} kpc above the Milky Way disc if this was its peak`);
   }
   if (Number.isFinite(so.latest_mjd)) {
     details.push(`Fink through MJD ${so.latest_mjd.toFixed(4)}`);
