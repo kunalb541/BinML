@@ -1740,11 +1740,11 @@ test('second opinion distinguishes category from subtype and never leaks across 
     facts: { gaia: { ...opinion.facts.gaia, listed_type: 'RRL' } } } });
   assert.match(text.lsstOpinionResult, /RRL \(95.0%\)/);
   assert.match(text.lsstOpinionEvidence, /Gaia DR4 lists it as RRL/);
-  assert.doesNotMatch(text.lsstOpinionEvidence, /Without the catalog|kpc/);
+  assert.doesNotMatch(text.lsstOpinionEvidence, /Model score for this type|kpc/);
   ctx.renderLsstInspector({ ...item, second_opinion: { ...opinion, category: 'RRL', category_source: 'gaia_dr4', category_prob: .12,
     best_guess: null, facts: { gaia: { ...opinion.facts.gaia, listed_type: 'RRL' } } } });
   assert.equal(text.lsstOpinionResult, 'RRL (from Gaia DR4)');
-  assert.match(text.lsstOpinionEvidence, /Without the catalog 12.0%.*Gaia DR4 lists it as RRL/);
+  assert.match(text.lsstOpinionEvidence, /Model score for this type 12.0%.*Gaia DR4 lists it as RRL/);
   for (const [height, shown] of [[21.62, true], [4.9, false], [null, false]]) {
     ctx.renderLsstInspector({ ...item, second_opinion: { ...opinion, category: 'Dwarf-Nova', best_guess: null,
       facts: { dwarf_nova_height_kpc: height } } });

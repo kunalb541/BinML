@@ -3022,7 +3022,7 @@ function renderRubinOpinion(item, cls) {
   setText('lsstOpinionResult', cataloged ? `${so.category} (from Gaia DR4)` : `${so.category} (${rubinScoreLabel(so.category_prob)})`);
   const facts = so.facts || {};
   const details = [];
-  if (cataloged) details.push(`Without the catalog ${rubinScoreLabel(so.category_prob)}`);
+  if (cataloged) details.push(`Model score for this type ${rubinScoreLabel(so.category_prob)}`);
   if (so.best_guess && rubinCategory(so.best_guess) === so.category) details.push(`Best guess · ${so.best_guess}`);
   if (so.category === 'Residual') details.push('Possible subtraction artifact');
   if (facts.both_signs) details.push('Brighter and fainter than the reference');

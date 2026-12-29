@@ -5,8 +5,10 @@
 `folds.pkl` holds one tuple per sky fold. Its first two entries are the row numbers and answers of `evaluate.held_out`, so every
 object is scored by trees that never saw its part of the sky. `stage.final` is the last step of the broker's own scorer.
 
-Most labels come from Gaia, and the last step uses Gaia. So each class is split by where its label comes from. Objects that were
-used for development are left out, except transients, as in `evaluate.truth`. Load only prediction files that you made yourself.
+Most labels come from Gaia, and the last step uses Gaia. So each class is split by where its label comes from. As in
+`evaluate.truth`, labels of AGN and variable stars do not count when the object was used to develop the live model. Labels of
+transients and unchanged stars count in any case. The totals of objects, catalogue answers and changed answers cover every scored
+object. Load only prediction files that you made yourself.
 """
 from __future__ import annotations
 

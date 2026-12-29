@@ -52,8 +52,13 @@ type and is marked as coming from the catalogue. The probabilities stay the mode
 probability above 0.9 and it does not move, the answer cannot be "Residual", and that share goes to AGN. The tables above leave both
 steps out, because most of their reference labels are those same Gaia classes.
 
+A name taken from Gaia is catalogue information with its source stated. It is not a calibrated gain of the model.
+
 **Learned part against the final answer.** `final_report.py` scores both on the audit objects, each by trees that never saw its part of the
 sky, and splits every class by where its label comes from (`results_final_output.json`). Of 6,431 labelled objects, 4,617 have their label from Gaia.
+Labels of AGN and variable stars do not count when the object carries the development flag, which means that it, or an object close to it, was used to
+develop the live model. Labels of transients (74 such objects) and unchanged stars count in any case. One unchanged star carries the flag, only because
+it lies 3.8 arcsec from a tidal disruption event that was used.
 
 | Found | Label from | Objects | Learned part | Final answer |
 |---|---|---|---|---|
@@ -64,16 +69,29 @@ sky, and splits every class by where its label comes from (`results_final_output
 | Eclipsing binaries | Gaia | 112 | 88.4% | 100% |
 | Unchanged stars | Gaia | 2,947 | 98.7% | 98.7% |
 
-**The gains for variable stars on Gaia labels prove nothing**, the last step reads the label. The audit has only one RR Lyrae star and one
-eclipsing binary labelled by another source. So the check for them is another set: 1,135 stars of the open sky cells with a specific VSX type. The
-generic names that VSX took over from Gaia DR3 do not count.
+**Where a name from Gaia is compared with a label from Gaia, the result proves nothing**, because the last step reads the label. That is so for
+all 537 labelled objects that Gaia names, so the audit cannot test the names. The check for them is another set: 1,135 stars of
+the open sky cells with a specific VSX type. The generic names that VSX took over from Gaia DR3 do not count.
 
-| Right type (ranking part alone, sky not used in the fit) | Version 2 | Version 3 |
+| Same type as VSX (sky not used in the fit) | Ranking part alone | With the name from Gaia |
 |---|---|---|
 | RR Lyrae (941) | 93.4% | 97.6% |
 | Eclipsing binaries (140) | 87.1% | 96.4% |
 
-- Of the 1,135 stars, 60 answers change to the right type and 2 to a wrong one. Where the step applies, Gaia and VSX agree for 1,054 of 1,075 stars. Gaia's classifier was trained on published types, so the two are not fully independent.
+Gaia names 1,075 of these stars, and VSX has the same type for 1,054 of them:
+
+| Name from Gaia | Same type in VSX | Share | Exact 95% interval |
+|---|---|---|---|
+| RR Lyrae | 911 of 915 | 99.6% | 98.9 to 99.9 |
+| Eclipsing binary | 134 of 149 | 89.9% | 83.9 to 94.3 |
+| Cepheid | 5 of 6 | 83.3% | 35.9 to 99.6 |
+| Delta Scuti | 4 of 5 | 80.0% | 28.4 to 99.5 |
+
+- Of the 1,135 answers, 60 change to the VSX type, 2 away from it and 3 from one other type to another. 5 of the 60 are Cepheids, a type that the ranking part cannot give.
+- **VSX and Gaia are not independent**, because Gaia's classifier was trained on published types. The intervals are binomial and treat every star as
+  independent. They describe agreement on these selected stars, not how often a name is right for a new alert.
+- **Cepheids and delta Scuti rest on 6 and 5 stars.** That is too few to judge. Whether these two types should name the answer is to be decided before
+  the second opinion is switched on. With only the other two types named, 1,093 of the 1,135 answers have the VSX type instead of 1,098.
 - **AGN are left out on purpose.** 21 reported transients in the audit are on a listed AGN, and a supernova or a tidal disruption
   can happen in one. Gaia's solar-like and other weakly variable stars are left out too, because their variability does not explain an alert.
 - **Cataclysmic variables are evidence only.** Gaia's class holds more than dwarf novae, so it is shown and changes nothing. Taking it for
