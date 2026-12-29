@@ -174,3 +174,45 @@ def test_recent_scan_clamps_subdivision_to_its_own_floor():
     lower = sync.next_slice(cut, {"reached_end": True}, floor=61000)
     assert lower == dict(mjd_lo=61000, mjd_hi=61002, offset=0, done=False)
     assert sync.next_slice(lower, {"reached_end": True}, floor=61000)["done"]
+
+
+def test_one_crowded_exposure_does_not_stop_the_scan():
+    # The width at which the live scan stood still on 2026-12-28.
+    window = dict(mjd_hi=61400.195912684576, mjd_lo=61400.19591263453, offset=0, done=False)
+    page = lambda offset, **kw: dict(es_total_hits=12000, next_offset=offset, reached_end=False, **kw)
+    assert sync.next_slice(window, page(60), floor=61400) == dict(window, offset=60)
+    assert sync.next_slice(window, page(9900), floor=61400) == dict(window, offset=9900)
+    below = sync.next_slice(window, page(ant.ANTARES_MAX_ES_OFFSET), floor=61400)
+    assert below["mjd_hi"] == window["mjd_lo"] and below["offset"] == 0 and not below["done"]
+    # Time still divides a wider interval, whatever the position in it.
+    wide = dict(mjd_lo=61000, mjd_hi=61004, offset=9900, done=False)
+    assert sync.next_slice(wide, page(ant.ANTARES_MAX_ES_OFFSET))["mjd_lo"] == 61002
+
+
+def test_recent_scan_passes_a_crowded_exposure_and_counts_the_rest(store, monkeypatch):
+    crowded, floor = 61000.9, 61000.0 - 15 / 1440
+    times = {f"ANT{i}": crowded for i in range(12000)}
+    times |= {f"ANTlow{i}": 61000.0 + i / 100 for i in range(90)}
+    times |= {f"ANThigh{i}": 61000.9 + i / 1000 for i in range(1, 100)}
+    order = sorted(times, key=times.get, reverse=True)
+    seen = set()
+
+    def poll(*_a, tags, mjd_lo=None, mjd_hi=None, start_offset=0, **_k):
+        if tags != ("rubin_all",):
+            return dict(newest_mjd_seen=61001.0, scored=0, errors=0)
+        rows = [lid for lid in order if mjd_lo <= times[lid] < mjd_hi]
+        stop = min(start_offset + 600, ant.ANTARES_MAX_ES_OFFSET)
+        seen.update(rows[start_offset:stop])
+        return _page(done=stop >= len(rows), offset=min(stop, len(rows))) | dict(es_total_hits=len(rows))
+
+    _setup(store, monkeypatch)
+    monkeypatch.setattr(sync, "poll_live_antares_lsst", poll)
+    for cycle in range(400):
+        assert _cycle(store)["errors"] == 0
+        state = store.get_state(sync.RECENT_KEY)
+        if not state["cursor"]:
+            break
+    assert state["through_mjd"] == 61001.0 and state["floor_mjd"] == pytest.approx(floor)
+    assert {lid for lid in times if times[lid] != crowded} <= seen
+    assert len(seen) == ant.ANTARES_MAX_ES_OFFSET + 189
+    assert state["unreached"] == 12000 - ant.ANTARES_MAX_ES_OFFSET

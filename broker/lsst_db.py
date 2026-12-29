@@ -1400,9 +1400,10 @@ class LSSTAlertStore:
     def get_known_antares_loci(self) -> Dict[str, float]:
         """Return `{antares_locus_id: latest_mjd}` for fast incremental deduplication during ANTARES polling."""
         def _q(con: sqlite3.Connection) -> Dict[str, float]:
+            # Read row by row. A full list would double the worker's peak memory.
             rows = con.execute(
                 "SELECT fink_main_label, latest_mjd FROM lsst_alerts WHERE fink_main_label LIKE 'ANTARES:%'"
-            ).fetchall()
+            )
             out: Dict[str, float] = {}
             for lbl, mjd in rows:
                 lid = str(lbl or "")[8:].strip()

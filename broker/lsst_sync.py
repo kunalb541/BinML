@@ -4,7 +4,7 @@ import time
 from datetime import datetime, timezone
 
 from .db import utc_now_iso
-from .ingest.antares_lsst import ALL_ANTARES_LSST_TAGS, poll_live_antares_lsst
+from .ingest.antares_lsst import ALL_ANTARES_LSST_TAGS, ANTARES_MAX_ES_OFFSET, poll_live_antares_lsst
 from .ingest.fink_lsst import DEFAULT_FINK_LSST_TAGS, poll_live_fink_lsst
 from .lsst_coverage import RECENT_KEY, record_backfill_page
 from .lsst_enrichment import enrich_batch_sync
@@ -15,16 +15,28 @@ MIN_MJD = 60500.0
 CURSOR = "antares_mjd_slice_cursor"
 
 
+def _unreached(result):
+    """Objects behind the last row ANTARES lets us page to. Its count can stop at 10,000."""
+    offset = int(result.get("next_offset") or 0)
+    if result.get("reached_end") or offset < ANTARES_MAX_ES_OFFSET:
+        return 0
+    return max(0, int(result.get("es_total_hits") or 0) - offset)
+
+
 def next_slice(cursor, result, *, floor=MIN_MJD):
     """Advance only consumed rows. Subdivide dense intervals before the ES cap."""
     hi, lo = float(cursor["mjd_hi"]), float(cursor["mjd_lo"])
     offset = int(result.get("next_offset", cursor["offset"]))
+    end = bool(result.get("reached_end"))
     if int(result.get("es_total_hits") or 0) >= 9500 or offset >= 9800:
         mid = (hi + lo) / 2
-        if not lo < mid < hi or hi - lo < 1e-7:
-            raise RuntimeError("ANTARES time interval too dense to paginate safely")
-        return dict(mjd_hi=hi, mjd_lo=mid, offset=0, done=False)
-    if result.get("reached_end"):
+        if lo < mid < hi and hi - lo >= 1e-7:
+            return dict(mjd_hi=hi, mjd_lo=mid, offset=0, done=False)
+        # Every alert of one exposure has the same time, so a crowded field
+        # cannot be divided further. Read as far as ANTARES allows, then go on.
+        # An object left behind returns with its next observation.
+        end = end or offset >= ANTARES_MAX_ES_OFFSET
+    if end:
         return dict(mjd_hi=lo, mjd_lo=max(floor, lo - min(14.0, (hi - lo) * 2)),
                     offset=0, done=lo <= floor)
     return dict(cursor, offset=offset)
@@ -64,6 +76,8 @@ def _advance_recent(store, state, page, audit):
         state[key] = state.get(key, 0) + audit.get(key, 0)
     if page.get("by_tag"):
         nxt = next_slice(state["cursor"], page, floor=state["floor_mjd"])
+        if nxt["mjd_hi"] <= state["cursor"]["mjd_lo"]:
+            state["unreached"] = state.get("unreached", 0) + _unreached(page)
         if nxt["done"]:
             state.update(through_mjd=state["target_mjd"], cursor=None,
                          completed_utc=utc_now_iso(), revisit_after=int(time.time()) + 3600)
