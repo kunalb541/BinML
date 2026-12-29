@@ -31,6 +31,7 @@ LOG = logging.getLogger(__name__)
 STATE = "rubin_solar_system_v1"
 BATCH = 20  # Objects in one Fink request: 7 to 14 seconds.
 SECONDS = 40.0  # Longest part of one sync cycle spent on this. The rest follows in the next one.
+PAUSE = 600
 MAX_POINTS = 5000  # Keeps a stored light curve below 1 MB. The largest had 612 points in December 2026.
 _COLUMNS = ("diaSourceId", "ssObjectId", "designation", "midpointMjdTai", "band", "psfFlux", "psfFluxErr",
             "ra", "dec", "reliability", "glint_trail", "pixelFlags_saturated", "pixelFlags_offimage")
@@ -71,7 +72,7 @@ def _next_night(state, through):
 def _list_nights(store, state, through, client, stop, until):
     """List the Solar System objects of the next nights. A failed request leaves the job as it was."""
     with ThreadPoolExecutor(3) as pool:
-        while not stop.is_set() and time.monotonic() < until:
+        while not stop.is_set():
             job = state.get("job")
             if not job:
                 night = _next_night(state, through)
@@ -80,8 +81,8 @@ def _list_nights(store, state, through, client, stop, until):
                 job = state["job"] = dict(night=night, todo=[[night + n / 12, night + (n + 1) / 12, None] for n in range(12)])
             pieces = job["todo"][:3]
             found = list(pool.map(lambda piece: _listed(client, piece, "ss_object_id"), pieces))
-            if any(lid is None for rows in found for lid, _, _ in rows or ()):
-                raise ValueError("Solar System object without a valid ID")
+            # An object without a readable ID cannot be fetched. It is counted, so that it does not vanish.
+            state["unnamed"] = state.get("unnamed", 0) + sum(lid is None for rows in found for lid, _, _ in rows or ())
             _enqueue(store, [row for rows in found for row in rows or ()])
             job["todo"] = job["todo"][3:] + [part for piece, rows in zip(pieces, found) if rows is None
                                              for part in _divide(piece)]
@@ -90,6 +91,8 @@ def _list_nights(store, state, through, client, stop, until):
                 state.update(job=None, newest=max(night, state.get("newest") or night),
                              oldest=min(night, state.get("oldest") or night))
             store.set_state(STATE, state)
+            if time.monotonic() >= until:
+                return
 
 
 def _curve(rows):
@@ -137,7 +140,7 @@ def _fetch_due(store, client, stop, until):
     """Read the light curves of the waiting objects. Fink refuses a whole request if it does not know one of
     the names, so an object that failed before is asked for alone."""
     fetched = 0
-    while not stop.is_set() and time.monotonic() < until:
+    while not stop.is_set():
         rows = store._exec_read(lambda con: [dict(row) for row in con.execute("""
             SELECT ss_object_id, seen_mjd, failures, n_points FROM lsst_solar_system WHERE due <= ?
             ORDER BY failures, due LIMIT ?""", (int(time.time()), BATCH))])
@@ -158,6 +161,8 @@ def _fetch_due(store, client, stop, until):
         fetched += sum(_save(store, row, groups.get(row["ss_object_id"], [])) for row in rows)
         if broken:
             raise broken
+        if time.monotonic() >= until:
+            break
     return fetched
 
 
@@ -172,25 +177,30 @@ def _fink_alerts(client):
 
 
 def sync_solar_system(store, stop):
-    """One bounded step. Returns the number of light curves read, or None while the service is left alone."""
+    """One bounded step. Returns the number of light curves read. Each service rests for ten minutes after
+    a failure, without holding up the other one."""
     state = store.get_state(STATE, {})
     through = store.get_state(RECENT_KEY, {}).get("through_mjd")  # The scan of new alerts comes first.
-    if stop.is_set() or not through or time.time() < state.get("due", 0):
+    if not through:
         return None
-    start, fetched = time.monotonic(), 0
-    try:
-        with httpx.Client(timeout=30.0, follow_redirects=True) as client:
+    start, fetched = time.monotonic(), None
+    with httpx.Client(timeout=30.0, follow_redirects=True) as client:
+        if not stop.is_set() and time.time() >= state.get("list_after", 0):
             before = state.get("newest"), state.get("oldest")
-            _list_nights(store, state, through, client, stop, start + SECONDS / 4)
+            try:
+                _list_nights(store, state, through, client, stop, start + SECONDS / 4)
+            except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+                LOG.warning("Solar System list deferred (%s)", type(exc).__name__)
+                state["list_after"] = int(time.time()) + PAUSE
             if (state.get("newest"), state.get("oldest")) != before:
-                total = _fink_alerts(client)
-                if total:
-                    state["fink_alerts"] = total
-                    store.set_state(STATE, state)
-            fetched = _fetch_due(store, client, stop, start + SECONDS)
-    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
-        LOG.warning("Solar System step deferred (%s)", type(exc).__name__)
-        store.set_state(STATE, dict(state, due=int(time.time()) + 600))
+                state["fink_alerts"] = _fink_alerts(client) or state.get("fink_alerts")
+        if not stop.is_set() and time.time() >= state.get("read_after", 0):
+            try:
+                fetched = _fetch_due(store, client, stop, start + SECONDS)
+            except (httpx.HTTPError, ValueError) as exc:
+                LOG.warning("Solar System light curves deferred (%s)", type(exc).__name__)
+                state["read_after"] = int(time.time()) + PAUSE
+    store.set_state(STATE, state)
     return fetched
 
 
@@ -201,7 +211,7 @@ def solar_summary(store):
         SELECT (SELECT count(*) FROM lsst_solar_system WHERE n_points > 0),
                (SELECT coalesce(sum(n_points), 0) FROM lsst_solar_system WHERE n_points > 0),
                (SELECT count(*) FROM lsst_solar_system WHERE due IS NOT NULL)""").fetchone()))
-    return dict(objects=objects, alerts=alerts, waiting=waiting, fink_alerts=state.get("fink_alerts"),
+    return dict(objects=objects, alerts=alerts, waiting=waiting, unnamed=state.get("unnamed", 0), fink_alerts=state.get("fink_alerts"),
                 nights_listed=state["newest"] - state["oldest"] + 1 if state.get("newest") else 0,
                 complete_from_mjd=state.get("oldest"), complete_to_mjd=state["newest"] + 1 if state.get("newest") else None)
 

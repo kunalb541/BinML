@@ -64,7 +64,8 @@ def world(monkeypatch):
         def step(wait=True):
             if wait:  # As if every pause were over.
                 state = store.get_state(solar.STATE, {})
-                state.pop("due", None)
+                for key in ("list_after", "read_after"):
+                    state.pop(key, None)
                 store.set_state(solar.STATE, state)
                 store._exec_write(lambda con: con.execute("UPDATE lsst_solar_system SET due=1 WHERE due IS NOT NULL"))
             return solar.sync_solar_system(store, threading.Event())
@@ -107,7 +108,7 @@ def test_nights_are_listed_once_and_a_later_detection_reads_the_object_again(wor
     world.curves = {A: [_point(A, 1, NIGHT + .5)], B: [_point(B, 2, NIGHT - .5)]}
     assert world.step() == 2
     summary = solar.solar_summary(world.store)
-    assert summary == dict(objects=2, alerts=2, waiting=0, fink_alerts=7, nights_listed=2,
+    assert summary == dict(objects=2, alerts=2, waiting=0, unnamed=0, fink_alerts=7, nights_listed=2,
                            complete_from_mjd=NIGHT - 1, complete_to_mjd=NIGHT + 1)
     world.store.set_state(solar.RECENT_KEY, dict(through_mjd=NIGHT + 2.2))
     world.sky.append(([B], NIGHT + 1.5))
@@ -132,7 +133,7 @@ def test_one_unknown_name_does_not_hold_up_the_others(world):
     assert world.row(B)["n_points"] == 1 and world.row(B)["due"] is None
 
 
-def test_an_outage_pauses_the_step_and_loses_nothing(world):
+def test_an_outage_pauses_the_reading_and_loses_nothing(world):
     world.curves[A], world.down = [_point(A, 1, NIGHT + .5)], True
     world.step()
     assert world.step(wait=False) is None and len(world.asked) == 1
@@ -193,8 +194,36 @@ def test_images_are_only_served_for_stored_detections(world, monkeypatch):
     assert world.get(url + "?dia_source_id=170000000000000009").status_code == 404 and len(asked) == 2
 
 
-def test_a_listed_object_without_an_id_stops_the_night_instead_of_being_skipped(world, monkeypatch):
-    monkeypatch.setattr(solar, "_listed", lambda *_: [(None, [], 0.)])
+def test_an_outage_of_one_service_does_not_stop_the_other(world, monkeypatch):
+    world.down = True
     world.step()
+    world.down, listed = False, solar._listed
+
+    def broken(*_):
+        raise httpx.ReadTimeout("down")
+
+    monkeypatch.setattr(solar, "_listed", broken)
+    world.store.set_state(solar.RECENT_KEY, dict(through_mjd=NIGHT + 2.2))
+    world.curves[A] = [_point(A, 1, NIGHT + .5)]
+    assert world.step() == 1  # Fink is read although ANTARES is down.
     state = world.store.get_state(solar.STATE)
-    assert state["due"] > time.time() and state.get("newest") is None and not world.asked
+    assert state["list_after"] > time.time() and state["newest"] == NIGHT and len(state["job"]["todo"]) == 12
+    monkeypatch.setattr(solar, "_listed", listed)
+    world.step()
+    assert world.store.get_state(solar.STATE)["newest"] == NIGHT + 1
+
+
+def test_every_cycle_gets_further_however_little_time_it_has(world, monkeypatch):
+    monkeypatch.setattr(solar, "SECONDS", 0)
+    world.sky = [([A], NIGHT + .1)]
+    world.curves[A] = [_point(A, 1, NIGHT + .1)]
+    assert world.step() == 1 and len(world.store.get_state(solar.STATE)["job"]["todo"]) == 9
+
+
+def test_a_listed_object_without_a_readable_id_is_counted_and_blocks_nothing(world, monkeypatch):
+    listed = solar._listed
+    monkeypatch.setattr(solar, "_listed", lambda client, piece, ids: listed(client, piece, ids) + (
+        [(None, [], 0.)] if piece[0] == NIGHT else []))
+    world.curves[A] = [_point(A, 1, NIGHT + .5)]
+    assert world.step() == 1 and solar.solar_summary(world.store)["unnamed"] == 1
+    assert world.store.get_state(solar.STATE)["oldest"] == NIGHT - 1
