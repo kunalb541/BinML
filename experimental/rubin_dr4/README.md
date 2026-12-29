@@ -47,33 +47,47 @@ Rubin objects that Gaia or VSX lists as variable. It also sees how much Gaia its
 
 ### What Gaia already knows (version 3)
 
-Version 3 changes no tree. When the matched Gaia DR4 source is listed as RR Lyrae, eclipsing binary, delta Scuti, Cepheid or
-cataclysmic variable, that type gets 95% of the probability. When Gaia gives the matched source a quasar probability above 0.9 and
-it does not move, the answer cannot be "Residual", and that share goes to AGN. The tables above leave both steps out, because most
-of their reference labels are those same Gaia classes.
+Version 3 changes no tree. When Gaia DR4 lists the matched source as RR Lyrae, eclipsing binary, delta Scuti or Cepheid, the answer is that
+type and is marked as coming from the catalogue. The probabilities stay the model's own. When Gaia gives the matched source a quasar
+probability above 0.9 and it does not move, the answer cannot be "Residual", and that share goes to AGN. The tables above leave both
+steps out, because most of their reference labels are those same Gaia classes.
 
-Stars of the open sky cells with a specific VSX type are the check. The generic names that VSX took over from Gaia DR3 do not count.
+**Learned part against the final answer.** `final_report.py` scores both on the audit objects, each by trees that never saw its part of the
+sky, and splits every class by where its label comes from (`results_final_output.json`). Of 6,431 labelled objects, 4,617 have their label from Gaia.
+
+| Found | Label from | Objects | Learned part | Final answer |
+|---|---|---|---|---|
+| AGN | Gaia | 1,025 | 95.0% | 98.4% |
+| AGN | elsewhere | 640 | 96.1% | 97.2% |
+| Transients | reports | 1,169 | 91.1% | 91.1% |
+| RR Lyrae | Gaia | 408 | 98.3% | 100% |
+| Eclipsing binaries | Gaia | 112 | 88.4% | 100% |
+| Unchanged stars | Gaia | 2,947 | 98.7% | 98.7% |
+
+**The gains for variable stars on Gaia labels prove nothing**, the last step reads the label. The audit has only one RR Lyrae star and one
+eclipsing binary labelled by another source. So the check for them is another set: 1,135 stars of the open sky cells with a specific VSX type. The
+generic names that VSX took over from Gaia DR3 do not count.
 
 | Right type (ranking part alone, sky not used in the fit) | Version 2 | Version 3 |
 |---|---|---|
 | RR Lyrae (941) | 93.4% | 97.6% |
 | Eclipsing binaries (140) | 87.1% | 96.4% |
-| Dwarf novae (44) | 81.8% | 88.6% |
 
-- Of the 1,135 stars, 63 answers change to the right type and 2 to a wrong one. Where the step applies, Gaia and VSX agree for 1,076 of 1,097 stars. Gaia's classifier was trained on published types, so the two are not fully independent.
+- Of the 1,135 stars, 60 answers change to the right type and 2 to a wrong one. Where the step applies, Gaia and VSX agree for 1,054 of 1,075 stars. Gaia's classifier was trained on published types, so the two are not fully independent.
 - **AGN are left out on purpose.** 21 reported transients in the audit are on a listed AGN, and a supernova or a tidal disruption
   can happen in one. Gaia's solar-like and other weakly variable stars are left out too, because their variability does not explain an alert.
-- No transient report in the audit is on a star with one of the five types, except where VSX also lists a variable star.
+- **Cataclysmic variables are evidence only.** Gaia's class holds more than dwarf novae, so it is shown and changes nothing. Taking it for
+  "dwarf nova" would have found 12 more of 74 in the audit.
 - **Quasars.** The step was added after a look at 494 live alerts, where version 2 called five sure Gaia quasars "Residual". On the audit
-  (sky not used in the fit) it changes 44 of 15,824 answers. 43 of them are labelled AGN, though mostly by Gaia itself, and all 8 with
-  an SDSS spectrum are quasars. No reported transient changes.
-- **Distant dwarf novae.** Version 2 called 153 objects dwarf novae although Gaia has no source there. Dwarf novae live in the disc of
-  the Milky Way, and even the faintest kind would have to lie more than 5 kpc above it to look as faint as 131 of them. Version 3 gives
-  these no dwarf-nova probability. The limit comes from the thickness of the disc and was written down before the check.
-  In COSMOS2020, the DESI Legacy Survey, X-ray and infrared catalogues, 35 of 127 have a visible counterpart: 31 are galaxies or
-  active galaxies, 4 are undecided points and none is a known star. The other 92 have no counterpart there, so nothing confirms them.
-  All 69 dwarf novae that were found before are still found, and 7 more of 1,117 reported transients are kept (90.9% to 91.5%,
-  interval of the change +0.1 to +1.3 points).
+  it changes 44 of 15,824 answers. 43 of them are labelled AGN, though mostly by Gaia itself, and all 8 with an SDSS spectrum are quasars.
+  No reported transient changes.
+- **Dwarf novae without a Gaia match are doubtful.** The model calls 153 objects dwarf novae although Gaia has no source there. 17 of them are
+  reported transients. In COSMOS2020, the DESI Legacy Survey, X-ray and infrared catalogues, 35 of 127 have a visible counterpart: 31 are galaxies
+  or active galaxies, 4 are undecided points and none is a known star. Of five VSX dwarf novae without a Gaia match the model finds one.
+- **Height above the disc is a note, not a rule.** A first draft gave no dwarf-nova probability to an object that would have to lie more than
+  5 kpc above the disc of the Milky Way. Codex's review stopped it: 73 of the 131 changed objects only ever faded, so their difference flux says
+  nothing about the peak of an outburst, and three of the five VSX dwarf novae above lost all their probability. The dashboard now only says that such a
+  call is doubtful, from the total brightness, and only when the object has brightened.
 
 False supernovae are mostly a problem of one field:
 
@@ -167,8 +181,7 @@ fitted stage (0.6 MB). `fit.py` in this folder makes that file.
 - *Which variable*: trees that re-rank AGN, RR Lyrae, eclipsing binary, delta Scuti and dwarf nova. For objects with a
   Gaia match they also use its brightness, colour, motion, variability and class.
 - A star with significant motion or parallax in Gaia, matched within 0.7 arcsec, is never called extragalactic.
-- A star type that Gaia DR4 lists for the matched source is taken over at the end, a sure Gaia quasar is never a residual, and a dwarf nova far
-  outside the disc is ruled out, see version 3 above.
+- A star type that Gaia DR4 lists for the matched source names the answer at the end, and a sure Gaia quasar is never a residual, see version 3 above.
 - The trees of the first two never see host match, redshift, sky position, magnitude, number of points, or whether Gaia
   has a match. The live score in the second one does.
 

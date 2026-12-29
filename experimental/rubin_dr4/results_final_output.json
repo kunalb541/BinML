@@ -1,0 +1,419 @@
+{
+ "objects": 15824,
+ "with_a_label": 6431,
+ "labels_from_gaia": 4617,
+ "answers_from_the_catalog": 1795,
+ "answers_changed": 118,
+ "classes": {
+  "AGN": {
+   "label from Gaia": {
+    "learned": {
+     "n": 1025,
+     "rate": 0.9502439024390243,
+     "interval_95": [
+      0.94228101973309,
+      0.9755488306982871
+     ]
+    },
+    "final": {
+     "n": 1025,
+     "rate": 0.984390243902439,
+     "interval_95": [
+      0.9746044817763859,
+      0.9920646661031277
+     ]
+    },
+    "change": {
+     "n": 1025,
+     "points": 3.4146341463414633,
+     "interval": [
+      0.6847001110699741,
+      4.50368637961893
+     ]
+    }
+   },
+   "label from elsewhere": {
+    "learned": {
+     "n": 640,
+     "rate": 0.9609375,
+     "interval_95": [
+      0.9496793512825948,
+      0.986182899489351
+     ]
+    },
+    "final": {
+     "n": 640,
+     "rate": 0.971875,
+     "interval_95": [
+      0.9499921383647798,
+      0.986182899489351
+     ]
+    },
+    "change": {
+     "n": 640,
+     "points": 1.09375,
+     "interval": [
+      0.0,
+      1.5151515151515151
+     ]
+    }
+   },
+   "label from elsewhere, no Gaia match": {
+    "learned": {
+     "n": 449,
+     "rate": 0.9688195991091314,
+     "interval_95": [
+      0.9444444444444444,
+      0.9888888888888889
+     ]
+    },
+    "final": {
+     "n": 449,
+     "rate": 0.9688195991091314,
+     "interval_95": [
+      0.9444444444444444,
+      0.9888888888888889
+     ]
+    },
+    "change": {
+     "n": 449,
+     "points": 0.0,
+     "interval": [
+      0.0,
+      0.0
+     ]
+    }
+   }
+  },
+  "Cepheid": {
+   "label from Gaia": {
+    "learned": {
+     "n": 2,
+     "rate": 0.0,
+     "interval_95": null
+    },
+    "final": {
+     "n": 2,
+     "rate": 1.0,
+     "interval_95": null
+    },
+    "change": {
+     "n": 2,
+     "points": 100.0,
+     "interval": [
+      100.0,
+      100.0
+     ]
+    }
+   }
+  },
+  "Delta-Scuti": {
+   "label from Gaia": {
+    "learned": {
+     "n": 15,
+     "rate": 0.4666666666666667,
+     "interval_95": [
+      0.23809523809523808,
+      0.7692307692307693
+     ]
+    },
+    "final": {
+     "n": 15,
+     "rate": 1.0,
+     "interval_95": [
+      1.0,
+      1.0
+     ]
+    },
+    "change": {
+     "n": 15,
+     "points": 53.333333333333336,
+     "interval": [
+      22.22222222222222,
+      76.19747899159667
+     ]
+    }
+   }
+  },
+  "Dwarf-Nova": {
+   "label from Gaia": {
+    "learned": {
+     "n": 9,
+     "rate": 0.5555555555555556,
+     "interval_95": [
+      0.25,
+      0.875
+     ]
+    },
+    "final": {
+     "n": 9,
+     "rate": 0.5555555555555556,
+     "interval_95": [
+      0.25,
+      0.875
+     ]
+    },
+    "change": {
+     "n": 9,
+     "points": 0.0,
+     "interval": [
+      0.0,
+      0.0
+     ]
+    }
+   },
+   "label from elsewhere": {
+    "learned": {
+     "n": 3,
+     "rate": 0.6666666666666666,
+     "interval_95": [
+      0.0,
+      1.0
+     ]
+    },
+    "final": {
+     "n": 3,
+     "rate": 0.6666666666666666,
+     "interval_95": [
+      0.0,
+      1.0
+     ]
+    },
+    "change": {
+     "n": 3,
+     "points": 0.0,
+     "interval": [
+      0.0,
+      0.0
+     ]
+    }
+   },
+   "label from elsewhere, no Gaia match": {
+    "learned": {
+     "n": 1,
+     "rate": 0.0,
+     "interval_95": null
+    },
+    "final": {
+     "n": 1,
+     "rate": 0.0,
+     "interval_95": null
+    },
+    "change": {
+     "n": 1,
+     "points": 0.0,
+     "interval": [
+      0.0,
+      0.0
+     ]
+    }
+   }
+  },
+  "EB": {
+   "label from Gaia": {
+    "learned": {
+     "n": 112,
+     "rate": 0.8839285714285714,
+     "interval_95": [
+      0.8113133264002378,
+      0.9529411764705882
+     ]
+    },
+    "final": {
+     "n": 112,
+     "rate": 1.0,
+     "interval_95": [
+      1.0,
+      1.0
+     ]
+    },
+    "change": {
+     "n": 112,
+     "points": 11.607142857142858,
+     "interval": [
+      4.8076923076923075,
+      18.700457317073177
+     ]
+    }
+   },
+   "label from elsewhere": {
+    "learned": {
+     "n": 1,
+     "rate": 1.0,
+     "interval_95": null
+    },
+    "final": {
+     "n": 1,
+     "rate": 1.0,
+     "interval_95": null
+    },
+    "change": {
+     "n": 1,
+     "points": 0.0,
+     "interval": [
+      0.0,
+      0.0
+     ]
+    }
+   }
+  },
+  "Other star": {
+   "label from Gaia": {
+    "learned": {
+     "n": 99,
+     "rate": 0.2727272727272727,
+     "interval_95": [
+      0.10117550718512257,
+      0.5472002434570906
+     ]
+    },
+    "final": {
+     "n": 99,
+     "rate": 0.2727272727272727,
+     "interval_95": [
+      0.10117550718512257,
+      0.5472002434570906
+     ]
+    },
+    "change": {
+     "n": 99,
+     "points": 0.0,
+     "interval": [
+      0.0,
+      0.0
+     ]
+    }
+   }
+  },
+  "RRL": {
+   "label from Gaia": {
+    "learned": {
+     "n": 408,
+     "rate": 0.9828431372549019,
+     "interval_95": [
+      0.9702372638999734,
+      0.9961870508626234
+     ]
+    },
+    "final": {
+     "n": 408,
+     "rate": 1.0,
+     "interval_95": [
+      1.0,
+      1.0
+     ]
+    },
+    "change": {
+     "n": 408,
+     "points": 1.7156862745098038,
+     "interval": [
+      0.3831234478363113,
+      2.9629995608256476
+     ]
+    }
+   },
+   "label from elsewhere": {
+    "learned": {
+     "n": 1,
+     "rate": 0.0,
+     "interval_95": null
+    },
+    "final": {
+     "n": 1,
+     "rate": 0.0,
+     "interval_95": null
+    },
+    "change": {
+     "n": 1,
+     "points": 0.0,
+     "interval": [
+      0.0,
+      0.0
+     ]
+    }
+   }
+  },
+  "Residual": {
+   "label from Gaia": {
+    "learned": {
+     "n": 2947,
+     "rate": 0.9867662029182219,
+     "interval_95": [
+      0.6764507154213037,
+      0.9919218116311349
+     ]
+    },
+    "final": {
+     "n": 2947,
+     "rate": 0.9867662029182219,
+     "interval_95": [
+      0.6764507154213037,
+      0.9919218116311349
+     ]
+    },
+    "change": {
+     "n": 2947,
+     "points": 0.0,
+     "interval": [
+      0.0,
+      0.0
+     ]
+    }
+   }
+  },
+  "Transient": {
+   "label from elsewhere": {
+    "learned": {
+     "n": 1169,
+     "rate": 0.9110350727117195,
+     "interval_95": [
+      0.8833850739356603,
+      0.9396822812435304
+     ]
+    },
+    "final": {
+     "n": 1169,
+     "rate": 0.9110350727117195,
+     "interval_95": [
+      0.8833850739356603,
+      0.9396822812435304
+     ]
+    },
+    "change": {
+     "n": 1169,
+     "points": 0.0,
+     "interval": [
+      0.0,
+      0.0
+     ]
+    }
+   },
+   "label from elsewhere, no Gaia match": {
+    "learned": {
+     "n": 1148,
+     "rate": 0.9242160278745645,
+     "interval_95": [
+      0.898959319163752,
+      0.9510254098268559
+     ]
+    },
+    "final": {
+     "n": 1148,
+     "rate": 0.9242160278745645,
+     "interval_95": [
+      0.898959319163752,
+      0.9510254098268559
+     ]
+    },
+    "change": {
+     "n": 1148,
+     "points": 0.0,
+     "interval": [
+      0.0,
+      0.0
+     ]
+    }
+   }
+  }
+ }
+}
