@@ -2096,6 +2096,9 @@ test('the night check names exact numbers and says all only when every object is
   assert.equal(text({}), ` · 28 Dec night: all ${(3100).toLocaleString()} objects stored`);
   assert.equal(text({ stored: 3099, missing: 1 }), ` · 28 Dec night: 1 of ${(3100).toLocaleString()} objects missing`);
   assert.equal(text({ stored: 0, missing: 3100 }), ` · 28 Dec night: ${(3100).toLocaleString()} of ${(3100).toLocaleString()} objects missing`);
+  assert.equal(text({ listed: 0, stored: 0, fink_objects: 290000 }), ` · 28 Dec night: ANTARES lists none of the ${(290000).toLocaleString()} objects at Fink`);
+  assert.equal(text({ fink_objects: 290000 }), ` · 28 Dec night: all ${(3100).toLocaleString()} objects stored, Fink has ${(290000).toLocaleString()}`);
+  assert.equal(text({ fink_objects: 5000 }), ` · 28 Dec night: all ${(3100).toLocaleString()} objects stored`);
   assert.equal(text({ unreadable: 2 }), ` · 28 Dec night: ${(3100).toLocaleString()} objects stored, 2 unreadable`);
   assert.equal(text({ stored: 3099, missing: 1, unreadable: 1 }), ` · 28 Dec night: 1 of ${(3100).toLocaleString()} objects missing, 1 unreadable`);
   for (const none of [undefined, {}, { nights: [] }, { nights: [{ night: '2026-12-28', listed: 0 }] }]) assert.equal(ctx.rubinNightCheck(none), '');

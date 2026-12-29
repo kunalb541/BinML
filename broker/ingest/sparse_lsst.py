@@ -8,6 +8,7 @@ newest alert. Every other object is read from ANTARES as before.
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any, Dict, List, Sequence
 
 import httpx
@@ -18,6 +19,8 @@ from .fink_lsst import FINK_LSST_API_BASE, _fink_object_id, _safe_json_list
 log = logging.getLogger(__name__)
 MAX_ALERTS = 3
 BATCH = 100  # Largest number of objects that Fink accepts in one request.
+REST = 600.0  # After a failure all objects are read from ANTARES for ten minutes, without waiting for Fink on every page.
+_rests_until = 0.0
 _COLUMNS = ("diaObjectId", "diaSourceId", "midpointMjdTai", "band", "psfFlux", "psfFluxErr", "ra", "dec",
             "reliability", "ssObjectId", "glint_trail", "pixelFlags_offimage", "pixelFlags_saturated")
 # Catalogs that the reader of ANTARES matches uses. Others add nothing to a stored object.
@@ -43,6 +46,9 @@ def _alert(row: Dict[str, Any]) -> Dict[str, Any]:
 def fetch_sparse_histories(loci: Sequence[Dict[str, Any]], client: httpx.Client,
                            api_base: str = FINK_LSST_API_BASE) -> Dict[str, List[Dict[str, Any]]]:
     """Checked histories by locus ID. Objects that are missing here must be read from ANTARES."""
+    global _rests_until
+    if time.monotonic() < _rests_until:
+        return {}
     wanted = {}
     for locus in loci:
         props = locus.get("properties") or {}
@@ -63,6 +69,7 @@ def fetch_sparse_histories(loci: Sequence[Dict[str, Any]], client: httpx.Client,
             rows = _safe_json_list(reply, strict=True)
         except (httpx.HTTPError, ValueError) as exc:
             log.warning("Fink batch unavailable (%s), reading these objects from ANTARES", type(exc).__name__)
+            _rests_until = time.monotonic() + REST
             break
         groups: Dict[str, list] = {}
         for row in rows:

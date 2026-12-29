@@ -1251,6 +1251,7 @@ def poll_live_antares_lsst(
                             score = scorer.score_one(tok)
                             if stop_event is not None and stop_event.is_set():
                                 break
+                            known = known_loci.get(lid_cur) if skip_existing else None
                             store.upsert_alert(
                                 dia_object_id=tok["live_meta"]["dia_object_id"],
                                 score=score,
@@ -1259,6 +1260,11 @@ def poll_live_antares_lsst(
                                 fink_tag=f"antares:{tag}",
                                 source_broker="antares",
                             )
+                            if known is not None and known >= tok["live_meta"]["latest_mjd"] - 1e-4:
+                                # The newest alert is from ZTF or carries an artifact flag. Nothing new was found,
+                                # so the interval need not be read again.
+                                already_saved += 1
+                                continue
                             scored += 1
                             tag_cnt += 1
                         except Exception as exc:
