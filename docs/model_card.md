@@ -112,8 +112,10 @@ for wide binaries, on the in-distribution final test:
   an estimated baseline is not yet established.
 - **Baseline comparisons:** comparator models use unmatched training/evaluation budgets and input
   information, so their scores are sanity checks rather than architecture-isolating experiments.
-- **Not yet validated on real Roman data** (survey not yet flying). Real-data testing is necessary,
-  but corrected photometry and current-schedule retraining are also required before operational use.
+- **Real Roman data.** The [commissioning archive](roman_archive.md) displays measured
+  photometry without classifying its sources. It provides no validation of this
+  checkpoint. Operational use requires testing on labelled observations, corrected
+  photometry and training with the relevant survey schedule.
 
 ## Ethical / scientific scope
 

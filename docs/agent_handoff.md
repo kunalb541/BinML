@@ -8,12 +8,15 @@ From the integration checkout, fetch the current state and inspect the open pull
 
 ```sh
 git fetch origin
+git fetch origin refs/heads/main:refs/remotes/origin/main
 git rev-parse origin/main
 gh pr list --state open
 git worktree list
 gh run list --branch main --event push --commit "$(git rev-parse origin/main)"
 ```
 
+The explicit refspec refreshes main even when the checkout fetches only its feature branch.
+Compare the result with `git ls-remote origin refs/heads/main`.
 Confirm that the tests succeeded on that exact revision. Inspect each relevant PR's description and file list. If another person or agent owns the same paths, agree on the scope before editing. Resume an existing assignment in its original worktree. Leave the integration checkout and other contributors' trees untouched during development.
 
 ## Start a separate task
@@ -28,6 +31,11 @@ cd "$tree"
 export BINML_BROKER_DB="$tree/.test-broker.db"
 export BINML_LSST_DB="$tree/.test-lsst.db"
 ```
+
+Use a fresh Python environment with an editable install of this worktree.
+Follow the [development setup](../CONTRIBUTING.md#development-setup) after the clone step.
+An older editable install can redirect test subprocesses to another checkout.
+Verify the import with `python -c "import binml; print(binml.__file__)"`.
 
 Keep shared models and research inputs read-only. Use isolated test databases and a separate local port. Never run a second ingestion worker against live data.
 

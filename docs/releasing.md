@@ -11,11 +11,16 @@
 
 For a broker release, update the broker version, image tag and [release notes](../CHANGELOG.md). Bump the asset query string when JavaScript changes. Verify that `broker_version` on `/api/v1/health`, `/api/v1/ready`, `/api/v1/status` and `/api/v1/lsst/status` matches `info.version` in `/openapi.json`. The [operations guide](operations_security_scaling.md) covers deployment and rollback.
 
+Documentation-only changes keep the existing versions. Before merging, check
+local links and examples, review any shared files against open branches and
+run the [repository tests](../CONTRIBUTING.md#running-tests). A documentation
+merge alone needs no deployment, tag or package publication.
+
 ## Preserve the paper record
 
 For [arXiv:2612.04300](https://arxiv.org/abs/2612.04300), the initial and revised journal submissions are archived at `submitted-ac-2026-08-15` (`08337ed`) and `resubmitted-ac-2026-09-15` (`fd29a01`). Keep those tags, `paper/` including its [results manifest](../paper/results/MANIFEST.json), `binml/weights/` and `pipeline/photometry.py` intact.
 
-Current `main` also packages the broker and later pipelines. The version string alone cannot identify a manuscript snapshot. Before publishing, verify the source commit and inspect the wheel and source distribution against [MANIFEST.in](../MANIFEST.in) and the package lists in `pyproject.toml`, including checkpoint files and web assets.
+The [revision notes](../paper/REVISION.md) on `main` include a later bibliography clarification. Current `main` also packages the broker and later pipelines. The version string alone cannot identify a manuscript snapshot. Before publishing, verify the source commit and inspect the wheel and source distribution against [MANIFEST.in](../MANIFEST.in) and the package lists in `pyproject.toml`, including checkpoint files and web assets.
 
 ## Verify the release
 

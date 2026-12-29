@@ -18,9 +18,9 @@
 </p>
 
 > [!IMPORTANT]
-> **Paper Provenance Firewall (`ASCOM-D-26-00349` / [arXiv:2612.04300](https://arxiv.org/abs/2612.04300)):**
-> - **Frozen Manuscript Tags (`BinML 1.0.0`, under review at *Astronomy and Computing*):** The archival tags [`submitted-ac-2026-08-15`](https://github.com/kunalb541/BinML/releases/tag/submitted-ac-2026-08-15) (`08337ed`) and [`resubmitted-ac-2026-09-15`](https://github.com/kunalb541/BinML/releases/tag/resubmitted-ac-2026-09-15) (`fd29a01`) are immutable. All `paper/` manuscript sources & results, `binml/weights/`, `pipeline/photometry.py`, and `binml.__version__ == "1.0.0"` remain untouched on `main`.
-> - **Bramhaand** shows live Rubin/LSST alerts, archived Roman commissioning observations and a separate synthetic Roman replay. Broker, dashboard and model versions advance separately from the paper package.
+> **[BinML paper](https://arxiv.org/abs/2612.04300) and software versions**
+> - For the exact journal submissions, use [the original archive](https://github.com/kunalb541/BinML/tree/submitted-ac-2026-08-15) (`08337ed`) or [the revised archive](https://github.com/kunalb541/BinML/tree/resubmitted-ac-2026-09-15) (`fd29a01`). On `main`, [REVISION.md](paper/REVISION.md) adds a bibliography note. The manuscript, validation artifacts, paper weights and photometry module match the revised tag.
+> - **Bramhaand** shows live Rubin/LSST alerts, archived Roman commissioning observations and a separate synthetic Roman replay. Broker, dashboard and model versions advance separately from the paper package. [Choose a data source or guide](docs/README.md).
 
 ---
 
@@ -63,16 +63,13 @@ The network is a **convolutional stem feeding a small transformer encoder** — 
 parameters** — deliberately small, because the task is not data-starved (millions of simulated
 events) but inference-heavy at survey scale.
 
-- **Input: 3 bands → 156 tokens × 5 channels.** In the released legacy schedule, F146 is the workhorse (15-min cadence, 6912
-  epochs / 72-day season); F087 and F213 are the colour bands (6-h, 288 epochs). Each band is
-  binned into fixed token slots (F146→864, colour→96) and every bin carries `mean, min, max,
-  observed-fraction, observed-mask`.
-- **Conv stem with non-learned min/max carry lanes.** The stem downsamples each band to its
-  token count (F146 864→108, colour 96→24, total **156 tokens**). A learned averaging filter
-  would smear a ~2.9-mag caustic spike down to ~0.36 mag — the size of ordinary PSPL curvature,
-  erasing the PSPL-vs-NonPSPL distinction. So two stem channels are reserved as **non-learned
-  max/min pooling lanes** carried through every downsampling step: the caustic extremum survives
-  *by construction*.
+- **Three bands and 1,056 input bins.** The 72-day simulation schedules 6,912 F146
+  measurements and 288 in each of F087 and F213. The three grids have 864, 96 and
+  96 bins. Each bin contains a mean, minimum, maximum, observed fraction and mask.
+- **156 transformer tokens.** Convolution reduces the grids to 108, 24 and 24
+  tokens. Separate minimum and maximum channels help preserve narrow peaks
+  that an average can dilute. Binning loses the order of samples within each bin.
+
 - **Transformer:** 4 pre-norm blocks, 4 heads, `d_model=96`, fused SDPA. Absent colour bands are
   masked out of attention (F087 drops out in ~38% of events, F213 in ~1%, under extinction).
 - **Head:** masked attention-pooling → a flat **6-way** classifier. (A hierarchical head was
@@ -128,68 +125,55 @@ Install the six-class inference package from source. It includes the trained wei
 ```bash
 pip install git+https://github.com/kunalb541/BinML.git
 ```
-For the full simulation, validation, and paper pipeline, install all optional dependencies
-(including `VBBinaryLensing`):
-```bash
-git clone https://github.com/kunalb541/BinML.git && cd BinML
-pip install -e ".[all]"
-```
-The conda environment is an alternative:
-```bash
-conda env create -f environment.yml && conda activate binml
-```
+From an existing checkout, `python -m pip install -e ".[all]"` adds the simulation,
+evaluation and plotting dependencies, including VBBinaryLensing. The broker, RMDC26
+reader and test suite have separate extras. See [development setup](CONTRIBUTING.md#development-setup)
+and the [paper build requirements](paper/README.md). The pinned [Conda environment](environment.yml)
+targets a CUDA setup.
 
 ## Classify a light curve (Python)
 
+This synthetic curve demonstrates the interface. Its prediction has no physical interpretation.
+
 ```python
+import numpy as np
 import binml
-clf = binml.Classifier()                      # BinML 1.0 (6-class), CPU, weights bundled
 
-# multi-band: {band: (time_days, magnitude)}; F146 required, colour bands optional
-r = clf.predict({"F146": (t146, m146), "F087": (t087, m087), "F213": (t213, m213)},
-                m_base_ref=22.1)              # F146 baseline magnitude (recommended)
-
-print(r)                    # <BinML NonPSPL 0.98 | microlensing 0.99 anomalous 0.98>
-r.probabilities            # {'Flat':.., 'PSPL':.., 'NonPSPL':.., 'PeriodicVar':.., ...}
-r.is_microlensing          # P(PSPL)+P(NonPSPL)
-r.is_anomalous             # P(NonPSPL) -- anomalous binary-lens score
-
-# single band (F146 only) is fine:
-r = clf.predict(t146, m146, m_base_ref=22.1)
-
-# streaming probabilities as the season is revealed
-days, probs = clf.predict_evolution({"F146": (t146, m146)}, m_base_ref=22.1)
+clf = binml.Classifier(device="cpu")
+days = np.arange(0, 72, 1 / 96)
+mags = 22.1 - 0.3 * np.exp(-0.5 * ((days - 25) / 2)**2)
+event = {"F146": (days, mags)}
+prediction = clf.predict(event, m_base_ref=22.1)
+print(prediction.label, prediction.probabilities)
+elapsed_days, scores = clf.predict_evolution(event, m_base_ref=22.1)
 ```
-Command line: `binml classify lc.csv --m-base 22.1` (`--m-base` is required; see `--estimate-baseline` for the caveated fallback). More: [`docs/usage.md`](docs/usage.md).
 
-## Train / evaluate from scratch
+For a file, run `binml classify lc.csv --m-base 22.1` with the F146 baseline
+for that event. See [usage](docs/usage.md) for multi-band inputs, batch prediction
+and how the baseline affects a chronological replay.
 
-```bash
-# one shard of simulated data (all 6 classes) -> cache -> train -> evaluate
-python -m pipeline.run_shard --shard 0 --n-shards 1 --out data/raw
-mkdir -p data/cache
-python -c "from pipeline.cache import build_cache; import glob; \
-build_cache(sorted(glob.glob('data/raw/*.h5')), 'data/cache/shard_00000.h5')"
-python -m pipeline.to_memmap --in-dir data/cache --out data/mm
-python -m pipeline.train    --cache data/mm --out runs/binml.pt --epochs 6 --device mps
-python -m pipeline.evaluate --ckpt runs/binml.pt --cache data/mm --out eval/ --device cpu  # use a disjoint test memmap for final scoring
-```
-File-by-file walkthrough: [`docs/pipeline.md`](docs/pipeline.md).
+## Train and evaluate from scratch
+
+Follow the [local walkthrough](docs/pipeline.md#local-training-and-evaluation)
+to simulate **separate training and evaluation data**, build the two caches,
+train a base checkpoint, fine-tune it and plot results. The example uses a CPU.
+The [evaluation protocol](docs/evaluation.md) explains how to choose a threshold
+on validation data and report performance on separate test rows.
 
 ## Simulating data at scale (AWS)
 
-The simulator runs at two scales from one codebase — a single shard on a laptop, or thousands
-across a transient cloud fleet — because the modules take `--bucket`/`--prefix` and write locally
-if you omit the bucket. Generation is embarrassingly parallel:
+The six-class generator writes a local file when given `--out` without a bucket.
+For distributed generation, use the shard and prefix options in
+[run_shard.py](pipeline/run_shard.py). The S3 binning and evaluation modules
+are separate from the local cache builder.
 
 - **Index-addressed shards.** One process builds one shard (an HDF5 file of a few thousand light
-  curves), with `seed = seed_base + shard * 7919`. Workers HEAD the key
-  `prefix/shard_NNNNN.h5` and skip it if present, so a Spot interruption costs at most one shard
-  within a frozen run configuration. This is **not content addressing**: the skip check does not
+  curves), with `seed = seed_base + shard * 7919`. Workers check for the key
+  `prefix/shard_NNNNN.h5` and skip it if present. That check does not
   compare source, simulator configuration, regime, or seed base. Use a new prefix for every such
   change and preserve a run manifest. Work is split by a modulo partition
   (`--worker W --workers N`).
-- **`--seed-base` makes evaluation honest.** Train/val/test used base `20260720`; a far-off base
+- **Independent seed ranges.** Train/val/test used base `20260720`; a far-off base
   (e.g. `900000000`) gives a different PCG64 stream — parameter tuples the model did not see in
   training. The full stress suite has a 4.5M same-prior subset, 8.7M events in 12 targeted regimes (all of them
   enriched pools also used in training) and 1.7M in 17 out-of-range sweeps (scored with stage 5; the released model's
@@ -197,13 +181,10 @@ if you omit the bucket. Generation is embarrassingly parallel:
 - **Binning & inference run in-region.** Raw shards are ~312 MB each (~125 GB for a full run);
   binning them to compact caches (~46 MB) and running the model *in the S3 region* means the
   light curves never leave — only the compact predictions (~30 floats/event) come back.
-- **Self-terminating fleets.** Free-tier Spot instances install deps from a code tarball, refuse
-  to start without `VBBinaryLensing` (else binary lenses silently degrade to single-lens and
-  ruin the dataset), generate → upload → shut down; a watchdog force-terminates any stragglers.
-
-The `aws/` launch scripts are account-specific infra (hard-coded bucket/region/IAM) and are kept
-out of the public tree; the `pipeline` modules underneath them are what run. See
-[`docs/pipeline.md`](docs/pipeline.md).
+- **Cloud costs.** Spot compute, data transfers and retained storage can incur
+  charges. Verify interruption recovery and resource cleanup for each run. The
+  [Roman v2 planning note](docs/aws_v2_credits_plan.md) describes a different
+  ten-class pipeline and its historical run.
 
 ## Bramhaand and the research pipelines
 
@@ -243,19 +224,15 @@ In the Rubin light curve, **Signed flux** shows which detections are brighter or
 
 **Compare observation and report times.** The [TNS candidate list](https://www.bramhaand.com/api/v1/lsst/tns/candidates?limit=10&offset=0) shows stored Rubin detections that predate receipt of a report by the Transient Name Server. A nearby position alone cannot establish identity or discovery priority. [Read the timing guide](unified_streaming_plan.md#local-tns-comparisons-in-v2410).
 
-**Run a local Roman replay** from a checkout with Python 3.10 or 3.11.
-
-```bash
-pip install -e ".[broker,onnx]"
-binml-broker serve --source synthetic --n-events 120 --bootstrap-days 32 --port 8080
-```
-
-Open [the local dashboard](http://127.0.0.1:8080/) or [Swagger UI](http://127.0.0.1:8080/docs). For Rubin scoring, supply the separately exported ONNX bundle using `BINML_LSST_ONNX_DIR`. The production worker runs separately from the web server.
+**Try the synthetic replay locally.** The [setup guide](docs/broker.md#2-run-a-local-replay)
+uses separate SQLite files and disables scheduled Rubin polling. The [integration
+example](deploy/brahmaand-integration.md) reads a Rubin object from the public API.
+For Rubin scoring locally, supply the separately exported ensemble via `BINML_LSST_ONNX_DIR`.
 
 [Broker setup and API](docs/broker.md) · [OpenAPI schema](https://www.bramhaand.com/openapi.json) · [Operations and recovery](docs/operations_security_scaling.md) · [Release history](CHANGELOG.md)
 
 ### 2. `BinML-LSST v2` (`pipeline/lsst/`) — 20-Class Continuous-Time Rubin / LSST Classifier
-Continuous-time 6-band (`ugrizy`) signed-flux Fourier Transformer (`BinMLv6LSST`, `d_model=192`, `6` heads, `5` layers, 128-D Mahalanobis bottleneck, `fp32` LogitNorm) trained on the full official **ELAsTiCC v2** corpus (`1.545M` objects across 32 SNANA models, zero-leakage SHA-256 `70/10/10/10` split):
+Continuous-time 6-band (`ugrizy`) signed-flux Fourier Transformer (`BinMLv6LSST`, `d_model=192`, `6` heads, `5` layers, 128-D Mahalanobis bottleneck, `fp32` LogitNorm) trained on the full official **ELAsTiCC v2** corpus (`1.545M` objects across 32 SNANA models, object-keyed SHA-256 `70/10/10/10` split):
 - **20-Class Taxonomy & 15-D Observation-Time Metadata:** Exact superset of the official 19-class ELAsTiCC v2 taxonomy splitting `uLens` cleanly into **`uLens-Single`** and **`uLens-Binary`** (exact probability marginalization to 19-class, 5-broad, and 2-top hierarchies), paired with strictly observation-time 15-D metadata (`(Q080 - Q020) / 1.6832` photo-z uncertainty with echo guard, Galactic `|b|, cos(l), sin(l)`, `mwebv`, explicit `has_host_offset` mask, `hostgal_snsep`, `hostgal_ddlr`, host `r` mag & `g - r` color; zero `SIM_*`/`SPECZ` leakage).
 - **3-Seed `H100:2` DDP Ensemble — All 5 Benchmarks Complete ([`results/lsst_v2/lsst_v2_ens3_eval.json`](results/lsst_v2/lsst_v2_ens3_eval.json), `21.43 MB` total opset-17 ONNX, `< 6.7e-6` logit parity vs PyTorch):**
   - **Benchmark 1 (`154,936` Untouched Test):** **20-Class Rubin-Sky `87.77%` Acc / `0.8637` F1 / `0.00123` ECE** (`94.93%` 95% Mondrian coverage, avg set `1.44`, `0` `+inf`); **Official 19-Class `88.08%` / `0.9007` F1**; **5-Broad `98.55%`**; **2-Top `99.996%`**; **Balanced Prior `0.8205` F1 / `0.2512` Bal-LL**; **JSD `2.46×`** higher on errors.
@@ -264,17 +241,20 @@ Continuous-time 6-band (`ugrizy`) signed-flux Fourier Transformer (`BinMLv6LSST`
   - **Benchmarks 4 & 5 (Zero-Shot External Transfer):** Strictly unseen `Mira` OOD **Mahalanobis AUROC `0.9544`** (`100%` flagged `> 95%`) on PLAsTiCC v1; `>175×` microlensing selectivity (`41.6–42.7%` top-1 uLens vs `0.24%` on `RRL`/`Constant`) on 1-band `r` `Zenodo-ML`. Full tables and figures in [`docs/lsst_architecture.md`](docs/lsst_architecture.md).
 - **`BinML-LSST v2.1 + FixConf`, `v3.2` Catalog Fusion & `v4` ZTF BTS Transfer ([`results/lsst_v21/lsst_v21_eval.json`](results/lsst_v21/lsst_v21_eval.json), historical evaluation):**
   - 3-seed parallel Modal A100 domain adaptation (`deploy/modal_finetune_lsst_v21.py`) mixing original `shards_v2/train` (Year-1 detection-only sparse 1–3 band + full replay), `2,515` deduplicated real Vera C. Rubin labeled alerts (`train=1,440` / `val_select=377` / `val_cal=377` / `test=321` including `41` objects with TNS labels), and `15,000` physics-simulated curves, plus an astrophysically calibrated `Rubin-Sky` prior, Stage-0 `Flat` vs `Active` detectability gate, finite-sample `FixConf` 95% Mondrian conformal calibration, and an optional pure-NumPy (`< 0.5 ms` CPU) **`v3.2` Factored Gaia DR3 (`<= 2"`) + AllWISE (`<= 3"`)** residual fusion head (`gaia_wise_fusion_v32.json`).
-  - **December 2026 evaluation sample of 12,537 Rubin alerts.** False `OOD > 95%` **`98.2% → 8.1%`**, `PISN` hallucinations **`3,354 → 1`** (`-99.97%`), while passing **`16/16`** interactive simulator presets (including Stage-0 `Flat`).
+  - **December 2026 snapshot of 12,537 Rubin alerts.** The fraction flagged above the OOD threshold fell from 98.2% to 8.1%, and PISN predictions fell from 3,354 to one. These are changes in model output. Measuring error rates requires independent labels.
   - **Historical Rubin benchmarks.** The 41 TNS objects are a subset of the 321 test objects. Their first observation dates are ordered within each class and can overlap training dates in other classes. The remaining objects use stratified splits. The original labels include ambiguous dwarf-nova examples and two SLSN-II objects mapped to SLSN-I. The historical table retains those results. See the [classification audit](experimental/rubin_audit/README.md) for stricter labels, scores by input count and the experimental fits. The live weights remain frozen.
+
+  The rows below describe successive studies. The deployed flow is the v2.1 base
+  followed by v9.1 on eligible objects. Some rows report different class counts.
 
   | Model / Stage | RealTest (`n=321`) | RealTest Macro-F1 | RealTest C95 | TNS subset (`n=41`) | ELAsTiCC (19c) | Mira OOD AUROC | Presets |
   |---|---|---|---|---|---|---|---|
-  | `BinML-LSST v2.1 + FixConf` *(photometry + 15-D meta, live)* | **69.8%** | 0.272 | **93.8%** | **46.3%** *(B5 75.6%)* | **87.5%** *(87.2% 20c)* | **0.861** | **16/16** |
-  | `+ v8-Hard21` Learned 21st `Flat/Undetectable` *(single-spike veto, live)* | 66.0% *(0% false Flat)* | 0.244 | — | — *(96.7% bogus spike catch)* | **88.05%** *(20c)* | — | **16/16** |
-  | `+ v3.2` Factored Gaia DR3 + AllWISE Fusion *(live xmatch)* | **79.1%** *(78.2% val-cal)* | **0.313** *(0.337)* | **94.4%** *(sz 3.48)* | **48.8%** *(F1 0.180)* | — *(catalog head)* | — | — |
-  | `+ v5` Cutout Morphology Fusion *(3-ch Sci/Tpl/Diff, 343 KB NumPy, live)* | **80.1%** *(ValSel 81.4%)* | 0.306 *(ValSel 0.375)* | **94.7%** *(sz 3.40)* | **48.8%** *(**F1 0.224**)* | — *(cutout head)* | — | — |
+  | `BinML-LSST v2.1 + FixConf` *(photometry + 15-D meta)* | **69.8%** | 0.272 | **93.8%** | **46.3%** *(B5 75.6%)* | **87.5%** *(87.2% 20c)* | **0.861** | **16/16** |
+  | `+ v8-Hard21` Learned 21st `Flat/Undetectable` *(single-spike veto)* | 66.0% *(0% false Flat)* | 0.244 | — | — *(96.7% bogus spike catch)* | **88.05%** *(20c)* | — | **16/16** |
+  | `+ v3.2` Factored Gaia DR3 + AllWISE Fusion *(catalog comparison)* | **79.1%** *(78.2% val-cal)* | **0.313** *(0.337)* | **94.4%** *(sz 3.48)* | **48.8%** *(F1 0.180)* | — *(catalog head)* | — | — |
+  | `+ v5` Cutout Morphology Fusion *(3-ch Sci/Tpl/Diff, 343 KB NumPy)* | **80.1%** *(ValSel 81.4%)* | 0.306 *(ValSel 0.375)* | **94.7%** *(sz 3.40)* | **48.8%** *(**F1 0.224**)* | — *(cutout head)* | — | — |
   | `+ v6` Physics Multimodal *(+ DIA ext/flux + 18 LC phys + Forced Phot / LS)* | **81.0%** *(ValSel 81.7%)* | **0.322** *(ValSel 0.376)* | **95.0%** *(sz 3.31)* | **51.2%** *(F1 0.234)* | — *(physics head)* | — | — |
-  | **`+ v9.1` Sky-Invariant Pure-Physics LightGBM** *(117-D + 6-band `diaObject` SEDs, 3.2 MB NumPy, **live**)* | **81.9%** *(ValSel **83.3%**)* | **0.333** *(ValSel **0.391**)* | **95.0%** *(sz **3.19**)* | **51.2%** | — *(physics head)* | — | — |
+  | **`+ v9.1` Sky-Invariant Pure-Physics LightGBM** *(117-D + 6-band `diaObject` SEDs, 3.2 MB NumPy)* | **81.9%** *(ValSel **83.3%**)* | **0.333** *(ValSel **0.391**)* | **95.0%** *(sz **3.19**)* | **51.2%** | — *(physics head)* | — | — |
   | `v4` ZTF BTS Transfer *(exploratory OOD/transfer)* | — | — | — | — | — | **0.914** | — |
 
 ### 3. `BinML v2.2` (`pipeline/v2/`, `v2.2.0`) — 10-Class Uncertainty-Aware Roman GBTDS Pipeline
@@ -291,7 +271,7 @@ Completed extension of the 6-class legacy benchmark to **10 Galactic Bulge time-
 |---|---|---|
 | Tag `submitted-ac-2026-08-15` (`08337ed`) | Initial *Astronomy and Computing* submission | Immutable archival tag |
 | Tag `resubmitted-ac-2026-09-15` (`fd29a01`) | Revised submission with RMDC26 & `binml-gapaware.pt` | Immutable archival tag |
-| Branch `main` *(current)* | Frozen `BinML 1.0.0` paper release + merged **Bramhaand** (`www.bramhaand.com`) live Rubin/LSST + Roman archive and synthetic replay, `BinML-LSST v1/v2` (all 5 benchmarks), and `BinML v2.2` | Science code, `paper/paper.tex`, `paper/results/`, `binml/weights/` & `pipeline/photometry.py` bit-exact since `fd29a01` |
+| Branch `main` | BinML 1.0.0, Bramhaand, Rubin classifiers and the Roman v2.2 pipeline | The paper directory differs from `fd29a01` only by the bibliography note in `paper/REVISION.md`. |
 | Tag `broker-v1.5.0-v2.1-data` (`5ccb75a`) | Verified v1.5 Lightsail broker + audited 1.44M v2.1 dataset & local SSD trainer | Historical milestone |
 | Branch `feat/roman-broker` (`2be53a4`) | Completed `BinML v2.2` 3-seed ensemble (`5.04M` corpus, `3.6M` stress test, 5-dataset Roman zero-shot) + `broker v1.5.0` | Merged into `main` via PR #1 |
 | Branch `feat/lsst-extension` | Development branch for `BinML-LSST v1/v2` + Bramhaand live broker | Merged into `main` via PR #1 (`0c99020`) |
@@ -302,15 +282,17 @@ Completed extension of the 6-class legacy benchmark to **10 Galactic Bulge time-
 binml/             pip package — frozen BinML 1.0.0 6-class inference API + paper weights
 binml/legacy/      the earlier 3-class (Flat/PSPL/Binary) model, preserved for provenance
 broker/            Bramhaand web app and ingestion worker, SQLite WAL, ONNX scorers and dashboard
-pipeline/          BinML v1 simulation, training & evaluation modules (`python -m pipeline.<mod>`)
+pipeline/          BinML v1 simulation, training & evaluation modules (start with `python -m pipeline.run_shard --help`)
 pipeline/v2/       BinML v2.2 10-class audited Roman simulator, BinMLv6 model, calibration/OOD/conformal
 pipeline/lsst/     BinML-LSST v1 (14-class PLAsTiCC) & v2 (20-class ELAsTiCC v2, 15-D meta, DDP, ONNX export)
 scripts/           training, 3.6M stress-testing, audit, local v2 evaluation & plotting utilities
 deploy/            2-stage ONNX Dockerfile, AWS Lightsail/Spot launchers, Nginx/Caddy configs, Modal H100/A100 trainers
 docs/              architecture, pipeline, evaluation, broker, LSST architecture, ops/security, scientific verification v2
 models/            local ONNX exports and manifests, supplied separately
-results/           committed evaluation artifacts (`results/v22/`, `results/lsst_v1/`)
-paper/             frozen software paper + references (unmodified vs `main`)
+results/           evaluation artifacts for v22, lsst_v1, lsst_v2 and lsst_v21
+experimental/      offline audits, paired simulations and evaluation protocols
+validation/        frozen validation code and artifacts for the paper
+paper/             manuscript, build scripts, references and revision notes
 examples/, tests/  usage examples, notebooks, and automated unit, security & invariant tests
 ```
 
@@ -381,19 +363,13 @@ examples/, tests/  usage examples, notebooks, and automated unit, security & inv
 
 ## Documentation
 
-- [Usage](docs/usage.md) · [Pipeline](docs/pipeline.md) · [Architecture](docs/architecture.md) · [Changelog](CHANGELOG.md) · [Releasing & PyPI](docs/releasing.md)
-- **[Bramhaand live Rubin alerts and Roman replay](docs/broker.md)** · **[`BinML-LSST` Architecture & `v1`/`v2` Benchmarks](docs/lsst_architecture.md)** · **[Operations, Security, Cost & Scaling](docs/operations_security_scaling.md)** · **[BinML v2.2 Scientific Verification & Literature Audit](docs/scientific_verification_v2.md)** · [System Proposal](docs/proposal.md)
-- [Evaluation](docs/evaluation.md) · [Data format](docs/data_format.md) · [Model card](docs/model_card.md) · [AWS & Training Plan](docs/aws_v2_credits_plan.md)
-- [Glossary](docs/glossary.md) · [Leakage audit](docs/leakage_audit.md) · [Legacy 3-class model](docs/legacy_3class.md)
-- Runnable example: [`examples/quickstart.py`](examples/quickstart.py)
-- Notebooks (executed, with plots; run by the test suite):
-  - [`examples/00_quickstart_synthetic.ipynb`](examples/00_quickstart_synthetic.ipynb): offline, under a minute:
-    simulate events, classify them, and plot the class probabilities as a season is revealed.
-  - [`examples/01_classify_roman_event.ipynb`](examples/01_classify_roman_event.ipynb): fetch an event from the
-    RGES-PIT RMDC26 release (GULLS simulation of the Roman bulge survey, pinned Hugging Face revision; needs network
-    access), classify it with the gap-aware checkpoint at its own threshold, plot its light curve and P(NonPSPL) as
-    the season is revealed in half-day steps, score an event that peaks between seasons, and read the population
-    numbers from the committed artifacts.
+- [Guide index](docs/README.md) · [Model card](docs/model_card.md) · [Data format](docs/data_format.md) · [Training](docs/training.md)
+- [Broker](docs/broker.md) · [Roman archive](docs/roman_archive.md) · [Rubin architecture](docs/lsst_architecture.md) · [Operations](docs/operations_security_scaling.md)
+- [Experiments](experimental/README.md) · [Changelog](CHANGELOG.md) · [Releases](docs/releasing.md)
+- [Quickstart script](examples/quickstart.py) and [synthetic notebook](examples/00_quickstart_synthetic.ipynb) run offline.
+- The [RMDC26 notebook](examples/01_classify_roman_event.ipynb) fetches simulated
+  data and uses the gap-aware checkpoint. Its network test is opt-in with
+  `BINML_NETWORK_TESTS=1`. See the [usage guide](docs/usage.md) for dependencies.
 
 ## Citing
 

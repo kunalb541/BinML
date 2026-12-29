@@ -1,16 +1,14 @@
 # Next Training Strategy For Claude Audit
 
+> **Historical plan from July 2026.** Paths, hardware assumptions and prices refer to the earlier project. For the released model see the [training walkthrough](../pipeline.md) and [legacy model history](../legacy_3class.md). For the live site use the [operations guide](../operations_security_scaling.md).
+
 Date: 2026-07-05
 
 Purpose: propose the next best microlensing training strategy after reviewing the active `binml` code, recovered results, old research guide, and thesis audit material. This is intentionally written as an audit target for Claude or another reviewer before implementation.
 
 ## Project-Root Inventory Reviewed
 
-Project root:
-
-```text
-/Users/kunalbhatia/Desktop/Research/microlensing
-```
+The original project root was a local microlensing research workspace. Its sibling directories are outside this repository.
 
 Relevant sibling material reviewed, not just `binml`:
 
@@ -32,7 +30,8 @@ Important correction from this root-level pass:
 
 - `masters-thesis/paper_assets.md` already contains a clean corrected simulation-parameter table and should be treated as a high-value source for any next paper/training writeup.
 - `masters-thesis/provenance.md` is the strongest traceability document; any new claim should copy that style.
-- `_audit/gen_figures.py` is useful but currently hardcodes `/Users/kunalbhatia/Downloads/Research/...`; if reused, update it to `/Users/kunalbhatia/Desktop/Research/...` or make it relative.
+- `_audit/gen_figures.py` used absolute paths in that workspace. Resolve those inputs relative to the research directory if revisiting the analysis.
+
 - The old `RESEARCH_GUIDE.md` contains a transformer plan and expected numbers; it is useful historically, but active code and recovered evidence supersede it.
 
 ## Executive Recommendation

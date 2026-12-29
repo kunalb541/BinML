@@ -1,8 +1,10 @@
 # BinML-LSST: 6-Band (`ugrizy`) Continuous-Time Rubin Observatory / LSST Extension
 
-> **Status:** Merged into `main` (PR #1, zero impact on frozen `BinML 1.0.0` / [arXiv:2612.04300](https://arxiv.org/abs/2612.04300) paper reproducibility firewall).
-
-For current production behavior, see the [Bramhaand guide](broker.md) and [streaming notes](../unified_streaming_plan.md). The benchmarks below describe the model versions evaluated in each study.
+Sections 1–4 describe the PLAsTiCC-based first model. Section 5 describes the
+deployed broker. Section 6 records the ELAsTiCC v2 and Rubin v2.1 evaluations.
+Benchmark counts refer to those experiments. For current coverage use the
+[status guide](operations_security_scaling.md) and [release history](../unified_streaming_plan.md).
+The [BinML paper](https://arxiv.org/abs/2612.04300) describes the separate Roman-like model.
 
 ## 1. Why LSST Needs a Continuous-Time Extension (Instead of Roman's 72-Day Dense Grid)
 
@@ -12,12 +14,12 @@ Direct inspection of `lincc-frameworks/plasticc` (`rev 3b5229ee`, `3.49M` unblin
 |---|---|---|---|
 | **Photometry Units** | Positive AB magnitudes (`F146/F087/F213`) | **Difference-imaging flux (`42.8%` DDF / `43.9%` WFD negative!)** | **Signed `asinh` (luptitude-like) flux + signed SNR** — NEVER drops or takes `log10` of negative forced-photometry baseline points |
 | **Passbands** | `3` NIR (`F146`, `F087`, `F213`) | **`6` Optical (`u, g, r, i, z, y`)** | Native 6-band embedding (`u=0..y=5`) + single-band Galactic Microlensing FLUXCAL (ZP=27.5) adapter |
-| **Cadence & Horizon** | `~10,000` dense 12.1m pts / `72 d` | **DDF `255–352` pts (med `350`), WFD `7–174` pts (med `130`) / `1,092 d`** | **Continuous-Time Multi-Scale Fourier Transformer** (`P ∈ [0.05 d, 1500 d]`, zero quantization loss from 1-hr flares to 400-d Miras!) |
+| **Cadence & Horizon** | `~10,000` dense 12.1m pts / `72 d` | **DDF `255–352` pts (med `350`), WFD `7–174` pts (med `130`) / `1,092 d`** | **Continuous-Time Multi-Scale Fourier Transformer** (`P ∈ [0.05 d, 1500 d]`, continuous observation times) |
 | **Class Balance & OOD** | `10` Galactic classes | **`14` Galactic+Extragalactic (`12,480:1` `SNIa:KN`) + `4` unseen Class-99 OOD (`991..994`)** | Single-source tempered sampling + `(T_base, b_base)` LogitNorm calibration + exact dual-mode Bayes prior shift (`PLAsTiCC` & pure-`lincc` `Rubin-Sky`) + **strict Class-99 OOD firewall** |
 
 ---
 
-## 2. Architecture, Zero-Leakage Guarantees & Dual Adversarial Audit Hardening (Breakers #6 & #7)
+## 2. First-model architecture, split design and checks
 
 1. **Taxonomy ([`classes_lsst.py`](../pipeline/lsst/classes_lsst.py)):**
    - **14 In-Taxonomy Classes (Kessler+2019, Malz+2019):** `5` Galactic (`muLens-Single`, `EB`, `Mira`, `M-dwarf`, `RRL`) + `9` Extragalactic (`TDE`, `SNII`, `SNIax`, `SNIbc`, `KN` [`w=2`], `SNIa-91bg`, `AGN`, `SNIa`, `SLSN-I` [`w=2`]).
@@ -120,84 +122,37 @@ All three trained `BinMLv6LSST` seeds were exported cleanly to opset-17 ONNX via
 - **`171194008855904310` (spectroscopically confirmed `SN 2026ajpf`, `SN Ia`, hostless `z_ph = None`, 24 obs):** `Rubin-Sky = SNIa (92%)`, `PLAsTiCC = SNIa (53%)`, `95% Conformal Set = ['SNIa']`, **`3.2 ms`** on 1 CPU thread (`"torch" not in sys.modules`).
 - **`171141218172928005` (`AT 2026alpx`, 32 obs):** `Rubin-Sky = SNIa (98%)`, `95% Conformal Set = ['SNIa']`, **`3.8 ms`** on 1 CPU thread.
 - **`313871013097505003` (`VSX = EW` eclipsing binary, longer multi-month baseline):** `Mahalanobis = 0.79` (in-distribution!), `Epistemic JSD = 0.000`, `Class-99 = False`.
-- **Honest Year-1 Commissioning Cadence Finding:** Many early Rubin commissioning/DDF streams currently span only `~3 days` with `100–130` rapid 30-second exposures (no `y` band, `0` pre-trigger baseline months) vs 3-year PLAsTiCC (`1,092 d`). On those rapid 3-day bursts, 128-D Mahalanobis honestly elevates (`2.7–4.4`) to flag the cadence domain shift while the classifier still accurately recovers hostless Type Ia supernovae. The live web inspector surfaces this Year-1 cadence notice automatically whenever `span < 14 d`.
+- **Short baselines.** The early commissioning examples covered about three
+  days, with much denser sampling than the three-year simulation. A high
+  distance from the training population can reflect cadence alone. Check
+  the actual time span, filters and uncertainty before interpreting an outlier.
 
----
+## 5. How Bramhaand serves Rubin data
 
-## 5. Co-Hosted Online Production Deployment (`www.bramhaand.com`, \$0 Extra Cost)
+The [Lightsail manifest](../deploy/lightsail-streaming.yml) separates the web
+application from a single scheduled ingestion worker. The web process uses
+`BINML_LSST_AUTO_POLL_MINUTES=0`. The worker waits 25 seconds after a cycle
+finishes. It polls ANTARES and Fink, checks recent intervals and retrieves
+older observations when scan capacity remains. The [sync code](../broker/lsst_sync.py)
+checks that capacity after the fast polls.
 
-`BinML-LSST` (auto-preferring **`BinML-LSST v2`** 20-class ELAsTiCC v2 over `v1` 14-class PLAsTiCC) runs co-hosted alongside Roman (`GBTDS/HLTDS/HLWAS/GAS`) inside the **same single \$12/mo AWS Lightsail (`small_3_0`, 2 vCPU, 2 GB RAM, 1500 MB Docker limit)** container powering **[Bramhaand](https://www.bramhaand.com)** with **zero PyTorch and zero SciPy** at runtime:
+The initial v2.1 ONNX score and Stage B v9.1 refinement have different inputs
+and can differ in freshness. A current plot, a current refinement and an
+up-to-date external catalog match are independent checks. See the
+[broker guide](broker.md) for API routes and the [operations guide](operations_security_scaling.md)
+for recovery and configuration. Preserve the existing data mount and keep one
+scheduled writer during upgrades.
 
-- **Combined Runtime Footprint:** Roman ONNX (`2.0 MB`) + 3× `BinML-LSST v2` ONNX (`21.43 MB` weights + `1.76 MB` bundle JSON) with `intra_op_num_threads=1`, `enable_cpu_mem_arena=False`, dynamic sequence trimming `L_eff = max(1, n_valid)`, and `max_batch_size=4` runs at **`~115 MiB` combined RSS** (`> 1.3 GB` free headroom inside the 1500 MB Docker limit) on 1 CPU thread.
-- **Database Isolation:** Live Rubin/LSST alerts live in `/data/lsst_broker.db` (`broker/lsst_db.py`, SQLite WAL, `2,000`-point write cap, `1 MB` zip-bomb decompression cap on `lc_blob`, `idx_lsst_n_obs` index for `sort=n_obs`), completely isolated from `/data/roman_broker.db`.
-- **Live Public Stream Endpoints (`/api/v1/lsst/*` & `/api/v1/classify/alert`):**
-  - `GET /api/v1/lsst/status` — ONNX bundle provenance (`v2` or `v1`), benchmark summary, live object counts, retrospective upstream TNS family agreement and legacy counters
-  - `GET /api/v1/lsst/alerts` & `/alerts.csv` — Dual-prior (`sky` | `balanced` | `plasticc`), Class-99 OOD, TNS, tag, search & `sort=latest_mjd|n_obs|n_alerts|top_prob|ood|jsd` filters
-  - `GET /api/v1/lsst/alerts/{dia_object_id}` & `/lightcurve` — Full 20-class (`v2`) or 14-class (`v1`) posteriors, 5-broad & 2-top marginals, 95% conformal set, 6-band `ugrizy` signed DIA photometry
-  - `GET /api/v1/lsst/snapshot/tonight-lsst.json` — `Brahmaand`-compatible live sky feed
-  - `POST /api/v1/lsst/classify/{fink,fink-api,antares,dia,upload}` & `POST /api/v1/classify/alert` — Stateless real-time classification (rate-limited by Nginx + FastAPI token bucket)
-  - `POST /api/v1/lsst/classify/fink-live/{dia_object_id}` & `POST /api/v1/lsst/classify/antares-live/{locus_id}` — Fetch & classify ANY live Vera C. Rubin object from Fink or NOIRLab ANTARES v2 on demand (`save=true` admin-guarded)
-  - `POST /api/v1/lsst/ingest/poll` — Admin-guarded live poll (`source: "antares" | "fink" | "both"`), alongside continuous background auto-backfill (`BINML_LSST_AUTO_POLL_MINUTES=15`)
-- **Verified Live Upstream Streams:** NOIRLab ANTARES v2 (`api.antares.noirlab.edu/v2`: Extragalactic `young_rubin_transients` `10,000+` loci + Galactic `rubin_galactic_vsx` `~7,300` loci & `rubin_dwarf_novae` `~197` loci, continuously backfilled via dual cursors with pure-Rubin `ant_survey == 4` filtering), plus optional on-demand Fink LSST lookup/cutout endpoints (`api.lsst.fink-portal.org`).
+## 6. ELAsTiCC v2 and Rubin v2.1 benchmarks
 
-### Updating an Existing Lightsail Instance for `www.bramhaand.com` + `BinML-LSST v2`
-Binary `.onnx` weights are intentionally excluded from git (`.gitignore`). Upload the `23 MB` exported `BinML-LSST v2` ONNX bundle (`lsst_v2_s{1,2,3}.onnx` + `lsst_v2_ens3_bundle.json`) to `/srv/roman-binml/data/lsst_v2_onnx/` and leave `BINML_LSST_ONNX_DIR` unpinned (`BINML_LSST_ONNX_DIR=`) so `resolve_default_lsst_bundle_dir()` automatically prefers `/data/lsst_v2_onnx` over `/data/lsst_v1_onnx`:
+The following studies use the stated samples and model versions. Later broker
+refinements require their own evaluation.
 
-```bash
-# 1. From your local machine: bundle the exported 3-seed LSST v2 ONNX weights (23 MB) and copy to Lightsail
-tar -czf /tmp/lsst_v2_ens3_onnx.tgz -C models/lsst_v2_onnx lsst_v2_s1.onnx lsst_v2_s2.onnx lsst_v2_s3.onnx lsst_v2_ens3_bundle.json
-scp /tmp/lsst_v2_ens3_onnx.tgz ubuntu@www.bramhaand.com:/tmp/
-
-# 2. On Lightsail: unpack into persistent /data/lsst_v2_onnx, rebuild 2-stage zero-PyTorch container, reload Nginx + TLS
-ssh ubuntu@www.bramhaand.com <<'EOF'
-set -euo pipefail
-sudo mkdir -p /srv/roman-binml/data/lsst_v2_onnx
-sudo tar -xzf /tmp/lsst_v2_ens3_onnx.tgz -C /srv/roman-binml/data/lsst_v2_onnx
-sudo chown -R 10001:10001 /srv/roman-binml/data
-rm -f /tmp/lsst_v2_ens3_onnx.tgz
-
-cd /opt/roman-binml && git fetch origin && git checkout feat/lsst-extension && git pull --ff-only
-sudo docker build -f deploy/Dockerfile -t roman-binml:v2.0 .
-
-# Preserve existing admin token (from running container or /srv/roman-binml/broker.env) BEFORE stopping container!
-if [ ! -f /srv/roman-binml/broker.env ]; then
-  EXISTING_TOK="$(sudo docker inspect roman-binml --format '{{range .Config.Env}}{{println .}}{{end}}' 2>/dev/null | grep '^BINML_ADMIN_TOKEN=' | head -n1 || true)"
-  if [ -z "$EXISTING_TOK" ]; then
-    EXISTING_TOK="BINML_ADMIN_TOKEN=$(openssl rand -hex 32)"
-  fi
-  printf '%s\n' "$EXISTING_TOK" | sudo tee /srv/roman-binml/broker.env >/dev/null
-  sudo chmod 600 /srv/roman-binml/broker.env
-fi
-
-sudo docker rm -f roman-binml || true
-sudo docker run -d --name roman-binml --restart unless-stopped --memory 1500m \
-  -p 127.0.0.1:8080:8080 \
-  -v /srv/roman-binml/data:/data \
-  --env-file /srv/roman-binml/broker.env \
-  -e BINML_BROKER_MODE=replay \
-  -e BINML_BROKER_REPLAY_SOURCE=synthetic \
-  -e BINML_BROKER_REPLAY_N=120 \
-  -e BINML_BROKER_PUBLIC_URL=https://www.bramhaand.com \
-  -e BINML_BROKER_CORS="https://www.bramhaand.com,https://bramhaand.com,https://roman.bramhaand.com,https://kunalb541.github.io" \
-  -e BINML_TRUSTED_PROXY_IPS="127.0.0.1,::1,172.16.0.0/12" \
-  -e BINML_LSST_DB=/data/lsst_broker.db \
-  -e BINML_LSST_ONNX_DIR= \
-  -e BINML_LSST_AUTO_POLL_MINUTES=15 \
-  roman-binml:v2.0
-
-sudo cp deploy/nginx-roman.bramhaand.com.conf /etc/nginx/sites-available/bramhaand.com
-sudo ln -sf /etc/nginx/sites-available/bramhaand.com /etc/nginx/sites-enabled/bramhaand.com
-sudo rm -f /etc/nginx/sites-enabled/roman-binml /etc/nginx/sites-enabled/default
-sudo nginx -t && sudo systemctl reload nginx
-sudo certbot --nginx -d www.bramhaand.com -d bramhaand.com
-EOF
-```
-
----
-
-## 6. `BinML-LSST v2` (ELAsTiCC v2 20-Class, `1.545M` Objects, NOIRLab ANTARES v2 + Fink Live Production)
-
-While Sections 1–4 record the complete `v1` PLAsTiCC 14-class benchmark for provenance, production inference on **`www.bramhaand.com`** now runs **`BinML-LSST v2`** — upgraded to the modern official **LSST DESC ELAsTiCC v2** dataset (`ELASTICC2_TRAINING_SAMPLE_2`, `32` SNANA models, **`1.545M`** 6-band `ugrizy` objects), a **20-class taxonomy** with native `uLens-Single` vs `uLens-Binary` separation, **15-D observation-time metadata**, Year-1 Rubin cadence/partial-band augmentations, and live **NOIRLab ANTARES v2 + Fink** ingestion.
+The original v2 study used a 20-class taxonomy and about 1.545 million simulated objects.
+In the later v2.1 evaluation, the 41 TNS objects belong to the 321-object test set.
+Date ordering within each class allows overlap with training dates in other classes.
+The 12,537-object snapshot measures changes in predictions and flags. The absence
+of verified labels for the whole snapshot prevents estimating its error rate.
 
 ### 6.1 20-Class ELAsTiCC v2 Taxonomy & Hierarchical Marginalization ([`classes_lsst_v2.py`](../pipeline/lsst/classes_lsst_v2.py))
 `BinML-LSST v2` is an exact 1-to-1 superset of the official 19-class ELAsTiCC v2 taxonomy (`elasticc2_gentypeofclassid.csv`), splitting `uLens` (`2235`) cleanly into **`uLens-Single`** (`gentype = 87, 88`: PyLIMA + GenLens) and **`uLens-Binary`** (`gentype = 89`: binary/planetary caustic microlensing). Summing `P(uLens-Single) + P(uLens-Binary) = P(uLens)` (`merge_probs_20_to_official19`) recovers the exact official 19-class benchmark for apples-to-apples comparison with community brokers, while `merge_probs_20_to_broad5` and `merge_probs_20_to_top2` marginalize coherently to Level-2 and Level-1 categories:
@@ -210,7 +165,7 @@ While Sections 1–4 record the complete `v1` PLAsTiCC 14-class benchmark for pr
 | **Recurring** | **`Periodic` (4)** | `Cepheid`, `RRL`, `Delta-Scuti`, `EB` |
 | **Recurring** | **`AGN` (1)** | `AGN` (`CLAGN`) |
 
-All 32 NERSC model directories are ingested and tokenized by `build_all_elasticc2_shards` ([`deploy/modal_train_lsst_v2.py`](../deploy/modal_train_lsst_v2.py)), filtering saturated `PHOTFLAG & 1024` / `FLUXCALERR >= 1e7` sentinels and partitioning strictly via deterministic SHA-256 hash on globally unique `f"{model_dir}:{snid}"` into a zero-leakage **`70 / 10 / 10 / 10`** (`train / val_select / val_cal / test`) split.
+All 32 NERSC model directories are ingested and tokenized by `build_all_elasticc2_shards` ([`deploy/modal_train_lsst_v2.py`](../deploy/modal_train_lsst_v2.py)), filtering saturated `PHOTFLAG & 1024` / `FLUXCALERR >= 1e7` sentinels and partitioning strictly via deterministic SHA-256 hash on globally unique `f"{model_dir}:{snid}"` into an object-keyed **`70 / 10 / 10 / 10`** (`train / val_select / val_cal / test`) split.
 
 ### 6.2 Strictly Observation-Time 15-D Metadata & Live Broker Adapters ([`features_lsst_v2.py`](../pipeline/lsst/features_lsst_v2.py))
 `BinML-LSST v2` replaces `v1`'s 8-D PLAsTiCC metadata with a strictly observation-time **15-D vector (`META_DIM_LSST_V2 = 15`, zero `SIM_*`/`SPECZ` leakage)** hardened by Breakers #10–#12:
@@ -285,22 +240,35 @@ All five benchmarks and per-seed ONNX parity checks below are strictly reproduci
 ### 6.5 `BinML-LSST v2.1` Real Vera C. Rubin Domain Adaptation & Stage-0 Hierarchical `Flat` Gate ([`modal_finetune_lsst_v21.py`](../deploy/modal_finetune_lsst_v21.py), [`lsst_v21_eval.json`](../results/lsst_v21/lsst_v21_eval.json))
 Auditing `12,537` live Vera C. Rubin alerts in `/data/lsst_broker.db` revealed that `99.0%` of early live ANTARES Rubin alerts are **detection-only (`has_forced_sources = 1.0%`)**, with median `5` observations (`73.6%` in 1–2 bands) and `8.5%` photo-z coverage. Because zero-shot `v2` trained on multi-season forced-photometry ELAsTiCC v2 and used ELAsTiCC's synthetic file counts (`PISN 5.88%`, `SLSN-I 6.10%`, `TDE 6.11%`) as `sky_prior`, `98.2%` of live Rubin alerts flagged `OOD > 95%` and `27%` (`3,354`) hallucinated `PISN`.
 
-**`BinML-LSST v2.1`** resolves this domain shift via zero-leakage 3-seed fine-tuning on **3× parallel Modal A100 GPUs** (`deploy/modal_finetune_lsst_v21.py`):
+**`BinML-LSST v2.1`** addressed this domain shift with three fine-tuning seeds on **3× parallel Modal A100 GPUs** (`deploy/modal_finetune_lsst_v21.py`):
 - **Training Mix (Zero Overlap with `val_select`, `val_cal`, or `test`):** Replays ELAsTiCC v2 strictly from original `shards_v2/train` (`34%` Year-1 detection-only sparse 1–3 band live-metadata aug + `22%` full 6-band aug), mixed with **`31%` Real Vera C. Rubin labeled alerts** (`train = 1,440`, fetched from live DB + ANTARES v2 `tns_public_objects`, `milliquas`, `vsx`, `dwarf_nova_outburst`, strictly deduplicated and temporally split oldest→newest so `real_test` holds strictly future spectroscopic TNS supernovae!) and **`13%` randomized multi-season + single-season physics-simulated Rubin curves** (`15,000` curves, `scripts/generate_sim_v21_corpus.py`).
 - **Astrophysical `Rubin-Sky` Prior & Real-Rubin OOD Recalibration:** Replaces ELAsTiCC file-count ratios with an astrophysically calibrated `Rubin-Sky` prior (`SNIa 22%`, `SNII 22%`, `AGN 16%`, `RRL 9.5%`, `EB 9.5%`, `SNIbc 8%`, `Dwarf-Nova 2%`, `SLSN-I 0.35%`, `TDE 0.25%`, `KN 0.03%`, `PISN 0.01%`) and recalibrates 128-D Mahalanobis thresholds (`60%` `real_val_cal` + `30%` Year-1 det-only `val_cal` + `10%` full `val_cal`) and finite 95% Mondrian conformal sets (`0` `+inf` quantiles across all 20 classes; ensemble ECE `0.0044`, opset-17 ONNX parity `<= 8.1e-6`).
-- **Stage-0 Hierarchical Detectability Gate (`Flat` vs `Active`):** `assess_lsst_detectability` ([`features_lsst_v2.py`](../pipeline/lsst/features_lsst_v2.py)) evaluates per-epoch SNR and $\chi^2_\nu$ before invoking the 20-class neural posteriors; constant/quiescent curves with zero `>= 5σ` variability emit **`Flat — Needs more data points`** showing strictly **`P(Flat)` vs `P(Active)`** (suppressing 20-class transient probabilities and false OOD badges), while active transients (including short 3-epoch SN II-P plateaus) pass straight through the 20-class ensemble.
+- **Detectability and display.** The [base feature code](../pipeline/lsst/features_lsst_v2.py)
+  checks signal-to-noise and variability. The current dashboard also displays Flat
+  for at most three valid model inputs, even if a stored score exists. Flat in
+  this case indicates that classification is deferred.
 
 | `BinML-LSST v2` (Zero-Shot) vs `v2.1` (Real-Rubin Fine-Tuned) — Verified Benchmarks | `v2` Before | `v2.1` After | Delta |
 |---|---:|---:|---:|
 | **Untouched Real Vera C. Rubin Test (`n = 321`) — 20-Class Acc / 5-Broad Acc** | `41.74%` / `73.52%` | **`69.78%`** / **`90.65%`** | **`+28.0 pts`** / **`+17.1 pts`** |
-| **Untouched Real Vera C. Rubin Test (`n = 321`) — False `OOD > 95%` Rate** | `99.4%` | **`4.4%`** | **On 5% target** |
-| **Strictly Future Real TNS Transients (`n = 41`) — 20-Class / 5-Broad Acc** | `12.20%` / `41.46%` | **`46.34%`** / **`75.61%`** | **`3.8×`** / **`+34.1 pts`** |
-| **All `12,537` Live Rubin Alerts (`bramhaand.com`) — `OOD > 95%` Rate** | `98.2%` | **`8.1%`** | **`-90.1 pts`** |
-| **All `12,537` Live Rubin Alerts — `PISN` / `SLSN-I` Hallucinations** | `3,354` / `1,899` | **`1`** / **`44`** | **`-99.97%`** `PISN` |
-| **Untouched ELAsTiCC v2 Test (`154,936`) — 20-Class / 19-Off / 5-Broad / 2-Top** | `87.77%` / `88.08%` / `98.55%` / `99.996%` | **`87.19%`** / **`87.50%`** / **`98.41%`** / **`99.990%`** | Zero forgetting |
-| **Strictly Unseen PLAsTiCC `Mira` OOD (`n = 36`) — Mahalanobis ROC-AUC / `>95%`** | `0.9544` / `100%` | **`0.8606`** / **`86.1%`** | Anomaly OOD intact |
-| **All 16 Interactive LSST Simulator Presets (`seed = 42`, incl. `Flat` Stage-0)** | — | **`16 / 16` (`100%`)** | Perfect in Sky & Balanced |
+| **Rubin test (`n = 321`) — `OOD > 95%` flag rate** | `99.4%` | **`4.4%`** | **On 5% target** |
+| **TNS subset selected by date within each class (`n = 41`) — 20-Class / 5-Broad Acc** | `12.20%` / `41.46%` | **`46.34%`** / **`75.61%`** | **`3.8×`** / **`+34.1 pts`** |
+| **Original `12,537`-object Rubin sample (`bramhaand.com`) — `OOD > 95%` Rate** | `98.2%` | **`8.1%`** | **`-90.1 pts`** |
+| **Original `12,537`-object Rubin sample — `PISN` / `SLSN-I` predictions** | `3,354` / `1,899` | **`1`** / **`44`** | **`-99.97%`** `PISN` |
+| **Untouched ELAsTiCC v2 Test (`154,936`) — 20-Class / 19-Off / 5-Broad / 2-Top** | `87.77%` / `88.08%` / `98.55%` / `99.996%` | **`87.19%`** / **`87.50%`** / **`98.41%`** / **`99.990%`** | 20-class accuracy fell 0.58 percentage points |
+| **Strictly Unseen PLAsTiCC `Mira` OOD (`n = 36`) — Mahalanobis ROC-AUC / `>95%`** | `0.9544` / `100%` | **`0.8606`** / **`86.1%`** | ROC-AUC fell by 0.0938 |
+| **All 16 Interactive LSST Simulator Presets (`seed = 42`, incl. `Flat` Stage-0)** | — | **`16 / 16` (`100%`)** | Single-seed preset check |
 
-### 6.6 Live NOIRLab ANTARES v2 Continuous Production Pipeline ([`antares_lsst.py`](../broker/ingest/antares_lsst.py), [`lsst_db.py`](../broker/lsst_db.py))
-- **NOIRLab ANTARES v2 Extragalactic + Galactic Streams (`broker/ingest/antares_lsst.py`):** Queries `https://api.antares.noirlab.edu/v2` with zero login across `young_rubin_transients` (`10,000+` live Extragalactic Rubin transients), `rubin_galactic_vsx` (`~7,300` live Rubin/VSX Galactic variables), and `rubin_dwarf_novae` (`~197` live Rubin dwarf novae), strictly filtering multi-survey loci to pure Rubin/LSST observations (`ant_survey == 4`, never mixing historical ZTF epochs). Filters `glint_trail`, `pixelFlags_offimage`, and `pixelFlags_saturated` epochs, converts `psfFlux` (`nJy`) → `FLUXCAL`, and pulls `/v2/loci/{locus_id}/catalog-matches` (`sdss_gals`, `legacy`, `glade`, `ned`, `milliquas`, `gaia_dr3_variability`, `vsx`, `tns` with `-9999` sentinel fallback) to populate all **15 `BinML-LSST v2` metadata features**.
-- **Non-Destructive DB Merge, Per-Epoch Cutouts & `v4.4` Obsidian UI (`broker/lsst_db.py`, `broker/lsst_api.py`, `broker/web/`):** Upserts into `/data/lsst_broker.db` keyed by canonical Rubin `diaObjectId`, preserving whichever record carries richer light-curve coverage while coalescing photo-z, TNS/SIMBAD/VSX/Gaia metadata, and `ANTARES:<locus_id>` links. Continuous background polling (`BINML_LSST_AUTO_POLL_MINUTES=15`) maintains `12,500+` live Rubin alerts, all rescored cleanly via `scripts/rescore_lsst_db_onnx.py` whenever a new ONNX bundle ships. The **`v4.4` Obsidian UI** includes clickable per-epoch **`Science | Template | Difference`** Rubin cutouts (`GET /api/v1/lsst/alerts/{oid}/cutout?dia_source_id=...`), an in-flow **All-20 + `Flat` Transient Class Legend** with 1-click stream filtering and matching Sky Map legend strip, direct ANTARES MJD light curves (`From ANTARES` + seasonal-gap shading + icon-only `?refresh=1`), Galactic/Extragalactic filtering, unified ID/TNS/RA-Dec lookup, and the **16-preset** multi-season + Stage-0 `Flat` LSST simulator.
+### 6.6 Interpreting the production history
+
+The [ANTARES adapter](../broker/ingest/antares_lsst.py) reads Rubin observations
+from loci that may contain other surveys. The [store](../broker/lsst_db.py)
+retains history by Rubin object ID. Read the difference flux with its sign.
+A negative detection can indicate a source fainter than its template.
+
+The inspector can display more measurements than the 384 individual inputs
+in the base model sequence. All valid measurements in the supplied history
+contribute to filter summaries. The [replay](operations_security_scaling.md#rubin-replay-backfill)
+uses distinct observing times and can reuse previously computed pages. Its
+scores are retrospective. Neither the replay nor a catalog association
+establishes when the broker first identified a transient.
