@@ -68,12 +68,14 @@ def score(tokens) -> dict:
     return out
 
 
-def later(F, t, band, d, e, before, days) -> dict:
-    """The fit of the first `days[0]`, plus the number of points and the misfit of the lens at every later look."""
+def later(F, t, band, d, e, reference, days) -> dict:
+    """The fit of the first `days[0]`, plus the number of points and the misfit of the lens at every later look.
+
+    `reference(k)` gives the flux of the reference image from the points `k` of that look, so no look sees later data."""
     out = {}
     for limit in days:
         k = t <= t[0] + limit
-        f = F.fit(t[k], band[k], d[k], e[k], before)
+        f = F.fit(t[k], band[k], d[k], e[k], reference(k))
         out.update(f if limit == days[0] else {f"{name}_{limit}": f[name] for name in ("n", "bands", "lens", "constant", "line", "outburst")})
     return out
 
@@ -102,7 +104,7 @@ def simulated(job, days: tuple = (30,)) -> list:
         rng.bit_generator.state = state
         curve = plain(p, flux, rng, **k)
         if curve is not None:
-            seen[curve[0].tobytes()] = before
+            seen[id(curve)] = curve, before  # two objects of one pointing can share all their dates
         return curve
     S.observe = observe
     try:
@@ -117,11 +119,11 @@ def simulated(job, days: tuple = (30,)) -> list:
         return []
     tokens = [M.encode(early(curve), 0.0) for _, curve, _ in rows]
     z, out = score(tokens), []
-    for k, (name, (t, band, d, e, _), info) in enumerate(rows):
-        before = seen[t.tobytes()]
+    for k, (name, curve, info) in enumerate(rows):
+        (t, band, d, e, _), before = curve, seen[id(curve)][1]
         if label not in GALACTIC_OR_AGN:
             before = before + hosts[rng.integers(len(hosts))]
-        f = later(F, t, np.array([S.BANDS.index(b) for b in band]), d, e, before, days)
+        f = later(F, t, np.array([S.BANDS.index(b) for b in band]), d, e, lambda _k: before, days)
         out.append(dict(kind=name, patch=names[info["pointing"]], base=float(z["base"][k]), full=float(z["full"][k]),
                         true_t_e=info.get("t_e"), true_u_0=info.get("u0"), **f))
     return out
@@ -144,8 +146,11 @@ def observed(part: int, parts: int, days: tuple = (30,), table: str = "real_cut.
         first = t <= t[0] + days[0]
         tokens.append(tokenize_lsst_lightcurve(t[first], b[first], v[first], e[first], detected=np.ones(first.sum(), bool), meta_vec=np.zeros(15, np.float32)))
         k = np.array(["ugrizy".index(x) for x in b])
-        before = np.array([np.median(g.templateFlux.to_numpy()[k == j]) if (k == j).any() else np.nan for j in range(6)])
-        fits.append(dict(id=o, **later(F, t, k, g.psfFlux.to_numpy(), g.psfFluxErr.to_numpy(), before, days)))
+        template = g.templateFlux.to_numpy()
+
+        def reference(seen):
+            return np.array([np.median(template[seen & (k == j)]) if (seen & (k == j)).any() else np.nan for j in range(6)])
+        fits.append(dict(id=o, **later(F, t, k, g.psfFlux.to_numpy(), g.psfFluxErr.to_numpy(), reference, days)))
     z = score(tokens)
     return [dict(f, base=float(a), full=float(b)) for f, a, b in zip(fits, z["base"], z["full"])]
 
