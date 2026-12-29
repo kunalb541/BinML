@@ -1,5 +1,7 @@
 # Deploying BinML on Roman survey data: an experimental plan
 
+> **Historical deployment study, September 2026.** The costs and schedules below are planning estimates. For current behavior, see the [Roman commissioning archive](../../docs/roman_archive.md) and the [broker guide](../../docs/broker.md).
+
 > **Experimental, for fun, 2026-09-12.** Not part of the paper, not validated on real data, and not an official
 > Roman, IPAC, STScI or RGES-PIT product or plan. Facts are linked to their sources as of this date; everything
 > labelled *estimate* is our arithmetic. BinML has only ever been tested on simulations.

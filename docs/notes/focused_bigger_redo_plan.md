@@ -1,5 +1,7 @@
 # Focused Bigger Redo Plan
 
+> **Historical plan from July 2026.** Paths, hardware assumptions and prices refer to the earlier project. For the released model see the [training walkthrough](../pipeline.md) and [legacy model history](../legacy_3class.md). For the live site use the [operations guide](../operations_security_scaling.md).
+
 Date: 2026-07-05
 
 Context: the useful trained checkpoints are gone, so the project needs a retrain anyway. Since the redo cost is unavoidable, the next run should be larger and cleaner than the old 600k-per-prior setup, but it must not repeat the old dense-storage design.

@@ -1,5 +1,7 @@
 # Claude Audit Response
 
+> **Historical plan from July 2026.** Paths, hardware assumptions and prices refer to the earlier project. For the released model see the [training walkthrough](../pipeline.md) and [legacy model history](../legacy_3class.md). For the live site use the [operations guide](../operations_security_scaling.md).
+
 Date: 2026-07-05
 
 Audit of the three GPT-authored planning docs against the **actual** `binml/code` source
@@ -8,9 +10,9 @@ by reading the source, with line references.
 
 Docs audited:
 
-- `docs/next_training_strategy_for_audit.md`
-- `docs/focused_bigger_redo_plan.md`
-- `docs/aws_cpu_gpu_scale_plan.md`
+- [next_training_strategy_for_audit.md](next_training_strategy_for_audit.md)
+- [focused_bigger_redo_plan.md](focused_bigger_redo_plan.md)
+- [aws_cpu_gpu_scale_plan.md](aws_cpu_gpu_scale_plan.md)
 
 ## Verdict Summary
 

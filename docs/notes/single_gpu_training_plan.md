@@ -1,5 +1,7 @@
 # Single-GPU Training + Free-GPU Deployment Plan
 
+> **Historical plan from July 2026.** Paths, hardware assumptions and prices refer to the earlier project. For the released model see the [training walkthrough](../pipeline.md) and [legacy model history](../legacy_3class.md). For the live site use the [operations guide](../operations_security_scaling.md).
+
 Date: 2026-07-05. Produced by a verified multi-agent audit of `code/train.py` / `code/model.py`
 (all line refs checked against the actual code) plus current-terms free-GPU research. See also
 [claude_audit_response.md](claude_audit_response.md).

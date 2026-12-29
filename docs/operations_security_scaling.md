@@ -1,6 +1,15 @@
 # Operations, Security, Cost Ledger & Scaling Guide (`Bramhaand` · Rubin/LSST + Roman)
 
-The [Bramhaand dashboard](https://www.bramhaand.com) serves live Rubin alerts and a [Roman commissioning archive](roman_archive.md). The separate replay API serves 120 synthetic events. This runbook describes **broker v2.47.5 and dashboard v5.22.0 on 27 December 2026**. See the [streaming plan](../unified_streaming_plan.md) for the incident record, image validation and release history.
+The [Bramhaand dashboard](https://www.bramhaand.com) serves live Rubin alerts and a [Roman commissioning archive](roman_archive.md). The separate replay API serves 120 synthetic events. This runbook describes **broker v2.47.6 and dashboard v5.22.0 on 27 December 2026**. See the [streaming plan](../unified_streaming_plan.md) for the incident record, image validation and release history.
+
+## What the counters answer
+
+| Question | Evidence |
+| --- | --- |
+| Did new data reach the worker? | Compare successive `alerts.last_sync_cycle` timestamps, feed results and errors. A recent health response alone cannot answer this. |
+| Are older intervals still being scanned? | Check `alerts.backfill_audit`, outstanding recovery and the effective object limit. A poll can succeed while interval scans wait. |
+| Did the current model refine this object? | Check score provenance and `alerts.enrichment`. A fallback score can exist while a refinement is deferred. |
+| Is the full probability plot ready? | Check the [replay queue](#rubin-replay-backfill) or the returned epoch count for that object. Public status has no global count of completed plots. |
 
 ## Experimental Rubin check
 
@@ -22,7 +31,7 @@ df -h /srv/roman-binml/data
 
 | Signal | Interpretation and action |
 |---|---|
-| Release | Compare `broker_version` in health, readiness and status responses with `info.version` in `/openapi.json`. Expect `2.47.5` and image `roman-binml:v2.47.5` on both containers. |
+| Release | Compare `broker_version` in health, readiness and status responses with `info.version` in `/openapi.json`. Expect `2.47.6` and image `roman-binml:v2.47.6` on both containers. |
 | `/ready` and `online` | Readiness covers the web app and Roman database. Rubin `online` indicates that the scorer loaded. Check `load_error` and the shared model mount if it is false. |
 | `alerts.last_poll_utc` | The dashboard uses this timestamp for the last Rubin check. A recent poll can occur while a scheduled cycle is still running. |
 | `alerts.last_sync_cycle` | Compare `finished_utc`, `elapsed_seconds` and `errors` across cycles. The worker touches `/tmp/binml-lsst-cycle` after a completed cycle, even if a source failed. The worker health check allows 10 minutes for startup and checks for a completion within 15 minutes. For stale cycles inspect `docker logs --since 15m --tail 100 roman-binml-ingestor`. |
@@ -64,7 +73,7 @@ A previous connection leak exhausted file descriptors and filled the disk with r
 
 Version 2.43.2 adds a nullable `base_score_json` column to `lsst_alerts`. Start the web process first so it can complete this additive migration before the worker opens the database. Preserve the column and database when rolling back. Older software ignores this column and cannot keep the base scores current. Recheck any records written by an older worker before resuming refinement. Avoid bulk rescoring the live database from rounded curves. Keep the original scoring metadata and a verified backup.
 
-The host runs Docker directly. [Lightsail Compose settings](../deploy/lightsail-streaming.yml) describe the deployed layout. Both containers use `roman-binml:v2.47.5` and the existing `/srv/roman-binml/data:/data` mount. The generic Compose file uses a different volume.
+The host runs Docker directly. [Lightsail Compose settings](../deploy/lightsail-streaming.yml) describe the deployed layout. Both containers use `roman-binml:v2.47.6` and the existing `/srv/roman-binml/data:/data` mount. The generic Compose file uses a different volume.
 
 1. Verify the database backups and record the active image, mount and worker scan positions. Stop the worker before the web app. Preserve the data mount.
 2. Recreate the web app with the selected image, the original admin environment file, polling disabled and port `127.0.0.1:8080`. For rollback use the prior image and its matching configuration. Check readiness and the Rubin model.
@@ -88,9 +97,11 @@ The broker runs in Northern Virginia (`us-east-1`). The original planning figure
 
 ---
 
-## 2. Security & Production Hardening Checklist (Breaker #12 Verified)
+## 2. Application controls and deployment checks
 
-To withstand public community traffic and automated scanners on `https://www.bramhaand.com` without exhausting a 2 vCPU / 2 GB Lightsail host, protections are enforced across **four layers**:
+The application enforces request and workload limits. Proxy settings, edge services
+and host policies depend on the deployment. Verify them independently before
+describing the running service.
 
 Rubin replay uses the shared two-slot compute semaphore. A progressive page can borrow the second slot only if available, and returns slots between groups of up to eight epochs after the two preview pages. A focused request uses the same rate limiter and one original model batch. The process-local cache holds at most 512 pages and 12 MiB of encoded replay payloads. Pages expire after 30 minutes. A separate in-memory cache retains up to 24,000 prefix scores or 16 MiB of encoded values for up to 12 hours. The key covers object identity, encoded metadata, every normalized measurement through that epoch and the batch dimensions. Each loaded scorer has its own cache. A change to a measurement invalidates reuse from its epoch forward. These two memory caches clear on restart.
 
@@ -125,7 +136,16 @@ Inspect progress on the web host without opening a public diagnostics panel.
 docker exec roman-binml python -m broker.replay_queue
 ```
 
-`total` counts records in the scan. `ready` counts complete histories including those whose public display is deferred. `ready_epochs` counts their distinct times. `partial` is a subset of pending work. `empty` means no usable points and `retry` means another attempt is due later. States with zero records can be absent. Compare repeated samples and `last_scan_unix` with the latest ingestion cycle. A new or repaired object can take a scan to enter the queue. The API always checks current inputs before serving a saved result.
+Read `states.ready`, `states.pending`, `states.retry` and `states.empty` inside the
+`states` object. A missing state has zero records. `states.ready` includes complete
+histories whose public class is deferred. `states.empty` means no usable input.
+`states.retry` means another attempt is scheduled.
+
+At the top level, `total` counts jobs in this archive, `ready_epochs` counts the
+distinct times in ready histories and `partial` counts jobs whose saved page is
+greater than zero. A partial job is already included in the totals. Compare
+`last_scan_unix` with the ingestion cycle time. A new or repaired object can take
+a scan to enter the queue. The API checks current inputs before serving a saved result.
 
 The derived SQLite file is `rubin-replay-v2/plots.sqlite` under the cache directory. Each record holds at most 1 MiB compressed and 4 MiB decoded. The archive has no count-based eviction or time limit. Each complete plot is independent of TNS reports. Set the prewarm flag to `0` to stop the consumer while retaining saved results. To verify a prepared plot, request `?progressive=true&defer_timeline=true` and confirm that the point count equals `total_epochs` and `next_page` is null.
 
@@ -145,7 +165,7 @@ The derived SQLite file is `rubin-replay-v2/plots.sqlite` under the cache direct
 - **CSV Formula Injection & Atom XML Hardening:**
   - All string cells in `/api/v1/alerts.csv`, `/api/v1/vetting/export.csv`, and `/api/v1/lsst/alerts.csv` neutralize leading `=`, `+`, `-`, `@`, `\t`, `\r`, `\n` formula characters while preserving real numbers. Atom XML strips illegal control bytes and URL-encodes `oid`.
 - **Isolated Compute Concurrency & Non-Blocking Background Polling:**
-  - `asyncio.Semaphore(2)` caps concurrent CPU classification/simulation work so uploads never starve the 2-vCPU event loop.
+  - `asyncio.Semaphore(2)` caps concurrent CPU classification/simulation work to limit contention on the 2-vCPU event loop.
   - The scheduled worker runs separately from the web app. A web-process lock coalesces interactive refresh requests. The lock applies within that process only.
 - **Admin Bearer Auth (`BINML_ADMIN_TOKEN`):**
   - Constant-time `hmac.compare_digest` guards `/api/v1/alerts/{oid}/vetting`, `/api/v1/replay/*`, `/api/v1/simulate/inject`, live-mode `/xmatch`, `?force=true` on `/xmatch`, `/api/v1/lsst/ingest/poll`, and `save=true` on `/api/v1/classify/roman`, `/api/v1/classify/alert`, `/api/v1/lsst/classify/fink-live/*`, and `/api/v1/lsst/classify/antares-live/*`.
@@ -154,7 +174,7 @@ The derived SQLite file is `rubin-replay-v2/plots.sqlite` under the cache direct
 - **CORS, CDN Cache Headers & Readiness Probe:**
   - `BINML_BROKER_CORS="https://www.bramhaand.com,https://bramhaand.com,https://roman.bramhaand.com,https://kunalb541.github.io"`.
   - Read-only aggregate feeds (`/api/v1/skymap`, `/api/v1/feeds/alerts.atom`, `/api/v1/snapshot/tonight-roman.json`, `/api/v1/simulate/presets`, `/api/v1/lsst/snapshot/tonight-lsst.json`) emit `Cache-Control: public, max-age=30`.
-  - `GET /api/v1/ready` returns HTTP **`503`** when DB health fails or free disk drops below `0.5 GB`.
+  - `GET /api/v1/ready` returns HTTP **`503`** when DB health fails or the rounded free space is at most `0.50 GiB`.
 - **SQL Injection, WAL & Zip-Bomb Hygiene (Both DBs):**
   - 100% parameterized SQLite queries (`?` placeholders) across both `/data/roman_broker.db` and `/data/lsst_broker.db`.
   - Lock-serialized write connection + thread-local `?mode=ro` read connections (`cache_size = -2000` = 2 MB/thread), `PRAGMA journal_size_limit = 64 MB`, `2,000`-point write cap (`MAX_STORED_PHOTOMETRY_POINTS`) on `lsst_broker.db`, and `1 MB` zip-bomb decompression cap on `lc_blob` in both databases.
@@ -167,35 +187,30 @@ The derived SQLite file is `rubin-replay-v2/plots.sqlite` under the cache direct
   `^/api/v1/(replay/|simulate/(preview|periodogram|inject)|classify/|lsst/(classify/|ingest/|alerts\.csv)|alerts\.csv|vetting/export\.csv|alerts/[^/]+/(xmatch|vetting|periodogram))`
   When proxied behind Cloudflare, configure `set_real_ip_from` (Cloudflare CIDRs) + `real_ip_header CF-Connecting-IP;` so visitors sharing a PoP do not share one rate-limit bucket.
 
-### Layer 3 — Cloudflare Free Edge (Recommended Before Major Launch Spikes — \$0/mo)
-Put `www.bramhaand.com` behind Cloudflare DNS Proxy (orange cloud):
-1. **DDoS & Bot Protection:** Automatic L3/L4/L7 DDoS absorption + Free Bot Fight Mode.
-2. **Origin IP Privacy + Firewall Lockdown (Required together!):** Allocate a fresh Lightsail Static IP if previously exposed publicly, point Cloudflare DNS to it, and restrict Lightsail ports `80/443` strictly to published Cloudflare IP ranges (`https://www.cloudflare.com/ips/`).
-3. **Edge Caching for Reddit/Slack Spikes:** Cache `/static/*` (1 day) and `/api/v1/skymap`, `/api/v1/alerts`, `/api/v1/lsst/alerts`, `/api/v1/feeds/alerts.atom` (30–60 s) so 10,000 visitors hit Lightsail only ~1–2 times per minute — preventing burstable Lightsail CPU credit exhaustion.
+### Layer 3. Optional edge services
 
-### Layer 4 — AWS Lightsail Host & Backup Hygiene
-Current Lightsail firewall ports on `roman-binml-broker`: `80/tcp`, `443/tcp`, `22/tcp`.
-1. **Restrict SSH (`22/tcp`):** In Lightsail Networking, lock port `22` to your IP only (or remove `0.0.0.0/0` and use AWS Lightsail browser SSH when traveling).
-2. **Disable SSH Password Login & Install `fail2ban`:**
-   ```bash
-   sudo sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
-   sudo systemctl reload ssh
-   sudo apt-get update && sudo apt-get install -y fail2ban unattended-upgrades
-   sudo systemctl enable --now fail2ban unattended-upgrades
-   ```
-3. **Zero AWS Credentials on the Web Server:** Never place AWS root keys or `~/.aws/credentials` on `roman-binml-broker`. Live ANTARES/Fink/MAST feeds are public; deployment uses short-lived 30-min presigned URLs ([`deploy/aws_launch_lightsail_broker.sh`](../deploy/aws_launch_lightsail_broker.sh)).
-4. **Automated Daily Online SQLite WAL Backup (Both Databases):**
-   ```bash
-   # Cron daily at 03:15 UTC: safe online WAL snapshots for BOTH roman_broker.db & lsst_broker.db
-   sqlite3 /srv/roman-binml/data/roman_broker.db ".timeout 30000" ".backup '/srv/roman-binml/data/backup_roman_$(date +\%F).db'"
-   sqlite3 /srv/roman-binml/data/lsst_broker.db  ".timeout 30000" ".backup '/srv/roman-binml/data/backup_lsst_$(date +\%F).db'"
-   find /srv/roman-binml/data -name 'backup_*.db' -mtime +7 -delete
-   ```
-5. **Monitor both services.** Probe [readiness](https://www.bramhaand.com/api/v1/ready) and track the most recent completed worker cycle through [Rubin status](https://www.bramhaand.com/api/v1/lsst/status).
+Edge caching is a deployment option. Check response headers and cache keys,
+especially query parameters, before enabling it. Keep private, authenticated
+and administrative responses out of shared caches. Verify freshness of public
+status, variable object data and versioned assets separately.
+
+### Layer 4. Host and backups
+
+Check available storage on the persistent volume, log rotation, restart counts
+and CPU burst capacity. Record the actual proxy and firewall configuration in
+the private operations log. Preserve one scheduled ingestion worker.
+
+Take consistent SQLite backups of both event stores with the SQLite backup
+API or `.backup`. Record the snapshot time and software revision. Test restores
+in isolation and verify the recovered counts, scan positions and latest timestamps.
+Treat the Roman and Rubin databases, local catalog and derived replay archive
+as separate stores. Preserve the replay archive across ordinary upgrades.
+Before any retention change, check that a usable recovery point exists away
+from the host.
 
 ---
 
-## 3. 4-Tier Scaling Architecture & Co-Hosted Capacity Math
+## 3. Historical capacity scenarios
 
 These scenarios preserve the original capacity estimates. Recheck throughput, storage per object and memory on the deployed release before sizing a larger host.
 
@@ -220,29 +235,20 @@ These scenarios preserve the original capacity estimates. Recheck throughput, st
 
 ---
 
-## 4. Production Milestone Status & Launch Roadmap
+## 4. Release and research boundaries
 
-### Completed Milestones (`[DONE]`)
-- **`[DONE]` Stream recovery in v2.39, 25 December 2026.** The split deployment adds independent recent and historical scans, durable ANTARES recovery, per-catalog retries, verified Rubin cutouts and signed photometry. The [release record](../unified_streaming_plan.md) includes the image checks and known coverage limits.
-- **`[DONE]` `BinML v2.2` 10-Class Roman Pipeline & 5-Dataset Validation:** Generated full `504`-shard (`5.04M` events) `v2.2` corpus, trained 3-seed `BinMLv6` post-calibrated ensemble (`T_ens = 0.8655`, `ECE = 0.00197`, `q95_ens`, continuous Mahalanobis OOD, epistemic JSD), stress-tested across `3.6M` unseen S3 shards (`0.9738` Macro-F1, `0.00130` ECE, `0 / 349,138` `Flat → NonPSPL` at `p >= 0.99`), and validated strictly zero-shot across **all 5 public Roman / WFIRST datasets (`149,997` star-seasons)** ([`docs/scientific_verification_v2.md`](scientific_verification_v2.md)).
-- **`[DONE]` `BinML-LSST v1` (PLAsTiCC 14-Class) & `BinML-LSST v2` (ELAsTiCC v2 20-Class):** Built the continuous-time 6-band `ugrizy` Fourier Transformer, validated `v1` across PLAsTiCC + unseen Class-99 + ELAsTiCC v2 + `Zenodo-ML`, and trained the 3-seed **`BinML-LSST v2`** 20-class (`uLens-Single` + `uLens-Binary`, 15-D observation-time metadata) `H100:2` DDP ensemble on `1.545M` ELAsTiCC v2 objects (`87.77%` 20-class Acc / `0.8637` Macro-F1 / `0.00123` ECE; `88.08%` / `0.9007` official 19-class; `98.55%` 5-broad; `99.996%` 2-top; `21.43 MB` opset-17 ONNX; [`docs/lsst_architecture.md`](lsst_architecture.md)).
-- **`[DONE]` Earlier dashboard launch.** The v4.1 dashboard combined live Rubin observations and Roman replay, direct ANTARES light curves, sky search, 15 Rubin and 14 Roman simulator presets, and universal alert classification. The original rollout recorded over 5,500 Rubin objects.
-- **`[DONE]` `BinML-LSST v2` Full Benchmarks 1–5 & Publication Figures:** Completed all 5 benchmarks locally on MPS ([`results/lsst_v2/lsst_v2_ens3_eval.json`](../results/lsst_v2/lsst_v2_ens3_eval.json)) — Benchmark 1 (`154,936` test: `87.77%` 20-class / `88.08%` 19-official / `98.55%` 5-broad / `99.996%` 2-top / `0.00123` ECE), Benchmark 2 (`+1d` `64.65%` → `+60d` `84.99%` → `full` `87.77%`), Benchmark 3 (`86.97%` live parity, `86.87%` no-photo-z, `85.31%` pure photometry, Year-1 3-band `7d/14d` `54.21%/58.76%` with `maha95 92.0%/85.0%`, 1-band `r` `61.95%`), Benchmark 4 (unseen Mira OOD `AUROC = 0.9544`), Benchmark 5 (`Zenodo-ML` `>175×` uLens selectivity) — and generated both visually verified figures (`docs/figures/lsst_v2_ens3_overview.png`, `docs/figures/lsst_v2_external_transfer.png`).
-- **`[DONE]` Breaker #6–#12 Scientific & Security Hardening:** Enforced Nginx + FastAPI `/api/v1/classify/` & `/api/v1/lsst/*` rate limits, packet list bounds, `422` validation, OID path-traversal blocks, `10–24 MB` upstream HTTP caps, `1 MB` zip-bomb caps, non-destructive DB merge, word-boundary TNS spectroscopic matching, `BINML_ADMIN_TOKEN` Bearer auth via `broker.env`, and `BINML_LSST_ONNX_DIR` auto-preference for `v2`.
-
-### Active & Remaining Milestones (`[TODO]`)
-- **`[TODO]` `BinML-LSST v2.1` Real-Rubin Domain-Adaptation & Early-Horizon Fine-Tuning:** Export live Rubin alerts from `bramhaand.com` (`5,500–10,000+` ANTARES loci, anchored on temporally split confirmed TNS & VSX Galactic objects), fine-tune the 3-seed ensemble at low LR with short-baseline (`+1d..+45d`) & live-ANTARES metadata-dropout replay, recalibrate 128-D Mahalanobis & Mondrian conformal quantiles on real Rubin embeddings, and hot-swap the ONNX bundle live.
-- **`[TODO]` Validate and activate the ten-class Roman v2.2 scorer.** Verify the ONNX bundle, class order, preprocessing, calibration and conformal coverage on held-out events. The original 2018 WFIRST cadence experiment reduced off-peak OOD from 18.6% to 1.9% using `expected_per_bin = bin_width / nominal_cadence`.
-- **`[TODO]` Edge/Host Hardening & Load Verification Before Wide Publicity:** Confirm Cloudflare orange-cloud proxy + origin firewall lockdown (`80/443` restricted to Cloudflare CIDRs), SSH IP lock + `fail2ban` + daily dual-DB backup cron (`roman_broker.db` + `lsst_broker.db`), UptimeRobot probe on `https://www.bramhaand.com/api/v1/ready`, and `k6`/`locust` load test at 10k–50k stored objects (`p95 < 150 ms`).
-- **`[TODO]` PyPI Release (`binml==1.0.0`) & Public Community Announcement:** Publish frozen `binml==1.0.0` from `main` (exact [arXiv:2612.04300](https://arxiv.org/abs/2612.04300) release; [`docs/releasing.md`](releasing.md)), then announce `https://www.bramhaand.com` across Roman/RGES-PIT Slack, Rubin TVS, and Reddit.
-
----
-
-## 5. Next-Phase Multi-Survey Expansion Roadmap (`[TODO]`)
-
-The current deployment uses Rubin HTTP feeds and Roman replay. Additional sources need recorded-packet validation and source-specific configuration.
-
-1. **Live Roman Operations Cutover (Jan–Feb 2027, `[TODO]`):** Connect `broker/ingest/roman_live.py` to live **RAPID Kafka** and **MAST S3 (`us-east-1`)** streams during commissioning/early science ops (Jan 1, 2027) and switch `BINML_BROKER_MODE=live` for GBTDS Season 1 (Feb 12, 2027).
-2. **Joint Rubin/LSST + Roman Galactic Plane Cross-Match (`[TODO]`):** Automatically cross-match live Rubin Galactic Plane alerts in `lsst_broker.db` against Roman GBTDS footprints in `roman_broker.db` to surface joint optical (`ugrizy`) + NIR (`F087/F146/F213`) microlensing parallax targets.
-3. **Zero-Shot Space Photometry Adapters (`[TODO]`):** Add thin adapters mapping **TESS** (1–3 stitched sectors), **Kepler/K2** (`30 min`, `70–90 d`), and **PLATO** single-band light curves into the `F146` slot (`F087`/`F213` masked) and benchmark on public MAST/Lightkurve catalogs.
-4. **Targeted `BinML v2.3` Real-Data & Ground-Precursor Fine-Tune (`[TODO]`):** Close the two real-star domain gaps diagnosed on `RGES-PIT/FalsePositives` — long-period red-giant **ellipsoidal binaries (`P = 20–150 d`)** and slower/GP-smoothed **Dwarf Nova (`CV`)** rises — plus add ground-precursor diurnal/weather gap masks (**PRIME**, **KMTNet**, **MOA-II**, **OGLE-IV**).
+- **Rubin.** The deployed pipeline already uses v2.1 for the initial classification
+  and v9.1 for eligible refinements. [Historical evaluations](lsst_architecture.md)
+  document different cohorts. Confirm the loaded version and the result stored for
+  the object before comparing scores.
+- **Roman.** [Program 1054](roman_archive.md) supplies a read-only archive. The
+  replay API serves synthetic events. A live source needs independent validation
+  of packets, identifiers, timing, baselines and recovery. The [Roman proposal](proposal.md)
+  lists the remaining checks. The ten-class research model is separate.
+- **Capacity.** Compare the arrival rate with completed scans and replay throughput
+  over the same interval. Track CPU headroom, disk growth, retry age and visitor
+  latency before changing worker limits. A larger object count alone says little
+  about completeness.
+- **Distribution.** The [release guide](releasing.md) distinguishes software
+  versions from manuscript tags. A documentation update requires no service rollout,
+  model replacement or package publication.

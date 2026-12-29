@@ -129,8 +129,10 @@ python -m pipeline.train --cache "$work/mm" --out "$work/runs/binml.pt" \
 
 ### Evaluate and plot
 
-The evaluator chooses the operating threshold on a validation slice of `mm_test`
-and applies that threshold to the remaining test rows. Keep the separate generation
+If the validation slice of `mm_test` reaches the requested purity (90% by default),
+the evaluator chooses a threshold there and applies it to the remaining test rows.
+A short training run may miss that target and produce no headline operating point.
+Read `metrics.json` for test scores. Diagnostic plots can include validation rows. Keep the separate generation
 stream out of model fitting and model selection. These example seeds illustrate the
 workflow. The [reported split](leakage_audit.md) used a larger pool.
 

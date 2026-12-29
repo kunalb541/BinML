@@ -1,15 +1,15 @@
 # Scientific Design, Literature Benchmarks & Verification Log (`Roman·BinML v1.5` & `BinML v2.2`)
 
-> **Provenance & Paper-Reproducibility Separation Policy:**
-> - **Frozen Paper Artifacts (`submitted-ac-2026-08-15`, `resubmitted-ac-2026-09-15`, `main` / [arXiv:2612.04300](https://arxiv.org/abs/2612.04300) / `ASCOM-D-26-00349`):** `binml/weights/binml.pt`, `binml/weights/binml-gapaware.pt`, `GAPAWARE_THRESHOLD = 0.9563422799110413`, `paper/results/`, and `paper/canonical_numbers.json` remain **completely unmodified**, and `pipeline/assemble.py` preserves bit-exact v1 default behavior (`multistart=False`, `ROMAN_BANDS` trained calibration; verified by `tests/test_gapaware_weights.py` and `tests/test_validation_and_invariants.py`).
-> - **Operational Broker Wrapper (`broker/`, branch `feat/roman-broker`):** Consumes the frozen v1 checkpoints unchanged, stamping every API response, CSV export, and collaborator vetting record with exact model `weights_sha256` and policy thresholds.
-> - **Next-Generation 10-Class Pipeline (`pipeline/v2/`, opt-in `multistart=True`):** Strictly isolated from v1 paper scripts; every design choice is anchored to the peer-reviewed literature and verified by unit tests below.
+> **Historical research log.** The broker descriptions below refer to the v1.5
+> prototype. The [current broker](broker.md) serves live Rubin alerts, a read-only
+> Roman archive and a separate synthetic replay. See the [release table](releasing.md)
+> for the running software and the archived manuscript tags.
 
-This document records the exact astrophysical literature, mathematical definitions, empirical audit findings, quantitative fixes, and reproducible local verification commands behind **Roman·BinML v1.5** (the production 6-class + OOD Galactic Bulge broker) and **BinML v2.2** (the audited 10-class uncertainty-aware Roman GBTDS simulator & `BinMLv6` architecture).
-
-Every physics invariant and pipeline component below is verifiable locally with `pytest` and deterministic seeds (exploratory one-off probes on external validation splits are flagged explicitly).
-
----
+This log records the rationale, tests and results for the six-class prototype
+and the ten-class [Roman v2 pipeline](../pipeline/v2/). The [BinML paper](https://arxiv.org/abs/2612.04300)
+uses the six-class package. Check the version, data and model named in each
+experiment before comparing results. Paths, external samples and commands below
+refer to the original verification environment.
 
 ## 1. Peer-Reviewed Literature & Official Mission Sources
 
@@ -44,9 +44,9 @@ Before spending GPU credits on training, we downloaded `binml_v2_shard_0000.npz`
 
 | Audit Finding | Measured Before (v2.0) | Verified After (v2.1, `eff2a83`) |
 |---|---|---|
-| **FFP ESPL peak error at $\rho = 2.5\text{--}5.0$** | Heuristic `_espl_magnification` was `+0.173` to `+0.202 mag` too bright vs exact Lee+2009 (`a_pspl` wing leakage) | Delegates to exact `pipeline.generators.espl_magnification`: **`max|err| < 1e-6`** across $\rho \in [0.05, 5.0]$ |
+| **FFP ESPL peak error at $\rho = 2.5\text{--}5.0$** | Heuristic `_espl_magnification` was `+0.173` to `+0.202 mag` too bright vs exact Lee+2009 (`a_pspl` wing leakage) | Delegates to exact `pipeline.generators.espl_magnification`: **`max\|err\| < 1e-6`** across $\rho \in [0.05, 5.0]$ |
 | **M-dwarf flare NIR colour & amplitude** | Hardcoded `F087=2.35×, F213=0.45×`; linear-uniform amplitudes `[0.06, 2.2]` mag | Exact host-$T_{\text{eff}}$ Planck ratios (`2.29–3.52×` in `F087`, `0.57–0.70×` in `F213`) + log-uniform NIR amplitudes `[0.04, 1.5]` mag |
-| **Causal prefix truncation leakage** | `7.8%` of truncated `Transit` had `peak |z| < 3.5σ`; pre-caustic `NonPSPL` not refit on `[0, t_cut]` | Exact causal prefix `dchi2_event` + multi-start PSPL refit strictly inside `[0, t_cut]` → **`lowSNR% = 0.0%`** on `Transit`, `PSPL`, `FFP`, `NonPSPL`, `Pulsator`, `Eruptive`, `StellarFlare` |
+| **Causal prefix truncation leakage** | `7.8%` of truncated `Transit` had `peak \|z\| < 3.5σ`; pre-caustic `NonPSPL` not refit on `[0, t_cut]` | Exact causal prefix `dchi2_event` + multi-start PSPL refit strictly inside `[0, t_cut]` → **`lowSNR% = 0.0%`** on `Transit`, `PSPL`, `FFP`, `NonPSPL`, `Pulsator`, `Eruptive`, `StellarFlare` |
 | **`m_base` brightness shortcut risk** | `Flat` median `m_base = 23.49` vs `Transit = 20.50` (2.99 mag spread) | 65% of native `Flat` proposals drawn bright (`18.5–22.5`) + **20% random `F087`/`F213` band-dropout** during training |
 | **RMDC26 pause & season-end fidelity** | 3–6 pauses, fixed 72.0 d end | 5–8 pauses (`5.3–7.0 h`) + season-end drawn in `[70.5, 72.0]` d matching RMDC26 (`70.734 d`) |
 
@@ -122,8 +122,8 @@ Following our independent 4-agent review and two ruthless physics/trainer "Break
 | **Physically bounded Keplerian EBs + diluted BEBs** | `w_phase` cancelled `P`; 55.7% of independent `(k, d1)` draws exceeded 100% of Star 2 flux; contact EBs depressed quadrature | Keplerian $P^{-2/3}$ width, exact `occ_frac * k^2 / (1 + k^2 J_b)` bounds (0% >100% violations), quadrature-normalized flux, shared bulge blending $f_s \in [0.05, 1.0]$ across all 10 classes (`18%` of EBs `< 0.06 mag`, overlapping Transits!) |
 | **Quadratic Mandel–Agol transits & cold single transits** | Smoothstep linear LD; grazing/ingress LD error `-38.9%` at `z=1`; 0% grazing small planets | Exact circle-circle overlap + eclipsed-lune midpoint quadratic LD (`<3%` error at `z=1`), grazing up to `min(0.98, 1 + 0.5k)`, 20% single-transit cold planets ($P \in [36, 300]\text{ d}$) |
 | **Microlensing & Bulge contaminant fidelity** | `PSPL` 91.2% flooded by demoted `NonPSPL` (starving FSPL/parallax); circular ecliptic-pole parallax (`1.39×` overestimate); `LongPeriodVar` starved to `4.4%` | Stationary proposal + Bernoulli thinning (`PSPL` `69.8%` true single-lens with GULLS $\rho \in [0.001, 1.0]$ & Bulge $\beta=-5.5^\circ$ parallax; `Flat` `66.2%` true, `49.3%` truncated; all 10 classes `7.9%–11.6%`; exact stationary `keep_prob ∈ (0, 1]`) |
-| **Continuous cooling & strictly causal `StellarFlare`** | `dt=0` jump (`-7.5%` F087 / `+4.0%` F213); `5.32%` of truncated `StellarFlare` had zero flare in `[0, t_cut]` (spotted host) | Continuous Kowalski+2013 `T(dt)` cooling (`|Δ(0^+)-Δ(0^-)| < 1e-4`), chromatic spots, and flare-only causal relabelling (`-> Pulsator` or `-> Flat` if no flare falls in `[0, t_cut]`, `0.0%` causal leak!) |
-| **Observable baselines & SNR-physical jitter** | Fixed `LogU(5, 25)` mmag jitter caused `12.3%` of bright `Flat` stars to sit at `>3σ` DC shift; outburst-only `F087` created `-3 mag` colour outliers | Cap undetectable colour baselines at `3σ` survey limit, guard Season-1 quantiles against sparse outburst-only bands, SNR-physical catalog jitter (`Flat` bright `|med_z| > 3σ = 0.0%`!) |
+| **Continuous cooling & strictly causal `StellarFlare`** | `dt=0` jump (`-7.5%` F087 / `+4.0%` F213); `5.32%` of truncated `StellarFlare` had zero flare in `[0, t_cut]` (spotted host) | Continuous Kowalski+2013 `T(dt)` cooling (`\|Δ(0^+)-Δ(0^-)\| < 1e-4`), chromatic spots, and flare-only causal relabelling (`-> Pulsator` or `-> Flat` if no flare falls in `[0, t_cut]`, `0.0%` causal leak!) |
+| **Observable baselines & SNR-physical jitter** | Fixed `LogU(5, 25)` mmag jitter caused `12.3%` of bright `Flat` stars to sit at `>3σ` DC shift; outburst-only `F087` created `-3 mag` colour outliers | Cap undetectable colour baselines at `3σ` survey limit, guard Season-1 quantiles against sparse outburst-only bands, SNR-physical catalog jitter (`Flat` bright `\|med_z\| > 3σ = 0.0%`!) |
 | **`BinMLv6` temporal causality & MPS trainer fixes** | `GroupNorm` leaked post-`t_cut` zeros across time (`151.8%` L2 distortion on early tokens); empty patches unmasked; `float64` crashed Step 0 on MPS; MPS RNG not resumed | Per-timestep `_ChannelLayerNorm1d` (`0.0%` `t_cut` distortion), empty-patch `attn_mask`, `acc_dtype=float32` on MPS, `torch.mps.get_rng_state()` (`0.00e+00` mid-epoch resume diff), 61–81× faster BLAS Mahalanobis, hardened AWS Spot launcher (`set -euxo pipefail`, versioned auto-bundle, 3× S3 retry, safe shard cursor) |
 
 ---
@@ -182,7 +182,7 @@ Before executing the **3,600,000-event (`360` strictly unseen S3 shards `0144..0
 | **CRITICAL-4: `_binary_roc_pr_auc` Tie-Breaking Bias** (`train_v2_local_ssd.py`) | Per-element `cumsum` broke tied scores by input order (`±0.50` on all-tied arrays, `-0.0069..+0.0020` AP drift on `1 - p_0 == 1.0` ties) | Collapse distinct score blocks (`np.flatnonzero(np.diff(s_sorted))`) and rank Stage-0 ROC/PR using `-p_flat` (matches `sklearn` to `dROC = 0.00e+00`, `dAP = 1.11e-16`) |
 | **HIGH-1: 2× Peak RAM Double-Buffering in DDP Loader** (`train_v2_ddp.py`) | `_load_shards_parallel_ram` held both `parts` list and output arrays simultaneously (`67.8 GiB` peak for 1.44M; OOM at 2.5M+ on 96 GiB) | Pre-allocate single contiguous arrays from `_scan_shards` sizes and write disjoint slices in worker threads (cuts peak RAM 2×); added collective `len(tr_shards) < world_size` guard |
 | **HIGH-2: Stage-2 `Diluted BEB vs Transit` Contamination** (`stress_test_v2.py`) | Included demoted `lab == 0` Flat BEBs (`-0.023` ROC-AUC, `-10.2 pp` recall@`1e-3` FPR) and clamped `p_4 + p_5` at `1e-12` | Use exact `z_cal[:, 4] - z_cal[:, 5]` on detectable diluted BEBs `(tc==5) & (lab==5) & (fs<0.25)` for Stage-2 Dipper ROC/PR, and report both `diluted_beb_active_to_transit` and `diluted_beb_all_to_transit` in `tail_rates` |
-| **HIGH-3 & MEDIUM-1..4: Modal Hygiene & Leakage Guards** (`modal_train_v2.py`, `stress_test_v2.py`) | `stress_test_s3_batch` didn't block `test_shards` or empty metadata; `--make-manifest` accepted stray `.tmp.npz`; missing `vol.reload()`; NLL clipped at `1e-12`; `--gpus` lacked validation / per-mode LR | Block full 4-way union (`train | val_select | val_cal | test`) + empty-metadata + duplicate manifest guards; strict numbered `.npz` filter (rejects `.tmp.npz`); `vol.reload()` on all volume readers; exact unclipped `z_cal` NLL; raw `tail_hits` exported for Clopper–Pearson CIs; validate `--gpus in (1, 4)` and embed exact local `git_commit` |
+| **HIGH-3 & MEDIUM-1..4: Modal Hygiene & Leakage Guards** (`modal_train_v2.py`, `stress_test_v2.py`) | `stress_test_s3_batch` didn't block `test_shards` or empty metadata; `--make-manifest` accepted stray `.tmp.npz`; missing `vol.reload()`; NLL clipped at `1e-12`; `--gpus` lacked validation / per-mode LR | Block full 4-way union (`train \| val_select \| val_cal \| test`) + empty-metadata + duplicate manifest guards; strict numbered `.npz` filter (rejects `.tmp.npz`); `vol.reload()` on all volume readers; exact unclipped `z_cal` NLL; raw `tail_hits` exported for Clopper–Pearson CIs; validate `--gpus in (1, 4)` and embed exact local `git_commit` |
 
 ---
 
