@@ -222,8 +222,10 @@ def check_stream(store, stop, *, history=None):
     record = None
     try:
         with httpx.Client(timeout=20.0, follow_redirects=True) as client, ThreadPoolExecutor(3) as pool:
-            while job["todo"] and not stop.is_set() and time.monotonic() < until:
+            while job["todo"] and not stop.is_set():
                 _check(store, job, client, pool)
+                if time.monotonic() >= until:  # Asked last, so that every cycle gets further.
+                    break
             if not job["todo"]:
                 record = _finish(store, state, job, _fink_totals(client, job["night"]))
             else:
