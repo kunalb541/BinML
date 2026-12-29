@@ -1,7 +1,7 @@
 """Score single objects with NumPy from one JSON model file. `experimental/rubin_dr4/fit.py` makes that file.
 
     stage = PhysicsStage.load()
-    stage.score(live, dia_sources, gaia)
+    stage.score(live, dia_sources, gaia, position)
 
 `live` is the 20-class answer that the site stores today. `dia_sources` are the Fink rows it already downloads.
 `gaia` is the nearest Gaia DR4 source with the archive's column names plus `sep` in arcsec, or None.
@@ -84,10 +84,11 @@ class PhysicsStage:
         agn = M.blend(T.predict(m["agn"], a), M.log_odds(live), np.asarray(m["blend"]))
         return M.combine(live, T.sigmoid(T.predict(m["static"], a)), rank, M.star_flag(gaia).to_numpy(), agn)
 
-    def score(self, live: dict, dia_sources, gaia: dict | None = None) -> dict | None:
+    def score(self, live: dict, dia_sources, gaia: dict | None = None, position: tuple | None = None) -> dict | None:
         """One object. None means that there is nothing to add: the live model gave no class ("Flat"), or there are
         fewer than 3 detections. Missing input raises an error, so that a failed request or a wiring mistake cannot
-        pass as an answer. `gaia=None` means that Gaia has no source there, not that the lookup failed."""
+        pass as an answer. `gaia=None` means that Gaia has no source there, not that the lookup failed. `position` is
+        (ra, dec) in degrees. Without it a dwarf nova is not checked for its distance."""
         if not isinstance(live, dict):
             raise TypeError("live must be a dictionary of class probabilities")
         if "Flat" in live:
@@ -119,7 +120,10 @@ class PhysicsStage:
         g = pd.DataFrame([gaia or {}], columns=GAIA_COLUMNS, index=x.index).apply(pd.to_numeric, errors="coerce").astype(float)
         p = self.table(M.live_matrix(pd.Series([live])), x.reindex(columns=M.PHOTOMETRY), g)  # short light curves have no variability timescale
         g[GAIA_TYPE] = pd.Series([(gaia or {}).get(GAIA_TYPE)], index=x.index, dtype=object)
-        p = M.use_listed(M.keep_quasars(p, g), M.listed_type(g))
+        p = M.keep_quasars(p, g)
+        if position is not None:
+            p = M.drop_distant_novae(p, g, M.disc_height(x["peak_mag"], *map(float, position)))
+        p = M.use_listed(p, M.listed_type(g))
         top = str(M.decide(p)[0])
         category = M.CATEGORY[top]
         return dict(model=VERSION, category=category, category_prob=float(M.by_category(p)[0, M.CATEGORIES.index(category)]),

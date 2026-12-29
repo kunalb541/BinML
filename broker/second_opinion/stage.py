@@ -8,7 +8,8 @@ through host catalogues. This stage takes the score as the site stores it and
   1. adds two outputs, "Residual" and "Other star" (a real stellar variable outside the 20 classes),
   2. splits AGN from transients with alert physics and the live score together,
   3. re-ranks AGN and the four variable classes that have enough independent labels,
-  4. takes over the type of a variable star that Gaia DR4 has already classified, and never calls a sure Gaia quasar a residual.
+  4. takes over the type of a variable star that Gaia DR4 has already classified, never calls a sure Gaia quasar a residual, and
+     never names a dwarf nova that would have to lie far outside the disc of the Milky Way.
 
 Fixed by construction, not learned:
 
@@ -41,6 +42,8 @@ RANK_LABELS = RANKED + ("other",)
 LISTED = {"RR": "RRL", "ECL": "EB", "DSCT|SXPHE": "Delta-Scuti", "CEP": "Cepheid", "CV": "Dwarf-Nova"}
 LISTED_SHARE = 0.95  # right for 1,076 of 1,097 such stars with a specific VSX type, see experimental/rubin_dr4/README.md
 QUASAR = 0.9  # Gaia's quasar probability from which on the source is taken for one
+OUTBURST_MV = 5.5  # absolute magnitude of the faintest dwarf novae in outburst, so distances from it are lower limits
+DISC_KPC = 5.0  # five times the scale height of old cataclysmic variables
 MATCH_ARCSEC = 0.7
 PARALLAX_SIGMA = 5.0
 MOTION_SIGMA = 6.0
@@ -163,6 +166,22 @@ def keep_quasars(p: np.ndarray, gaia: pd.DataFrame) -> np.ndarray:
     sure = ((gaia.sep <= MATCH_ARCSEC) & (gaia.classprob_dsc_combmod_quasar > QUASAR) & ~star_flag(gaia)).to_numpy(bool)
     out[sure, _AGN] += out[sure, RESIDUAL]
     out[sure, RESIDUAL] = 0.0
+    return out
+
+
+def disc_height(peak_mag, ra, dec) -> np.ndarray:
+    """Least height in kpc above the Galactic plane of a dwarf nova in outburst at this brightness (degrees, J2000)."""
+    ra, dec, pole = np.radians(ra), np.radians(dec), np.radians(27.12825)
+    sin_b = np.sin(dec) * np.sin(pole) + np.cos(dec) * np.cos(pole) * np.cos(ra - np.radians(192.85948))
+    return 10 ** ((np.asarray(peak_mag, dtype=float) - OUTBURST_MV + 5) / 5) / 1000 * np.abs(sin_b)
+
+
+def drop_distant_novae(p: np.ndarray, gaia: pd.DataFrame, height) -> np.ndarray:
+    """Dwarf novae belong to the disc. Without a Gaia match, one that would be too far above it is something else."""
+    out = np.array(p, dtype=float)
+    far = ~(gaia.sep <= MATCH_ARCSEC).to_numpy(bool) & (np.asarray(height, dtype=float) > DISC_KPC)
+    out[far, OUT.index("Dwarf-Nova")] = 0.0
+    out[far] /= out[far].sum(1, keepdims=True)
     return out
 
 

@@ -106,7 +106,7 @@ def _judge(stage, row, points):
             # The provider may still be missing a visit that would enable a score.
             raise ValueError("Incomplete Fink history")
         return dict(state="not_possible", model=VERSION, reason="insufficient_detections", latest_mjd=last)
-    result = stage.score(json.loads(row["live"]), good, json.loads(row["gaia"]))
+    result = stage.score(json.loads(row["live"]), good, json.loads(row["gaia"]), (row["ra"], row["dec"]))
     if result is None:
         raise ValueError("The stage could not score the supplied class")
     json.dumps(result, allow_nan=False)

@@ -67,6 +67,13 @@ Stars of the open sky cells with a specific VSX type are the check. The generic 
 - **Quasars.** The step was added after a look at 494 live alerts, where version 2 called five sure Gaia quasars "Residual". On the audit
   (sky not used in the fit) it changes 44 of 15,824 answers. 43 of them are labelled AGN, though mostly by Gaia itself, and all 8 with
   an SDSS spectrum are quasars. No reported transient changes.
+- **Distant dwarf novae.** Version 2 called 153 objects dwarf novae although Gaia has no source there. Dwarf novae live in the disc of
+  the Milky Way, and even the faintest kind would have to lie more than 5 kpc above it to look as faint as 131 of them. Version 3 gives
+  these no dwarf-nova probability. The limit comes from the thickness of the disc and was written down before the check.
+  In COSMOS2020, the DESI Legacy Survey, X-ray and infrared catalogues, 35 of 127 have a visible counterpart: 31 are galaxies or
+  active galaxies, 4 are undecided points and none is a known star. The other 92 have no counterpart there, so nothing confirms them.
+  All 69 dwarf novae that were found before are still found, and 7 more of 1,117 reported transients are kept (90.9% to 91.5%,
+  interval of the change +0.1 to +1.3 points).
 
 False supernovae are mostly a problem of one field:
 
@@ -160,7 +167,8 @@ fitted stage (0.6 MB). `fit.py` in this folder makes that file.
 - *Which variable*: trees that re-rank AGN, RR Lyrae, eclipsing binary, delta Scuti and dwarf nova. For objects with a
   Gaia match they also use its brightness, colour, motion, variability and class.
 - A star with significant motion or parallax in Gaia, matched within 0.7 arcsec, is never called extragalactic.
-- A star type that Gaia DR4 lists for the matched source is taken over at the end, and a sure Gaia quasar is never a residual, see version 3 above.
+- A star type that Gaia DR4 lists for the matched source is taken over at the end, a sure Gaia quasar is never a residual, and a dwarf nova far
+  outside the disc is ruled out, see version 3 above.
 - The trees of the first two never see host match, redshift, sky position, magnitude, number of points, or whether Gaia
   has a match. The live score in the second one does.
 

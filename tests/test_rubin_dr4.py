@@ -540,6 +540,30 @@ def test_a_known_quasar_is_never_a_residual():
     np.testing.assert_array_equal(q[0, :11], p[0, :11])  # a supernova in a quasar host stays possible
 
 
+def test_height_above_the_disc_is_a_lower_limit_in_kpc():
+    pole, centre = (192.85948, 27.12825), (266.40500, -28.93617)
+    assert M.disc_height(15.5, *pole) == pytest.approx(1.0) and M.disc_height(20.5, *pole) == pytest.approx(10.0)  # 5.5 mag at 10 pc
+    assert M.disc_height(20.5, *centre) < 0.01
+
+
+def test_a_dwarf_nova_far_outside_the_disc_is_something_else():
+    p = np.full((4, len(M.OUT)), 0.5 / (len(M.OUT) - 1))
+    i = M.OUT.index("Dwarf-Nova")
+    p[:, i] = 0.5
+    g = gaia(list("abcd"), sep=[np.nan, np.nan, 0.2, 0.9])
+    q = M.drop_distant_novae(p, g, [5.1, 4.9, 50.0, np.nan])
+    np.testing.assert_allclose(q.sum(1), 1)
+    assert q[0, i] == 0 and np.ptp(np.delete(q[0], i)) < 1e-12  # the others keep their proportions
+    np.testing.assert_allclose(q[1:], p[1:])  # near the disc, matched by Gaia, or without a brightness
+
+
+def test_the_scorer_checks_the_distance_only_with_a_position():
+    burst = light_curve([90, 60, 9000, 80, -40, 70, 30, -60], template=300.0, science=300.0)
+    says = {**{c: 0.01 for c in M.LIVE}, "Dwarf-Nova": 0.81}
+    free, disc, high = (shipped().score(says, burst, None, where)["probabilities"]["Dwarf-Nova"] for where in (None, (266.4, -28.9), (150.0, 2.2)))
+    assert free == disc > 0 == high
+
+
 def test_the_evaluated_part_does_not_see_the_listed_type(fitted):
     """Most reference labels are Gaia types. An evaluation that used them as input would always pass."""
     A, model, x, gaia, net, *_ = fitted
