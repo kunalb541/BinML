@@ -10,15 +10,19 @@ from .ingest.antares_lsst import ALL_ANTARES_LSST_TAGS, poll_live_antares_lsst
 from .ingest.fink_lsst import DEFAULT_FINK_LSST_TAGS, poll_live_fink_lsst
 from .lsst_coverage import RECENT_KEY, record_backfill_page
 from .lsst_enrichment import enrich_batch_sync
+from .lsst_recovery import retry_one
+from .stream_check import check_stream, next_gap
 
 LOG = logging.getLogger(__name__)
 BATCH_SIZE = 20
 MIN_MJD = 60500.0
 CURSOR = "antares_mjd_slice_cursor"
 # Time per cycle for further scan pages after the first one.
-SCAN_SECONDS = float(os.environ.get("BINML_LSST_SCAN_SECONDS", "120"))
+SCAN_SECONDS = float(os.environ.get("BINML_LSST_SCAN_SECONDS", "180"))
 # The database shares its disk with the site.
 MIN_FREE_BYTES = 5e9
+# Objects whose first reading failed, tried again in one cycle.
+RETRIES = 10
 
 
 def next_slice(cursor, result, *, floor=MIN_MJD):
@@ -71,6 +75,12 @@ def _recent_window(store, previous, newest):
         return state
     target = max(float(previous or through), float(newest or through), float(through))
     if target == through and time.time() < state.get("revisit_after", 0):
+        # Nothing new. Read a piece again in which the nightly check missed objects.
+        gap = next_gap(store)
+        if gap:
+            state.update(target_mjd=through, floor_mjd=gap[0],
+                         cursor=dict(mjd_hi=gap[1], mjd_lo=gap[0], offset=0, done=False))
+            store.set_state(RECENT_KEY, state)
         return state
     floor = max(MIN_MJD, float(through) - 15.0 / 1440)
     if target < floor:
@@ -135,7 +145,7 @@ def _scan_page(store, scorer, stop, cap, stats, recent, watermark):
             start_offset=int(cur["offset"]), max_scan=600,
             sort_field="-properties.newest_alert_observation_time",
             mjd_lo=cur["mjd_lo"], mjd_hi=cur["mjd_hi"], **({"ra": cur["ra"]} if cur.get("ra") else {}),
-            skip_solar_system=True, stop_event=stop, skip_existing=True, max_workers=5, audit_backfill=True,
+            skip_solar_system=True, stop_event=stop, skip_existing=True, max_workers=8, audit_backfill=True,
         )
         stats[kind] = stats.get(kind, 0) + page["scored"]
         stats["errors"] += page["errors"]
@@ -224,6 +234,16 @@ def sync_once(store, scorer, matcher, stop, cap):
             _refine(store, scorer, matcher, stop, stats)
         if not more or stop.is_set() or time.monotonic() >= scan_until:
             break
+    try:
+        for _ in range(RETRIES):
+            if retry_one(store, scorer, stop, cap=cap, timeout=10.0) in (None, "failed"):
+                break
+        checked = check_stream(store, stop, history=store.get_state(CURSOR))
+        if checked:
+            stats["stream_check"] = checked
+    except Exception:
+        stats["errors"] += 1
+        LOG.exception("Rubin stream check failed")
     if not stop.is_set():
         if getattr(scorer, "v91_physics_fusion", None):
             stats["pending_after"] = store.pending_enrichment_count()

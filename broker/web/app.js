@@ -2855,6 +2855,14 @@ function renderRubinCounts(alerts) {
   if (counts.extragalactic_count != null) setText('lsstKpiExgal', Number(counts.extragalactic_count).toLocaleString());
 }
 
+// The share of one finished night's Rubin objects that are stored here.
+function rubinNightCheck(check) {
+  const night = check?.nights?.[0];
+  if (!night || !(night.listed > 0)) return '';
+  const day = new Date(`${night.night}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+  return ` · ${day} night ${(100 * night.complete).toFixed(1)}% complete`;
+}
+
 async function refreshLsstStatus() {
   const st = await apiJson('/api/v1/lsst/status');
   const initial = !state.lsst.status;
@@ -2865,7 +2873,7 @@ async function refreshLsstStatus() {
   renderRubinCounts(a);
   setText('lsstKpiTns', Number(a.tns_crossmatched ?? 0).toLocaleString());
   const pollTime = lsstPollTime(a.last_poll_utc);
-  setText('lsstHeaderSync', pollTime ? `${total.toLocaleString()} live · ${pollTime}` : `${total.toLocaleString()} objects`);
+  setText('lsstHeaderSync', (pollTime ? `${total.toLocaleString()} live · ${pollTime}` : `${total.toLocaleString()} objects`) + rubinNightCheck(a.stream_check));
   const dot = document.getElementById('lsstOnlineDot');
   if (dot) dot.classList.toggle('hidden', !st.online);
   const isV2 = Boolean(st.model?.is_v2 || (st.classes || []).length >= 19);

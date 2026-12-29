@@ -83,6 +83,7 @@ from .ingest.fink_lsst import (
 )
 from . import __version__ as BROKER_VERSION
 from .lsst_coverage import backfill_summary
+from .stream_check import stream_summary
 from .catalog_review import catalog_review, catalog_review_summary
 from .rubin_stamps import RubinStamps
 from .catalogs import CatalogMatcher
@@ -613,6 +614,7 @@ def build_lsst_router(
     def lsst_status():
         stats = shared_stats()
         stats["backfill_audit"] = backfill_summary(store)
+        stats["stream_check"] = stream_summary(store)
         stats["catalog_review"] = catalog_review_summary(store)
         stats["catalog_retries"] = store.get_state("catalog_retries", {})
         stats["tns_catalog"] = tns_catalog.catalog_status(store.db_path)

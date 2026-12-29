@@ -58,11 +58,17 @@ Check both containers and compare several cycles. In the Lightsail console inspe
 
 No Rubin object is left out. Objects with fewer than four usable points are stored and shown as Flat.
 
-Recent and historical scans alternate in pages of up to 60 objects. After the first page a cycle keeps reading for `BINML_LSST_SCAN_SECONDS` (default 120, 0 means one page per cycle). It stops early when a search fails or when more objects of a page fail than succeed. With v9.1 enabled and at least 100 eligible records pending, a page is limited to 2–10 objects and refinement runs between pages. Lower the setting if the host runs out of burst credit.
+Recent and historical scans alternate in pages of up to 60 objects. After the first page a cycle keeps reading for `BINML_LSST_SCAN_SECONDS` (default 180, 0 means one page per cycle). It stops early when a search fails or when more objects of a page fail than succeed. With v9.1 enabled and at least 100 eligible records pending, a page is limited to 2–10 objects and refinement runs between pages. Lower the setting if the host runs out of burst credit.
 
 Scans pause at `BINML_LSST_MAX_OBJECTS` stored objects (0 means no limit) and when less than 5 GB of disk is free, while the fast polls continue. `last_sync_cycle.scan_paused` in `/api/v1/lsst/status` then names the reason. Check it before investigating a stalled scan. A completed interval can still have unresolved IDs. They stay in the recovery queue.
 
 ANTARES lets a query page to its first 9,950 results. The scans halve a time interval until it fits. All alerts of one exposure share one time, so a crowded exposure is divided by right ascension instead. An object observed again leaves the interval, and the rows behind it move up past the saved position. An interval of several pages is therefore read again, up to three times, until nothing new turns up.
+
+Four of five objects have at most three alerts. The scans read their points from Fink, up to 100 objects per request, and use a history only if it has as many alerts as ANTARES reports, with the same newest alert. All other objects, and all objects while Fink is unavailable, are read from ANTARES one by one. Up to ten objects from the recovery queue are tried again in each cycle.
+
+Each finished night is checked once both scans have passed it. The worker counts the objects that ANTARES lists, in pieces of the night, and compares them with the stored objects. A piece that lacks more than five objects and more than 0.5% is read again, at most twice, and the night is counted again. `alerts.stream_check` in `/api/v1/lsst/status` holds the last seven checked nights with the listed, stored and missing objects and Fink's own totals, and the dashboard shows the latest one. ANTARES files an object under its newest alert, so its number for a night falls when objects are observed again, and is lower than Fink's.
+
+Two kinds of alerts are still not stored: Solar System objects, and objects whose points all carry an artifact flag.
 
 The counts in `/api/v1/lsst/status` read every stored object. When that takes longer than half a second, visits within the next 30 seconds share the result.
 

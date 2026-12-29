@@ -338,17 +338,24 @@ def fetch_antares_locus_alerts_and_cats(
             if type(expected) is not int or expected != len(alerts):
                 raise ValueError("ANTARES history count differs from the search snapshot")
 
-        cat_matches: List[Dict[str, Any]] = []
-        try:
-            r_cat = cli.get(f"{base}/loci/{lid_q}/catalog-matches")
-            if r_cat.status_code == 200:
-                cat_matches = [c for c in (_safe_json_obj(r_cat).get("data") or []) if isinstance(c, dict)]
-        except Exception as exc:
-            log.debug("ANTARES catalog-matches skipped for %s: %s", lid, exc)
+        cat_matches = fetch_antares_catalog_matches(lid, api_base=base, client=cli)
         return alerts, cat_matches
     finally:
         if own:
             cli.close()
+
+
+def fetch_antares_catalog_matches(locus_id: str, *, api_base: str, client: httpx.Client) -> List[Dict[str, Any]]:
+    """Catalog cross-matches of one locus. They are optional: a failure leaves them out."""
+    if not _SAFE_LOCUS_ID_RE.match(locus_id) or ".." in locus_id or locus_id.startswith("."):
+        raise ValueError(f"Invalid ANTARES locus_id: {locus_id!r}")
+    try:
+        reply = client.get(f"{api_base.rstrip('/')}/loci/{quote(locus_id, safe='')}/catalog-matches")
+        if reply.status_code == 200:
+            return [c for c in (_safe_json_obj(reply).get("data") or []) if isinstance(c, dict)]
+    except Exception as exc:
+        log.debug("ANTARES catalog-matches skipped for %s: %s", locus_id, exc)
+    return []
 
 
 def fetch_antares_locus_bundle(
@@ -1178,6 +1185,11 @@ def poll_live_antares_lsst(
                     break
 
             tag_cnt = 0
+            # Scan pages hold many objects with few alerts. One request to Fink covers them.
+            ready: Dict[str, List[Dict[str, Any]]] = {}
+            if audit_backfill and todo and not (stop_event is not None and stop_event.is_set()):
+                from .sparse_lsst import fetch_sparse_histories, has_used_catalog
+                ready = fetch_sparse_histories([loc for _, loc in todo], cli)
 
             def _fetch_one(pair: Tuple[str, Dict[str, Any]]) -> Tuple[str, Dict[str, Any], List[Dict[str, Any]], List[Dict[str, Any]]]:
                 lid_i, loc_i = pair
@@ -1191,6 +1203,10 @@ def poll_live_antares_lsst(
                     url = f"{api_base.rstrip('/')}/loci/{quote(lid_i, safe='')}/alerts"
                     al_i = _checked_antares_data(cli.get(url), lid_i, collection=True)
                     return lid_i, loc_i, al_i, []
+                if lid_i in ready:
+                    if not has_used_catalog(loc_i):
+                        return lid_i, loc_i, ready[lid_i], []
+                    return lid_i, loc_i, ready[lid_i], fetch_antares_catalog_matches(lid_i, api_base=api_base, client=cli)
                 al_i, cats_i = fetch_antares_locus_alerts_and_cats(
                     lid_i, api_base=api_base, client=cli,
                     audit_properties=loc_i.get("properties", {}) if audit_backfill else None,
