@@ -1292,14 +1292,6 @@ def poll_live_antares_lsst(
                 for c_start in range(0, len(todo), chunk_sz):
                     if scored >= max_total or (stop_event is not None and stop_event.is_set()):
                         break
-                    if antares_waits(store):
-                        # Go on with the objects that need no request. The others go to the recovery queue.
-                        free = [pair for pair in todo[c_start:] if pair[0] in ready and not has_used_catalog(pair[1])]
-                        rest = {lid for lid, _ in todo[c_start:]} - {lid for lid, _ in free}
-                        errors += len(rest)
-                        if audit_backfill:
-                            failed_loci.extend(rest)
-                        todo[c_start:] = free
                     batch = todo[c_start : c_start + chunk_sz]
                     futs = {pool.submit(_fetch_one, item): item[0] for item in batch}
                     for fut in as_completed(futs):
