@@ -33,7 +33,7 @@ STATE = "rubin_stream_check_v1"
 SEEN = "rubin_stream_check_seen_v1"
 FIRST_NIGHT = 60980
 ROWS = 1000  # Records in one request, about 3 MB.
-QUEUE = 200  # Up to this many lost objects are fetched one by one.
+QUEUE = 200  # Up to this many ANTARES records are fetched one by one. A record can hold several objects.
 MAX_REREADS = 2
 SECONDS = 45.0  # No new request starts later than this in one sync cycle. The rest follows in the next one.
 GRACE = 15.0  # Requests that are under way may take this much longer.
@@ -63,7 +63,9 @@ class _Timed(httpx.SyncByteStream):
 
 
 def within(until, longest=20.0):
-    """A client whose requests end by `until`, also if an answer arrives slowly."""
+    """A client that starts no request after `until` and stops reading an answer that is still arriving then.
+
+    Connecting, sending and waiting each have the remaining time as their own limit, so one request can end later."""
     def start(request):
         left = min(longest, until - time.monotonic())
         if left <= 0:

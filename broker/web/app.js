@@ -2861,12 +2861,12 @@ function rubinNightCheck(check) {
   if (!night || !(night.listed > 0 || night.unreadable > 0 || night.fink_objects > 0)) return '';
   const day = new Date(`${night.night}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
   const fink = Number(night.fink_objects ?? 0);
-  if (!(night.listed > 0) && fink) return ` · ${day} night: ANTARES lists none of the ${fink.toLocaleString()} objects at Fink`;
-  const objects = `${Number(night.listed).toLocaleString()} objects`;
+  if (!(night.listed > 0) && fink) return ` · ${day} night: ANTARES lists no objects, Fink has ${fink.toLocaleString()}`;
+  const objects = `${Number(night.listed).toLocaleString()} ${night.listed === 1 ? 'object' : 'objects'}`;
   // ANTARES files an object under its newest night, so its number is lower. Far lower means that alerts are late.
   const late = fink > 2 * night.listed ? `, Fink has ${fink.toLocaleString()}` : '';
   const unreadable = night.unreadable > 0 ? `, ${Number(night.unreadable).toLocaleString()} unreadable` : '';
-  if (night.missing === 0 && night.stored === night.listed) return ` · ${day} night: ${unreadable ? '' : 'all '}${objects} stored${unreadable}${late}`;
+  if (night.missing === 0 && night.stored === night.listed) return ` · ${day} night: ${unreadable || night.listed === 1 ? '' : 'all '}${objects} stored${unreadable}${late}`;
   return ` · ${day} night: ${Number(night.missing).toLocaleString()} of ${objects} missing${unreadable}${late}`;
 }
 
