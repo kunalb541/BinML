@@ -296,7 +296,7 @@ def test_an_interval_of_the_previous_version_is_continued(store):
     assert state["cursor"] == dict(mjd_hi=HEAD + 1e-7, mjd_lo=HEAD - .5, offset=0, done=False)
     *days, old = state["gaps"]
     # Only what is still unread waits. Objects leave it meanwhile, so it starts at its first row.
-    assert old == dict(mjd_lo=LIVE["floor_mjd"], mjd_hi=LIVE["cursor"]["mjd_hi"], cursor=dict(LIVE["cursor"], offset=0))
+    assert old == dict(mjd_lo=LIVE["floor_mjd"], mjd_hi=LIVE["cursor"]["mjd_hi"])
     # The days follow on each other without a hole. The overlap of 15 minutes stays.
     assert [day["mjd_hi"] for day in days] == [HEAD - .5, 61403, 61402, 61401]
     assert [day["mjd_lo"] for day in days] == [61403, 61402, 61401, pytest.approx(LIVE["target_mjd"] - 15 / 1440)]

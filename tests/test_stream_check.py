@@ -273,7 +273,7 @@ def test_lasting_loss_is_reported_and_not_read_forever(store, monkeypatch):
             rereads += 1
     assert rereads == check.MAX_REREADS
     summary = check.stream_summary(store)
-    assert summary["missing"] == 300 and summary["stored"] == 0 and not summary["rereading"]
+    assert summary["missing"] == summary["confirmed_missing"] == 300 and summary["stored"] == 0 and not summary["rereading"]
 
 
 def test_a_repair_that_never_ends_does_not_hold_up_other_nights(store, monkeypatch):
@@ -285,7 +285,9 @@ def test_a_repair_that_never_ends_does_not_hold_up_other_nights(store, monkeypat
     found = [_night(store) for _ in range(4)]
     assert [_numbers(record) for record in found] == [(300, 300, 0, 0)] * 2 + [(300, 0, 300, 0)] * 2
     gaps = store.get_state(check.RECENT_KEY)["gaps"]
-    assert [gap["night"] for gap in gaps] == [NIGHT, NIGHT + 1] and check.stream_summary(store)["rereading"]
+    summary = check.stream_summary(store)
+    assert [gap["night"] for gap in gaps] == [NIGHT, NIGHT + 1] and summary["rereading"]
+    assert summary["missing"] == 600 and summary["confirmed_missing"] == 0  # Not before they were read again.
     _time_passes(store)
     assert check.check_stream(store, Event(), history=dict(mjd_hi=NIGHT)) is None  # Nothing else to do.
     # A later night comes in between. Then one repair is read, then the other.
@@ -348,10 +350,13 @@ def test_repairs_of_the_previous_version_are_taken_over(store, monkeypatch, miss
 def test_objects_that_the_previous_version_had_sent_to_the_queue_keep_their_time(store, monkeypatch):
     service = Service(monkeypatch, [])
     due = int(time.time()) + 5000
-    record = dict(listed=5, stored=4, missing=1, older=0, unreadable=0, rereads=1, look=None)
+    record = dict(listed=5, stored=4, missing=1, older=0, unreadable=0, rereads=1, look=1)  # Its second look is due too.
     store.set_state(check.STATE, dict(nights={str(NIGHT): record}, again=NIGHT, due=due))
     assert check.check_stream(store, Event(), history=dict(mjd_hi=NIGHT)) is None and not service.asked
-    assert store.get_state(check.STATE) == dict(nights={str(NIGHT): dict(record, again=due)}, due=due)
+    state = dict(nights={str(NIGHT): dict(record, again=due)}, due=due)
+    assert store.get_state(check.STATE) == state
+    store.set_state(check.STATE, dict(state, due=0))
+    assert check.check_stream(store, Event(), history=dict(mjd_hi=NIGHT)) is None and not service.asked
     assert _night(store)["rereads"] == 1
 
 

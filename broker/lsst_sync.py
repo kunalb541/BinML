@@ -112,7 +112,7 @@ def _recent_window(store, previous, newest):
     A later pass handles anything that arrives beyond the frozen interval.
 
     The interval ends early when the next night has begun. Whatever it leaves
-    unread waits in `gaps`, with its position. Both are in one database row.
+    unread waits in `gaps`. Both are in one database row.
     """
     state = store.get_state(RECENT_KEY, {})
     if previous is None and not state:
@@ -129,11 +129,8 @@ def _recent_window(store, previous, newest):
     if state.get("cursor"):
         if target - state["target_mjd"] <= NIGHT:
             return state
-        # Objects leave the interval while it waits, so the present part starts again at its first row.
-        place = dict(mjd_hi=state["cursor"]["mjd_hi"], mjd_lo=state["cursor"]["mjd_lo"], offset=0, done=False)
-        if state["cursor"].get("ra"):
-            place["ra"] = state["cursor"]["ra"]
-        _keep_gap(state, dict(mjd_lo=state["floor_mjd"], mjd_hi=place["mjd_hi"], cursor=place))
+        # Objects leave the interval while it waits, so its rest starts again at the first row.
+        _keep_gap(state, dict(mjd_lo=state["floor_mjd"], mjd_hi=state["cursor"]["mjd_hi"]))
         through = state["through_mjd"] = state["target_mjd"]
     elif target == through and time.time() < state.get("revisit_after", 0):
         return state
