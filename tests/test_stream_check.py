@@ -139,6 +139,7 @@ def test_many_lost_objects_go_back_to_the_scan(store, monkeypatch):
         return dict(by_tag={"rubin_all": 60}, es_total_hits=400, next_offset=400, reached_end=len(asked) > 1, scored=60, errors=0)
 
     monkeypatch.setattr(sync, "poll_live_antares_lsst", poll)
+    store.set_state(sync.CURSOR, dict(done=True))
     for still_unread in (True, True, False):  # Two pages, and once more because they held something new.
         assert store.get_state(sync.RECENT_KEY)["gaps"] and check.check_stream(store, Event(), history=history) is None
         sync._scan_page(store, SimpleNamespace(), Event(), 0, dict(errors=0, antares_head_errors=0),
