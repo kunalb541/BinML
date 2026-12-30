@@ -230,7 +230,7 @@ def _next_night(nights, through, swept, parts=(), unasked=None):
     """A night whose lost objects were read again, or else the newest night between the two scans that is unchecked or
     due again, at least half a day after its end. A night that holds an unread part has to wait, and so does one whose
     objects the recovery queue has not asked for since. `unasked` is the oldest due time in the queue: every attempt
-    moves an entry behind the time at which the night was `queued`, or removes it."""
+    moves an entry to a later time or removes it. For inherited jobs, `queued` includes pre-existing backoff."""
     now = time.time()
     repaired = [int(night) for night, record in nights.items()
                 if record.get("again", now + 1) <= now and not _holds(int(night), parts)
@@ -280,16 +280,32 @@ def _take_over(store, state, recent):
     """2.48.0 kept the parts to read again, and the one night they belong to, in the state of this check. Move them to
     the scan and to the night's record. A night with such a part is always compared again after it."""
     nights, old, night = state["nights"], state.pop("gaps", None) or [], state.pop("again", None)
+    job = state.get("job")
+    # 2.48.0 removed 'again' when a reread started. Its partial counts may
+    # predate a retry. Restart that comparison and discard its seen IDs too.
+    restart = job and "since_utc" not in job and job["record"]["rereads"] > 0
+    if restart:
+        night = job["night"]
+        state["job"] = None
     changed = bool(old) or night is not None
     if night is not None and str(night) in nights:
-        nights[str(night)].update(again=state.get("due", 0), queued=int(time.time()))
+        cutoff = int(time.time())
+        if not old:
+            # The old queue retained backoff but no mapping from IDs to this
+            # night. Wait for existing due times to clear, without waking
+            # unrelated retries or moving this cutoff on subsequent starts.
+            latest = store._exec_read(lambda con: con.execute("SELECT max(due) FROM lsst_locus_retry").fetchone()[0])
+            cutoff = max(cutoff, latest or 0)
+        nights[str(night)].update(again=state.get("due", 0), queued=cutoff)
     recent["gaps"] = [dict(mjd_lo=lo, mjd_hi=hi, night=int(lo) if night is None else night)
                       for lo, hi in old] + recent.get("gaps", [])
     for gap in recent["gaps"]:
         record = nights.get(str(gap.get("night")))
         if record is not None and "again" not in record:
             record["again"], changed = 0, True
-    if changed:
+    if restart:
+        _keep(store, state, set(), recent)
+    elif changed:
         _save(store, {STATE: state, RECENT_KEY: recent})
 
 

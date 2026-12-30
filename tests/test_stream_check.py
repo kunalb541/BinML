@@ -404,6 +404,44 @@ def test_a_night_waits_for_objects_that_were_in_the_queue_before(store, monkeypa
     assert check.check_stream(store, Event(), history=history)["rereads"] == 2
 
 
+@pytest.mark.parametrize("started", [False, True])
+def test_legacy_final_comparison_waits_for_deferred_retry(store, monkeypatch, started):
+    """2.48.0 left previously queued IDs in backoff and did not save their link to a night."""
+    now = int(time.time())
+    clock = [now]
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+    sky = [(1, NIGHT + .02, 10.), (2, NIGHT + .7, 20.)]
+    Service(monkeypatch, sky)
+    _save(store, sky[1:])
+    history = dict(mjd_hi=NIGHT - 1)
+    due = now + 86400
+    store._exec_write(lambda c: c.execute("INSERT INTO lsst_locus_retry VALUES('ANT1', ?, 9)", (due,)))
+    record = dict(listed=2, stored=1, missing=1, older=0, unreadable=0, rereads=check.MAX_REREADS)
+    state = dict(nights={str(NIGHT): record}, due=now)
+    if started:
+        # The old worker popped 'again' before comparing the first part and saving seen IDs.
+        state["job"] = dict(night=NIGHT, todo=[[NIGHT + .5, NIGHT + 1., None]], gaps=[], again=[],
+                            record=dict(record, listed=1, stored=0))
+        check._keep(store, state, {_oid(1)})
+    else:
+        store.set_state(check.STATE, dict(state, again=NIGHT))
+
+    other = check.check_stream(store, Event(), history=history)
+    assert other and other["listed"] == 0 and str(NIGHT - 1) in store.get_state(check.STATE)["nights"]
+    assert not check._seen(store)
+    for when in (now + check.PAUSE, due):
+        clock[0] = when
+        assert check.check_stream(store, Event(), history=history) is None
+        assert check.stream_summary(store)["confirmed_missing"] == 0
+    assert tuple(store._exec_read(lambda c: c.execute("SELECT due, attempts FROM lsst_locus_retry").fetchone())) == (due, 9)
+
+    _save(store, sky[:1])
+    store._exec_write(lambda c: c.execute("DELETE FROM lsst_locus_retry WHERE locus_id='ANT1'"))
+    result = check.check_stream(store, Event(), history=history)
+    assert _numbers(result) == (2, 2, 0, 0) and result["rereads"] == check.MAX_REREADS
+    assert not check.stream_summary(store)["rereading"]
+
+
 def test_objects_that_the_previous_version_had_sent_to_the_queue_keep_their_time(store, monkeypatch):
     service = Service(monkeypatch, [])
     due = int(time.time()) + 5000
