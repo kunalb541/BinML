@@ -676,7 +676,12 @@ def test_a_search_that_keeps_failing_is_read_in_halves(store, monkeypatch, done)
     head_errors[0] = 0
     for _ in range(4):
         _cycle(store)
-    assert now()["mjd_lo"] == 60987 and now()["mjd_hi"] == 60994 and now()["offset"] == 0
+    # What fails three times goes to the list of unread parts, so that nothing else waits for it.
+    gaps = [(gap["mjd_lo"], gap["mjd_hi"]) for gap in store.get_state(sync.RECENT_KEY)["gaps"]]
+    if done:
+        assert now() is None and gaps == [(60980, 60994)] and store.get_state(sync.RECENT_KEY)["through_mjd"] == 61000.0
+    else:
+        assert now()["mjd_hi"] == 60980 and gaps == [(day, day + 1) for day in range(60980, 60994)]
     for _ in range(30):
         _cycle(store)
     assert saved == set(objects)

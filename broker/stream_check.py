@@ -31,7 +31,7 @@ from .lsst_recovery import _VALID_ID, enqueue
 LOG = logging.getLogger(__name__)
 STATE = "rubin_stream_check_v1"
 SEEN = "rubin_stream_check_seen_v1"
-FIRST_NIGHT = 60980
+FIRST_NIGHT = 60970  # The oldest Rubin object in ANTARES is from MJD 60973 (looked up on 30 December 2026).
 ROWS = 1000  # Records in one request, about 3 MB.
 QUEUE = 200  # Up to this many ANTARES records are fetched one by one. A record can hold several objects.
 MAX_REREADS = 2
@@ -229,7 +229,8 @@ def _holds(night, parts):
 def _next_night(nights, through, swept, parts=(), unasked=None):
     """A night whose lost objects were read again, or else the newest night between the two scans that is unchecked or
     due again, at least half a day after its end. A night that holds an unread part has to wait, and so does one whose
-    objects are in the recovery queue and were not fetched yet. `unasked` is the oldest due time of those."""
+    objects the recovery queue has not asked for since. `unasked` is the oldest due time in the queue: every attempt
+    moves an entry behind the time at which the night was `queued`, or removes it."""
     now = time.time()
     repaired = [int(night) for night, record in nights.items()
                 if record.get("again", now + 1) <= now and not _holds(int(night), parts)
@@ -281,7 +282,7 @@ def _take_over(store, state, recent):
     nights, old, night = state["nights"], state.pop("gaps", None) or [], state.pop("again", None)
     changed = bool(old) or night is not None
     if night is not None and str(night) in nights:
-        nights[str(night)]["again"] = state.get("due", 0)
+        nights[str(night)].update(again=state.get("due", 0), queued=int(time.time()))
     recent["gaps"] = [dict(mjd_lo=lo, mjd_hi=hi, night=int(lo) if night is None else night)
                       for lo, hi in old] + recent.get("gaps", [])
     for gap in recent["gaps"]:
@@ -314,7 +315,11 @@ def _finish(store, state, job, totals):
         record["rereads"] += 1
         record["again"] = now  # From this time on the night is compared again, once nothing in it is unread.
         if job["again"] and len(job["again"]) <= QUEUE:
-            store._exec_write(lambda con: enqueue(con, job["again"], now))
+            def ask(con):
+                enqueue(con, job["again"], now)
+                con.executemany("UPDATE lsst_locus_retry SET due=? WHERE locus_id=? AND due>?",
+                                [(now, lid, now) for lid in job["again"]])  # Those that were there before, too.
+            store._exec_write(ask)
             record.update(again=now + PAUSE, queued=now)
         else:
             for lo, hi in sorted(job["gaps"]):
@@ -348,7 +353,7 @@ def check_stream(store, stop, *, history=None):
         history = history or {}
         swept = FIRST_NIGHT if history.get("done") else history.get("mjd_hi", recent["through_mjd"])
         unasked = store._exec_read(lambda con: con.execute(
-            "SELECT min(due) FROM lsst_locus_retry WHERE attempts=0").fetchone()[0])
+            "SELECT min(due) FROM lsst_locus_retry").fetchone()[0])
         night = _next_night(nights, recent["through_mjd"], swept, unread(recent), unasked)
         if night is None:
             return None
