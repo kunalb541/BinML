@@ -26,7 +26,7 @@ from .catalogs import gaia_match, summarize_xmatch
 from .db import angular_sep_deg
 from .ingest.antares_lsst import ANTARES_V2_API_BASE, _exact_rubin_id
 from .ingest.fink_lsst import (
-    FINK_LSST_API_BASE, _fink_object_id, _fink_object_row, _safe_json_list, fetch_fink_objects_batch,
+    FINK_LSST_API_BASE, _fink_object_id, _fink_object_row, _safe_json_list, fetch_fink_objects_batch, is_saturated,
 )
 from .lsst_db import LSSTAlertStore
 from .rubin_stamps import stamp_request, stamp_request_async
@@ -38,7 +38,7 @@ _FINK_SRC_COLS = (
     "r:diaObjectId,r:diaSourceId,r:band,r:snr,r:midpointMjdTai,"
     "r:extendedness,r:reliability,r:apFlux,r:psfFlux,r:psfFluxErr,"
     "r:templateFlux,r:templateFluxErr,r:scienceFlux,r:scienceFluxErr,"
-    "r:ixx,r:iyy,r:ixxPSF,r:iyyPSF,r:psfChi2,r:psfNdata,r:isDipole,"
+    "r:ixx,r:iyy,r:ixxPSF,r:iyyPSF,r:psfChi2,r:psfNdata,r:isDipole,r:pixelFlags_saturated,"
     "f:xm_legacydr8_zphot,f:xm_legacydr8_e_zphot,f:xm_legacydr8_pstar,f:xm_mangrove_lum_dist"
 )
 _FINK_OBJ_COLS = "r:diaObjectId," + ",".join(
@@ -183,9 +183,12 @@ def parse_antares_catalog_items(items: Sequence[Dict[str, Any]], coords=None) ->
 
 
 def _object_sources(rows, oid):
+    """The detections that the refinement may read: its source features and its choice of an image.
+
+    A saturated one takes no part, as in the first classification. The image viewer has its own request."""
     if not isinstance(rows, list):
         return []
-    return [r for r in rows if isinstance(r, dict) and _fink_object_id(r) == oid]
+    return [r for r in rows if isinstance(r, dict) and _fink_object_id(r) == oid and not is_saturated(r)]
 
 
 def _best_source(rows):
