@@ -314,17 +314,28 @@ def fetch_antares_lsst_loci(
             cli.close()
 
 
+WAIT_KEY = "antares_wait_until"
+
+
 class HistoryMismatch(ValueError):
     """ANTARES answered in full, but the history does not match the search result yet. A later request does."""
 
 
-def _asked_to_wait(exc: Exception) -> int:
-    """Seconds until ANTARES may be asked again, at most an hour. 0 unless it answered 429 or 503."""
-    if not isinstance(exc, httpx.HTTPStatusError) or exc.response.status_code not in (429, 503):
-        return 0
-    from .fink_lsst import _retry_after
+def antares_waits(store: LSSTAlertStore) -> bool:
+    """True after HTTP 429 until the time that ANTARES asked for, at most an hour."""
+    return 0 < (store.get_state(WAIT_KEY) or 0) - time.time() <= 3600
 
-    return min(3600, max(60, _retry_after(exc.response.headers.get("Retry-After", ""), time.time())))
+
+def note_rate_limit(store: LSSTAlertStore) -> Dict[str, Any]:
+    """Hooks for a client that asks ANTARES. They store the end of the wait after HTTP 429, also across a restart."""
+    def note(response):
+        if response.status_code == 429 and response.request.url.host == httpx.URL(ANTARES_V2_API_BASE).host:
+            from .fink_lsst import _retry_after
+
+            seconds = _retry_after(response.headers.get("Retry-After", ""), time.time())
+            store.set_state(WAIT_KEY, time.time() + min(3600, max(60, seconds)))
+
+    return {"response": [note]}
 
 
 def fetch_antares_locus_alerts_and_cats(
@@ -955,7 +966,7 @@ def _solar_detection(p, advertised, source_id):
 def _check_history(alerts: Sequence[dict], props: dict, latest: float, ids: set) -> dict:
     """Verify the latest alert, all identities and the count against the locus snapshot."""
     if len(alerts) != props["num_alerts"]:
-        raise ValueError("ANTARES history changed or truncated")
+        raise HistoryMismatch("ANTARES history changed or truncated")
     seen = set()
     moving = props["survey"]["lsst"].get("ss_object_id", [])
     if not isinstance(moving, list):
@@ -1165,7 +1176,7 @@ def poll_live_antares_lsst(
     if audit_backfill and tuple(tags) != ("rubin_all",):
         raise ValueError("Backfill auditing requires a single rubin_all page")
     failed_loci: List[str] = []
-    extra_objects = already_saved = mismatched = retry_after = 0
+    extra_objects = already_saved = mismatched = 0
     seen_lids = set()
     by_tag: Dict[str, int] = {}
     known_loci = store.get_known_antares_loci() if skip_existing else {}
@@ -1179,9 +1190,9 @@ def poll_live_antares_lsst(
     es_total_hits: Optional[int] = None
 
     limits = httpx.Limits(max_connections=n_workers * 2, max_keepalive_connections=n_workers * 2)
-    with httpx.Client(timeout=25.0, follow_redirects=True, limits=limits) as cli:
+    with httpx.Client(timeout=25.0, follow_redirects=True, limits=limits, event_hooks=note_rate_limit(store)) as cli:
         for tag in tags:
-            if scored >= max_total or (stop_event is not None and stop_event.is_set()):
+            if scored >= max_total or (stop_event is not None and stop_event.is_set()) or antares_waits(store):
                 break
             rem = max_total - scored
             want = min(int(per_tag), rem)
@@ -1219,7 +1230,6 @@ def poll_live_antares_lsst(
             except Exception as exc:
                 log.warning("ANTARES LSST tag poll failed for %s: %s", tag, exc)
                 errors += 1
-                retry_after = max(retry_after, _asked_to_wait(exc))
                 continue
 
             todo: List[Tuple[str, Dict[str, Any]]] = []
@@ -1249,9 +1259,7 @@ def poll_live_antares_lsst(
                         raise ValueError("Mixed locus exceeds current scoring budget")
                     _mixed_snapshot(props)
                     url = f"{api_base.rstrip('/')}/loci/{quote(lid_i, safe='')}/alerts"
-                    reply = cli.get(url)
-                    reply.raise_for_status()
-                    al_i = _checked_antares_data(reply, lid_i, collection=True)
+                    al_i = _checked_antares_data(cli.get(url), lid_i, collection=True)
                     return lid_i, loc_i, al_i, []
                 if lid_i in ready:
                     if not has_used_catalog(loc_i):
@@ -1268,6 +1276,13 @@ def poll_live_antares_lsst(
             with ThreadPoolExecutor(max_workers=n_workers) as pool:
                 for c_start in range(0, len(todo), chunk_sz):
                     if scored >= max_total or (stop_event is not None and stop_event.is_set()):
+                        break
+                    if antares_waits(store):
+                        # The rest of the page goes to the recovery queue without a request.
+                        rest = [lid for lid, _ in todo[c_start:]]
+                        errors += len(rest)
+                        if audit_backfill:
+                            failed_loci.extend(rest)
                         break
                     batch = todo[c_start : c_start + chunk_sz]
                     futs = {pool.submit(_fetch_one, item): item[0] for item in batch}
@@ -1323,11 +1338,10 @@ def poll_live_antares_lsst(
                                 failed_loci.append(lid_cur)
                             errors += 1
                             mismatched += isinstance(exc, HistoryMismatch)
-                            retry_after = max(retry_after, _asked_to_wait(exc))
             by_tag[tag] = tag_cnt
 
     now = utc_now_iso()
-    if stop_event is None or not stop_event.is_set():
+    if (stop_event is None or not stop_event.is_set()) and (by_tag or errors or not antares_waits(store)):
         store.set_state("last_antares_poll_utc", now)
         store.set_state("last_poll_utc", now)
         store.set_state("last_antares_poll_summary", {"scored": scored, "errors": errors, "by_tag": by_tag})
@@ -1342,7 +1356,6 @@ def poll_live_antares_lsst(
         "oldest_mjd_seen": oldest_mjd_seen,
         "es_total_hits": es_total_hits,
         "polled_at": now,
-        **({"retry_after": retry_after} if retry_after else {}),
     }
     if audit_backfill:
         result["audit"] = {
