@@ -1734,7 +1734,23 @@ test('second opinion distinguishes category from subtype and never leaks across 
   assert.equal(text.lsstOpinionState, 'Different category');
   assert.match(text.lsstOpinionResult, /Supernova \(95.0%\)/);
   assert.match(text.lsstOpinionEvidence, /SNII.*reference.*Gaia DR4.*0.20″.*61045.9991/);
+  assert.doesNotMatch(text.lsstOpinionEvidence, /lists it as/);
   assert.doesNotMatch(ctx.rubinReportScore(row), /Second opinion|95.0%/);
+  ctx.renderLsstInspector({ ...item, second_opinion: { ...opinion, category: 'RRL', best_guess: null,
+    facts: { gaia: { ...opinion.facts.gaia, listed_type: 'RRL' } } } });
+  assert.match(text.lsstOpinionResult, /RRL \(95.0%\)/);
+  assert.match(text.lsstOpinionEvidence, /Gaia DR4 lists it as RRL/);
+  assert.doesNotMatch(text.lsstOpinionEvidence, /Model score for this type|kpc/);
+  ctx.renderLsstInspector({ ...item, second_opinion: { ...opinion, category: 'RRL', category_source: 'gaia_dr4', category_prob: .12,
+    best_guess: null, facts: { gaia: { ...opinion.facts.gaia, listed_type: 'RRL' } } } });
+  assert.equal(text.lsstOpinionResult, 'RRL (from Gaia DR4)');
+  assert.match(text.lsstOpinionEvidence, /Model score for this type 12.0%.*Gaia DR4 lists it as RRL/);
+  for (const [height, shown] of [[21.62, true], [4.9, false], [null, false]]) {
+    ctx.renderLsstInspector({ ...item, second_opinion: { ...opinion, category: 'Dwarf-Nova', best_guess: null,
+      facts: { dwarf_nova_height_kpc: height } } });
+    assert.match(text.lsstOpinionResult, /Dwarf-Nova \(95.0%\)/);
+    assert.equal(/Doubtful · about 22 kpc above the Milky Way disc/.test(text.lsstOpinionEvidence), shown);
+  }
   ctx.renderLsstInspector({ ...row, top_class: 'SNIa', top_prob: .7, probabilities: { SNIa: .7, SNII: .3 } });
   assert.equal(text.lsstOpinionState, 'Same category');
   for (const change of [{ n_valid_obs: 3 }, { top_class: 'Flat' }, { enriched_mjd: 1, latest_mjd: 2 },

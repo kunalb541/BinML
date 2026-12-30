@@ -1,7 +1,7 @@
 """Score single objects with NumPy from one JSON model file. `experimental/rubin_dr4/fit.py` makes that file.
 
     stage = PhysicsStage.load()
-    stage.score(live, dia_sources, gaia)
+    stage.score(live, dia_sources, gaia, position)
 
 `live` is the 20-class answer that the site stores today. `dia_sources` are the Fink rows it already downloads.
 `gaia` is the nearest Gaia DR4 source with the archive's column names plus `sep` in arcsec, or None.
@@ -18,10 +18,11 @@ import pandas as pd
 from broker.second_opinion import VERSION
 from broker.second_opinion import stage as M
 from broker.second_opinion import trees as T
-from broker.second_opinion.features import object_features, physics_flags
+from broker.second_opinion.features import ZP_NJY, object_features, physics_flags
 
 GAIA_COLUMNS = ("sep", "parallax", "parallax_error", "pmra", "pmra_error", "pmdec", "pmdec_error", "phot_g_mean_mag", "bp_rp",
                 "classprob_dsc_combmod_quasar", "classprob_dsc_combmod_galaxy", "ruwe", "phot_g_n_obs", "phot_g_mean_flux_over_error")
+GAIA_TYPE = "phot_variable_best_class"  # text, the only Gaia column that is not a number
 SOURCE_COLUMNS = ("midpointMjdTai", "band", "psfFlux", "psfFluxErr", "scienceFlux", "templateFlux", "apFlux", "reliability", "isDipole",
                   "extendedness", "psfChi2", "psfNdata", "ixx", "iyy", "ixxPSF", "iyyPSF")
 MAY_BE_ABSENT = ("extendedness", "ixx", "iyy")  # Fink leaves a column out when Rubin never measured it for the object
@@ -51,6 +52,8 @@ def facts(x: pd.DataFrame, gaia: pd.DataFrame) -> dict:
                     motion_sigma=number(np.hypot(g.pmra / g.pmra_error, g.pmdec / g.pmdec_error)), parallax_mas=number(g.parallax),
                     parallax_sigma=number(g.parallax / g.parallax_error), quasar_prob=number(g.classprob_dsc_combmod_quasar),
                     matched=bool(g.sep <= M.MATCH_ARCSEC), in_milky_way=bool(M.star_flag(gaia).iloc[0]))
+        name = gaia[GAIA_TYPE].iloc[0]
+        star["listed_type"] = (M.LISTED.get(name) or M.NOTED.get(name)) if star["matched"] else None
     return dict(detections=int(f["n"]), nights=int(f["n_nights"]), days=number(f["span"]), share_brighter=number(f["frac_pos"]),
                 share_fainter=number(f["frac_neg"]), both_signs=bool(flags["flip"]), brightenings=int(f["episodes_pos"]),
                 months_apart=bool(flags["long"]), gaia=star)
@@ -71,7 +74,8 @@ class PhysicsStage:
         Path(path).write_bytes(gzip.compress(json.dumps(self.model, separators=(",", ":")).encode(), mtime=0))
 
     def table(self, live: np.ndarray, x: pd.DataFrame, gaia: pd.DataFrame) -> np.ndarray:
-        """Final probabilities in `stage.OUT` order for many objects."""
+        """What the learned parts say, in `stage.OUT` order, for many objects. `stage.final` adds what Gaia already knows about the source.
+        That is left out here because most reference labels are those same Gaia classes, so a test that used them would always pass."""
         m = self.model
         a = x[list(M.PHOTOMETRY)].astype(float)
         near = (gaia.sep <= M.MATCH_ARCSEC).to_numpy()
@@ -82,10 +86,11 @@ class PhysicsStage:
         agn = M.blend(T.predict(m["agn"], a), M.log_odds(live), np.asarray(m["blend"]))
         return M.combine(live, T.sigmoid(T.predict(m["static"], a)), rank, M.star_flag(gaia).to_numpy(), agn)
 
-    def score(self, live: dict, dia_sources, gaia: dict | None = None) -> dict | None:
+    def score(self, live: dict, dia_sources, gaia: dict | None = None, position: tuple | None = None) -> dict | None:
         """One object. None means that there is nothing to add: the live model gave no class ("Flat"), or there are
         fewer than 3 detections. Missing input raises an error, so that a failed request or a wiring mistake cannot
-        pass as an answer. `gaia=None` means that Gaia has no source there, not that the lookup failed."""
+        pass as an answer. `gaia=None` means that Gaia has no source there, not that the lookup failed. `position` is
+        (ra, dec) in degrees. It never changes the answer, a dwarf nova without a Gaia match only gets a note about its height."""
         if not isinstance(live, dict):
             raise TypeError("live must be a dictionary of class probabilities")
         if "Flat" in live:
@@ -103,7 +108,7 @@ class PhysicsStage:
         d.columns = [str(c).removeprefix("r:") for c in d.columns]
         _need([c for c in SOURCE_COLUMNS if c not in MAY_BE_ABSENT], d.columns, "dia_sources")
         if gaia is not None:
-            _need(GAIA_COLUMNS, gaia, "gaia")
+            _need((*GAIA_COLUMNS, GAIA_TYPE), gaia, "gaia")
         if "glint_trail" in d:
             d = d[~d["glint_trail"].map(_true)]  # as in training
         d = d.reindex(columns=SOURCE_COLUMNS)
@@ -116,8 +121,18 @@ class PhysicsStage:
             return None
         g = pd.DataFrame([gaia or {}], columns=GAIA_COLUMNS, index=x.index).apply(pd.to_numeric, errors="coerce").astype(float)
         p = self.table(M.live_matrix(pd.Series([live])), x.reindex(columns=M.PHOTOMETRY), g)  # short light curves have no variability timescale
-        top = str(M.decide(p)[0])
+        g[GAIA_TYPE] = pd.Series([(gaia or {}).get(GAIA_TYPE)], index=x.index, dtype=object)
+        p, called, from_catalog = M.final(p, g)
+        top = str(called[0])
         category = M.CATEGORY[top]
-        return dict(model=VERSION, category=category, category_prob=float(M.by_category(p)[0, M.CATEGORIES.index(category)]),
+        found = facts(x, g)
+        found["dwarf_nova_height_kpc"] = None
+        # A brightening is needed: a source that only fades says nothing about how bright an outburst would look.
+        if position is not None and category == "Dwarf-Nova" and x["frac_pos"].iloc[0] > 0 and not (g.sep <= M.MATCH_ARCSEC).iloc[0]:
+            brightest = d["scienceFlux"].max()  # total light, not the difference
+            if brightest > 0:
+                found["dwarf_nova_height_kpc"] = round(float(M.disc_height(ZP_NJY - 2.5 * np.log10(brightest), *map(float, position))), 2)
+        return dict(model=VERSION, category=category, category_source="gaia_dr4" if from_catalog[0] else "model",
+                    category_prob=float(M.by_category(p)[0, M.CATEGORIES.index(category)]),
                     best_guess=top if top != category else None, set_95=M.confidence_set(p[0]),
-                    probabilities={c: float(v) for c, v in zip(M.OUT, p[0])}, facts=facts(x, g))
+                    probabilities={c: float(v) for c, v in zip(M.OUT, p[0])}, facts=found)
