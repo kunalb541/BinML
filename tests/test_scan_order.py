@@ -241,6 +241,7 @@ def test_a_search_that_always_fails_leaves_the_others_their_pages(tmp_path, monk
     sky, path = Sky(monkeypatch), tmp_path / "sky.db"
     for night in range(-3, 4):
         sky.add([NIGHT + night + n * .4 / 900 for n in range(900)])
+    monkeypatch.setattr(sync, "MAX_GAPS", 10)
     _start(sky, path, through=NIGHT + 1.45, swept=NIGHT)
     sky.failing = lambda lo, hi: NIGHT + 2 <= lo and hi < NIGHT + 2.95  # The night before the last one.
     for _ in range(300):
@@ -248,7 +249,9 @@ def test_a_search_that_always_fails_leaves_the_others_their_pages(tmp_path, monk
     assert {n for n, (mjd, _) in sky.objects.items() if not NIGHT + 2 <= mjd < NIGHT + 2.9} == set(sky.saved)
     with closing(LSSTAlertStore(path)) as sky.db:
         progress = coverage.scan_progress(sky.db)
-        assert progress["complete_to_mjd"] == NIGHT + 2 and progress["behind_days"] > 1.3 and progress["unread_parts"] == 1
+        assert progress["complete_to_mjd"] == NIGHT + 2 and progress["behind_days"] > 1.3
+        # Every part that fails is tried in halves. All of them lie in that night, and there is no end of ever smaller ones.
+        assert 1 < progress["unread_parts"] <= 10 and progress["unread_days"] <= 1
         assert not check.stream_summary(sky.db)["missing"]
     sky.failing = lambda _lo, _hi: False
     for _ in range(400):
@@ -368,11 +371,7 @@ def test_pages_go_to_whoever_has_work():
     assert kinds(dict(gaps=everything["gaps"]), False) == dict(gap=9, backfill=1)
     assert kinds({}, False) == dict(backfill=10) and kinds({}, True) == {None: 10}
     assert kinds(everything, True) == dict(recent=9, gap=1)
-    # If their last page failed, the new alerts leave most of theirs to the others.
-    failed = dict(everything, window=dict(asked=5))
-    assert kinds(failed, False) == dict(recent=2, gap=7, backfill=1)
-    assert kinds(dict(failed, gaps=[]), False) == dict(recent=2, backfill=8)
-    assert kinds(dict(failed, gaps=[]), True) == dict(recent=10)
+    # If the last page of every gap failed, they leave the spare pages to the others.
     failed = dict(gaps=[dict(asked=5), dict(asked=3)])
     assert kinds(failed, False) == dict(gap=1, backfill=9) and kinds(failed, True) == dict(gap=10)
     assert kinds(dict(failed, cursor=everything["cursor"]), False) == dict(recent=8, gap=1, backfill=1)
@@ -484,9 +483,11 @@ def test_a_place_that_cannot_be_divided(store, monkeypatch, outage):
     if outage:
         assert gaps == before["gaps"]
     else:
+        # What lies below it does not wait for the rest of its exposure either.
         ahead = dict(place["cursor"], ra=[10. + 1e-7, pytest.approx(10. + 3e-7)])
         del ahead["failed"]
-        assert gaps == [dict(place, cursor=ahead, asked=2), other]
+        low = ahead["mjd_lo"]
+        assert gaps == [dict(place, mjd_lo=low, cursor=ahead, asked=2), dict(mjd_lo=NIGHT, mjd_hi=low), other]
 
 
 @pytest.mark.parametrize("day", [1, -3])
@@ -509,6 +510,97 @@ def test_everything_behind_a_dead_place_is_read(tmp_path, monkeypatch, day):
         summary = check.stream_summary(db)
         # The last of the seven nights has not ended.
         assert summary["listed"] == summary["stored"] == 299 and summary["unreadable"] == 1 and db.get_state(sync.CURSOR)["done"]
+
+
+@pytest.mark.parametrize("error", [ValueError, Killed])
+@pytest.mark.parametrize("day", [1, -3])
+def test_a_page_that_always_raises_or_ends_the_process_is_set_aside(tmp_path, monkeypatch, day, error):
+    """Its time cannot be read at any place in the sky. It stays in the list, and everything else is read."""
+    monkeypatch.setattr(sync, "MIN_MJD", NIGHT - 4.)
+    monkeypatch.setattr(check, "FIRST_NIGHT", NIGHT - 4)
+    sky, path = Sky(monkeypatch), tmp_path / "sky.db"
+    for night in range(-4, 3):
+        sky.add([NIGHT + night + n * .4 / 50 for n in range(50)])
+    _start(sky, path, through=NIGHT + .45, swept=NIGHT, floor=NIGHT - 4)
+    dead = next(n for n, (mjd, _) in sky.objects.items() if mjd > NIGHT + day + .2)
+
+    def failing(lo, hi):
+        if lo <= sky.objects[dead][0] < hi:
+            raise error
+        return False
+    sky.failing = failing
+    for _ in range(700):
+        try:
+            sky.cycle(path)
+        except Killed:
+            pass
+    assert set(sky.objects) - set(_stored(path, sky)) == {dead}
+    with closing(LSSTAlertStore(path)) as db:
+        state, history, progress = db.get_state(sync.RECENT_KEY), db.get_state(sync.CURSOR), coverage.scan_progress(db)
+    assert [int(gap["mjd_lo"]) for gap in state["gaps"]] == [NIGHT + day] and not state["cursor"] and history["done"]
+    # A part of older history does not count as a lag of the new alerts.
+    assert progress["unread_parts"] == 1 and (progress["behind_days"] > 0) is (day > 0)
+
+
+@pytest.mark.parametrize("key", [dict(night=NIGHT), dict(history=True)])
+def test_the_parts_of_a_failing_gap_stay_what_they_are(store, monkeypatch, key):
+    """A repair holds the check of its night until all of it is read."""
+    cursor = dict(mjd_hi=NIGHT + .8, mjd_lo=NIGHT, offset=120, done=False, failed=sync.TRIES - 1)
+    store.set_state(sync.RECENT_KEY, dict(through_mjd=NIGHT + 2, cursor=None, turn=4, gaps=[
+        dict(mjd_lo=NIGHT, mjd_hi=NIGHT + .8, cursor=cursor, **key)]))
+    sky, stats = Sky(monkeypatch), dict(errors=0, antares_answers=True)
+    sky.failing = lambda _lo, _hi: True
+    sync._scan_page(store, SimpleNamespace(), Event(), 0, stats, store.get_state(sync.RECENT_KEY), NIGHT + 2)
+    upper, lower = store.get_state(sync.RECENT_KEY)["gaps"]
+    assert upper == dict(mjd_lo=NIGHT + .4, mjd_hi=NIGHT + .8, asked=2, cursor=dict(
+        mjd_hi=NIGHT + .8, mjd_lo=NIGHT + .4, offset=0, done=False), **key)
+    assert lower == dict(mjd_lo=NIGHT, mjd_hi=NIGHT + .4, **key)
+
+
+def test_a_dead_place_in_the_newest_night_holds_up_no_newer_alert(tmp_path, monkeypatch):
+    """Alerts keep arriving, and every search that contains one of the first of them fails."""
+    sky, path = Sky(monkeypatch), tmp_path / "sky.db"
+    sky.now = (NIGHT + 1 - 40587) * 86400
+    sky.add([NIGHT + .4])
+    _start(sky, path, through=NIGHT + .45, swept=NIGHT)
+    with closing(LSSTAlertStore(path)) as db:
+        db.set_state(sync.CURSOR, dict(done=True))
+    waited, dead = {}, None
+    for cycle in range(140):
+        now = sky.now / 86400 + 40587
+        new = sky.add([now - i * 1e-4 for i in range(5)])
+        if cycle == 5:
+            dead = new[2]
+            mjd, place = sky.objects[dead]
+            sky.failing = lambda lo, hi, ra: lo <= mjd < hi and ra[0] <= place < ra[1]
+        _, state = sky.cycle(path)
+        for n in sky.saved:
+            waited.setdefault(n, sky.now / 86400 + 40587 - sky.objects[n][0])
+    late = [n for n, days in waited.items() if days > .05 and n]
+    assert len(late) <= 10 and all(abs(sky.objects[n][0] - mjd) < .01 for n in late)
+    # One part holds it. The overlap of 15 minutes does not bring it back.
+    assert sum(gap["mjd_lo"] <= mjd < gap["mjd_hi"] for gap in state["gaps"]) == 1
+    assert not state["cursor"] or state["floor_mjd"] > mjd
+
+
+def test_the_fast_poll_starts_where_the_scan_has_passed(tmp_path, monkeypatch):
+    """One of its searches keeps failing, so its own mark stays. Then the scan has read the place that fails."""
+    sky, path, begins = Sky(monkeypatch), tmp_path / "sky.db", []
+    sky.add([NIGHT + .4, NIGHT + 1.2])
+    _start(sky, path, through=NIGHT + .45, swept=NIGHT)
+    sky.head = dict(errors=1, by_tag=dict(rubin_all=0))
+    real = sky.poll
+
+    def poll(*args, tags, mjd_lo=None, **kwargs):
+        if tags != ("rubin_all",):
+            begins.append((mjd_lo, kwargs["mjd_lo_exclusive"]))
+        return real(*args, tags=tags, mjd_lo=mjd_lo, **kwargs)
+    monkeypatch.setattr(sync, "poll_live_antares_lsst", poll)
+    for _ in range(4):
+        sky.cycle(path)
+    assert begins[0] == (NIGHT + .45, True) and begins[-1] == (NIGHT + 1.2, True)
+    with closing(LSSTAlertStore(path)) as db:
+        assert db.get_state("antares_head_mjd_watermark") == NIGHT + .45
 
 
 @pytest.mark.parametrize("answered", [["rubin_all"], []])

@@ -59,12 +59,13 @@ def unread(state):
 
 
 def scan_progress(store: LSSTAlertStore) -> Dict[str, Any]:
-    """How far the scan of new alerts is. It has left nothing unread before `complete_to_mjd`. Parts that it reads
-    again after a nightly check are counted under `repairs`."""
+    """How far the scan of new alerts is. It has left nothing unread before `complete_to_mjd`, except slices of older
+    history whose search kept failing. Parts that it reads again after a nightly check are counted under `repairs`."""
     state, watermark = store.get_state(RECENT_KEY, {}), store.get_state("antares_head_mjd_watermark")
     gaps = state.get("gaps", [])
     first = [gap for gap in gaps if "night" not in gap]
-    complete = min((lo for lo, _ in unread(dict(state, gaps=first))), default=state.get("through_mjd"))
+    new = [gap for gap in first if "history" not in gap]
+    complete = min((lo for lo, _ in unread(dict(state, gaps=new))), default=state.get("through_mjd"))
     # After an error in the fast poll the watermark stays, although the scan has seen newer alerts.
     newest = max((mjd for mjd in (watermark, state.get("through_mjd"), state.get("target_mjd")) if mjd), default=None)
     left = [(gap["mjd_lo"], (gap.get("cursor") or gap)["mjd_hi"]) for gap in first]

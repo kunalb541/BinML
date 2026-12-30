@@ -83,7 +83,7 @@ def _night(store, history=None):
 
 def _time_passes(store):
     """The pause between two nights is over, and the recovery queue has asked for every object once."""
-    store._exec_write(lambda c: c.execute("UPDATE lsst_locus_retry SET attempts=attempts+1"))
+    store._exec_write(lambda c: c.execute("UPDATE lsst_locus_retry SET attempts=attempts+1, due=due+600"))
     state = store.get_state(check.STATE, {})
     for record in state.get("nights", {}).values():
         if "again" in record:
@@ -387,14 +387,32 @@ def test_losses_that_the_previous_version_still_reads_again_are_not_confirmed(st
     assert summary["confirmed_missing"] == 600 and not summary["rereading"]
 
 
+@pytest.mark.parametrize("attempts, later", [(5, 9000), (0, 300)])
+def test_a_night_waits_for_objects_that_were_in_the_queue_before(store, monkeypatch, attempts, later):
+    """They failed often, or the scan has just put them there. They are asked for before the night is compared again."""
+    Service(monkeypatch, [(1, NIGHT + .2, 10.)])
+    history, now = dict(mjd_hi=NIGHT), int(time.time())
+    store._exec_write(lambda c: c.execute("INSERT INTO lsst_locus_retry VALUES('ANT1', ?, ?)", (now + later, attempts)))
+    assert _night(store, history)["missing"] == 1
+    due, tried = store._exec_read(lambda c: c.execute("SELECT due, attempts FROM lsst_locus_retry").fetchone())
+    assert due <= time.time() and tried >= attempts
+    state = store.get_state(check.STATE)
+    state["nights"][str(NIGHT)]["again"] = state["due"] = 0
+    store.set_state(check.STATE, state)
+    assert check.check_stream(store, Event(), history=history) is None
+    store._exec_write(lambda c: c.execute("UPDATE lsst_locus_retry SET attempts=attempts+1, due=due+600"))
+    assert check.check_stream(store, Event(), history=history)["rereads"] == 2
+
+
 def test_objects_that_the_previous_version_had_sent_to_the_queue_keep_their_time(store, monkeypatch):
     service = Service(monkeypatch, [])
     due = int(time.time()) + 5000
     record = dict(listed=5, stored=4, missing=1, older=0, unreadable=0, rereads=1, look=1)  # Its second look is due too.
     store.set_state(check.STATE, dict(nights={str(NIGHT): record}, again=NIGHT, due=due))
     assert check.check_stream(store, Event(), history=dict(mjd_hi=NIGHT)) is None and not service.asked
-    state = dict(nights={str(NIGHT): dict(record, again=due)}, due=due)
-    assert store.get_state(check.STATE) == state
+    state = store.get_state(check.STATE)
+    queued = state["nights"][str(NIGHT)]["queued"]
+    assert state == dict(nights={str(NIGHT): dict(record, again=due, queued=queued)}, due=due) and abs(queued - time.time()) < 60
     store.set_state(check.STATE, dict(state, due=0))
     assert check.check_stream(store, Event(), history=dict(mjd_hi=NIGHT)) is None and not service.asked
     assert _night(store)["rereads"] == 1
@@ -421,6 +439,11 @@ def test_only_nights_that_both_scans_passed_are_checked(store, monkeypatch):
     assert list(store.get_state(check.STATE)["nights"]) == [str(NIGHT), str(NIGHT - 3)]
 
 
+def test_the_check_begins_before_the_first_rubin_object():
+    """The oldest one in ANTARES has its last alert on MJD 60973.1."""
+    assert sync.MIN_MJD < check.FIRST_NIGHT <= 60973
+
+
 def test_alerts_that_arrive_late_are_found_by_a_second_look(store, monkeypatch):
     end, now = (NIGHT + 1 - 40587) * 86400, [0]
     monkeypatch.setattr(check, "time", SimpleNamespace(time=lambda: now[0], monotonic=time.monotonic))
@@ -440,8 +463,8 @@ def test_alerts_that_arrive_late_are_found_by_a_second_look(store, monkeypatch):
     # The queue is slow, and then it gets no answer. The number is not frozen after the last reread.
     now[0] += 7 * 3600
     assert check.check_stream(store, Event(), history=history) is None
-    store._exec_write(lambda c: c.execute("UPDATE lsst_locus_retry SET attempts=1"))
     for _ in range(check.MAX_REREADS):
+        store._exec_write(lambda c: c.execute("UPDATE lsst_locus_retry SET due=?", (int(now[0]),)))
         assert check.check_stream(store, Event(), history=history)["missing"] == 5
         now[0] += 7 * 3600
     now[0] += 86400
