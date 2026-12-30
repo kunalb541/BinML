@@ -23,6 +23,7 @@ import logging
 import math
 import re
 import threading
+import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import quote
 
@@ -313,12 +314,52 @@ def fetch_antares_lsst_loci(
             cli.close()
 
 
+WAIT_KEY = "antares_wait_until"
+_WAIT_LOCK = threading.Lock()
+
+
+class HistoryMismatch(ValueError):
+    """ANTARES answered in full, but the history does not match the search result yet. A later request does."""
+
+
+class AntaresWait(httpx.RequestError):
+    """ANTARES asked for a pause. This says nothing about the object or the interval of the request."""
+
+
+def antares_waits(store: LSSTAlertStore) -> bool:
+    """True after HTTP 429 until the time that ANTARES asked for, at most an hour."""
+    return 0 < (store.get_state(WAIT_KEY) or 0) - time.time() <= 3600
+
+
+def note_rate_limit(store: LSSTAlertStore) -> Dict[str, Any]:
+    """Hooks for a client that asks ANTARES. They store the end of the wait after HTTP 429, also across a restart,
+    and let no further request start before it. Both raise AntaresWait. Other hosts are not affected."""
+    host = httpx.URL(ANTARES_V2_API_BASE).host
+
+    def check(request):
+        if request.url.host == host and antares_waits(store):
+            raise AntaresWait("ANTARES asked for a pause", request=request)
+
+    def note(response):
+        if response.status_code == 429 and response.request.url.host == host:
+            from .fink_lsst import _retry_after
+
+            seconds = _retry_after(response.headers.get("Retry-After", ""), time.time())
+            until = time.time() + min(3600, max(60, seconds))
+            with _WAIT_LOCK:  # Several answers can arrive together. The longest wait counts.
+                store.set_state(WAIT_KEY, max(until, store.get_state(WAIT_KEY)) if antares_waits(store) else until)
+            raise AntaresWait("ANTARES asked for a pause", request=response.request)
+
+    return {"request": [check], "response": [note]}
+
+
 def fetch_antares_locus_alerts_and_cats(
     locus_id: str,
     *,
     api_base: str = ANTARES_V2_API_BASE,
     client: Optional[httpx.Client] = None,
     audit_properties: Optional[dict] = None,
+    catalogs_needed: bool = True,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Fetch alert history and catalog cross-matches for one ANTARES v2 locus (skips redundant `/loci/{id}` GET)."""
     own = client is None
@@ -337,17 +378,20 @@ def fetch_antares_locus_alerts_and_cats(
             alerts = _checked_antares_data(r_al, lid, collection=True)
             expected = audit_properties.get("num_alerts", len(alerts))
             if type(expected) is not int or expected != len(alerts):
-                raise ValueError("ANTARES history count differs from the search snapshot")
+                raise HistoryMismatch("ANTARES history count differs from the search snapshot")
 
-        cat_matches = fetch_antares_catalog_matches(lid, api_base=base, client=cli)
+        cat_matches = fetch_antares_catalog_matches(lid, api_base=base, client=cli, needed=catalogs_needed)
         return alerts, cat_matches
     finally:
         if own:
             cli.close()
 
 
-def fetch_antares_catalog_matches(locus_id: str, *, api_base: str, client: httpx.Client) -> List[Dict[str, Any]]:
-    """Catalog cross-matches of one locus. They are optional: a failure leaves them out."""
+def fetch_antares_catalog_matches(
+    locus_id: str, *, api_base: str, client: httpx.Client, needed: bool = True,
+) -> List[Dict[str, Any]]:
+    """Catalog cross-matches of one locus. They are optional: a failure leaves them out. If they are needed, a pause
+    that ANTARES asked for does not: refinement skips objects with few points, so nothing would add them later."""
     if not _SAFE_LOCUS_ID_RE.match(locus_id) or ".." in locus_id or locus_id.startswith("."):
         raise ValueError(f"Invalid ANTARES locus_id: {locus_id!r}")
     try:
@@ -355,6 +399,8 @@ def fetch_antares_catalog_matches(locus_id: str, *, api_base: str, client: httpx
         if reply.status_code == 200:
             return [c for c in (_safe_json_obj(reply).get("data") or []) if isinstance(c, dict)]
     except Exception as exc:
+        if needed and isinstance(exc, AntaresWait):
+            raise
         log.debug("ANTARES catalog-matches skipped for %s: %s", locus_id, exc)
     return []
 
@@ -941,7 +987,7 @@ def _solar_detection(p, advertised, source_id):
 def _check_history(alerts: Sequence[dict], props: dict, latest: float, ids: set) -> dict:
     """Verify the latest alert, all identities and the count against the locus snapshot."""
     if len(alerts) != props["num_alerts"]:
-        raise ValueError("ANTARES history changed or truncated")
+        raise HistoryMismatch("ANTARES history changed or truncated")
     seen = set()
     moving = props["survey"]["lsst"].get("ss_object_id", [])
     if not isinstance(moving, list):
@@ -1151,7 +1197,7 @@ def poll_live_antares_lsst(
     if audit_backfill and tuple(tags) != ("rubin_all",):
         raise ValueError("Backfill auditing requires a single rubin_all page")
     failed_loci: List[str] = []
-    extra_objects = already_saved = 0
+    extra_objects = already_saved = mismatched = 0
     seen_lids = set()
     by_tag: Dict[str, int] = {}
     known_loci = store.get_known_antares_loci() if skip_existing else {}
@@ -1165,9 +1211,9 @@ def poll_live_antares_lsst(
     es_total_hits: Optional[int] = None
 
     limits = httpx.Limits(max_connections=n_workers * 2, max_keepalive_connections=n_workers * 2)
-    with httpx.Client(timeout=25.0, follow_redirects=True, limits=limits) as cli:
+    with httpx.Client(timeout=25.0, follow_redirects=True, limits=limits, event_hooks=note_rate_limit(store)) as cli:
         for tag in tags:
-            if scored >= max_total or (stop_event is not None and stop_event.is_set()):
+            if scored >= max_total or (stop_event is not None and stop_event.is_set()) or antares_waits(store):
                 break
             rem = max_total - scored
             want = min(int(per_tag), rem)
@@ -1243,6 +1289,7 @@ def poll_live_antares_lsst(
                 al_i, cats_i = fetch_antares_locus_alerts_and_cats(
                     lid_i, api_base=api_base, client=cli,
                     audit_properties=loc_i.get("properties", {}) if audit_backfill else None,
+                    catalogs_needed=not audit_backfill or has_used_catalog(loc_i),
                 )
                 return lid_i, loc_i, al_i, cats_i
 
@@ -1305,10 +1352,11 @@ def poll_live_antares_lsst(
                             if audit_backfill:
                                 failed_loci.append(lid_cur)
                             errors += 1
+                            mismatched += isinstance(exc, HistoryMismatch)
             by_tag[tag] = tag_cnt
 
     now = utc_now_iso()
-    if stop_event is None or not stop_event.is_set():
+    if (stop_event is None or not stop_event.is_set()) and (by_tag or errors or not antares_waits(store)):
         store.set_state("last_antares_poll_utc", now)
         store.set_state("last_poll_utc", now)
         store.set_state("last_antares_poll_summary", {"scored": scored, "errors": errors, "by_tag": by_tag})
@@ -1331,6 +1379,7 @@ def poll_live_antares_lsst(
             "duplicates": meta_out.get("duplicates", 0) + already_saved,
             **({"extra_objects": extra_objects} if extra_objects else {}),
             "failed": len(failed_loci),
+            **({"mismatched": mismatched} if mismatched else {}),
             "fetch_errors": errors - len(failed_loci),
             "failed_locus_ids": sorted(lid for lid in failed_loci
                                        if _SAFE_LOCUS_ID_RE.fullmatch(lid)

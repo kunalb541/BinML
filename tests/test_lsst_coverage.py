@@ -26,6 +26,7 @@ def _poll(monkeypatch, payload, *, audit=True, limit=3):
 
     store = MagicMock()
     store.get_known_antares_loci.return_value = {"ANTknown": 61200.5}
+    store.get_state.return_value = None
     client = httpx.Client(transport=httpx.MockTransport(get_page))
     with monkeypatch.context() as patch:
         patch.setattr(ant.httpx, "Client", lambda **_: client)

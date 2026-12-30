@@ -55,9 +55,9 @@ def recovery_summary(store):
 
 def retry_one(store, scorer, stop, *, cap=0, timeout=3.0):
     """One due object per idle pass. A stale or failed fetch never blocks later entries."""
-    from .ingest.antares_lsst import retry_antares_locus
+    from .ingest.antares_lsst import antares_waits, note_rate_limit, retry_antares_locus
 
-    if stop.is_set() or timeout <= 0:
+    if stop.is_set() or timeout <= 0 or antares_waits(store):
         return
     row = store._exec_read(lambda c: c.execute("""
         SELECT locus_id, attempts, due FROM lsst_locus_retry WHERE due<=?
@@ -67,7 +67,7 @@ def retry_one(store, scorer, stop, *, cap=0, timeout=3.0):
         return
     lid, attempts, due = row
     try:
-        with httpx.Client(timeout=timeout, follow_redirects=False) as client:
+        with httpx.Client(timeout=timeout, follow_redirects=False, event_hooks=note_rate_limit(store)) as client:
             outcome = retry_antares_locus(store, scorer, lid, client=client, stop_event=stop, budget=budget)
     except Exception as exc:
         LOG.warning("ANTARES recovery deferred (%s)", type(exc).__name__)

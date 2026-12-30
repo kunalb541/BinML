@@ -22,7 +22,7 @@ import httpx
 
 from .db import utc_now_iso
 from .ingest.antares_lsst import (
-    ANTARES_V2_API_BASE, _build_antares_es_query, _exact_rubin_id, _safe_json_obj, _valid_float,
+    ANTARES_V2_API_BASE, AntaresWait, _build_antares_es_query, _exact_rubin_id, _safe_json_obj, _valid_float, note_rate_limit,
 )
 from .ingest.fink_lsst import FINK_LSST_API_BASE
 from .lsst_coverage import RECENT_KEY
@@ -62,7 +62,7 @@ class _Timed(httpx.SyncByteStream):
         self.stream.close()
 
 
-def within(until, longest=20.0):
+def within(until, longest=20.0, store=None):
     """A client that starts no request after `until` and stops reading an answer that is still arriving then.
 
     Connecting, sending and waiting each have the remaining time as their own limit, so one request can end later."""
@@ -75,7 +75,9 @@ def within(until, longest=20.0):
     def answer(response):
         response.stream = _Timed(response.stream, until)
 
-    return httpx.Client(follow_redirects=True, event_hooks={"request": [start], "response": [answer]})
+    limit = note_rate_limit(store) if store is not None else {"request": [], "response": []}
+    return httpx.Client(follow_redirects=True, event_hooks={
+        "request": [*limit["request"], start], "response": [answer, *limit["response"]]})
 
 
 def _ask(client, piece, limit, ids):
@@ -126,11 +128,12 @@ def _listed(client, piece, ids="dia_object_id"):
 
 def read_pieces(client, pool, todo, end=None, ids="dia_object_id"):
     """Read the first three pieces of a night. Returns (piece, records) of each one that was read, what is left
-    to do, and the last error if none could be read.
+    to do, and the error that ends the step: a pause that ANTARES asked for, or the last error if none could be read.
 
     A piece that fails three times is read in halves, so one bad record cannot hold up the night. If it cannot be
     halved any more, its records are None. A request that had less than its full time, because the step was over at
-    `end`, has not failed. The first requests of a step have no `end`: they had enough time."""
+    `end`, has not failed. The first requests of a step have no `end`: they had enough time. A piece that a pause
+    put off has not failed either."""
     def read(piece):
         try:
             return _listed(client, piece, ids)
@@ -144,7 +147,7 @@ def read_pieces(client, pool, todo, end=None, ids="dia_object_id"):
     for (lo, hi, ra, failures), records in zip(pieces, found):
         piece = [lo, hi, ra, failures]
         if isinstance(records, Exception):
-            if over:
+            if over or isinstance(records, AntaresWait):
                 first.append(piece)
                 continue
             error = records
@@ -159,7 +162,8 @@ def read_pieces(client, pool, todo, end=None, ids="dia_object_id"):
         except ValueError:
             done.append((piece, None))
     answered = any(not isinstance(records, Exception) for records in found)
-    return done, first + todo[3:] + last, None if answered or over else error
+    pause = next((records for records in found if isinstance(records, AntaresWait)), None)
+    return done, first + todo[3:] + last, pause or (None if answered or over else error)
 
 
 def _compare(store, rows, seen):
@@ -238,7 +242,7 @@ def next_gap(store):
 
 
 def _check(store, job, seen, client, pool, end):
-    """Compare the next pieces of a night. Returns the error if ANTARES answered none of them."""
+    """Compare the next pieces of a night. Returns the error that ends the step, if any."""
     done, todo, error = read_pieces(client, pool, job["todo"], end)
     for piece, rows in done:
         if rows is None:
@@ -323,13 +327,13 @@ def check_stream(store, stop, *, history=None):
                    record=dict(listed=0, stored=0, missing=0, older=0, unreadable=0, rereads=rereads))
     until = time.monotonic() + SECONDS
     record, seen, end, error = None, _seen(store) if state.get("job") else set(), None, None
-    with within(until + GRACE) as client, ThreadPoolExecutor(3) as pool:
+    with within(until + GRACE, store=store) as client, ThreadPoolExecutor(3) as pool:
         while job["todo"] and not error and not stop.is_set():
             error, end = _check(store, job, seen, client, pool, end), until + GRACE
             if time.monotonic() >= until:  # Asked last, so that every cycle gets further.
                 break
     if not job["todo"]:
-        with within(time.monotonic() + GRACE) as client:
+        with within(time.monotonic() + GRACE, store=store) as client:
             record = _finish(store, state, job, _fink_totals(client, job["night"]))
     else:
         state["job"] = job

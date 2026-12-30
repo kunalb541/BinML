@@ -238,7 +238,7 @@ def sync_solar_system(store, stop):
     start, fetched = time.monotonic(), None
     if not stop.is_set() and time.time() >= state.get("list_after", 0):
         try:
-            with within(start + SECONDS / 2) as client:
+            with within(start + SECONDS / 2, store=store) as client:
                 _list_nights(store, state, through, client, stop, start + SECONDS / 4, start + SECONDS / 2)
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
             LOG.warning("Solar System list deferred (%s)", type(exc).__name__)
