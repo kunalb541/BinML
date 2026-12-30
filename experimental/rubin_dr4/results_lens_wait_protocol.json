@@ -1,0 +1,140 @@
+{
+ "cut": 1.9892407655715942,
+ "rule": "objects without a detection after day 30 count as kept, as written in the protocol",
+ "simulated lenses": {
+  "60 days": {
+   "with_later_points": 1196,
+   "protocol": {
+    "n": 2730,
+    "kept": 2697,
+    "percent": 98.8,
+    "interval": [
+     97.9,
+     99.9
+    ]
+   },
+   "fit_required_of_all": {
+    "n": 2730,
+    "kept": 2656,
+    "percent": 97.3,
+    "interval": [
+     96.6,
+     98.8
+    ]
+   }
+  },
+  "90 days": {
+   "with_later_points": 1199,
+   "protocol": {
+    "n": 2730,
+    "kept": 2693,
+    "percent": 98.6,
+    "interval": [
+     97.7,
+     99.9
+    ]
+   },
+   "fit_required_of_all": {
+    "n": 2730,
+    "kept": 2652,
+    "percent": 97.1,
+    "interval": [
+     96.3,
+     98.8
+    ]
+   }
+  }
+ },
+ "simulated, not lenses": {
+  "60 days": {
+   "with_later_points": 23,
+   "protocol": {
+    "n": 125,
+    "kept": 123,
+    "percent": 98.4,
+    "interval": [
+     96.6,
+     100.0
+    ]
+   },
+   "fit_required_of_all": {
+    "n": 125,
+    "kept": 122,
+    "percent": 97.6,
+    "interval": [
+     96.2,
+     100.0
+    ]
+   }
+  },
+  "90 days": {
+   "with_later_points": 26,
+   "protocol": {
+    "n": 125,
+    "kept": 120,
+    "percent": 96.0,
+    "interval": [
+     93.0,
+     100.0
+    ]
+   },
+   "fit_required_of_all": {
+    "n": 125,
+    "kept": 119,
+    "percent": 95.2,
+    "interval": [
+     92.8,
+     98.8
+    ]
+   }
+  }
+ },
+ "real": {
+  "60 days": {
+   "with_later_points": 12,
+   "protocol": {
+    "n": 40,
+    "kept": 39,
+    "percent": 97.5,
+    "interval": [
+     84.6,
+     100.0
+    ]
+   },
+   "fit_required_of_all": {
+    "n": 40,
+    "kept": 39,
+    "percent": 97.5,
+    "interval": [
+     84.6,
+     100.0
+    ]
+   }
+  },
+  "90 days": {
+   "with_later_points": 13,
+   "protocol": {
+    "n": 40,
+    "kept": 39,
+    "percent": 97.5,
+    "interval": [
+     84.6,
+     100.0
+    ]
+   },
+   "fit_required_of_all": {
+    "n": 40,
+    "kept": 39,
+    "percent": 97.5,
+    "interval": [
+     84.6,
+     100.0
+    ]
+   }
+  }
+ },
+ "useful": {
+  "at least 80% of the lenses kept": true,
+  "at most half of the others kept": false
+ }
+}
