@@ -61,14 +61,22 @@ def unread(state):
 def scan_progress(store: LSSTAlertStore) -> Dict[str, Any]:
     """How far the scan of new alerts is. It has left nothing unread before `complete_to_mjd`. Parts that it reads
     again after a nightly check are counted under `repairs`."""
-    state, head = store.get_state(RECENT_KEY, {}), store.get_state("antares_head_mjd_watermark")
+    state, watermark = store.get_state(RECENT_KEY, {}), store.get_state("antares_head_mjd_watermark")
     gaps = state.get("gaps", [])
     first = [gap for gap in gaps if "night" not in gap]
-    parts = unread(dict(state, gaps=first))
-    complete = min((lo for lo, _ in parts), default=state.get("through_mjd"))
-    return dict(complete_to_mjd=complete, behind_days=round(head - complete, 3) if head and complete else None,
-                unread_parts=len(parts), unread_days=round(sum(hi - lo for lo, hi in parts), 3),
-                repairs=len(gaps) - len(first))
+    complete = min((lo for lo, _ in unread(dict(state, gaps=first))), default=state.get("through_mjd"))
+    # After an error in the fast poll the watermark stays, although the scan has seen newer alerts.
+    newest = max((mjd for mjd in (watermark, state.get("through_mjd"), state.get("target_mjd")) if mjd), default=None)
+    left = [(gap["mjd_lo"], (gap.get("cursor") or gap)["mjd_hi"]) for gap in first]
+    if state.get("cursor"):
+        left.append((state["floor_mjd"], state["cursor"]["mjd_hi"]))
+    days, end = 0., 0.
+    for lo, hi in sorted(left):  # Neighbours overlap by 15 minutes. Those count once.
+        days += max(0., hi - max(lo, end))
+        end = max(end, hi)
+    return dict(complete_to_mjd=complete, newest_mjd=newest, watermark_is_old=bool(newest and newest != watermark),
+                behind_days=round(newest - complete, 3) if newest and complete else None,
+                unread_parts=len(left), unread_days=round(days, 3), repairs=len(gaps) - len(first))
 
 
 def backfill_summary(store: LSSTAlertStore) -> Dict[str, Any]:

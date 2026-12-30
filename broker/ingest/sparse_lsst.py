@@ -53,7 +53,8 @@ def fetch_sparse_histories(loci: Sequence[Dict[str, Any]], client: httpx.Client,
     for locus in loci:
         props = locus.get("properties") or {}
         survey = props.get("survey") or {}
-        ids = (survey.get("lsst") or {}).get("dia_object_id") if isinstance(survey, dict) else None
+        lsst = survey.get("lsst") if isinstance(survey, dict) else None
+        ids = lsst.get("dia_object_id") if isinstance(lsst, dict) else None
         if (type(props.get("num_alerts")) is int and 1 <= props["num_alerts"] <= MAX_ALERTS
                 and isinstance(ids, list) and len(ids) == 1 and _object_count(props) == 1 and not _crossing(props)
                 and (oid := _exact_rubin_id(ids[0]))):

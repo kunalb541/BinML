@@ -4,7 +4,7 @@ A night is checked once both scans have passed it and nothing in it is still unr
 every object that ANTARES lists for the night is looked up in the store. Equal numbers prove nothing:
 another object can take the place of a lost one. An ID counts once a night, in however many records it
 stands. Lost objects go to the recovery queue, or back to the scan if there are many, at most twice, and
-the night is checked again. Alerts can reach ANTARES late, so a night is looked at once more three days
+the night is checked again. Other nights do not wait for that. Alerts can reach ANTARES late, so a night is looked at once more three days
 after its end, and at growing distances while something is missing. Fink's own totals for the night are
 kept next to the result, so that a loss at ANTARES would show as well.
 """
@@ -227,12 +227,18 @@ def _holds(night, parts):
 
 
 def _next_night(nights, through, swept, parts=()):
-    """The newest night between the two scans that is unchecked or due again, at least half a day after its end.
-    A night that holds an unread part of the new alerts has to wait."""
-    last = min(int(through), int(time.time() / 86400 + 40587 - .5)) - 1
+    """A night whose lost objects were read again, or else the newest night between the two scans that is unchecked or
+    due again, at least half a day after its end. A night that holds an unread part has to wait. The others do not."""
+    now = time.time()
+    repaired = [int(night) for night, record in nights.items()
+                if record.get("again", now + 1) <= now and not _holds(int(night), parts)]
+    if repaired:
+        return max(repaired)
+    last = min(int(through), int(now / 86400 + 40587 - .5)) - 1
     for night in range(last, max(FIRST_NIGHT, int(-(-swept // 1))) - 1, -1):
         record = nights.get(str(night))
-        if (record is None or 0 < (record.get("look") or 0) <= time.time()) and not _holds(night, parts):
+        due = record is None or "again" not in record and 0 < (record.get("look") or 0) <= now
+        if due and not _holds(night, parts):
             return night
     return None
 
@@ -260,16 +266,36 @@ def _seen(store):
     return set(zlib.decompress(base64.b64decode(packed)).decode().split()) if packed else set()
 
 
+def _save(store, rows):
+    """All in one transaction. No crash can come between them."""
+    rows = [(key, json.dumps(value)) for key, value in rows.items()]
+    store._exec_write(lambda con: con.executemany(
+        "INSERT INTO lsst_state(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", rows))
+
+
+def _take_over(store, state, recent):
+    """2.48.0 kept the parts to read again, and the one night they belong to, in the state of this check. Move them to
+    the scan and to the night's record. A night with such a part is always compared again after it."""
+    nights, old, night = state["nights"], state.pop("gaps", None) or [], state.pop("again", None)
+    changed = bool(old) or night is not None
+    if night is not None and str(night) in nights:
+        nights[str(night)]["again"] = state.get("due", 0)
+    recent["gaps"] = [dict(mjd_lo=lo, mjd_hi=hi, night=int(lo) if night is None else night)
+                      for lo, hi in old] + recent.get("gaps", [])
+    for gap in recent["gaps"]:
+        record = nights.get(str(gap.get("night")))
+        if record is not None and "again" not in record:
+            record["again"], changed = 0, True
+    if changed:
+        _save(store, {STATE: state, RECENT_KEY: recent})
+
+
 def _keep(store, state, seen, recent=None):
     """Save the counts together with the IDs behind them. The IDs of a finished night are not needed any more.
     They have a key of their own, because every visit of the status page reads the counts. `recent` is the state of
-    the scan if it got parts to read again. No crash can come between the two."""
+    the scan if it got parts to read again."""
     packed = base64.b64encode(zlib.compress("\n".join(sorted(seen)).encode())).decode() if state.get("job") else None
-    rows = [(STATE, json.dumps(state)), (SEEN, json.dumps(packed))]
-    if recent is not None:
-        rows.append((RECENT_KEY, json.dumps(recent)))
-    store._exec_write(lambda con: con.executemany(
-        "INSERT INTO lsst_state(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", rows))
+    _save(store, {STATE: state, SEEN: packed, **({} if recent is None else {RECENT_KEY: recent})})
 
 
 def _finish(store, state, job, totals):
@@ -284,20 +310,19 @@ def _finish(store, state, job, totals):
     # Stored objects with a newer alert are read again once. After that the newest alert carries an artifact flag.
     if job["gaps"] and record["rereads"] < (MAX_REREADS if incomplete else 1):
         record["rereads"] += 1
-        state["again"] = night
+        record["again"] = now  # From this time on the night is compared again, once nothing in it is unread.
         if job["again"] and len(job["again"]) <= QUEUE:
             def queue(con):
                 enqueue(con, job["again"], now)
                 return con.execute("SELECT count(*) FROM lsst_locus_retry WHERE due <= ?", (now,)).fetchone()[0]
             # The worker needs about half a minute for each entry, also for those that were there before.
-            state["due"] += min(6 * 3600, 30 * store._exec_write(queue))
+            record["again"] += PAUSE + min(6 * 3600, 30 * store._exec_write(queue))
         else:
             for lo, hi in sorted(job["gaps"]):
                 if repairs and lo <= repairs[-1]["mjd_hi"] + .01:
                     repairs[-1]["mjd_hi"] = max(hi, repairs[-1]["mjd_hi"])
                 else:
                     repairs.append(dict(mjd_lo=lo, mjd_hi=hi, night=night))
-            state["due"] = 0
     state["nights"][str(night)] = record
     state["job"] = None
     return record, repairs
@@ -308,23 +333,20 @@ def check_stream(store, stop, *, history=None):
     state = store.get_state(STATE, {})
     nights = state.setdefault("nights", {})
     recent = store.get_state(RECENT_KEY, {})
-    if stop.is_set() or time.time() < state.get("due", 0) or not recent.get("through_mjd"):
+    if stop.is_set() or not recent.get("through_mjd"):
         return None
-    state.pop("gaps", None)  # Of 2.48.0. The night they belong to is due again and finds them once more.
+    _take_over(store, state, recent)
+    if time.time() < state.get("due", 0):
+        return None
     job = state.get("job")
     if not job:
-        parts, night, rereads = unread(recent), state.get("again"), 0
-        if night is not None:
-            if _holds(night, parts):
-                return None  # The scan has not read the lost part again yet.
-            del state["again"]
-            rereads = nights[str(night)]["rereads"]
-        else:
-            history = history or {}
-            swept = FIRST_NIGHT if history.get("done") else history.get("mjd_hi", recent["through_mjd"])
-            night = _next_night(nights, recent["through_mjd"], swept, parts)
+        history = history or {}
+        swept = FIRST_NIGHT if history.get("done") else history.get("mjd_hi", recent["through_mjd"])
+        night = _next_night(nights, recent["through_mjd"], swept, unread(recent))
         if night is None:
             return None
+        before = nights.get(str(night), {})
+        rereads = before["rereads"] if "again" in before else 0
         job = dict(night=night, since_utc=utc_now_iso(), gaps=[], again=[],
                    todo=[[night + n / 12, night + (n + 1) / 12, None] for n in range(12)],
                    record=dict(listed=0, stored=0, missing=0, older=0, unreadable=0, rereads=rereads))
@@ -363,6 +385,9 @@ def stream_summary(store):
                 checking=_date(job["night"]) if job else None,
                 checking_since_utc=job.get("since_utc") if job else None,
                 failing=sum(piece[3] > 0 for piece in job["todo"] if len(piece) > 3) if job else 0,
-                rereading=bool(state.get("again")),
-                nights=[dict({key: value for key, value in nights[night].items() if key != "look"}, night=_date(int(night)))
+                rereading=any("again" in r for r in nights.values()),
+                # Still missing after the night's lost objects were read again.
+                confirmed_missing=sum(r["missing"] for r in nights.values() if r.get("rereads") and "again" not in r),
+                nights=[dict({key: value for key, value in nights[night].items() if key not in ("look", "again")},
+                             night=_date(int(night)))
                         for night in order[:7]])

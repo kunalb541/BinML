@@ -74,12 +74,20 @@ class Service:
 def _night(store, history=None):
     """Check until the night is finished, whatever the time between two cycles."""
     for _ in range(400):
-        state = store.get_state(check.STATE, {})
-        store.set_state(check.STATE, dict(state, due=0))
+        _time_passes(store)
         record = check.check_stream(store, Event(), history=history or dict(mjd_hi=NIGHT))
         if record:
             return record
     raise AssertionError("The night was never finished")
+
+
+def _time_passes(store):
+    """The pause between two nights is over, and so is the time that the recovery queue gets."""
+    state = store.get_state(check.STATE, {})
+    for record in state.get("nights", {}).values():
+        if "again" in record:
+            record["again"] = 0
+    store.set_state(check.STATE, dict(state, due=0))
 
 
 def _queue(store):
@@ -112,8 +120,11 @@ def test_one_lost_object_in_a_crowded_night_is_named_fetched_and_checked_again(s
     assert _queue(store) == {"ANT7777"} and check.stream_summary(store)["nights"][0]["night"] == "2025-11-21"
     # The recovery queue gets time to fetch it.
     asked = len(service.asked)
-    assert store.get_state(check.STATE)["due"] > time.time() + check.PAUSE
-    assert check.check_stream(store, Event(), history=dict(mjd_hi=NIGHT)) is None and len(service.asked) == asked
+    state = store.get_state(check.STATE)
+    assert state["due"] > time.time() and state["nights"][str(NIGHT)]["again"] > time.time() + check.PAUSE
+    for due in (state["due"], 0):
+        store.set_state(check.STATE, dict(state, due=due))
+        assert check.check_stream(store, Event(), history=dict(mjd_hi=NIGHT)) is None and len(service.asked) == asked
     _save(store, [row for row in sky if row[0] == 7777])
     assert _numbers(_night(store)) == (12400, 12400, 0, 0)
     summary = check.stream_summary(store)
@@ -128,6 +139,7 @@ def test_many_lost_objects_go_back_to_the_scan(store, monkeypatch):
     assert _numbers(_night(store)) == (3000, 2400, 600, 0) and not _queue(store)
     # The scan receives the part with the loss, and the completed interval does not move.
     history = dict(mjd_hi=NIGHT)
+    _time_passes(store)
     assert check.check_stream(store, Event(), history=history) is None
     recent = sync._recent_window(store, NIGHT + 1.2, NIGHT + 1.2)
     part, = recent["gaps"]
@@ -253,6 +265,7 @@ def test_lasting_loss_is_reported_and_not_read_forever(store, monkeypatch):
     store.set_state(check.STATE, dict(nights=nights))
     rereads = 0
     for _ in range(8):
+        _time_passes(store)
         check.check_stream(store, Event(), history=dict(done=True))
         recent = store.get_state(check.RECENT_KEY)
         if recent.pop("gaps", None):  # The scan reads them and finds nothing.
@@ -261,6 +274,85 @@ def test_lasting_loss_is_reported_and_not_read_forever(store, monkeypatch):
     assert rereads == check.MAX_REREADS
     summary = check.stream_summary(store)
     assert summary["missing"] == 300 and summary["stored"] == 0 and not summary["rereading"]
+
+
+def test_a_repair_that_never_ends_does_not_hold_up_other_nights(store, monkeypatch):
+    """Two nights with many lost objects. The scan never gets to them, and the nights after them are still checked."""
+    sky = [(n + 1000 * night, NIGHT + night + .2, 10.) for night in range(4) for n in range(300)]
+    _save(store, [row for row in sky if row[1] >= NIGHT + 2])
+    Service(monkeypatch, sky)
+    store.set_state(check.RECENT_KEY, dict(through_mjd=NIGHT + 4.2, cursor=None))
+    found = [_night(store) for _ in range(4)]
+    assert [_numbers(record) for record in found] == [(300, 300, 0, 0)] * 2 + [(300, 0, 300, 0)] * 2
+    gaps = store.get_state(check.RECENT_KEY)["gaps"]
+    assert [gap["night"] for gap in gaps] == [NIGHT, NIGHT + 1] and check.stream_summary(store)["rereading"]
+    _time_passes(store)
+    assert check.check_stream(store, Event(), history=dict(mjd_hi=NIGHT)) is None  # Nothing else to do.
+    # A later night comes in between. Then one repair is read, then the other.
+    store.set_state(check.RECENT_KEY, dict(through_mjd=NIGHT + 5.2, cursor=None, gaps=gaps))
+    assert _night(store)["listed"] == 0
+    for night in (0, 1):
+        _save(store, [row for row in sky if row[1] == NIGHT + night + .2])
+        recent = store.get_state(check.RECENT_KEY)
+        store.set_state(check.RECENT_KEY, dict(recent, gaps=[gap for gap in recent["gaps"] if gap["night"] != NIGHT + night]))
+        record = _night(store)
+        assert _numbers(record) == (300, 300, 0, 0) and record["rereads"] == 1
+    summary = check.stream_summary(store)
+    assert summary["missing"] == summary["confirmed_missing"] == 0 and not summary["rereading"]
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_repairs_of_the_previous_version_are_taken_over(store, monkeypatch, missing):
+    """2.48.0 had used the last attempt of this night and noted the part to read again. Nothing would find it twice."""
+    sky = [(n, NIGHT + .22, 100.) for n in range(300)]
+    if not missing:
+        _save(store, [(n, NIGHT + .19, ra) for n, _, ra in sky])
+    Service(monkeypatch, sky)
+    record = dict(listed=300, stored=300 * (not missing), missing=300 * missing, older=300 * (not missing), unreadable=0,
+                  rereads=2 if missing else 1, look=None)
+    old = dict(nights={str(NIGHT): record}, again=NIGHT, gaps=[[NIGHT + .2, NIGHT + .24], [NIGHT + .5, NIGHT + .6]], due=0)
+    unread = dict(mjd_lo=NIGHT - 3, mjd_hi=NIGHT - 2)
+    store.set_state(check.STATE, old)
+    store.set_state(check.RECENT_KEY, dict(through_mjd=NIGHT + 1.2, cursor=None, gaps=[unread], turn=3))
+    write = store._exec_write
+
+    def dies(_change):
+        raise RuntimeError("The process ends here")
+
+    monkeypatch.setattr(store, "_exec_write", dies)
+    with pytest.raises(RuntimeError):
+        check.check_stream(store, Event(), history=dict(mjd_hi=NIGHT))
+    monkeypatch.setattr(store, "_exec_write", write)
+    assert store.get_state(check.STATE) == old
+    parts = [dict(mjd_lo=lo, mjd_hi=hi, night=NIGHT) for lo, hi in old["gaps"]]
+    for _ in range(2):  # A restart takes nothing over twice.
+        assert check.check_stream(store, Event(), history=dict(mjd_hi=NIGHT)) is None
+        state, recent = store.get_state(check.STATE), store.get_state(check.RECENT_KEY)
+        assert recent == dict(through_mjd=NIGHT + 1.2, cursor=None, gaps=[*parts, unread], turn=3)
+        assert "gaps" not in state and "again" not in state and "again" in state["nights"][str(NIGHT)]
+    # Back to 2.48.0, which leaves the scan's list alone, notes a part of its own, and is replaced again.
+    del state["nights"][str(NIGHT)]["again"]
+    state["nights"][str(NIGHT - 1)] = dict(record, rereads=1)
+    store.set_state(check.STATE, dict(state, again=NIGHT - 1, gaps=[[NIGHT - .9, NIGHT - .8]]))
+    assert check.check_stream(store, Event(), history=dict(mjd_hi=NIGHT)) is None
+    recent = store.get_state(check.RECENT_KEY)
+    assert recent["gaps"] == [dict(mjd_lo=NIGHT - .9, mjd_hi=NIGHT - .8, night=NIGHT - 1), *parts, unread]
+    # The scan reads them, and both nights are compared again.
+    _save(store, sky)
+    store.set_state(check.RECENT_KEY, dict(recent, gaps=[unread]))
+    records = [_night(store), _night(store)]
+    assert _numbers(records[0]) == (300, 300, 0, 0) and records[0]["rereads"] == (2 if missing else 1)
+    assert records[1]["listed"] == 0 and not check.stream_summary(store)["rereading"]
+
+
+def test_objects_that_the_previous_version_had_sent_to_the_queue_keep_their_time(store, monkeypatch):
+    service = Service(monkeypatch, [])
+    due = int(time.time()) + 5000
+    record = dict(listed=5, stored=4, missing=1, older=0, unreadable=0, rereads=1, look=None)
+    store.set_state(check.STATE, dict(nights={str(NIGHT): record}, again=NIGHT, due=due))
+    assert check.check_stream(store, Event(), history=dict(mjd_hi=NIGHT)) is None and not service.asked
+    assert store.get_state(check.STATE) == dict(nights={str(NIGHT): dict(record, again=due)}, due=due)
+    assert _night(store)["rereads"] == 1
 
 
 def test_only_nights_that_both_scans_passed_are_checked(store, monkeypatch):

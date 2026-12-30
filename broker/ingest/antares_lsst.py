@@ -259,7 +259,7 @@ def fetch_antares_lsst_loci(
                 if not isinstance(props, dict):
                     continue
                 row_mjd = _valid_float(props.get("newest_alert_observation_time"), 40000.0, 90000.0)
-                if row_mjd is not None:
+                if row_mjd is not None and row_mjd < time.time() / 86400 + 40587 + 1:  # A wrong date must not move the scans.
                     newest_mjd_seen = row_mjd if newest_mjd_seen is None else max(newest_mjd_seen, row_mjd)
                     oldest_mjd_seen = row_mjd if oldest_mjd_seen is None else min(oldest_mjd_seen, row_mjd)
                 if not _is_rubin_locus(props, skip_solar_system=skip_solar_system):
@@ -1197,7 +1197,7 @@ def poll_live_antares_lsst(
     if audit_backfill and tuple(tags) != ("rubin_all",):
         raise ValueError("Backfill auditing requires a single rubin_all page")
     failed_loci: List[str] = []
-    extra_objects = already_saved = mismatched = 0
+    extra_objects = already_saved = mismatched = failed_searches = 0
     seen_lids = set()
     by_tag: Dict[str, int] = {}
     known_loci = store.get_known_antares_loci() if skip_existing else {}
@@ -1251,6 +1251,7 @@ def poll_live_antares_lsst(
             except Exception as exc:
                 log.warning("ANTARES LSST tag poll failed for %s: %s", tag, exc)
                 errors += 1
+                failed_searches += 1
                 continue
 
             todo: List[Tuple[str, Dict[str, Any]]] = []
@@ -1364,6 +1365,7 @@ def poll_live_antares_lsst(
         "source": "antares_v2",
         "scored": scored,
         "errors": errors,
+        "failed_searches": failed_searches,
         "by_tag": by_tag,
         "next_offset": last_next_offset,
         "reached_end": any_reached_end,
