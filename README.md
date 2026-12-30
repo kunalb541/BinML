@@ -188,7 +188,7 @@ are separate from the local cache builder.
 
 ## Bramhaand and the research pipelines
 
-### 1. [Bramhaand](https://www.bramhaand.com/) · Broker v2.48.0 · Dashboard v5.23.0
+### 1. [Bramhaand](https://www.bramhaand.com/) · Broker v2.49.0 · Dashboard v5.24.0
 
 **Opening a Rubin object.** The inspector shows stored photometry while ANTARES responds. Exact image cutouts can be reused. The [replay queue](docs/operations_security_scaling.md#rubin-replay-backfill) prepares plots for every stored history, including new and corrected observations. A prepared curve opens with every distinct observing time. When an observation arrives, the broker can reuse compatible portions of the previous curve. A history still being calculated opens with a preview. The percentage refers to that object's epochs.
 

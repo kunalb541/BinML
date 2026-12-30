@@ -1504,7 +1504,7 @@ class LSSTAlertStore:
                     con.close()
 
     def summary_stats(self) -> Dict[str, Any]:
-        """The public counts. They read every stored object, so concurrent visits share one result."""
+        """The public counts. They grow with the number of objects, so concurrent visits share one result."""
         with self._stats_lock:
             if self._stats[0] <= time.monotonic():
                 started = time.monotonic()
