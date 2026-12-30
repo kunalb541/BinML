@@ -39,9 +39,10 @@ RANKED = ("AGN", "RRL", "EB", "Delta-Scuti", "Dwarf-Nova")
 RANK_LABELS = RANKED + ("other",)
 # Star types of Gaia DR4 (`phot_variable_best_class`) that answer the question on their own. AGN is not one of them, because a
 # supernova or a tidal disruption can happen in an active galaxy. Solar-like and other weak variability does not explain an alert.
-LISTED = {"RR": "RRL", "ECL": "EB", "DSCT|SXPHE": "Delta-Scuti", "CEP": "Cepheid"}
-# Shown as evidence only: Gaia's class holds every kind of cataclysmic variable, dwarf novae are one of them.
-BROADER = {"CV": "cataclysmic variable"}
+LISTED = {"RR": "RRL", "ECL": "EB"}
+# Shown as a note only. Gaia's cataclysmic variables are of every kind, and dwarf novae are one of them. Its delta Scuti stars and
+# Cepheids could be compared with VSX for only five and six stars.
+NOTED = {"CV": "cataclysmic variable", "DSCT|SXPHE": "Delta-Scuti", "CEP": "Cepheid"}
 QUASAR = 0.9  # Gaia's quasar probability from which on the source is taken for one
 OUTBURST_MV = 5.5  # absolute magnitude of the faintest dwarf novae at the peak of an outburst
 MATCH_ARCSEC = 0.7

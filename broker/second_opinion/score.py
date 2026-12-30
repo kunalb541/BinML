@@ -53,7 +53,7 @@ def facts(x: pd.DataFrame, gaia: pd.DataFrame) -> dict:
                     parallax_sigma=number(g.parallax / g.parallax_error), quasar_prob=number(g.classprob_dsc_combmod_quasar),
                     matched=bool(g.sep <= M.MATCH_ARCSEC), in_milky_way=bool(M.star_flag(gaia).iloc[0]))
         name = gaia[GAIA_TYPE].iloc[0]
-        star["listed_type"] = (M.LISTED.get(name) or M.BROADER.get(name)) if star["matched"] else None
+        star["listed_type"] = (M.LISTED.get(name) or M.NOTED.get(name)) if star["matched"] else None
     return dict(detections=int(f["n"]), nights=int(f["n_nights"]), days=number(f["span"]), share_brighter=number(f["frac_pos"]),
                 share_fainter=number(f["frac_neg"]), both_signs=bool(flags["flip"]), brightenings=int(f["episodes_pos"]),
                 months_apart=bool(flags["long"]), gaia=star)

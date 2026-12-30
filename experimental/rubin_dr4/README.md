@@ -50,8 +50,8 @@ Rubin objects that Gaia or VSX lists as variable. It also sees how much Gaia its
 
 ### What Gaia already knows (version 3)
 
-Version 3 changes no tree. When Gaia DR4 lists the matched source as RR Lyrae, eclipsing binary, delta Scuti or Cepheid, the answer is that
-type and is marked as coming from the catalogue. The probabilities stay the model's own. When Gaia gives the matched source a quasar
+Version 3 changes no tree. When Gaia DR4 lists the matched source as RR Lyrae or eclipsing binary, the answer is that
+type and is marked as coming from the catalogue. Delta Scuti, Cepheid and cataclysmic variable are shown as a note and change nothing. The probabilities stay the model's own. When Gaia gives the matched source a quasar
 probability above 0.9 and it does not move, the answer cannot be "Residual", and that share goes to AGN. The tables above leave both
 steps out, because most of their reference labels are those same Gaia classes.
 
@@ -73,15 +73,15 @@ it lies 3.8 arcsec from a tidal disruption event that was used.
 | Unchanged stars | Gaia | 2,947 | 98.7% | 98.7% |
 
 **Where a name from Gaia is compared with a label from Gaia, the result proves nothing**, because the last step reads the label. That is so for
-all 537 labelled objects that Gaia names, so the audit cannot test the names. The check for them is another set: 1,135 stars of
+all 520 labelled objects whose answer Gaia names, so the audit cannot test the names. The check for them is another set: 1,135 stars of
 the open sky cells with a specific VSX type. The generic names that VSX took over from Gaia DR3 do not count.
 
 | Same type as VSX (sky not used in the fit) | Ranking part alone | With the name from Gaia |
 |---|---|---|
-| RR Lyrae (941) | 93.4% | 97.6% |
+| RR Lyrae (941) | 93.4% | 97.7% |
 | Eclipsing binaries (140) | 87.1% | 96.4% |
 
-Gaia names 1,075 of these stars, and VSX has the same type for 1,054 of them:
+Gaia lists 1,075 of these stars under one of four types, and VSX has the same type for 1,054 of them. Only the first two types name the answer:
 
 | Name from Gaia | Same type in VSX | Share | Exact 95% interval |
 |---|---|---|---|
@@ -90,11 +90,11 @@ Gaia names 1,075 of these stars, and VSX has the same type for 1,054 of them:
 | Cepheid | 5 of 6 | 83.3% | 35.9 to 99.6 |
 | Delta Scuti | 4 of 5 | 80.0% | 28.4 to 99.5 |
 
-- Of the 1,135 answers, 60 change to the VSX type, 2 away from it and 3 from one other type to another. 5 of the 60 are Cepheids, a type that the ranking part cannot give.
+- 1,093 of the 1,135 answers have the VSX type, 1,040 without the names. 54 change to the VSX type, 1 away from it and 2 from one other type to another.
 - **VSX and Gaia are not independent**, because Gaia's classifier was trained on published types. The intervals are binomial and treat every star as
   independent. They describe agreement on these selected stars, not how often a name is right for a new alert.
-- **Cepheids and delta Scuti rest on 6 and 5 stars.** That is too few to judge. Whether these two types should name the answer is to be decided before
-  the second opinion is switched on. With only the other two types named, 1,093 of the 1,135 answers have the VSX type instead of 1,098.
+- **Cepheids and delta Scuti rest on 6 and 5 stars.** That is too few to judge, so these two names are a note. An earlier version let them name the answer
+  too, and 1,098 of the 1,135 answers then had the VSX type.
 - **AGN are left out on purpose.** 21 reported transients in the audit are on a listed AGN, and a supernova or a tidal disruption
   can happen in one. Gaia's solar-like and other weakly variable stars are left out too, because their variability does not explain an alert.
 - **Cataclysmic variables are evidence only.** Gaia's class holds more than dwarf novae, so it is shown and changes nothing. Taking it for

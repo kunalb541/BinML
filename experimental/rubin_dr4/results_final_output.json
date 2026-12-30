@@ -2,8 +2,8 @@
  "objects": 15824,
  "with_a_label": 6431,
  "labels_from_gaia": 4617,
- "answers_from_the_catalog": 1795,
- "answers_changed": 118,
+ "answers_from_the_catalog": 1756,
+ "answers_changed": 99,
  "classes": {
   "AGN": {
    "label from Gaia": {
@@ -94,15 +94,15 @@
     },
     "final": {
      "n": 2,
-     "rate": 1.0,
+     "rate": 0.0,
      "interval_95": null
     },
     "change": {
      "n": 2,
-     "points": 100.0,
+     "points": 0.0,
      "interval": [
-      100.0,
-      100.0
+      0.0,
+      0.0
      ]
     }
    }
@@ -119,18 +119,18 @@
     },
     "final": {
      "n": 15,
-     "rate": 1.0,
+     "rate": 0.4666666666666667,
      "interval_95": [
-      1.0,
-      1.0
+      0.23809523809523808,
+      0.7692307692307693
      ]
     },
     "change": {
      "n": 15,
-     "points": 53.333333333333336,
+     "points": 0.0,
      "interval": [
-      22.22222222222222,
-      76.19747899159667
+      0.0,
+      0.0
      ]
     }
    }

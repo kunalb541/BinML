@@ -523,10 +523,12 @@ def test_a_star_type_listed_by_gaia_names_the_answer_but_not_the_probabilities(l
     assert r["category_prob"] == pytest.approx(before["probabilities"][name])  # the model's own view, however low
 
 
-def test_a_cataclysmic_variable_in_gaia_is_evidence_and_no_dwarf_nova():
-    before, r = (shipped().score(SAYS_SNIA, SHIFTED, {**STAR, "phot_variable_best_class": t}) for t in (None, "CV"))
-    assert r["facts"]["gaia"].pop("listed_type") == "cataclysmic variable" and before["facts"]["gaia"].pop("listed_type") is None
-    assert r == before
+@pytest.mark.parametrize("listed, note", [("CV", "cataclysmic variable"), ("DSCT|SXPHE", "Delta-Scuti"), ("CEP", "Cepheid")])
+def test_other_star_types_in_gaia_are_a_note_and_change_nothing(listed, note):
+    """Cataclysmic variables are not all dwarf novae. For the other two there are too few stars to check the name."""
+    before, r = (shipped().score(SAYS_SNIA, SHIFTED, {**STAR, "phot_variable_best_class": t}) for t in (None, listed))
+    assert r["facts"]["gaia"].pop("listed_type") == note and before["facts"]["gaia"].pop("listed_type") is None
+    assert r == before and r["category_source"] == "model"
 
 
 @pytest.mark.parametrize("over", [{"phot_variable_best_class": "AGN"}, {"phot_variable_best_class": "SOLARLIKE"}, {"phot_variable_best_class": "RR", "sep": 0.71}])
