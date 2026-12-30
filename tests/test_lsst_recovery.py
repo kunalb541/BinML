@@ -248,7 +248,7 @@ def test_failing_search_and_full_disk_end_the_pass(store, monkeypatch):
     assert cycle["scan_paused"] == "disk" and calls.call_count == 3
 
 
-def _antares(monkeypatch, answer=None, search=None, ids=None):
+def _antares(monkeypatch, answer=None, search=None, ids=None, **row):
     """ANTARES with 5,500 objects per search: ANTH in older history, ANTR in the recent interval, ANTN in the head poll.
 
     `answer` replies to the request for one history, and `search` may refuse a search. Returns the requests of both kinds.
@@ -271,7 +271,7 @@ def _antares(monkeypatch, answer=None, search=None, ids=None):
                      **({"survey": {"lsst": ids}} if ids else {}))
         start = int(params["offset"])
         return httpx.Response(200, json=dict(meta=dict(count=5500), data=[
-            dict(locus_id=f"ANT{kind}{i}", properties=props) for i in range(start, start + int(params["limit"]))]))
+            dict(row, locus_id=f"ANT{kind}{i}", properties=props) for i in range(start, start + int(params["limit"]))]))
 
     monkeypatch.setattr(ant.httpx, "Client", lambda **k: real(
         transport=httpx.MockTransport(reply), event_hooks=k.get("event_hooks")))
@@ -312,7 +312,6 @@ def test_only_lagging_histories_let_the_scan_go_on(tmp_path, monkeypatch, new, a
         _known(db, monkeypatch, *(f"ANTH{600 - i}" for i in range(1, new + 1)))
         assert sync._scan_page(db, SimpleNamespace(), Event(), 250000, stats, {}, 61000) is goes_on
         assert stats["errors"] == stats["backfill_page"]["failed"] == new and stats["backfill_page"]["duplicates"] == 600 - new
-        assert (stats.get("scan_paused") == "ANTARES rate limit") is ant.antares_waits(db) is (answer is LIMITED)
     # Nothing is skipped: the position moves on, and the queue survives a restart.
     with closing(LSSTAlertStore(tmp_path / "a.db")) as db:
         assert db.get_state(sync.CURSOR)["offset"] == 600 and ant.antares_waits(db) is (answer is LIMITED)
@@ -342,11 +341,29 @@ def test_a_refused_page_goes_to_the_queue_after_one_wave(store, monkeypatch):
     assert {row[0] for row in _rows(store)} == {f"ANTH{i}" for i in range(60)}
 
 
+def test_objects_that_need_no_request_are_saved_during_a_rate_limit(store, monkeypatch):
+    """Fink has already sent their whole history."""
+    asked, _ = _antares(monkeypatch, LIMITED, catalogs=[])
+    ready = {f"ANTH{i}": [] for i in range(60) if i % 5}
+    monkeypatch.setattr("broker.ingest.sparse_lsst.fetch_sparse_histories", lambda *_a: ready)
+    monkeypatch.setattr(ant, "tokenize_antares_v2_lsst_locus", lambda loc, *_a, **_k: dict(
+        n_valid=1, live_meta=dict(dia_object_id=loc["locus_id"], latest_mjd=60990.0), raw_photometry={}))
+    saved = []
+    monkeypatch.setattr(store, "upsert_alert", lambda **kw: saved.append(kw["dia_object_id"]))
+    store.set_state(sync.CURSOR, dict(mjd_lo=60980, mjd_hi=60994, offset=0, done=False))
+    stats = dict(errors=0, antares_head_errors=0)
+    sync._scan_page(store, SimpleNamespace(score_one=lambda _tok: {}), Event(), 250000, stats, {}, 61000)
+    assert sorted(saved) == sorted(ready) and stats["errors"] == 12 and len(asked) <= 2
+    assert {row[0] for row in _rows(store)} == {f"ANTH{i}" for i in range(0, 60, 5)}
+
+
 def test_a_rate_limit_stops_every_step_until_it_ends(tmp_path, monkeypatch):
+    """The scan starts five minutes later than the other steps, so that they get their turn."""
     clock, limited, steps = _clock(monkeypatch), [True], []
     _, searched = _antares(monkeypatch, search=lambda _kind: httpx.Response(429, headers={"Retry-After": "600"}) if limited[0] else None)
-    for cycle in range(3):
+    for cycle in range(4):
         with closing(LSSTAlertStore(tmp_path / "a.db")) as db:
+            db.set_state("last_antares_poll_utc", "before")
             if not cycle:
                 _setup(db, monkeypatch, done=False)
                 _queue(db, "ANTold")
@@ -359,9 +376,13 @@ def test_a_rate_limit_stops_every_step_until_it_ends(tmp_path, monkeypatch):
                 assert "scan_pages" not in stats
                 assert db.get_state(sync.CURSOR)["offset"] == 70 and _rows(db) == [("ANTold", 0, 1)]
                 assert db.get_state("antares_head_mjd_watermark") == 61000.0 and stats["errors"] == 1 - cycle
-        clock[0] += (599, 2, 0)[cycle]
+                assert (db.get_state("last_antares_poll_utc") == "before") is bool(cycle)
+            elif cycle == 2:
+                assert stats["scan_paused"] == "ANTARES rate limit" and "scan_pages" not in stats
+                assert set(searched) == {"N"} and len(searched) > 1 and steps == ["check_stream", "sync_solar_system"]
+        clock[0] += (599, 2, 300, 0)[cycle]
         limited[0] = not cycle
-    assert stats["scan_pages"] == 1 and "scan_paused" not in stats and steps == ["check_stream", "sync_solar_system"]
+    assert stats["scan_pages"] == 1 and "scan_paused" not in stats
 
 
 def test_a_rate_limit_does_not_divide_the_interval(store, monkeypatch):
@@ -373,8 +394,9 @@ def test_a_rate_limit_does_not_divide_the_interval(store, monkeypatch):
     _known(store, monkeypatch)
     start = store.get_state(sync.CURSOR)
     for _ in range(5):
-        assert _cycle(store)["antares_head_errors"] == 0
-        clock[0] += 61
+        stats = _cycle(store)
+        assert stats["antares_head_errors"] == 0 and stats["scan_paused"] == "ANTARES rate limit"
+        clock[0] += 400
     assert searched.count("H") == 5 and store.get_state(sync.CURSOR) == start
 
 
@@ -411,6 +433,31 @@ def test_how_long_antares_is_left_alone(store, monkeypatch, status, header, seco
     assert not ant.antares_waits(store)
     clock[0] -= seconds + 86400  # A corrected clock must not prolong the wait.
     assert not ant.antares_waits(store)
+
+
+def test_the_longest_wait_counts(store, monkeypatch):
+    clock, waits = _clock(monkeypatch), iter(["1800", "", "120"])
+    with httpx.Client(transport=httpx.MockTransport(lambda _r: httpx.Response(429, headers={"Retry-After": next(waits)})),
+                      event_hooks=ant.note_rate_limit(store)) as client:
+        for _ in range(3):
+            client.get(ant.ANTARES_V2_API_BASE + "/loci")
+    clock[0] += 1799
+    assert ant.antares_waits(store)
+    clock[0] += 1
+    assert not ant.antares_waits(store) and ant.antares_waits(store, 300)
+
+
+@pytest.mark.parametrize("step", ["check_stream", "sync_solar_system"])
+def test_the_smaller_steps_note_a_rate_limit(store, monkeypatch, step):
+    from broker import solar_system, stream_check
+
+    _, searched = _antares(monkeypatch, search=LIMITED)
+    store.set_state(sync.RECENT_KEY, dict(through_mjd=61002.5, target_mjd=61002.5, floor_mjd=61000.0, cursor=None))
+    if step == "check_stream":
+        stream_check.check_stream(store, Event(), history=dict(done=True))
+    else:
+        solar_system.sync_solar_system(store, Event())
+    assert searched and ant.antares_waits(store)
 
 
 @pytest.mark.parametrize("done", [True, False])

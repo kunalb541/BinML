@@ -22,6 +22,8 @@ CURSOR = "antares_mjd_slice_cursor"
 SCAN_SECONDS = float(os.environ.get("BINML_LSST_SCAN_SECONDS", "180"))
 # Objects on one page whose history may lag behind the search result without ending the scan.
 FEW_MISMATCHES = 5
+# After a rate limit the scan starts this many seconds later than the smaller steps, so that they get their turn.
+SCAN_LATER = 300
 # The database shares its disk with the site.
 MIN_FREE_BYTES = 5e9
 # Objects whose first reading failed, tried again in one cycle.
@@ -147,7 +149,7 @@ def _scan_page(store, scorer, stop, cap, stats, recent, watermark):
     if _disk_full(store):
         stats["scan_paused"] = "disk"
         return False
-    if antares_waits(store):
+    if antares_waits(store, SCAN_LATER):
         stats["scan_paused"] = "ANTARES rate limit"
         return False
     # Alternate work on the recent interval with older history. Neither can
@@ -195,9 +197,6 @@ def _scan_page(store, scorer, stop, cap, stats, recent, watermark):
                 store.set_state("antares_backfill_phase", "live" if nxt.get("done") else "mjd_sweep")
                 store.set_state("antares_backfill_offset", nxt["offset"])
                 stats["advanced"] = bool(page.get("by_tag")) and nxt != cur
-        if antares_waits(store):
-            stats["scan_paused"] = "ANTARES rate limit"
-            return False
         return _keep_reading(page)
     except Exception:
         stats["errors"] += 1
@@ -290,6 +289,8 @@ def sync_once(store, scorer, matcher, stop, cap):
         if getattr(scorer, "v91_physics_fusion", None):
             stats["pending_after"] = store.pending_enrichment_count()
         stats["elapsed_seconds"] = round(time.monotonic() - started, 2)
+        if antares_waits(store):
+            stats["scan_paused"] = "ANTARES rate limit"
         stats["finished_utc"] = utc_now_iso()
         store.set_state("last_sync_cycle", stats)
         LOG.info("Rubin sync %s", stats)

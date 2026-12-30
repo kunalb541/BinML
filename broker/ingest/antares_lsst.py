@@ -321,9 +321,9 @@ class HistoryMismatch(ValueError):
     """ANTARES answered in full, but the history does not match the search result yet. A later request does."""
 
 
-def antares_waits(store: LSSTAlertStore) -> bool:
-    """True after HTTP 429 until the time that ANTARES asked for, at most an hour."""
-    return 0 < (store.get_state(WAIT_KEY) or 0) - time.time() <= 3600
+def antares_waits(store: LSSTAlertStore, longer: int = 0) -> bool:
+    """True after HTTP 429 until the time that ANTARES asked for, at most an hour, and `longer` seconds after it."""
+    return 0 < (store.get_state(WAIT_KEY) or 0) + longer - time.time() <= 3600 + longer
 
 
 def note_rate_limit(store: LSSTAlertStore) -> Dict[str, Any]:
@@ -333,7 +333,9 @@ def note_rate_limit(store: LSSTAlertStore) -> Dict[str, Any]:
             from .fink_lsst import _retry_after
 
             seconds = _retry_after(response.headers.get("Retry-After", ""), time.time())
-            store.set_state(WAIT_KEY, time.time() + min(3600, max(60, seconds)))
+            until = time.time() + min(3600, max(60, seconds))
+            # Several answers can arrive together. The longest wait counts.
+            store.set_state(WAIT_KEY, max(until, store.get_state(WAIT_KEY)) if antares_waits(store) else until)
 
     return {"response": [note]}
 
@@ -1278,12 +1280,13 @@ def poll_live_antares_lsst(
                     if scored >= max_total or (stop_event is not None and stop_event.is_set()):
                         break
                     if antares_waits(store):
-                        # The rest of the page goes to the recovery queue without a request.
-                        rest = [lid for lid, _ in todo[c_start:]]
+                        # Go on with the objects that need no request. The others go to the recovery queue.
+                        free = [pair for pair in todo[c_start:] if pair[0] in ready and not has_used_catalog(pair[1])]
+                        rest = {lid for lid, _ in todo[c_start:]} - {lid for lid, _ in free}
                         errors += len(rest)
                         if audit_backfill:
                             failed_loci.extend(rest)
-                        break
+                        todo[c_start:] = free
                     batch = todo[c_start : c_start + chunk_sz]
                     futs = {pool.submit(_fetch_one, item): item[0] for item in batch}
                     for fut in as_completed(futs):

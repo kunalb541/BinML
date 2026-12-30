@@ -22,7 +22,7 @@ import httpx
 
 from .db import utc_now_iso
 from .ingest.antares_lsst import (
-    ANTARES_V2_API_BASE, _build_antares_es_query, _exact_rubin_id, _safe_json_obj, _valid_float,
+    ANTARES_V2_API_BASE, _build_antares_es_query, _exact_rubin_id, _safe_json_obj, _valid_float, note_rate_limit,
 )
 from .ingest.fink_lsst import FINK_LSST_API_BASE
 from .lsst_coverage import RECENT_KEY
@@ -62,7 +62,7 @@ class _Timed(httpx.SyncByteStream):
         self.stream.close()
 
 
-def within(until, longest=20.0):
+def within(until, longest=20.0, store=None):
     """A client that starts no request after `until` and stops reading an answer that is still arriving then.
 
     Connecting, sending and waiting each have the remaining time as their own limit, so one request can end later."""
@@ -75,7 +75,8 @@ def within(until, longest=20.0):
     def answer(response):
         response.stream = _Timed(response.stream, until)
 
-    return httpx.Client(follow_redirects=True, event_hooks={"request": [start], "response": [answer]})
+    notes = note_rate_limit(store)["response"] if store is not None else []
+    return httpx.Client(follow_redirects=True, event_hooks={"request": [start], "response": [answer, *notes]})
 
 
 def _ask(client, piece, limit, ids):
@@ -323,13 +324,13 @@ def check_stream(store, stop, *, history=None):
                    record=dict(listed=0, stored=0, missing=0, older=0, unreadable=0, rereads=rereads))
     until = time.monotonic() + SECONDS
     record, seen, end, error = None, _seen(store) if state.get("job") else set(), None, None
-    with within(until + GRACE) as client, ThreadPoolExecutor(3) as pool:
+    with within(until + GRACE, store=store) as client, ThreadPoolExecutor(3) as pool:
         while job["todo"] and not error and not stop.is_set():
             error, end = _check(store, job, seen, client, pool, end), until + GRACE
             if time.monotonic() >= until:  # Asked last, so that every cycle gets further.
                 break
     if not job["todo"]:
-        with within(time.monotonic() + GRACE) as client:
+        with within(time.monotonic() + GRACE, store=store) as client:
             record = _finish(store, state, job, _fink_totals(client, job["night"]))
     else:
         state["job"] = job
