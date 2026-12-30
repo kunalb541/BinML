@@ -252,12 +252,12 @@ def test_failing_search_and_full_disk_end_the_pass(store, monkeypatch):
 def _antares(monkeypatch, answer=None, search=None, ids=None, **row):
     """ANTARES with 5,500 objects per search: ANTH in older history, ANTR in the recent interval, ANTN in the head poll.
 
-    `answer` replies to the request for one history, and `search` may refuse a search. Returns the requests of both kinds.
+    `answer` replies to a request about one object, and `search` may refuse a search. Returns the requests of both kinds.
     """
     asked, searched, real = [], [], httpx.Client
 
     def reply(request):
-        if request.url.path.endswith("/alerts"):
+        if request.url.path.endswith(("/alerts", "/catalog-matches")):
             asked.append(request.url.path.split("/")[-2])
             return answer(request)
         params = request.url.params
@@ -343,9 +343,10 @@ def test_a_refused_page_goes_to_the_queue_after_one_wave(store, monkeypatch):
     assert {row[0] for row in _rows(store)} == {f"ANTH{i}" for i in range(60)}
 
 
-def test_objects_that_need_no_request_are_saved_during_a_rate_limit(store, monkeypatch):
-    """Fink has already sent their whole history."""
-    asked, _ = _antares(monkeypatch, LIMITED, catalogs=[])
+@pytest.mark.parametrize("catalogs", [[], ["vsx"]])
+def test_objects_that_need_no_request_are_saved_during_a_rate_limit(store, monkeypatch, catalogs):
+    """Fink has already sent their whole history. An object that still needs its catalogs is not saved without them."""
+    asked, _ = _antares(monkeypatch, LIMITED, catalogs=catalogs)
     ready = {f"ANTH{i}": [] for i in range(60) if i % 5}
     monkeypatch.setattr("broker.ingest.sparse_lsst.fetch_sparse_histories", lambda *_a: ready)
     monkeypatch.setattr(ant, "tokenize_antares_v2_lsst_locus", lambda loc, *_a, **_k: dict(
@@ -355,8 +356,12 @@ def test_objects_that_need_no_request_are_saved_during_a_rate_limit(store, monke
     store.set_state(sync.CURSOR, dict(mjd_lo=60980, mjd_hi=60994, offset=0, done=False))
     stats = dict(errors=0, antares_head_errors=0)
     sync._scan_page(store, SimpleNamespace(score_one=lambda _tok: {}), Event(), 250000, stats, {}, 61000)
-    assert sorted(saved) == sorted(ready) and stats["errors"] == 12 and len(asked) <= 2
-    assert {row[0] for row in _rows(store)} == {f"ANTH{i}" for i in range(0, 60, 5)}
+    queued = {row[0] for row in _rows(store)}
+    if catalogs:
+        assert not saved and len(asked) <= 8 and queued == {f"ANTH{i}" for i in range(60)}
+    else:
+        assert sorted(saved) == sorted(ready) and stats["errors"] == 12 and len(asked) <= 2
+        assert queued == {f"ANTH{i}" for i in range(0, 60, 5)}
 
 
 def test_a_rate_limit_stops_every_step_until_it_ends(tmp_path, monkeypatch):
@@ -611,14 +616,17 @@ def test_repeated_rate_limits_do_not_divide_a_night(store, monkeypatch, step):
         clock[0] += 610
 
 
-def test_no_catalog_is_asked_after_a_refused_history(store, monkeypatch):
-    """Eight histories are under way and one is refused. The other seven objects are saved, and 53 wait in the queue."""
+@pytest.mark.parametrize("catalogs", [["allwise"], ["vsx"], None])
+def test_no_catalog_is_asked_after_a_refused_history(store, monkeypatch, catalogs):
+    """Eight histories are under way and one is refused. The other seven objects are complete unless they are in a
+    catalog that the site uses. Without a list of catalogs that is unknown."""
     real, saved, props = httpx.Client, [], dict(
         num_alerts=4, newest_alert_id="lsst:123", newest_alert_observation_time=60990.0)
     histories, reply = _together(
         lambda: store, 8, lambda request, _n: request.url.path.endswith("/ANT0/alerts"),
         lambda request, _n: httpx.Response(200, json=dict(meta=dict(count=4), data=[dict(properties={})] * 4)))
-    page = dict(meta=dict(count=600), data=[dict(locus_id=f"ANT{i}", properties=props) for i in range(60)])
+    page = dict(meta=dict(count=600), data=[
+        dict(locus_id=f"ANT{i}", properties=props, **({"catalogs": catalogs} if catalogs else {})) for i in range(60)])
     monkeypatch.setattr(httpx, "Client", lambda **k: real(event_hooks=k.get("event_hooks"), transport=httpx.MockTransport(
         lambda r: httpx.Response(200, json=page) if r.url.path.endswith("/loci") else reply(r))))
     monkeypatch.setattr("broker.ingest.sparse_lsst.fetch_sparse_histories", lambda *_a: {})
@@ -629,7 +637,7 @@ def test_no_catalog_is_asked_after_a_refused_history(store, monkeypatch):
     sync._scan_page(store, SimpleNamespace(score_one=lambda _tok: {}), Event(), 250000,
                     dict(errors=0, antares_head_errors=0), {}, 61000)
     assert len(histories) == 8 and not any(waits for _, waits in histories)
-    assert sorted(saved) == [f"ANT{i}" for i in range(1, 8)]
+    assert sorted(saved) == ([f"ANT{i}" for i in range(1, 8)] if catalogs == ["allwise"] else [])
     assert {row[0] for row in _rows(store)} == {f"ANT{i}" for i in range(60)} - set(saved)
 
 

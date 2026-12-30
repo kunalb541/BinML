@@ -359,6 +359,7 @@ def fetch_antares_locus_alerts_and_cats(
     api_base: str = ANTARES_V2_API_BASE,
     client: Optional[httpx.Client] = None,
     audit_properties: Optional[dict] = None,
+    catalogs_needed: bool = True,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Fetch alert history and catalog cross-matches for one ANTARES v2 locus (skips redundant `/loci/{id}` GET)."""
     own = client is None
@@ -379,15 +380,18 @@ def fetch_antares_locus_alerts_and_cats(
             if type(expected) is not int or expected != len(alerts):
                 raise HistoryMismatch("ANTARES history count differs from the search snapshot")
 
-        cat_matches = fetch_antares_catalog_matches(lid, api_base=base, client=cli)
+        cat_matches = fetch_antares_catalog_matches(lid, api_base=base, client=cli, needed=catalogs_needed)
         return alerts, cat_matches
     finally:
         if own:
             cli.close()
 
 
-def fetch_antares_catalog_matches(locus_id: str, *, api_base: str, client: httpx.Client) -> List[Dict[str, Any]]:
-    """Catalog cross-matches of one locus. They are optional: a failure leaves them out."""
+def fetch_antares_catalog_matches(
+    locus_id: str, *, api_base: str, client: httpx.Client, needed: bool = True,
+) -> List[Dict[str, Any]]:
+    """Catalog cross-matches of one locus. They are optional: a failure leaves them out. If they are needed, a pause
+    that ANTARES asked for does not: refinement skips objects with few points, so nothing would add them later."""
     if not _SAFE_LOCUS_ID_RE.match(locus_id) or ".." in locus_id or locus_id.startswith("."):
         raise ValueError(f"Invalid ANTARES locus_id: {locus_id!r}")
     try:
@@ -395,6 +399,8 @@ def fetch_antares_catalog_matches(locus_id: str, *, api_base: str, client: httpx
         if reply.status_code == 200:
             return [c for c in (_safe_json_obj(reply).get("data") or []) if isinstance(c, dict)]
     except Exception as exc:
+        if needed and isinstance(exc, AntaresWait):
+            raise
         log.debug("ANTARES catalog-matches skipped for %s: %s", locus_id, exc)
     return []
 
@@ -1283,6 +1289,7 @@ def poll_live_antares_lsst(
                 al_i, cats_i = fetch_antares_locus_alerts_and_cats(
                     lid_i, api_base=api_base, client=cli,
                     audit_properties=loc_i.get("properties", {}) if audit_backfill else None,
+                    catalogs_needed=not audit_backfill or has_used_catalog(loc_i),
                 )
                 return lid_i, loc_i, al_i, cats_i
 
