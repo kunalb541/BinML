@@ -466,6 +466,49 @@ def test_a_repair_joins_the_unread_parts(store, monkeypatch):
                                                  behind_days=1.4, unread_parts=1, unread_days=.8, repairs=len(repairs))
 
 
+@pytest.mark.parametrize("kind", ["recent", "gap", "backfill"])
+@pytest.mark.parametrize("indivisible", [False, True])
+def test_outage_after_interrupted_pages_preserves_position(store, monkeypatch, kind, indivisible):
+    """The last interruption left the attempt counter at the limit, without a response."""
+    cur = dict(mjd_lo=NIGHT, mjd_hi=NIGHT + 1., offset=0, done=False)
+    if indivisible:
+        cur.update(mjd_hi=NIGHT + 1e-9, ra=[360. - 1e-7, 360.])
+    recent = dict(through_mjd=NIGHT + 1.)
+    if kind == "gap":
+        recent["gaps"] = [dict(mjd_lo=NIGHT, mjd_hi=cur["mjd_hi"], cursor=cur)]
+    elif kind == "recent":
+        recent.update(floor_mjd=NIGHT, target_mjd=cur["mjd_hi"], cursor=cur)
+    store.set_state(sync.CURSOR, cur if kind == "backfill" else dict(done=True))
+    store.set_state(sync.RECENT_KEY, recent)
+
+    def position():
+        state = store.get_state(sync.RECENT_KEY)
+        if kind == "backfill":
+            return store.get_state(sync.CURSOR)
+        if kind == "gap":
+            return (state["gaps"] or [{}])[0].get("cursor")
+        return state.get("cursor")
+
+    def scan(healthy):
+        stats = dict(errors=0, antares_answers=healthy)
+        sync._scan_page(store, SimpleNamespace(), Event(), 0, stats, store.get_state(sync.RECENT_KEY), NIGHT + 1.)
+
+    def interrupt(*args, **kwargs):
+        raise Killed()
+
+    monkeypatch.setattr(sync, "poll_live_antares_lsst", interrupt)
+    for _ in range(sync.TRIES):
+        with pytest.raises(Killed):
+            scan(True)
+    saved = position()
+    assert saved == dict(cur, failed=sync.TRIES)
+    for _ in range(2):
+        scan(False)
+        assert position() == saved
+    scan(True)
+    assert position() != saved  # Resume the split or set the persistent failure aside.
+
+
 @pytest.mark.parametrize("outage", [True, False])
 def test_a_place_that_cannot_be_divided(store, monkeypatch, outage):
     """An outage of the whole service changes nothing. If one place alone never answers and cannot be divided any

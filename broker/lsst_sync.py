@@ -87,7 +87,8 @@ def _next_cursor(cursor, page, healthy, floor=MIN_MJD):
     if page.get("by_tag"):
         return next_slice(clean, page, floor=floor)
     failed = cursor.get("failed", 0) if healthy else max(0, cursor.get("failed", 0) - 1)
-    if failed >= TRIES:
+    # Interrupted attempts may already have reached TRIES before this outage.
+    if healthy and failed >= TRIES:
         try:
             return next_slice(clean, dict(es_total_hits=9500), floor=floor)
         except RuntimeError:
