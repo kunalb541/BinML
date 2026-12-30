@@ -50,6 +50,27 @@ def record_backfill_page(store: LSSTAlertStore, cursor: Dict[str, Any],
     return page
 
 
+def unread(state):
+    """The intervals [mjd_lo, mjd_hi) of new alerts that the scan has not finished. `state` is that of RECENT_KEY."""
+    parts = [(gap["mjd_lo"], gap["mjd_hi"]) for gap in state.get("gaps", ())]
+    if state.get("cursor"):
+        parts.append((state["floor_mjd"], state["target_mjd"] + 1e-7))
+    return parts
+
+
+def scan_progress(store: LSSTAlertStore) -> Dict[str, Any]:
+    """How far the scan of new alerts is. It has left nothing unread before `complete_to_mjd`. Parts that it reads
+    again after a nightly check are counted under `repairs`."""
+    state, head = store.get_state(RECENT_KEY, {}), store.get_state("antares_head_mjd_watermark")
+    gaps = state.get("gaps", [])
+    first = [gap for gap in gaps if "night" not in gap]
+    parts = unread(dict(state, gaps=first))
+    complete = min((lo for lo, _ in parts), default=state.get("through_mjd"))
+    return dict(complete_to_mjd=complete, behind_days=round(head - complete, 3) if head and complete else None,
+                unread_parts=len(parts), unread_days=round(sum(hi - lo for lo, hi in parts), 3),
+                repairs=len(gaps) - len(first))
+
+
 def backfill_summary(store: LSSTAlertStore) -> Dict[str, Any]:
     """Return recent attempt counts. Repeated offsets can include the same loci."""
     from .solar_system import solar_summary
@@ -60,6 +81,7 @@ def backfill_summary(store: LSSTAlertStore) -> Dict[str, Any]:
         "page_limit": PAGE_LIMIT,
         "recovery": recovery_summary(store),
         "recent_scan": store.get_state(RECENT_KEY, {}),
+        "progress": scan_progress(store),
         # Reported here because every edit of lsst_api.py discards all prepared replays (replay_cache.scorer_key).
         "stream_check": stream_summary(store),
         "solar_system": solar_summary(store),

@@ -130,13 +130,22 @@ def test_many_lost_objects_go_back_to_the_scan(store, monkeypatch):
     history = dict(mjd_hi=NIGHT)
     assert check.check_stream(store, Event(), history=history) is None
     recent = sync._recent_window(store, NIGHT + 1.2, NIGHT + 1.2)
-    cursor = recent["cursor"]
-    assert cursor["mjd_lo"] <= lost[0][1] and lost[-1][1] < cursor["mjd_hi"] and recent["floor_mjd"] == cursor["mjd_lo"]
-    assert cursor["mjd_hi"] - cursor["mjd_lo"] < .2
-    assert check.check_stream(store, Event(), history=history) is None  # Still being read.
+    part, = recent["gaps"]
+    assert part["mjd_lo"] <= lost[0][1] and lost[-1][1] < part["mjd_hi"] and part["mjd_hi"] - part["mjd_lo"] < .2
+    asked = []
+
+    def poll(*_a, mjd_lo, mjd_hi, **_k):
+        asked.append((mjd_lo, mjd_hi))
+        return dict(by_tag={"rubin_all": 60}, es_total_hits=400, next_offset=400, reached_end=len(asked) > 1, scored=60, errors=0)
+
+    monkeypatch.setattr(sync, "poll_live_antares_lsst", poll)
+    for still_unread in (True, True, False):  # Two pages, and once more because they held something new.
+        assert store.get_state(sync.RECENT_KEY)["gaps"] and check.check_stream(store, Event(), history=history) is None
+        sync._scan_page(store, SimpleNamespace(), Event(), 0, dict(errors=0, antares_head_errors=0),
+                        store.get_state(sync.RECENT_KEY), NIGHT + 1.2)
+        assert bool(store.get_state(sync.RECENT_KEY)["gaps"]) is still_unread
+    assert asked == [(part["mjd_lo"], part["mjd_hi"])] * 3
     _save(store, lost)
-    page = dict(by_tag={"rubin_all": 60}, es_total_hits=400, next_offset=400, reached_end=True, scored=60)
-    sync._advance_recent(store, recent, page, {})
     assert store.get_state(sync.RECENT_KEY)["through_mjd"] == NIGHT + 1.2
     record = check.check_stream(store, Event(), history=history)
     assert _numbers(record) == (3000, 3000, 0, 0) and record["rereads"] == 1
@@ -244,7 +253,9 @@ def test_lasting_loss_is_reported_and_not_read_forever(store, monkeypatch):
     rereads = 0
     for _ in range(8):
         check.check_stream(store, Event(), history=dict(done=True))
-        if check.next_gap(store):
+        recent = store.get_state(check.RECENT_KEY)
+        if recent.pop("gaps", None):  # The scan reads them and finds nothing.
+            store.set_state(check.RECENT_KEY, recent)
             rereads += 1
     assert rereads == check.MAX_REREADS
     summary = check.stream_summary(store)
@@ -261,9 +272,15 @@ def test_only_nights_that_both_scans_passed_are_checked(store, monkeypatch):
     state["due"] = 0
     store.set_state(check.STATE, state)
     assert check.check_stream(store, Event(), history=dict(mjd_hi=NIGHT - .5)) is None
-    recent = store.get_state(check.RECENT_KEY)
-    store.set_state(check.RECENT_KEY, dict(recent, cursor=dict(mjd_hi=2)))
-    assert check.check_stream(store, Event(), history=dict(done=True)) is None
+    # An unread part holds up the nights that it touches, and no others.
+    recent, done = store.get_state(check.RECENT_KEY), dict(done=True)
+    everything = dict(floor_mjd=check.FIRST_NIGHT, target_mjd=NIGHT + 1.3, cursor=dict(mjd_hi=2))
+    store.set_state(check.RECENT_KEY, dict(recent, **everything))
+    assert check.check_stream(store, Event(), history=done) is None
+    store.set_state(check.RECENT_KEY, dict(recent, gaps=[dict(mjd_lo=NIGHT - 1.5, mjd_hi=NIGHT - .5)], **dict(
+        everything, floor_mjd=NIGHT + 1.19)))
+    assert check.check_stream(store, Event(), history=done)["listed"] == 0
+    assert list(store.get_state(check.STATE)["nights"]) == [str(NIGHT), str(NIGHT - 3)]
 
 
 def test_alerts_that_arrive_late_are_found_by_a_second_look(store, monkeypatch):

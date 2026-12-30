@@ -44,11 +44,17 @@ def init_recovery(con):
         con.execute("INSERT INTO lsst_state(key,value) VALUES(?, '{}')", (RECOVERY_KEY,))
 
 
+def _pause(attempts):
+    return min(86400, 600 * 2 ** min(8, attempts))
+
+
 def recovery_summary(store):
-    queued, due = store._exec_read(lambda c: c.execute(
-        "SELECT count(*), min(due) FROM lsst_locus_retry").fetchone())
+    """`longest_wait_hours` is the least time since the first failure of the entry that has failed most often."""
+    queued, due, attempts = store._exec_read(lambda c: c.execute(
+        "SELECT count(*), min(due), max(attempts) FROM lsst_locus_retry").fetchone())
     summary = store.get_state(RECOVERY_KEY, {})
-    return dict(summary, queued=queued, next_due_utc=(
+    waited = sum(_pause(n) for n in range((attempts or 0) - 1)) / 3600
+    return dict(summary, queued=queued, most_attempts=attempts or 0, longest_wait_hours=round(waited, 1), next_due_utc=(
         datetime.fromtimestamp(due, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         if due is not None else None))
 
@@ -79,7 +85,7 @@ def retry_one(store, scorer, stop, *, cap=0, timeout=3.0):
 
     def save(con):
         if outcome == "failed":
-            retry_at = int(time.time()) + min(86400, 600 * 2 ** min(8, attempts))
+            retry_at = int(time.time()) + _pause(attempts)
             cursor = con.execute("""UPDATE lsst_locus_retry SET attempts=attempts+1,due=?
                 WHERE locus_id=? AND attempts=? AND due=?""", (retry_at, lid, attempts, due))
         else:

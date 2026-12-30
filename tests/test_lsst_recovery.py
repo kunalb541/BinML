@@ -157,6 +157,8 @@ def test_frozen_range_resumes_after_restart_and_handles_new_arrivals(tmp_path, m
                                    head(61002), _page(done=False, offset=80), head(None), _page(offset=610),
                                    head(None), _page(done=False, offset=90), head(None), _page(errors=1, offset=0)])
     monkeypatch.setattr(sync, "poll_live_antares_lsst", calls)
+    monkeypatch.setattr(sync, "TURNS", ("recent", "backfill"))  # The order itself: tests/test_scan_order.py
+    monkeypatch.setattr(sync, "NIGHT", 9)
     with closing(LSSTAlertStore(path)) as db:
         _setup(db, monkeypatch, done=False)
         assert _cycle(db)["recent_page"]["next_offset"] == 600
@@ -230,7 +232,7 @@ def test_recent_scan_leaves_nothing_behind(store, monkeypatch, seconds):
     monkeypatch.setattr(sync, "poll_live_antares_lsst", poll)
     for cycle in range(1, 500):
         assert _cycle(store)["errors"] == 0
-        if not store.get_state(sync.RECENT_KEY)["cursor"]:
+        if not store.get_state(sync.RECENT_KEY)["cursor"] and not store.get_state(sync.RECENT_KEY).get("gaps"):
             break
     assert store.get_state(sync.RECENT_KEY)["through_mjd"] == 61001.0
     assert set(saved) == everything
