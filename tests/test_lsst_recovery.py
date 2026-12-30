@@ -1,9 +1,10 @@
 """Live-head overflow, restart safety and targeted recovery without external services."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import json
 import sqlite3
 import time
-from threading import Event
+from threading import Barrier, Event
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -358,10 +359,9 @@ def test_objects_that_need_no_request_are_saved_during_a_rate_limit(store, monke
 
 
 def test_a_rate_limit_stops_every_step_until_it_ends(tmp_path, monkeypatch):
-    """The scan starts five minutes later than the other steps, so that they get their turn."""
     clock, limited, steps = _clock(monkeypatch), [True], []
     _, searched = _antares(monkeypatch, search=lambda _kind: httpx.Response(429, headers={"Retry-After": "600"}) if limited[0] else None)
-    for cycle in range(4):
+    for cycle in range(3):
         with closing(LSSTAlertStore(tmp_path / "a.db")) as db:
             db.set_state("last_antares_poll_utc", "before")
             if not cycle:
@@ -377,12 +377,47 @@ def test_a_rate_limit_stops_every_step_until_it_ends(tmp_path, monkeypatch):
                 assert db.get_state(sync.CURSOR)["offset"] == 70 and _rows(db) == [("ANTold", 0, 1)]
                 assert db.get_state("antares_head_mjd_watermark") == 61000.0 and stats["errors"] == 1 - cycle
                 assert (db.get_state("last_antares_poll_utc") == "before") is bool(cycle)
-            elif cycle == 2:
-                assert stats["scan_paused"] == "ANTARES rate limit" and "scan_pages" not in stats
-                assert set(searched) == {"N"} and len(searched) > 1 and steps == ["check_stream", "sync_solar_system"]
-        clock[0] += (599, 2, 300, 0)[cycle]
+        clock[0] += (599, 2, 0)[cycle]
         limited[0] = not cycle
-    assert stats["scan_pages"] == 1 and "scan_paused" not in stats
+    assert stats["scan_pages"] == 1 and "scan_paused" not in stats and steps == ["check_stream", "sync_solar_system"]
+
+
+def test_after_a_limited_scan_the_smaller_steps_go_first(store, monkeypatch):
+    clock, limited, steps = _clock(monkeypatch), [True], []
+    _, searched = _antares(monkeypatch, search=lambda kind: httpx.Response(429) if limited[0] and kind != "N" else None)
+    _setup(store, monkeypatch, done=False)
+    _known(store, monkeypatch)
+    monkeypatch.setattr(sync, "check_stream", lambda *_a, **_k: steps.append(clock[0]))
+    seen = []
+    for wait in (0, 30, 31, 200, 100):  # The limit ends after 60 seconds, and the scan goes on after 360.
+        clock[0] += wait
+        stats = _cycle(store)
+        limited[0] = False
+        seen.append((stats.get("scan_pages", 0), stats.get("scan_paused"), len(steps)))
+    limit = "ANTARES rate limit"
+    assert seen == [(1, limit, 0), (0, limit, 0), (0, limit, 1), (0, limit, 2), (1, None, 3)]
+
+
+@pytest.mark.parametrize("cause", ["disk", "object limit"])
+def test_a_rate_limit_does_not_hide_another_reason(store, monkeypatch, cause):
+    _setup(store, monkeypatch, done=False)
+    store.set_state(ant.WAIT_KEY, time.time() + 600)
+    monkeypatch.setattr(sync, "_disk_full", lambda _store: cause == "disk")
+    monkeypatch.setattr(store, "count_alerts", lambda *_a: 250000 if cause == "object limit" else 0)
+    assert _cycle(store)["scan_paused"] == cause
+
+
+def test_a_skipped_head_poll_is_no_sign_of_health(store, monkeypatch):
+    """The wait ends between the head poll and the scan, and then the scan search fails."""
+    clock = _clock(monkeypatch)
+    _antares(monkeypatch, search=lambda _kind: httpx.Response(500))
+    _setup(store, monkeypatch, done=False)
+    monkeypatch.setattr(sync, "poll_live_fink_lsst", lambda *_a, **_k: clock.__setitem__(0, clock[0] + 90) or {"scored": 0})
+    start = store.get_state(sync.CURSOR)
+    for _ in range(4):
+        store.set_state(ant.WAIT_KEY, clock[0] + 60)
+        assert _cycle(store)["scan_pages"] == 1
+    assert store.get_state(sync.CURSOR) == start
 
 
 def test_a_rate_limit_does_not_divide_the_interval(store, monkeypatch):
@@ -436,15 +471,22 @@ def test_how_long_antares_is_left_alone(store, monkeypatch, status, header, seco
 
 
 def test_the_longest_wait_counts(store, monkeypatch):
-    clock, waits = _clock(monkeypatch), iter(["1800", "", "120"])
-    with httpx.Client(transport=httpx.MockTransport(lambda _r: httpx.Response(429, headers={"Retry-After": next(waits)})),
-                      event_hooks=ant.note_rate_limit(store)) as client:
-        for _ in range(3):
-            client.get(ant.ANTARES_V2_API_BASE + "/loci")
-    clock[0] += 1799
-    assert ant.antares_waits(store)
-    clock[0] += 1
-    assert not ant.antares_waits(store) and ant.antares_waits(store, 300)
+    """Eight answers at the same moment, one of them with a longer wait."""
+    clock, together = _clock(monkeypatch), Barrier(8)
+
+    def reply(request):
+        together.wait(5)
+        return httpx.Response(429, headers={"Retry-After": request.url.params["wait"]})
+
+    with httpx.Client(transport=httpx.MockTransport(reply), event_hooks=ant.note_rate_limit(store)) as client:
+        for _ in range(10):
+            with ThreadPoolExecutor(8) as pool:
+                list(pool.map(lambda wait: client.get(ant.ANTARES_V2_API_BASE + "/loci", params=dict(wait=wait)),
+                              [60, 60, 60, 1800, 60, 60, 60, 60]))
+            clock[0] += 1799
+            assert ant.antares_waits(store)
+            clock[0] += 1
+            assert not ant.antares_waits(store)
 
 
 @pytest.mark.parametrize("step", ["check_stream", "sync_solar_system"])

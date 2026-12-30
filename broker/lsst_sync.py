@@ -6,7 +6,7 @@ import time
 from datetime import datetime, timezone
 
 from .db import utc_now_iso
-from .ingest.antares_lsst import ALL_ANTARES_LSST_TAGS, antares_waits, poll_live_antares_lsst
+from .ingest.antares_lsst import ALL_ANTARES_LSST_TAGS, WAIT_KEY, antares_waits, poll_live_antares_lsst
 from .ingest.fink_lsst import DEFAULT_FINK_LSST_TAGS, poll_live_fink_lsst
 from .lsst_coverage import RECENT_KEY, record_backfill_page
 from .lsst_enrichment import enrich_batch_sync
@@ -22,8 +22,9 @@ CURSOR = "antares_mjd_slice_cursor"
 SCAN_SECONDS = float(os.environ.get("BINML_LSST_SCAN_SECONDS", "180"))
 # Objects on one page whose history may lag behind the search result without ending the scan.
 FEW_MISMATCHES = 5
-# After a rate limit the scan starts this many seconds later than the smaller steps, so that they get their turn.
+# If the scan itself reached the rate limit, it goes on this many seconds after the smaller steps. They get their turn.
 SCAN_LATER = 300
+SCAN_FROM = "antares_scan_from"
 # The database shares its disk with the site.
 MIN_FREE_BYTES = 5e9
 # Objects whose first reading failed, tried again in one cycle.
@@ -149,14 +150,14 @@ def _scan_page(store, scorer, stop, cap, stats, recent, watermark):
     if _disk_full(store):
         stats["scan_paused"] = "disk"
         return False
-    if antares_waits(store, SCAN_LATER):
-        stats["scan_paused"] = "ANTARES rate limit"
-        return False
     # Alternate work on the recent interval with older history. Neither can
     # starve the other.
     check_recent = bool(recent.get("cursor")) and (history_done or not recent.get("history_next"))
     if remaining <= 0:
         stats["scan_paused"] = "object limit"
+        return False
+    if antares_waits(store) or 0 < store.get_state(SCAN_FROM, 0) - time.time() <= 3600 + SCAN_LATER:
+        stats["scan_paused"] = "ANTARES rate limit"
         return False
     if history_done and not check_recent:
         return False
@@ -187,8 +188,10 @@ def _scan_page(store, scorer, stop, cap, stats, recent, watermark):
         if not stop.is_set():
             audit = record_backfill_page(store, cur, page, recent=check_recent)
             stats[kind + "_page"] = audit
-            # A rate limit says nothing about this one search.
-            healthy = stats.get("antares_head_errors") == 0 and not antares_waits(store)
+            healthy = stats.get("antares_head_errors") == 0
+            if antares_waits(store):
+                healthy = False  # A rate limit says nothing about this one search.
+                store.set_state(SCAN_FROM, store.get_state(WAIT_KEY) + SCAN_LATER)
             if check_recent:
                 _advance_recent(store, recent, page, audit, healthy)
             else:
@@ -224,6 +227,7 @@ def sync_once(store, scorer, matcher, stop, cap):
     watermark = store.get_state("antares_head_mjd_watermark")
     recent = {}
     newest = None
+    waits = antares_waits(store)
     try:
         head = poll_live_antares_lsst(
             store, scorer, tags=ALL_ANTARES_LSST_TAGS, per_tag=30, max_total=90,
@@ -232,7 +236,8 @@ def sync_once(store, scorer, matcher, stop, cap):
             mjd_lo_exclusive=watermark is not None, skip_solar_system=True,
             stop_event=stop, skip_existing=True, max_workers=4,
         )
-        stats["antares_head"], stats["antares_head_errors"] = head["scored"], head["errors"]
+        # During a wait nothing was asked, which says nothing about ANTARES.
+        stats["antares_head"], stats["antares_head_errors"] = head["scored"], None if waits else head["errors"]
         stats["errors"] += head["errors"]
         newest = head.get("newest_mjd_seen")
         if not stop.is_set():
@@ -290,7 +295,7 @@ def sync_once(store, scorer, matcher, stop, cap):
             stats["pending_after"] = store.pending_enrichment_count()
         stats["elapsed_seconds"] = round(time.monotonic() - started, 2)
         if antares_waits(store):
-            stats["scan_paused"] = "ANTARES rate limit"
+            stats.setdefault("scan_paused", "ANTARES rate limit")
         stats["finished_utc"] = utc_now_iso()
         store.set_state("last_sync_cycle", stats)
         LOG.info("Rubin sync %s", stats)

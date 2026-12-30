@@ -315,15 +315,16 @@ def fetch_antares_lsst_loci(
 
 
 WAIT_KEY = "antares_wait_until"
+_WAIT_LOCK = threading.Lock()
 
 
 class HistoryMismatch(ValueError):
     """ANTARES answered in full, but the history does not match the search result yet. A later request does."""
 
 
-def antares_waits(store: LSSTAlertStore, longer: int = 0) -> bool:
-    """True after HTTP 429 until the time that ANTARES asked for, at most an hour, and `longer` seconds after it."""
-    return 0 < (store.get_state(WAIT_KEY) or 0) + longer - time.time() <= 3600 + longer
+def antares_waits(store: LSSTAlertStore) -> bool:
+    """True after HTTP 429 until the time that ANTARES asked for, at most an hour."""
+    return 0 < (store.get_state(WAIT_KEY) or 0) - time.time() <= 3600
 
 
 def note_rate_limit(store: LSSTAlertStore) -> Dict[str, Any]:
@@ -334,8 +335,8 @@ def note_rate_limit(store: LSSTAlertStore) -> Dict[str, Any]:
 
             seconds = _retry_after(response.headers.get("Retry-After", ""), time.time())
             until = time.time() + min(3600, max(60, seconds))
-            # Several answers can arrive together. The longest wait counts.
-            store.set_state(WAIT_KEY, max(until, store.get_state(WAIT_KEY)) if antares_waits(store) else until)
+            with _WAIT_LOCK:  # Several answers can arrive together. The longest wait counts.
+                store.set_state(WAIT_KEY, max(until, store.get_state(WAIT_KEY)) if antares_waits(store) else until)
 
     return {"response": [note]}
 
