@@ -660,7 +660,6 @@ def test_a_search_that_keeps_failing_is_read_in_halves(store, monkeypatch, done)
         return _page(done=len(rows) <= 600, offset=min(600, len(rows))) | dict(es_total_hits=len(rows), scored=0)
 
     _setup(store, monkeypatch)
-    monkeypatch.setattr(sync, "REST", 0)  # Five minutes lie between two attempts.
     monkeypatch.setattr(sync, "poll_live_antares_lsst", poll)
     start = dict(mjd_lo=60980, mjd_hi=60994, offset=0, done=False)
     if done:  # The same path for the recent interval.

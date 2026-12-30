@@ -82,7 +82,8 @@ def _night(store, history=None):
 
 
 def _time_passes(store):
-    """The pause between two nights is over, and so is the time that the recovery queue gets."""
+    """The pause between two nights is over, and the recovery queue has asked for every object once."""
+    store._exec_write(lambda c: c.execute("UPDATE lsst_locus_retry SET attempts=attempts+1"))
     state = store.get_state(check.STATE, {})
     for record in state.get("nights", {}).values():
         if "again" in record:
@@ -121,10 +122,14 @@ def test_one_lost_object_in_a_crowded_night_is_named_fetched_and_checked_again(s
     # The recovery queue gets time to fetch it.
     asked = len(service.asked)
     state = store.get_state(check.STATE)
-    assert state["due"] > time.time() and state["nights"][str(NIGHT)]["again"] > time.time() + check.PAUSE
-    for due in (state["due"], 0):
-        store.set_state(check.STATE, dict(state, due=due))
+    record = state["nights"][str(NIGHT)]
+    assert min(state["due"], record["again"]) > time.time() + check.PAUSE - 60
+    # Neither before the pause is over nor before the queue has reached the object, however long that takes.
+    for due, again in ((state["due"], record["again"]), (0, record["again"]), (0, 0)):
+        store.set_state(check.STATE, dict(state, due=due, nights={**state["nights"], str(NIGHT): dict(record, again=again)}))
         assert check.check_stream(store, Event(), history=dict(mjd_hi=NIGHT)) is None and len(service.asked) == asked
+    summary = check.stream_summary(store)
+    assert summary["rereading"] and summary["confirmed_missing"] == 0 and "queued" not in summary["nights"][0]
     _save(store, [row for row in sky if row[0] == 7777])
     assert _numbers(_night(store)) == (12400, 12400, 0, 0)
     summary = check.stream_summary(store)
@@ -347,6 +352,41 @@ def test_repairs_of_the_previous_version_are_taken_over(store, monkeypatch, miss
     assert records[1]["listed"] == 0 and not check.stream_summary(store)["rereading"]
 
 
+def test_a_night_that_the_previous_version_began_too_early_waits(store, monkeypatch):
+    """After a rollback 2.48.0 does not see the scan's list and compares a night that is not read yet."""
+    monkeypatch.setattr(check, "SECONDS", 0)
+    sky = [(n, NIGHT + .02 + n / 1000, 10.) for n in range(300)]
+    service = Service(monkeypatch, sky)
+    assert check.check_stream(store, Event(), history=dict(mjd_hi=NIGHT)) is None and store.get_state(check.STATE)["job"]
+    recent = store.get_state(check.RECENT_KEY)
+    # An open interval alone does not send it back: one starts every hour, 15 minutes below the last alert.
+    asked = len(service.asked)
+    window = dict(floor_mjd=NIGHT + .99, target_mjd=NIGHT + 1.2, cursor=dict(mjd_hi=NIGHT + 1.2))
+    store.set_state(check.RECENT_KEY, dict(recent, **window))
+    assert check.check_stream(store, Event(), history=dict(mjd_hi=NIGHT)) is None and len(service.asked) > asked
+    store.set_state(check.RECENT_KEY, dict(recent, gaps=[dict(mjd_lo=NIGHT, mjd_hi=NIGHT + .9)]))
+    asked = len(service.asked)
+    for _ in range(3):
+        assert check.check_stream(store, Event(), history=dict(mjd_hi=NIGHT)) is None and len(service.asked) == asked
+    _save(store, sky)
+    store.set_state(check.RECENT_KEY, recent)
+    record = _night(store)
+    assert _numbers(record) == (300, 300, 0, 0) and record["rereads"] == 0
+
+
+def test_losses_that_the_previous_version_still_reads_again_are_not_confirmed(store):
+    record = dict(listed=600, stored=0, missing=600, older=0, unreadable=0, rereads=1)
+    state = dict(nights={str(NIGHT): record}, again=NIGHT, gaps=[[NIGHT, NIGHT + .1]])
+    store.set_state(check.STATE, state)
+    summary = check.stream_summary(store)
+    assert (summary["missing"], summary["confirmed_missing"], summary["rereading"]) == (600, 0, True)
+    store.set_state(check.STATE, dict(nights=state["nights"], job=dict(night=NIGHT, todo=[], record=record)))
+    assert check.stream_summary(store)["confirmed_missing"] == 0
+    store.set_state(check.STATE, dict(nights=state["nights"]))
+    summary = check.stream_summary(store)
+    assert summary["confirmed_missing"] == 600 and not summary["rereading"]
+
+
 def test_objects_that_the_previous_version_had_sent_to_the_queue_keep_their_time(store, monkeypatch):
     service = Service(monkeypatch, [])
     due = int(time.time()) + 5000
@@ -397,10 +437,13 @@ def test_alerts_that_arrive_late_are_found_by_a_second_look(store, monkeypatch):
     now[0] = end + 3 * 86400
     assert _numbers(check.check_stream(store, Event(), history=history)) == (20, 15, 5, 0)
     assert _queue(store) == {f"ANT{n}" for n in range(15, 20)}
-    # The queue is slow. The number is not frozen after the last reread.
+    # The queue is slow, and then it gets no answer. The number is not frozen after the last reread.
+    now[0] += 7 * 3600
+    assert check.check_stream(store, Event(), history=history) is None
+    store._exec_write(lambda c: c.execute("UPDATE lsst_locus_retry SET attempts=1"))
     for _ in range(check.MAX_REREADS):
-        now[0] += 7 * 3600
         assert check.check_stream(store, Event(), history=history)["missing"] == 5
+        now[0] += 7 * 3600
     now[0] += 86400
     assert check.check_stream(store, Event(), history=history) is None
     _save(store, sky)

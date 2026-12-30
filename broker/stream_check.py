@@ -226,12 +226,14 @@ def _holds(night, parts):
     return any(lo < night + 1 and hi > night for lo, hi in parts)
 
 
-def _next_night(nights, through, swept, parts=()):
+def _next_night(nights, through, swept, parts=(), unasked=None):
     """A night whose lost objects were read again, or else the newest night between the two scans that is unchecked or
-    due again, at least half a day after its end. A night that holds an unread part has to wait. The others do not."""
+    due again, at least half a day after its end. A night that holds an unread part has to wait, and so does one whose
+    objects are in the recovery queue and were not fetched yet. `unasked` is the oldest due time of those."""
     now = time.time()
     repaired = [int(night) for night, record in nights.items()
-                if record.get("again", now + 1) <= now and not _holds(int(night), parts)]
+                if record.get("again", now + 1) <= now and not _holds(int(night), parts)
+                and (unasked is None or record.get("queued", 0) < unasked)]
     if repaired:
         return max(repaired)
     last = min(int(through), int(now / 86400 + 40587 - .5)) - 1
@@ -312,11 +314,8 @@ def _finish(store, state, job, totals):
         record["rereads"] += 1
         record["again"] = now  # From this time on the night is compared again, once nothing in it is unread.
         if job["again"] and len(job["again"]) <= QUEUE:
-            def queue(con):
-                enqueue(con, job["again"], now)
-                return con.execute("SELECT count(*) FROM lsst_locus_retry WHERE due <= ?", (now,)).fetchone()[0]
-            # The worker needs about half a minute for each entry, also for those that were there before.
-            record["again"] += PAUSE + min(6 * 3600, 30 * store._exec_write(queue))
+            store._exec_write(lambda con: enqueue(con, job["again"], now))
+            record.update(again=now + PAUSE, queued=now)
         else:
             for lo, hi in sorted(job["gaps"]):
                 if repairs and lo <= repairs[-1]["mjd_hi"] + .01:
@@ -339,10 +338,18 @@ def check_stream(store, stop, *, history=None):
     if time.time() < state.get("due", 0):
         return None
     job = state.get("job")
+    if job and _holds(job["night"], unread(dict(recent, cursor=None))):
+        # 2.48.0 does not know the scan's list and had begun this night after a rollback. Compare it when it is read.
+        if job["record"]["rereads"] and str(job["night"]) in nights:
+            nights[str(job["night"])]["again"] = 0
+        job = state["job"] = None
+        _keep(store, state, set())
     if not job:
         history = history or {}
         swept = FIRST_NIGHT if history.get("done") else history.get("mjd_hi", recent["through_mjd"])
-        night = _next_night(nights, recent["through_mjd"], swept, unread(recent))
+        unasked = store._exec_read(lambda con: con.execute(
+            "SELECT min(due) FROM lsst_locus_retry WHERE attempts=0").fetchone()[0])
+        night = _next_night(nights, recent["through_mjd"], swept, unread(recent), unasked)
         if night is None:
             return None
         before = nights.get(str(night), {})
@@ -379,15 +386,17 @@ def stream_summary(store):
               if r["listed"] or r.get("unreadable") or r.get("fink_objects")}
     order = sorted(nights, key=int, reverse=True)
     job = state.get("job")
+    waiting = {night for night, r in nights.items() if "again" in r} | {str(state.get("again"))}
     return dict(nights_checked=len(nights),
                 **{key: sum(r.get(key, 0) for r in nights.values())
                    for key in ("listed", "stored", "missing", "older", "unreadable")},
                 checking=_date(job["night"]) if job else None,
                 checking_since_utc=job.get("since_utc") if job else None,
                 failing=sum(piece[3] > 0 for piece in job["todo"] if len(piece) > 3) if job else 0,
-                rereading=any("again" in r for r in nights.values()),
+                rereading=waiting != {"None"},
                 # Still missing after the night's lost objects were read again.
-                confirmed_missing=sum(r["missing"] for r in nights.values() if r.get("rereads") and "again" not in r),
-                nights=[dict({key: value for key, value in nights[night].items() if key not in ("look", "again")},
+                confirmed_missing=sum(r["missing"] for night, r in nights.items() if r.get("rereads")
+                                      and night not in waiting and not (job and night == str(job["night"]))),
+                nights=[dict({key: value for key, value in nights[night].items() if key not in ("look", "again", "queued")},
                              night=_date(int(night)))
                         for night in order[:7]])

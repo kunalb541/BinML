@@ -31,7 +31,7 @@ class Sky:
 
     def __init__(self, monkeypatch, seconds=0):
         self.objects, self.saved, self.pages, self.failing, self.db = {}, {}, [], lambda _lo, _hi: False, None
-        self.head_errors, self.now = {}, time.time()
+        self.head, self.now = {}, time.time()
         for module in (sync, check, coverage):
             monkeypatch.setattr(module, "time", SimpleNamespace(time=lambda: self.now, monotonic=time.monotonic))
         real = httpx.Client
@@ -54,6 +54,10 @@ class Sky:
         west, east = ra or (0, 360)
         return [n for n, (mjd, place) in self.objects.items() if lo <= mjd < hi and west <= place < east]
 
+    def fails(self, lo, hi, ra):
+        """`failing` gets the right ascension too if it takes one. Only then does it hold for the nightly check."""
+        return self.failing(*(lo, hi, ra or (0, 360))[:self.failing.__code__.co_argcount])
+
     def save(self, numbers):
         rows = [(str(170000000000000000 + n), self.objects[n][0]) for n in numbers]
         self.db._exec_write(lambda c: c.executemany(
@@ -63,9 +67,9 @@ class Sky:
 
     def poll(self, _store, _scorer, *, tags, mjd_lo=None, mjd_hi=None, start_offset=0, max_total=60, max_scan=600, ra=None, **_k):
         if tags != ("rubin_all",):  # The fast poll only moves the head. The scans have to find everything.
-            return dict(newest_mjd_seen=max(mjd for mjd, _ in self.objects.values()), scored=0, errors=0) | self.head_errors
+            return dict(newest_mjd_seen=max(mjd for mjd, _ in self.objects.values()), scored=0, errors=0) | self.head
         audit = dict(scanned=0, filtered=0, duplicates=0, failed=0, fetch_errors=0, failed_locus_ids=[])
-        if self.failing(mjd_lo, mjd_hi):
+        if self.fails(mjd_lo, mjd_hi, ra):
             self.pages.append((mjd_lo, mjd_hi, []))
             return dict(polled_at="now", by_tag={}, errors=1, scored=0, next_offset=start_offset, reached_end=False,
                         es_total_hits=None, audit=audit)
@@ -90,7 +94,10 @@ class Sky:
         ranges = {key: limits for clause in json.loads(params["elasticsearch_query"])["query"]["bool"]["must"]
                   for key, limits in clause.get("range", {}).items()}
         when, ra = ranges["properties.newest_alert_observation_time"], ranges.get("ra", {})
-        rows = sorted(self.rows(when["gte"], when["lt"], (ra.get("gte", 0), ra.get("lt", 361))))
+        place = (ra.get("gte", 0), ra.get("lt", 361))
+        if self.failing.__code__.co_argcount > 2 and self.fails(when["gte"], when["lt"], place):
+            return httpx.Response(500)
+        rows = sorted(self.rows(when["gte"], when["lt"], place))
         return httpx.Response(200, json=dict(meta=dict(count=min(10000, len(rows))), data=[
             dict(locus_id=f"ANT{n}", properties=dict(newest_alert_observation_time=self.objects[n][0], survey={
                 "lsst": {"dia_object_id": [str(170000000000000000 + n)]}})) for n in rows[:int(params["limit"])]]))
@@ -361,21 +368,43 @@ def test_pages_go_to_whoever_has_work():
     assert kinds(dict(gaps=everything["gaps"]), False) == dict(gap=9, backfill=1)
     assert kinds({}, False) == dict(backfill=10) and kinds({}, True) == {None: 10}
     assert kinds(everything, True) == dict(recent=9, gap=1)
-    # A part that rests leaves its pages to the others, and only for a short time.
-    rest = dict(rest_until=time.time() + 100)
-    assert kinds(dict(everything, window=rest), False) == dict(gap=9, backfill=1)
-    assert kinds(dict(everything, history=rest), False) == dict(recent=9, gap=1)
-    assert kinds(dict(everything, gaps=[dict(everything["gaps"][0], **rest)]), False) == dict(recent=9, backfill=1)
-    assert kinds(dict(everything, window=dict(rest_until=time.time() + 9e9)), False) == dict(recent=8, gap=1, backfill=1)
+    # If their last page failed, the new alerts leave most of theirs to the others.
+    failed = dict(everything, window=dict(asked=5))
+    assert kinds(failed, False) == dict(recent=2, gap=7, backfill=1)
+    assert kinds(dict(failed, gaps=[]), False) == dict(recent=2, backfill=8)
+    assert kinds(dict(failed, gaps=[]), True) == dict(recent=10)
+    failed = dict(gaps=[dict(asked=5), dict(asked=3)])
+    assert kinds(failed, False) == dict(gap=1, backfill=9) and kinds(failed, True) == dict(gap=10)
+    assert kinds(dict(failed, cursor=everything["cursor"]), False) == dict(recent=8, gap=1, backfill=1)
 
 
 def test_every_second_page_for_gaps_goes_to_the_oldest():
     repair, new, old = dict(mjd_lo=2, mjd_hi=3, night=2), dict(mjd_lo=8, mjd_hi=9), dict(mjd_lo=5, mjd_hi=6)
-    part = lambda *gaps, turn: sync._next_part(dict(gaps=list(gaps), gap_turn=turn), True)[1]
-    assert part(repair, new, old, turn=0) == repair and part(repair, new, old, turn=1) == old
-    assert part(new, old, turn=0) == new and part(repair, turn=1) == repair
-    resting = dict(old, rest_until=time.time() + 100)
-    assert part(new, resting, turn=1) == new and part(resting, turn=1) is None
+    pages = lambda *gaps: [sync._next_gap(gaps, turn) for turn in range(4)]
+    assert pages(repair, new, old) == [repair, old] * 2 and pages(new, old) == [new, old] * 2 and pages(repair) == [repair] * 4
+    # Those whose last page failed share every fourth page, whoever waited longest.
+    dead, other = dict(old, asked=7), dict(repair, asked=3)
+    assert pages(dead, other, new) == [new, new, new, other] and pages(dead, other) == [other] * 4
+
+
+@pytest.mark.parametrize("night", [True, False])
+def test_gaps_that_keep_failing_do_not_hold_up_the_others(tmp_path, monkeypatch, night):
+    """Two of six gaps never answer while ANTARES answers other searches, and new alerts need nearly every page."""
+    sky, path = Sky(monkeypatch), tmp_path / "sky.db"
+    for day in range(-6, 0):
+        sky.add([NIGHT + day + n * .4 / 100 for n in range(100)])
+    _start(sky, path, through=NIGHT + .45, swept=NIGHT)
+    with closing(LSSTAlertStore(path)) as db:
+        db.set_state(sync.CURSOR, dict(done=True))
+        db.set_state(sync.RECENT_KEY, dict(through_mjd=NIGHT + .45, cursor=None, gaps=[
+            dict(mjd_lo=NIGHT + day, mjd_hi=NIGHT + day + .9, **(dict(night=NIGHT + day) if night else {}))
+            for day in (-6, -5, -1, -2, -3, -4)]))
+    sky.failing = lambda lo, _hi: lo < NIGHT - 4
+    for cycle in range(400):
+        sky.add([NIGHT + 1 + cycle * .001] * 50)
+        _, state = sky.cycle(path)
+    assert {n for n in sky.saved if sky.objects[n][0] < NIGHT} == set(range(200, 600))
+    assert all(gap["mjd_lo"] < NIGHT - 4 for gap in state["gaps"])
 
 
 def test_the_oldest_part_is_read_although_new_ones_keep_coming(tmp_path, monkeypatch):
@@ -439,42 +468,94 @@ def test_a_repair_joins_the_unread_parts(store, monkeypatch):
 
 
 @pytest.mark.parametrize("outage", [True, False])
-def test_failing_gaps(store, monkeypatch, outage):
+def test_a_place_that_cannot_be_divided(store, monkeypatch, outage):
     """An outage of the whole service changes nothing. If one place alone never answers and cannot be divided any
-    more, it keeps its place in the list and rests. The next page goes to another gap."""
+    more, the scan goes on behind it."""
     place = dict(mjd_lo=NIGHT, mjd_hi=NIGHT + 1, cursor=dict(
         mjd_hi=NIGHT + .5, mjd_lo=NIGHT + .5 - 1e-9, ra=[10., 10. + 1e-7], offset=0, done=False, failed=2))
     other = dict(mjd_lo=NIGHT - 1, mjd_hi=NIGHT)
     before = dict(through_mjd=NIGHT + 1, cursor=None, gaps=[place, other], turn=4)
     store.set_state(sync.RECENT_KEY, before)
     sky, stats = Sky(monkeypatch), dict(errors=0, antares_head_errors=int(outage))
-    sky.add([NIGHT + .5])
     sky.failing = lambda _lo, _hi: True
     assert not sync._scan_page(store, SimpleNamespace(), Event(), 0, stats, store.get_state(sync.RECENT_KEY), NIGHT + 1)
     gaps = store.get_state(sync.RECENT_KEY)["gaps"]
     assert stats["errors"] == 1 and sky.pages
     if outage:
         assert gaps == before["gaps"]
-        return
-    assert gaps == [dict(place, cursor=dict(place["cursor"], failed=3), rest_until=int(sky.now) + sync.REST), other]
-    sky.db, sky.failing, stats = store, lambda _lo, _hi: False, dict(errors=0, antares_head_errors=0)
-    store.set_state(sync.CURSOR, dict(done=True))
-    assert sync._scan_page(store, SimpleNamespace(), Event(), 0, stats, store.get_state(sync.RECENT_KEY), NIGHT + 1)
-    assert store.get_state(sync.RECENT_KEY)["gaps"] == gaps[:1] and sky.pages[-1][:2] == (NIGHT - 1, NIGHT)
+    else:
+        ahead = dict(place["cursor"], ra=[10. + 1e-7, pytest.approx(10. + 3e-7)])
+        del ahead["failed"]
+        assert gaps == [dict(place, cursor=ahead, asked=2), other]
 
 
-@pytest.mark.parametrize("head", [dict(errors=1, failed_searches=0), dict(errors=1, failed_searches=1)])
-def test_one_broken_new_object_is_no_outage(tmp_path, monkeypatch, head):
-    """The fast poll finds an object that it can never read. A search that fails in the scan is still divided."""
+@pytest.mark.parametrize("day", [1, -3])
+def test_everything_behind_a_dead_place_is_read(tmp_path, monkeypatch, day):
+    """Every search that contains one object fails, in a night of new alerts or in older history. Only this one stays
+    out, and the nightly check reports it."""
+    monkeypatch.setattr(sync, "MIN_MJD", NIGHT - 4.)
+    monkeypatch.setattr(check, "FIRST_NIGHT", NIGHT - 4)
+    sky, path = Sky(monkeypatch), tmp_path / "sky.db"
+    for night in range(-4, 3):
+        sky.add([NIGHT + night + n * .4 / 50 for n in range(50)])
+    _start(sky, path, through=NIGHT + .45, swept=NIGHT, floor=NIGHT - 4)
+    dead = next(n for n, (mjd, _) in sky.objects.items() if mjd > NIGHT + day + .2)
+    mjd, place = sky.objects[dead]
+    sky.failing = lambda lo, hi, ra: lo <= mjd < hi and ra[0] <= place < ra[1]
+    for _ in range(700):
+        _, state = sky.cycle(path)
+    assert set(sky.objects) - set(sky.saved) == {dead} and not state["cursor"]
+    with closing(LSSTAlertStore(path)) as db:
+        summary = check.stream_summary(db)
+        # The last of the seven nights has not ended.
+        assert summary["listed"] == summary["stored"] == 299 and summary["unreadable"] == 1 and db.get_state(sync.CURSOR)["done"]
+
+
+@pytest.mark.parametrize("answered", [["rubin_all"], []])
+def test_one_failing_search_of_the_fast_poll_is_no_outage(tmp_path, monkeypatch, answered):
+    """The fast poll finds an object that it can never read, or one of its searches fails. The others answer."""
     monkeypatch.setattr(sync, "MIN_MJD", NIGHT - 1.)
     sky, path = Sky(monkeypatch), tmp_path / "sky.db"
     for night in range(4):
         sky.add([NIGHT + night + n * .4 / 100 for n in range(100)])
     _start(sky, path, through=NIGHT + .45, swept=NIGHT)
-    sky.head_errors, sky.failing = head, lambda lo, hi: lo <= NIGHT + 2.301 < hi and hi - lo > .01
+    sky.head = dict(errors=1, by_tag=dict.fromkeys(answered, 0))
+    sky.failing = lambda lo, hi: lo <= NIGHT + 2.301 < hi and hi - lo > .01
     for _ in range(150):
         sky.cycle(path)
-    assert (len(sky.saved) == 400) is not bool(head["failed_searches"])
+    assert (len(sky.saved) == 400) is bool(answered)
+
+
+def test_a_rate_limit_is_no_failure_of_the_search(store, monkeypatch):
+    """The fast poll was answered, and then ANTARES asked for a pause. The place is neither divided nor put last."""
+    cursor = dict(mjd_hi=NIGHT + .5, mjd_lo=NIGHT + .25, offset=0, done=False, failed=2)
+    gaps = [dict(mjd_lo=NIGHT, mjd_hi=NIGHT + 1, cursor=cursor)]
+    store.set_state(sync.RECENT_KEY, dict(through_mjd=NIGHT + 1, cursor=None, gaps=gaps, turn=4))
+    sky, stats = Sky(monkeypatch), dict(errors=0, antares_answers=True)
+    waits = iter([False])
+    monkeypatch.setattr(sync, "antares_waits", lambda _store: next(waits, True))
+    store.set_state(sync.WAIT_KEY, sky.now + 600)
+    sky.failing = lambda _lo, _hi: True
+    assert not sync._scan_page(store, SimpleNamespace(), Event(), 0, stats, store.get_state(sync.RECENT_KEY), NIGHT + 1)
+    assert sky.pages and store.get_state(sync.RECENT_KEY)["gaps"] == gaps
+
+
+def test_history_waits_until_the_new_alerts_have_a_beginning(store, monkeypatch):
+    """Without one the history would start at the clock, and the first alert that is seen later would leave a hole."""
+    sky, stats = Sky(monkeypatch), dict(errors=0, antares_answers=False)
+    assert not sync._scan_page(store, SimpleNamespace(), Event(), 0, stats, {}, None)
+    assert not sky.pages and store.get_state(sync.CURSOR) is None and not stats["errors"]
+
+
+def test_a_repair_that_the_previous_version_was_reading_is_no_new_alert(store):
+    """2.48.0 kept its place in the cursor of the new alerts."""
+    cursor = dict(mjd_hi=NIGHT - 4.6, mjd_lo=NIGHT - 4.7, offset=300, done=False)
+    store.set_state(sync.RECENT_KEY, dict(through_mjd=NIGHT + .4, target_mjd=NIGHT + .4, floor_mjd=NIGHT - 5 + .25, cursor=cursor))
+    state = sync._recent_window(store, NIGHT + .4, NIGHT + .41)
+    assert state["gaps"] == [dict(mjd_lo=NIGHT - 4.75, mjd_hi=NIGHT - 4.6, night=NIGHT - 5)]
+    assert state["floor_mjd"] == NIGHT + .4 - 15 / 1440 and state["target_mjd"] == NIGHT + .41
+    assert coverage.scan_progress(store)["behind_days"] < .03 and coverage.scan_progress(store)["repairs"] == 1
+    assert sync._recent_window(store, NIGHT + .4, NIGHT + .41) == state
 
 
 def test_rows_that_move_up_while_a_part_waits_are_read(tmp_path, monkeypatch):
@@ -495,18 +576,20 @@ def test_rows_that_move_up_while_a_part_waits_are_read(tmp_path, monkeypatch):
     assert len(unread) > 400 and not state["gaps"] and sky.saved == {n: mjd for n, (mjd, _) in sky.objects.items()}
 
 
-def test_a_new_site_reads_everything_although_every_first_poll_has_an_error(tmp_path, monkeypatch):
+@pytest.mark.parametrize("outage", [False, True])
+def test_a_new_site_reads_everything_although_its_first_polls_fail(tmp_path, monkeypatch, outage):
     monkeypatch.setattr(sync, "MIN_MJD", NIGHT - 1.)
     sky, path = Sky(monkeypatch), tmp_path / "sky.db"
     sky.now = (NIGHT + .1 - 40587) * 86400
     sky.add([NIGHT + n * .1 / 50 for n in range(50)])
-    sky.head_errors = dict(errors=1, failed_searches=0)
+    sky.head = dict(errors=5, by_tag={}, newest_mjd_seen=None) if outage else dict(errors=1, by_tag=dict(rubin_all=0))
+    sky.failing = lambda _lo, _hi: outage
     for cycle in range(120):
         sky.cycle(path)
         if cycle < 60:
             sky.add([(sky.now / 86400) + 40587])
         elif cycle == 60:
-            sky.head_errors = {}
+            sky.head, sky.failing = {}, lambda _lo, _hi: False
     assert sky.saved == {n: mjd for n, (mjd, _) in sky.objects.items()}
 
 
@@ -523,11 +606,11 @@ def test_a_slice_that_shrank_is_read_once_more():
 
 
 def test_the_real_poll_tells_a_failed_search_from_a_broken_object(store, monkeypatch):
-    """And one row with a date far ahead does not move the scans there. Neither does a row of an unknown shape raise."""
+    """And one row with a date ahead of time does not move the scans there. Neither does a row of an unknown shape raise."""
     now = time.time() / 86400 + 40587
     lsst = [{"dia_object_id": ["170000000000000001"]}, "text"]
     rows = [dict(id=f"ANT{n}", properties=dict(newest_alert_observation_time=mjd, num_alerts=1, survey=dict(lsst=lsst[n])))
-            for n, mjd in enumerate([now + 900, now - .5])]
+            for n, mjd in enumerate([now + .9, now - .5])]
     broken = [False]
 
     def answer(request):
@@ -539,10 +622,10 @@ def test_the_real_poll_tells_a_failed_search_from_a_broken_object(store, monkeyp
     monkeypatch.setattr(ant.httpx, "Client", lambda **_: real(transport=httpx.MockTransport(answer)))
     ask = lambda: ant.poll_live_antares_lsst(store, SimpleNamespace(), tags=("rubin_all",), skip_existing=True, audit_backfill=True)
     result = ask()
-    assert result["errors"] and result["failed_searches"] == 0 and result["newest_mjd_seen"] == pytest.approx(now - .5)
+    assert result["errors"] and result["by_tag"] == dict(rubin_all=0) and result["newest_mjd_seen"] == pytest.approx(now - .5)
     broken[0] = True
     result = ask()
-    assert result["errors"] == result["failed_searches"] == 1 and result["by_tag"] == {}
+    assert result["errors"] == 1 and result["by_tag"] == {}
 
 
 def test_how_long_the_worst_retry_waits(store, monkeypatch):

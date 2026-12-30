@@ -24,8 +24,6 @@ NIGHT = 0.5
 # Ten scan pages in turn: new alerts, what was left unread before them, older history. The position in this list
 # is saved, so short cycles and restarts do not change the shares.
 TURNS = ("recent",) * 4 + ("gap",) + ("recent",) * 4 + ("backfill",)
-# After a page that failed while ANTARES answers others, the same part is left alone for this many seconds.
-REST = 300
 # Time per cycle for further scan pages after the first one.
 SCAN_SECONDS = float(os.environ.get("BINML_LSST_SCAN_SECONDS", "180"))
 # Objects on one page whose history may lag behind the search result without ending the scan.
@@ -78,7 +76,7 @@ def _next_cursor(cursor, page, healthy, floor=MIN_MJD):
     """The position after one page. A failed search is tried again at the same position.
 
     If the same search fails three times while ANTARES answers others, half of
-    the interval is read first. Nothing is skipped.
+    the interval is read first, down to a single place at a single time.
     """
     clean = {key: value for key, value in cursor.items() if key != "failed"}
     if page.get("by_tag"):
@@ -88,7 +86,10 @@ def _next_cursor(cursor, page, healthy, floor=MIN_MJD):
         try:
             return next_slice(clean, dict(es_total_hits=9500), floor=floor)
         except RuntimeError:
-            LOG.error("ANTARES never answers for one single place and time")  # It cannot be divided. Ask again.
+            # It cannot be divided. Everything older would wait forever, so go on behind it. The nightly check reports
+            # this place as unreadable and has it read again.
+            LOG.error("ANTARES never answers for one single place and time")
+            return next_slice(dict(clean, offset=0, found=0, hits=0), dict(reached_end=True), floor=floor)
     return dict(clean, failed=failed) if failed else clean
 
 
@@ -126,6 +127,12 @@ def _recent_window(store, previous, newest):
     if through is None:
         return state
     target = max(float(previous or through), float(newest or through), float(through))
+    if state.get("cursor") and state.get("through_mjd") and state["floor_mjd"] < through - 16.0 / 1440:
+        # 2.48.0 was reading a part of an older night again. It used the same cursor for that.
+        state["gaps"] = [dict(mjd_lo=state["floor_mjd"], mjd_hi=state["cursor"]["mjd_hi"], night=int(state["floor_mjd"])),
+                         *state.get("gaps", [])]
+        state["cursor"] = None
+        store.set_state(RECENT_KEY, state)
     if state.get("cursor"):
         if target - state["target_mjd"] <= NIGHT:
             return state
@@ -146,25 +153,29 @@ def _recent_window(store, previous, newest):
     return state
 
 
-def _rests(part):
-    return 0 < part.get("rest_until", 0) - time.time() <= REST
-
-
 def _next_part(recent, history_done):
-    """Whose page it is: its kind, and the entry that holds its rest. A kind without work leaves its page to the
-    others. Older history keeps every tenth page.
+    """Whose page it is: its kind, and the interval or gap that gets it. A kind without work leaves its page to the
+    others, and older history keeps every tenth. After a failed page the new alerts keep two of ten. If the last page
+    of every gap failed, the gaps keep one."""
+    turn, gaps, window = recent.get("turn", 0) % len(TURNS), recent.get("gaps", ()), recent.setdefault("window", {})
+    work = dict(recent=recent.get("cursor"), gap=gaps, backfill=not history_done)
+    last = dict(recent=window.get("asked") and turn % 5, gap=all(gap.get("asked") for gap in gaps) and turn != 4)
+    order = [kind for kind in (TURNS[turn], "recent", "gap", "backfill") if not last.get(kind)] + ["recent", "gap"]
+    kind = next((kind for kind in order if work[kind]), None)
+    return kind, dict(recent=window).get(kind) if kind != "gap" else _next_gap(gaps, recent.get("gap_turn", 0))
 
-    Every second page for gaps goes to the oldest one. New gaps can come faster than they are read, and without a
-    turn of its own the oldest would wait forever."""
-    gaps = [gap for gap in recent.get("gaps", ()) if not _rests(gap)]
-    window, history = recent.setdefault("window", {}), recent.setdefault("history", {})
-    work = dict(recent=recent.get("cursor") and not _rests(window), gap=gaps, backfill=not history_done and not _rests(history))
-    turn = TURNS[recent.get("turn", 0) % len(TURNS)]
-    kind = next((kind for kind in (turn, "recent", "gap", "backfill") if work[kind]), None)
-    if kind != "gap":
-        return kind, dict(recent=window, backfill=history).get(kind)
-    unread = [gap for gap in gaps if "night" not in gap]
-    return kind, min(unread, key=lambda gap: gap["mjd_lo"]) if unread and recent.get("gap_turn", 0) % 2 else gaps[0]
+
+def _next_gap(gaps, turn):
+    """Repairs and then the newest day in one page, the oldest day in the next. New days can come faster than they are
+    read, and without a turn of its own the oldest would wait forever.
+
+    `asked` marks a gap whose last page failed. All of those share every fourth page, so they hold up no other gap."""
+    failed = [gap for gap in gaps if gap.get("asked")]
+    others = [gap for gap in gaps if not gap.get("asked")]
+    if failed and (not others or turn % 4 == 3):
+        return min(failed, key=lambda gap: gap["asked"])
+    unread = [gap for gap in others if "night" not in gap]
+    return min(unread, key=lambda gap: gap["mjd_lo"]) if unread and turn % 2 else others[0]
 
 
 def _count(state, kind, cursor, page, new):
@@ -239,13 +250,16 @@ def _scan_page(store, scorer, stop, cap, stats, recent, watermark):
             cur = recent["cursor"]
         elif kind == "gap":
             cur = part.setdefault("cursor", dict(mjd_hi=part["mjd_hi"], mjd_lo=part["mjd_lo"], offset=0, done=False))
-            recent["gap_turn"] = (recent.get("gap_turn", 0) + 1) % 2
+            recent["gap_turn"] = recent.get("gap_turn", 0) + 1
         if known:
             # Saved before the page is read. A page that fails, raises or ends the process cannot hold up the others.
             recent["turn"] = (recent.get("turn", 0) + 1) % len(TURNS)
-            part["rest_until"] = int(time.time()) + REST
+            if part is not None:
+                part["asked"] = recent.get("gap_turn", 0) + 1
             store.set_state(RECENT_KEY, recent)
         if not cur:
+            if not known and watermark is None:
+                return False  # Nothing tells yet where the new alerts begin.
             hi = float(watermark or (datetime.now(timezone.utc).timestamp() / 86400 + 40587)) + .05
             cur = dict(mjd_hi=hi, mjd_lo=max(MIN_MJD, hi - 14), offset=0, done=False)
         budget = 60
@@ -266,15 +280,14 @@ def _scan_page(store, scorer, stop, cap, stats, recent, watermark):
         if not stop.is_set():
             audit = record_backfill_page(store, cur, page, recent=kind != "backfill")
             stats[kind + "_page"] = audit
-            # One broken object in the fast poll says nothing about the searches.
-            healthy = stats.get("antares_head_searches_failed", stats.get("antares_head_errors")) == 0
+            healthy = stats.get("antares_answers", stats.get("antares_head_errors") == 0)
             if antares_waits(store):
                 healthy = False  # A rate limit says nothing about this one search.
                 store.set_state(SCAN_FROM, store.get_state(WAIT_KEY) + SCAN_LATER)
             if known:
                 _count(recent, kind, cur, page, store.count_alerts() - stored)
-                if page.get("by_tag") or not healthy:  # In an outage everything keeps its place.
-                    part.pop("rest_until", None)
+                if part and (page.get("by_tag") or not healthy):  # An outage says nothing about this part.
+                    part.pop("asked", None)
             if kind != "backfill":
                 _advance_recent(store, recent, page, audit, healthy, part if kind == "gap" else None)
             else:
@@ -323,8 +336,8 @@ def sync_once(store, scorer, matcher, stop, cap):
         )
         # During a wait nothing was asked, which says nothing about ANTARES.
         stats["antares_head"], stats["antares_head_errors"] = head["scored"], None if waits else head["errors"]
-        if "failed_searches" in head and not waits:
-            stats["antares_head_searches_failed"] = head["failed_searches"]
+        if "by_tag" in head:  # One broken object, or one of five searches that fails, is no outage.
+            stats["antares_answers"] = bool(head["by_tag"])
         stats["errors"] += head["errors"]
         newest = head.get("newest_mjd_seen")
         if not stop.is_set():
