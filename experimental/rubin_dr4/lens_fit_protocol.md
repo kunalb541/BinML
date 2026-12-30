@@ -26,7 +26,7 @@ transient's host, because without a host the fit would reject them for a reason 
 The networks of the third test in `real_stars_protocol.md` stay frozen, and so does that test. A rule that passes here needs its own test on new sky.
 
 **Known bias.** Two thirds of the simulated lenses are single lenses (2,400 of 3,600). They follow the same formula that is fitted, so the share of them
-that survives is an upper limit. The other 1,200 are binary lenses, made with a two-lens model that the fit does not have. The rule can also reject one of
+that survives may be too high. How much is not known. The other 1,200 are binary lenses, made with a two-lens model that the fit does not have. The rule can also reject one of
 them because the fitted model is wrong for it.
 
 ## Result (27 December 2026): not worth a sealed test
@@ -124,3 +124,4 @@ Found in a second review by Codex. No number in the result files changed.
 4. **Rival models.** The text said that no better rival model could tell the false lenses apart. Only three rivals were tried, so that was too strong.
 5. **Provisional labels.** Both tables and the shares of simulated events in the text are now marked as provisional. The result of the follow-up now begins with the
    part that needs no fit. In the section of 29 December, 79% became 79.2%, and the note on the tables and the last paragraph were added.
+6. **Known bias.** The text called the share of single lenses that survives an upper limit. The shared formula can make it too high, but that proves no limit.
