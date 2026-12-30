@@ -32,6 +32,7 @@ import numpy as np
 from pipeline.lsst.features_lsst import (
     MAX_SEQ_LEN_LSST,
     encode_lsst_metadata,
+    NJY_TO_FLUXCAL,
     nJy_to_fluxcal,
     tokenize_lsst_lightcurve,
 )
@@ -456,7 +457,8 @@ def tokenize_antares_v2_lsst_locus(
     ra_f = _valid_float(locus_data.get("ra"), -360.0, 360.0)
     dec_f = _valid_float(locus_data.get("dec"), -90.0, 90.0)
     best_rel: Optional[float] = None
-    n_filtered = 0
+    n_filtered = n_unread = 0
+    flagged: List[Tuple[Optional[str], float, str, float, float, Optional[str]]] = []
 
     for al in alerts:
         p = al.get("properties") if isinstance(al.get("properties"), dict) else al
@@ -470,16 +472,14 @@ def tokenize_antares_v2_lsst_locus(
             or _is_true_flag(p.get("lsst_diaSource_pixelFlags_saturated"))
         ):
             n_filtered += 1
+            flagged.append((_exact_rubin_id(p.get("lsst_diaSource_diaObjectId")), *_measurement(al, p), _rubin_source_id(al, p)))
             continue
 
-        t = _valid_float(p.get("lsst_diaSource_midpointMjdTai") or p.get("ant_mjd") or al.get("mjd"), 40000.0, 90000.0)
-        b_raw = p.get("lsst_diaSource_band") or p.get("ant_passband")
-        fl = _valid_float(p.get("lsst_diaSource_psfFlux"))
-        fe = _valid_float(p.get("lsst_diaSource_psfFluxErr"), 1e-9, 1e15)
-        b = str(b_raw).strip().lower()
+        t, b, fl, fe = _measurement(al, p)
         if t is None or fl is None or fe is None or b not in ("u", "g", "r", "i", "z", "y"):
             if require_complete:
                 raise ValueError("Incomplete Rubin photometry")
+            n_unread += 1
             continue
         raw_oid = p.get("lsst_diaSource_diaObjectId")
         if raw_oid is not None:
@@ -668,7 +668,39 @@ def tokenize_antares_v2_lsst_locus(
         "dia_source_id": source_ids,
         "point_dia_object_id": object_ids,
     }
+    if not mjds and flagged and not n_unread:
+        _keep_flagged(tok, flagged)
     return tok
+
+
+def _measurement(al, p):
+    """Time, band, flux and error of one Rubin alert. None marks what is missing."""
+    return (_valid_float(p.get("lsst_diaSource_midpointMjdTai") or p.get("ant_mjd") or al.get("mjd"), 40000.0, 90000.0),
+            str(p.get("lsst_diaSource_band") or p.get("ant_passband")).strip().lower(),
+            _valid_float(p.get("lsst_diaSource_psfFlux")), _valid_float(p.get("lsst_diaSource_psfFluxErr"), 1e-9, 1e15))
+
+
+def _keep_flagged(tok, flagged):
+    """Describe an object whose points all carry an artifact flag.
+
+    It has no usable point, so the scorer calls it Flat. The flagged points are stored next to the empty light
+    curve and never reach a model."""
+    ids, times = {oid for oid, *_ in flagged}, [t for _, t, *_ in flagged if t is not None]
+    if len(ids) != 1 or None in ids or not times:
+        return
+    # A point without a flux or an error is kept as well. The missing value stays empty.
+    rows = sorted((row[1:] for row in flagged if row[1] is not None), key=lambda row: (row[0], row[1], row[4] or ""))
+    flux, err = ([None if r[n] is None else round(float(r[n]) * NJY_TO_FLUXCAL, 4) for r in rows] for n in (2, 3))
+    tok["live_meta"].update(dia_object_id=ids.pop(), first_mjd=min(times), latest_mjd=max(times), n_dia_sources=len(flagged))
+    tok["raw_photometry"]["flagged"] = {
+        "mjd": [r[0] for r in rows], "band": [r[1] for r in rows],
+        "flux_fluxcal": flux, "flux_err_fluxcal": err,
+        "detected": [True] * len(rows), "dia_source_id": [r[4] for r in rows],
+    }
+
+
+def _only_flagged(tok) -> bool:
+    return not tok.get("n_valid") and "flagged" in tok["raw_photometry"]
 
 
 def fetch_and_score_live_antares_locus(
@@ -976,7 +1008,7 @@ def split_antares_tokens(loc, props, alerts, *, use_v2_meta, horizon_days=None):
             _object_position(loc, rows), rows, use_v2_meta=use_v2_meta, require_complete=True,
             horizon_days=horizon_days,
         )
-        if not tok.get("n_valid") or tok["live_meta"]["dia_object_id"] != oid:
+        if not (tok.get("n_valid") or _only_flagged(tok)) or tok["live_meta"]["dia_object_id"] != oid:
             raise ValueError("No usable detections for a Rubin object")
         tokens[oid] = tok
     return snapshot, tokens
@@ -1046,14 +1078,15 @@ def retry_antares_locus(
         if not oid:
             return "failed"
 
-        def saved(epoch):
+        def saved(epoch, usable):
+            """Stored flagged points do not stand for usable ones, which can be older or in another record."""
             return store._exec_read(lambda con: con.execute(
                 """SELECT 1 FROM lsst_alerts WHERE (fink_main_label=? OR dia_object_id IN (?,?))
-                   AND latest_mjd >= ? LIMIT 1""",
-                (f"ANTARES:{locus_id}", locus_id, oid, epoch - 1e-4),
+                   AND latest_mjd >= ? AND (n_valid_obs > 0 OR NOT ?) LIMIT 1""",
+                (f"ANTARES:{locus_id}", locus_id, oid, epoch - 1e-4, usable),
             ).fetchone()) is not None
 
-        if saved(latest):
+        if saved(latest, True):
             return "unchanged"
         alerts = _checked_antares_data(client.get(url + "/alerts"), locus_id, collection=True)
         if stopped():
@@ -1070,12 +1103,12 @@ def retry_antares_locus(
             loc, alerts, cats, use_v2_meta=bool(getattr(scorer, "is_v2", False)), require_complete=True,
         )
         meta = tok["live_meta"]
-        if not tok.get("n_valid"):
-            return "filtered" if meta["n_filtered_artifacts"] == rubin else "failed"
+        if not tok.get("n_valid") and not (_only_flagged(tok) and meta["n_filtered_artifacts"] == rubin):
+            return "failed"
         if meta["dia_object_id"] != oid or meta["antares_locus_id"] != locus_id:
             return "failed"
         # The newest usable Rubin point can predate a ZTF alert or a rejected artifact.
-        if saved(meta["latest_mjd"]):
+        if saved(meta["latest_mjd"], bool(tok.get("n_valid"))):
             return "unchanged"
         score = scorer.score_one(tok)
         if stopped():
@@ -1237,7 +1270,7 @@ def poll_live_antares_lsst(
                                 tag_cnt += written
                                 continue
                             tok = tokenize_antares_v2_lsst_locus(loc_i, al_i, cats_i, use_v2_meta=use_v2_meta)
-                            if int(tok.get("n_valid", 0)) == 0:
+                            if int(tok.get("n_valid", 0)) == 0 and not _only_flagged(tok):
                                 if audit_backfill:
                                     failed_loci.append(lid_cur)
                                 errors += 1

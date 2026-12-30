@@ -2888,11 +2888,11 @@ async function refreshLsstStatus() {
   if (altBtn) altBtn.textContent = isV2 ? 'Balanced' : 'PLAsTiCC';
   const clsSel = document.getElementById('lsstClassSelect');
   const clsList = Array.isArray(st.classes) && st.classes.length ? st.classes : null;
-  if (clsSel && clsList && (clsSel.options.length !== clsList.length + 5 || !clsSel.querySelector('option[value="__PRIOR_FLIP__"]'))) {
+  if (clsSel && clsList && (clsSel.options.length !== clsList.length + 6 || !clsSel.querySelector('option[value="__PRIOR_FLIP__"]'))) {
     const curVal = clsSel.value;
     clsSel.innerHTML = `<option value="">All ${clsList.length} classes</option><option value="__SN__">Supernova (all types)</option>` +
       clsList.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join('') +
-      '<option value="Flat">Flat</option><optgroup label="Review"><option value="__SN_AGREE__" hidden disabled>Supernova · both agree</option><option value="__PRIOR_FLIP__">Domain changes with prior</option></optgroup>';
+      '<option value="Flat">Flat</option><option value="Solar System">Solar System</option><optgroup label="Review"><option value="__SN_AGREE__" hidden disabled>Supernova · both agree</option><option value="__PRIOR_FLIP__">Domain changes with prior</option></optgroup>';
     clsSel.value = curVal;
   }
   syncRubinOpinionFilter();
@@ -2931,7 +2931,11 @@ async function refreshLsstAlerts({ skipAutoSelect = false, forceSelectFirst = fa
   try {
     const listQuery = new URLSearchParams(qp);
     listQuery.set('compact', 'true');
-    res = wanted > 500
+    const solar = state.lsst.classFilter === SOLAR;
+    for (const button of [csvBtn, atomBtn]) button?.classList?.toggle('hidden', solar);
+    res = solar
+      ? await apiJson(solarQuery(qp, wanted), { signal: ctrl.signal }).then(r => ({ total: r.total, alerts: r.objects.map(solarItem) }))
+      : wanted > 500
       ? await fetchLsstAlertsPaginated(listQuery, wanted, ctrl.signal)
       : await apiJson(`/api/v1/lsst/alerts?${listQuery.toString()}`, { signal: ctrl.signal });
   } catch (err) {
@@ -3069,8 +3073,33 @@ function rubinQueueCount(item, sort) {
   return n.toLocaleString('en-US') + ' ' + unit + (n === 1 ? '' : 's');
 }
 
+// Rubin spells a Solar System ID as the ASCII letters of its packed designation. Other IDs start with a small byte.
+const SOLAR = 'Solar System';
+function solarSystemId(oid) {
+  if (!/^[1-9]\d{14,18}$/.test(String(oid))) return false;
+  const letters = BigInt(oid).toString(16).padStart(16, '0').match(/../g).map(hex => String.fromCharCode(parseInt(hex, 16))).join('');
+  return /^[\0A-Za-z0-9_][A-Za-z0-9_]{7}$/.test(letters);
+}
+
+function rubinObjectUrl(oid) {
+  return `/api/v1/lsst/${solarSystemId(oid) ? 'solar-system' : 'alerts'}/${encodeURIComponent(oid)}`;
+}
+
+// A Solar System record in the shape of an alert. It has no classification.
+function solarItem(row) {
+  return row?.ss_object_id ? { ...row, dia_object_id: row.ss_object_id, n_dia_sources: row.n_points,
+    top_class: SOLAR, top_class_plasticc: SOLAR } : row;
+}
+
+function solarQuery(qp, limit) {
+  const query = new URLSearchParams({ sort: qp.get('sort') === 'latest_mjd' ? 'latest_mjd' : 'n_points', limit: String(limit) });
+  if (qp.get('search')) query.set('search', qp.get('search'));
+  return `/api/v1/lsst/solar-system?${query}`;
+}
+
 // Display deferrals leave the stored research scores intact.
 function rubinDisplay(item, cls = item.top_class) {
+  if (cls === SOLAR) return { label: SOLAR, flat: false, sparse: false, stale: false };
   const deferred = cls === 'Flat' || Boolean(item.detectability?.is_flat || item.suppress_probabilities);
   const sparse = Number.isSafeInteger(item.n_valid_obs) && item.n_valid_obs >= 0 && item.n_valid_obs <= 3;
   const stale = item.enriched_mjd != null && item.latest_mjd != null && item.enriched_mjd < item.latest_mjd;
@@ -3157,6 +3186,7 @@ function rubinReportScore(item) {
   // Copy the selected result. A separate cross-match may use another prior or epoch.
   const { cls, prob, probs, cset, prior } = rubinPrediction(item);
   const { flat, stale } = rubinDisplay(item, cls);
+  if (cls === SOLAR) return `${SOLAR} · Moving object recognised by Rubin. Not classified by BinML.`;
   if (flat) return 'Flat · Awaiting more data. No physical class assigned.';
   if (stale) return 'New measurements received. Earlier score withheld.';
   const stage = item.model_stage || 'base model';
@@ -3215,6 +3245,8 @@ function renderLsstTable() {
       subLeft = `<span>SIMBAD: ${esc(ev.simbad_otype)}</span>`;
     } else if (ev.vsx_type) {
       subLeft = `<span>VSX: ${esc(ev.vsx_type)}</span>`;
+    } else if (cls === SOLAR) {
+      subLeft = `<span>${esc(ev.name)}</span>`;
     } else if (label) {
       subLeft = flat ? '<span>Needs more data</span>' : '<span>New observations</span>';
     } else if (ev.fink_tag) {
@@ -3399,7 +3431,8 @@ async function selectLsstObject(oid, { throwOnError = false, openDetail = false 
   if (state.lsst.selectedOid !== oid) state.lsst.probCurveAbort?.abort();
   try {
     const [detail, lcRes] = await Promise.all([
-      apiJson(`/api/v1/lsst/alerts/${encodeURIComponent(oid)}`, { signal: ctrl.signal }).then(item => {
+      apiJson(rubinObjectUrl(oid), { signal: ctrl.signal }).then(row => {
+        const item = solarItem(row);
         // An explicit selection can start the small preview alongside the light
         // curve and Plotly. List autoselection does not spend model time here.
         if (openDetail && !ctrl.signal.aborted && item?.dia_object_id === oid &&
@@ -3414,10 +3447,10 @@ async function selectLsstObject(oid, { throwOnError = false, openDetail = false 
         }
         return item;
       }),
-      apiJson(`/api/v1/lsst/alerts/${encodeURIComponent(oid)}/lightcurve`, { signal: ctrl.signal }),
+      apiJson(rubinObjectUrl(oid) + '/lightcurve', { signal: ctrl.signal }),
     ]);
     if (ctrl.signal.aborted) return;
-    if (detail?.dia_object_id !== oid || lcRes?.dia_object_id !== oid) {
+    if (detail?.dia_object_id !== oid || (lcRes?.ss_object_id ?? lcRes?.dia_object_id) !== oid) {
       throw new Error('The returned Rubin data does not match the selected object');
     }
     markLsstSelection(oid);
@@ -3476,7 +3509,7 @@ function renderLsstInspector(item, phot, { metadataOnly = false } = {}) {
   setText('lsstInspOid', item.dia_object_id);
   const photCsvEl = document.getElementById('btnLsstPhotCsv');
   if (photCsvEl) {
-    photCsvEl.href = `/api/v1/lsst/alerts/${encodeURIComponent(String(item.dia_object_id || ''))}/photometry.csv`;
+    photCsvEl.href = rubinObjectUrl(String(item.dia_object_id || '')) + '/photometry.csv';
   }
   const clsEl = document.getElementById('lsstInspClass');
   if (clsEl) {
@@ -3509,10 +3542,16 @@ function renderLsstInspector(item, phot, { metadataOnly = false } = {}) {
   let verdictDesc = [summary.grouped && `BinML best guess · ${topCls} (${pctStr}).`, summary.note,
     domainReview.note, rubinSetNote(cset, topCls), unusual].filter(Boolean).join(' ');
 
-  if (isFlat) {
+  const flagged = phot?.mjd?.length === 0 && phot.flagged?.mjd?.length;
+  if (rawTopCls === SOLAR) {
+    verdictTitle = `${SOLAR} · ${item.name}`;
+    verdictDesc = 'Rubin recognised this moving object. BinML does not classify it. The position is that of the newest detection.';
+  } else if (isFlat) {
     verdictTone = 'verdict-neutral';
-    verdictTitle = 'Flat · awaiting more data';
-    verdictDesc = sparse
+    verdictTitle = flagged ? 'Flat · no usable measurement' : 'Flat · awaiting more data';
+    verdictDesc = flagged
+      ? `Rubin marked every measurement of this object as saturated, trailed or off the image (${flagged}). They are shown, but no model uses them.`
+      : sparse
       ? `${item.n_valid_obs} measurement${item.n_valid_obs === 1 ? '' : 's'} in the model input. The dashboard waits for at least four before showing a class.`
       : 'The model withheld a classification. The source may still be variable.';
   } else if (stale) {
@@ -3577,8 +3616,12 @@ function renderLsstInspector(item, phot, { metadataOnly = false } = {}) {
   const metaEl = document.getElementById('lsstInspMetaChips');
   if (metaEl) metaEl.innerHTML = chips.join('');
 
-  if (!metadataOnly) renderLsstKnownCatalogs(item);
-  renderLsstLocalTns(item);
+  // A moving object has no counterpart in catalogs of fixed positions.
+  const solar = rawTopCls === SOLAR;
+  for (const id of ['lsstXmatchGrid', 'lsstLocalTns', 'btnLsstRunXmatch']) document.getElementById(id)?.classList?.toggle('hidden', solar);
+  if (solar) setText('lsstXmatchSummary', 'Not searched for a moving object');
+  if (!metadataOnly && !solar) renderLsstKnownCatalogs(item);
+  if (!solar) renderLsstLocalTns(item);
 
   const finkBtn = document.getElementById('lsstBtnFinkPortal');
   const portalTxt = document.getElementById('lsstBtnPortalText');
@@ -3704,7 +3747,7 @@ async function loadLsstStamp(img, kind, oid, signal, point = null, preview = nul
     clearLsstImage(img, 'No verified ID');
     return;
   }
-  const path = `/api/v1/lsst/alerts/${encodeURIComponent(oid)}/cutout?kind=${kind}`;
+  const path = `${rubinObjectUrl(oid)}/cutout?kind=${kind}`;
   const exact = source => `${path}&dia_source_id=${source}`;
   const label = LSST_STAMPS[kind];
   try {
@@ -5004,6 +5047,13 @@ async function renderLsstAntaresGraph(item, { forceRefresh = false } = {}) {
   if ((!data && !reuse) || !sameObject) {
     state.lsst.epochPoints = [];
     resetLsstEpochCutout({ keepSelection: sameObject });
+  }
+  const phot = state.lsst.currentPhot;
+  if (item.top_class === SOLAR || (phot?.mjd?.length === 0 && phot.flagged)) {
+    // Both have their complete light curve here. ANTARES files a moving object under many positions.
+    data = storedRubinCurve(oid, phot.mjd.length ? phot : phot.flagged) || {};
+    setText('lsstGraphSourceNote', 'Stored photometry');
+    if (refBtn) refBtn.disabled = true;
   }
   if (!data) {
     const local = reuse ? pending.local : item === state.lsst.currentItem && storedRubinCurve(oid, state.lsst.currentPhot);
@@ -6369,7 +6419,7 @@ function wireEvents() {
       ? [[`Local TNS positional candidate · ${tnsObjectName(local)}`, `${local.separation_arcsec.toFixed(3)}″`, tnsGroups(local)]
         .filter(Boolean).join(' · ')] : [];
     const report = [
-      `Rubin/LSST Transient Candidate — LSST diaObjectId ${oid}`,
+      it.top_class === SOLAR ? `Rubin/LSST ${SOLAR} object ${it.name} — LSST ssObjectId ${oid}` : `Rubin/LSST Transient Candidate — LSST diaObjectId ${oid}`,
       `RA (J2000): ${raStr} | Dec (J2000): ${decStr}`,
       `${it.n_dia_sources ?? '—'} reported detections · ${it.n_valid_obs ?? '—'} model inputs | MJD ${it.first_mjd != null ? Number(it.first_mjd).toFixed(2) : '—'} -> ${it.latest_mjd != null ? Number(it.latest_mjd).toFixed(2) : '—'}`,
       rubinReportScore(it),

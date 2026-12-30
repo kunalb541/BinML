@@ -144,6 +144,22 @@ _OPINION_ELIGIBLE = """model_stage = 'v9.1' AND enriched_mjd = latest_mjd
     AND dia_object_id NOT GLOB '*[^0-9]*'"""
 
 
+def _init_solar_system(con: sqlite3.Connection) -> None:
+    con.executescript("""
+        CREATE TABLE IF NOT EXISTS lsst_solar_system (
+            ss_object_id TEXT PRIMARY KEY, name TEXT, ra_deg REAL, dec_deg REAL, first_mjd REAL, latest_mjd REAL,
+            n_points INTEGER NOT NULL DEFAULT 0, seen_mjd REAL NOT NULL, due INTEGER,
+            failures INTEGER NOT NULL DEFAULT 0, refused INTEGER NOT NULL DEFAULT 0, updated_at TEXT, lc_blob BLOB
+        );
+        CREATE INDEX IF NOT EXISTS idx_solar_due ON lsst_solar_system(due) WHERE due IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_solar_alone ON lsst_solar_system(due) WHERE refused = 1;
+        CREATE INDEX IF NOT EXISTS idx_solar_behind ON lsst_solar_system(ss_object_id)
+            WHERE due IS NULL AND n_points > 0 AND latest_mjd < seen_mjd - 0.001;
+        CREATE INDEX IF NOT EXISTS idx_solar_latest ON lsst_solar_system(latest_mjd DESC, ss_object_id, name) WHERE n_points > 0;
+        CREATE INDEX IF NOT EXISTS idx_solar_points ON lsst_solar_system(n_points DESC, ss_object_id, name) WHERE n_points > 0;
+    """)
+
+
 def _init_second_opinion(con: sqlite3.Connection) -> None:
     # Keep the index and advisory data separate from the primary score. A
     # legacy writer must invalidate the advisory even in a rolling upgrade.
@@ -210,13 +226,13 @@ def _compress_json(obj: Any) -> bytes:
     return zlib.compress(raw, level=6)
 
 
-def _decompress_json(blob: Optional[bytes]) -> Any:
+def _decompress_json(blob: Optional[bytes], limit: int = MAX_LC_BLOB_DECOMPRESSED) -> Any:
     if not blob:
         return {}
     dec = zlib.decompressobj()
-    raw = dec.decompress(blob, MAX_LC_BLOB_DECOMPRESSED + 1)
-    if len(raw) > MAX_LC_BLOB_DECOMPRESSED or not dec.eof:
-        raise ValueError("LSST lc_blob exceeds 1 MB decompression safety limit")
+    raw = dec.decompress(blob, limit + 1)
+    if len(raw) > limit or not dec.eof:
+        raise ValueError(f"LSST lc_blob exceeds {limit / 1_048_576:.0f} MB decompression safety limit")
     return json.loads(raw.decode("utf-8"))
 
 
@@ -420,6 +436,7 @@ class LSSTAlertStore:
                 init_recovery(con)
                 init_history(con)
                 _init_second_opinion(con)
+                _init_solar_system(con)
                 con.execute("""CREATE INDEX IF NOT EXISTS idx_lsst_vsx_review
                     ON lsst_alerts(latest_mjd DESC, dia_object_id)
                     WHERE vsx_type IS NOT NULL AND top_prob_sky >= 0.90
@@ -490,7 +507,11 @@ class LSSTAlertStore:
         # additional real visits can increase coverage without changing n_valid.
         accept_input = """(
             (excluded.lc_blob IS NOT NULL OR lsst_alerts.lc_blob IS NULL)
+            -- An object can stand in several ANTARES records, and in one of them all points can carry an
+            -- artifact flag. Usable points replace such a light curve at any time, and never the reverse.
+            AND (excluded.n_valid_obs > 0 OR lsst_alerts.n_valid_obs = 0)
             AND (excluded.latest_mjd > COALESCE(lsst_alerts.latest_mjd, -1e9)
+              OR (excluded.n_valid_obs > 0 AND lsst_alerts.n_valid_obs = 0)
               OR (excluded.latest_mjd IS lsst_alerts.latest_mjd AND (
                 (lsst_alerts.lc_blob IS NULL AND excluded.lc_blob IS NOT NULL)
                 OR excluded.n_valid_obs > lsst_alerts.n_valid_obs
@@ -522,8 +543,8 @@ class LSSTAlertStore:
                 label = None
             con.execute("BEGIN IMMEDIATE")
             if con.execute("""SELECT 1 FROM lsst_alerts
-                    WHERE (dia_object_id=? OR fink_main_label=?) AND latest_mjd>=? LIMIT 1""",
-                    (str(dia_object_id), label, float(epoch))).fetchone():
+                    WHERE (dia_object_id=? OR fink_main_label=?) AND latest_mjd>=? AND (n_valid_obs > 0 OR ? = 0)
+                    LIMIT 1""", (str(dia_object_id), label, float(epoch), int(score.get("n_valid_obs", 0)))).fetchone():
                 con.rollback()
                 return False
         written = con.execute(
@@ -643,7 +664,7 @@ class LSSTAlertStore:
             ),
         )
         if only_if_newer:
-            return True
+            return written.rowcount > 0
         # A shorter ANTARES light curve can supply a missing portal link or
         # photo-z at the same epoch. Never replace the accepted curve, score,
         # position, or catalog identities with those of the rejected packet.
@@ -724,7 +745,8 @@ class LSSTAlertStore:
                             and row["n_dia_sources"] == meta["n_dia_sources"]
                             and old == _cap_photometry(tok["raw_photometry"])):
                         continue
-                    if not _verified_legacy_curve(old, points):
+                    # A light curve of flagged points only came from a single object. Nothing is mixed in it.
+                    if (old.get("mjd") or "flagged" not in old) and not _verified_legacy_curve(old, points):
                         raise ValueError("Unverified legacy photometry")
                     # A normal merge preserves a longer curve and its v9 score.
                     # Reset these together. Deletion also clears stale catalog jobs.

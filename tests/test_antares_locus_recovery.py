@@ -132,10 +132,128 @@ def test_non_rubin_and_solar_system_only_are_filtered_before_history(run, solar)
     assert run.retry() == "filtered" and run.calls == [""]
 
 
-def test_all_artifacts_are_filtered(run):
+FLAT = dict(SCORE, n_valid_obs=0, top_class="Flat", top_class_plasticc="Flat")
+
+
+def test_an_object_with_only_flagged_points_is_stored_and_its_points_reach_no_model(run):
     run.point["lsst_diaSource_glint_trail"] = True
-    assert run.retry() == "filtered"
-    assert not run.scorer.score_one.called
+    run.scorer.score_one.return_value = FLAT
+    assert run.retry() == "scored"
+    assert run.scorer.score_one.call_args[0][0]["n_valid"] == 0
+    alert, curve = run.store.get_alert(OID), run.store.get_lightcurve(OID)
+    assert alert["top_class"] == "Flat" and alert["n_valid_obs"] == 0
+    assert (alert["latest_mjd"], alert["n_dia_sources"], alert["ra_deg"]) == (MJD, 1, 150.0)
+    assert curve["mjd"] == [] and curve["flagged"]["mjd"] == [MJD] and curve["flagged"]["dia_source_id"] == ["123"]
+    assert curve["flagged"]["flux_fluxcal"][0] < 0
+    assert run.retry() == "unchanged"
+
+
+def test_the_first_usable_point_replaces_a_flagged_light_curve(run):
+    run.point["lsst_diaSource_glint_trail"] = True
+    run.scorer.score_one.return_value = FLAT
+    assert run.retry() == "scored"
+    later = dict(run.point, lsst_diaSource_diaSourceId=124, lsst_diaSource_midpointMjdTai=MJD + 1, lsst_diaSource_glint_trail=False)
+    run.alerts["data"].append(dict(id="lsst:124", mjd=MJD + 1, properties=later))
+    run.alerts["meta"]["count"] = 2
+    run.props.update(num_alerts=2, newest_alert_id="lsst:124", newest_alert_observation_time=MJD + 1)
+    run.scorer.score_one.return_value = SCORE
+    assert run.retry() == "scored"
+    curve = run.store.get_lightcurve(OID)
+    assert curve["mjd"] == [MJD + 1] and "flagged" not in curve and run.store.get_alert(OID)["n_valid_obs"] == 1
+
+
+def test_one_flagged_object_does_not_block_the_others_at_its_position(run):
+    other = "171777777777777778"
+    run.point.update(lsst_diaSource_ra=150., lsst_diaSource_dec=1.25)
+    run.props["survey"]["lsst"]["dia_object_id"].append(other)
+    run.props["num_alerts"] = run.alerts["meta"]["count"] = 2
+    point = dict(run.point, lsst_diaSource_diaSourceId=122, lsst_diaSource_diaObjectId=int(other),
+                 lsst_diaSource_midpointMjdTai=MJD - 1, lsst_diaSource_pixelFlags_saturated=True)
+    run.alerts["data"].append(dict(id="lsst:122", mjd=MJD - 1, properties=point))
+    run.scorer.score_one.side_effect = lambda tok: SCORE if tok["n_valid"] else FLAT
+    assert run.retry() == "scored"
+    assert run.store.get_alert(OID)["top_class"] == "SNIa" and run.store.get_alert(other)["top_class"] == "Flat"
+    assert run.store.get_lightcurve(other)["flagged"]["mjd"] == [MJD - 1]
+
+
+@pytest.mark.parametrize("flagged_later", [True, False])
+@pytest.mark.parametrize("flagged_first", [True, False])
+def test_flagged_points_never_replace_usable_ones_whatever_their_order(run, flagged_first, flagged_later):
+    def token(usable):
+        point = dict(run.point, lsst_diaSource_diaSourceId=123 if usable else 124, lsst_diaSource_glint_trail=not usable,
+                     lsst_diaSource_midpointMjdTai=MJD if usable == flagged_later else MJD + 1)
+        row = dict(id=f"lsst:{point['lsst_diaSource_diaSourceId']}", properties=point)
+        return ant.tokenize_antares_v2_lsst_locus(dict(run.loc, id=LID if usable else "ANTOTHER"), [row])
+
+    for only_if_newer in (False, True):
+        for usable in (not flagged_first, flagged_first):
+            tok = token(usable)
+            run.store.upsert_alert(OID, SCORE if usable else FLAT, tok["live_meta"], tok["raw_photometry"],
+                                   fink_tag="antares:rubin_all", source_broker="antares", only_if_newer=only_if_newer)
+        assert run.store.get_alert(OID)["n_valid_obs"] == 1 and run.store.get_lightcurve(OID)["dia_source_id"] == ["123"]
+        run.store._exec_write(lambda con: con.execute("DELETE FROM lsst_alerts"))
+
+
+def test_usable_points_are_fetched_although_later_flagged_ones_are_stored(run):
+    point = dict(run.point, lsst_diaSource_diaSourceId=124, lsst_diaSource_glint_trail=True, lsst_diaSource_midpointMjdTai=MJD + 1)
+    tok = ant.tokenize_antares_v2_lsst_locus(dict(run.loc, id="ANTOTHER"), [dict(id="lsst:124", properties=point)])
+    run.store.upsert_alert(OID, FLAT, tok["live_meta"], tok["raw_photometry"], source_broker="antares")
+    assert run.retry() == "scored" and run.store.get_alert(OID)["n_valid_obs"] == 1
+    assert run.retry() == "unchanged"
+
+
+def test_a_stored_flagged_light_curve_does_not_block_a_split(run):
+    run.point.update(lsst_diaSource_glint_trail=True, lsst_diaSource_ra=150., lsst_diaSource_dec=1.25)
+    run.scorer.score_one.side_effect = lambda tok: SCORE if tok["n_valid"] else FLAT
+    assert run.retry() == "scored"
+    other = "171777777777777778"
+    run.props["survey"]["lsst"]["dia_object_id"].append(other)
+    run.props.update(num_alerts=3, newest_alert_id="lsst:125", newest_alert_observation_time=MJD + 2)
+    for sid, oid in ((124, OID), (125, other)):
+        point = dict(run.point, lsst_diaSource_diaSourceId=sid, lsst_diaSource_diaObjectId=int(oid),
+                     lsst_diaSource_midpointMjdTai=MJD + sid - 123, lsst_diaSource_glint_trail=False)
+        run.alerts["data"].append(dict(id=f"lsst:{sid}", mjd=MJD + sid - 123, properties=point))
+    run.alerts["meta"]["count"] = 3
+    assert run.retry() == "scored"
+    assert [run.store.get_alert(oid)["n_valid_obs"] for oid in (OID, other)] == [1, 1]
+
+
+def test_a_flagged_point_without_a_flux_is_kept(run):
+    run.point.update(lsst_diaSource_pixelFlags_saturated=True, lsst_diaSource_psfFlux=None)
+    run.scorer.score_one.return_value = FLAT
+    assert run.retry() == "scored"
+    curve = run.store.get_lightcurve(OID)["flagged"]
+    assert curve["mjd"] == [MJD] and curve["flux_fluxcal"] == [None] and curve["flux_err_fluxcal"][0] > 0
+
+
+def test_a_scan_page_waits_if_an_unflagged_point_cannot_be_read(run, monkeypatch):
+    broken = dict(id="lsst:124", mjd=MJD, properties=dict(run.point, lsst_diaSource_diaSourceId=124, lsst_diaSource_psfFlux="x"))
+    run.point["lsst_diaSource_glint_trail"] = True
+    monkeypatch.setattr(ant, "fetch_antares_lsst_loci", lambda *_a, **_k: [dict(locus_id=LID, properties=run.props)])
+    monkeypatch.setattr("broker.ingest.sparse_lsst.fetch_sparse_histories", lambda *_a: {})
+    monkeypatch.setattr(ant, "fetch_antares_locus_alerts_and_cats", lambda *_a, **_k: ([run.row, broken], []))
+    page = ant.poll_live_antares_lsst(run.store, run.scorer, tags=("rubin_all",), audit_backfill=True)
+    assert page["audit"]["failed_locus_ids"] == [LID] and run.store.count_alerts() == 0
+
+
+def test_a_scan_page_stores_an_object_with_only_flagged_points(run, monkeypatch):
+    run.point["lsst_diaSource_pixelFlags_offimage"] = True
+    run.scorer.score_one.return_value = FLAT
+    page = dict(meta={"count": 1}, data=[dict(locus_id=LID, ra=150., dec=1.25, properties=run.props)])
+    client = httpx.Client
+    monkeypatch.setattr(ant.httpx, "Client", lambda **_: client(transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, json=page) if request.method == "GET" else httpx.Response(503))))
+    monkeypatch.setattr(ant, "fetch_antares_locus_alerts_and_cats", lambda *_a, **_k: ([run.row], []))
+    result = ant.poll_live_antares_lsst(run.store, run.scorer, tags=("rubin_all",), audit_backfill=True,
+                                        mjd_lo=MJD - 1, mjd_hi=MJD + 1)
+    assert (result["scored"], result["errors"], result["audit"]["failed"]) == (1, 0, 0)
+    assert run.store.get_alert(OID)["top_class"] == "Flat"
+
+
+def test_a_flagged_point_without_an_object_id_still_waits_for_another_reading(run):
+    run.point.update(lsst_diaSource_glint_trail=True)
+    run.point.pop("lsst_diaSource_diaObjectId")
+    assert run.retry() == "failed" and run.store.count_alerts() == 0
 
 
 @pytest.mark.parametrize("by_label", [True, False])

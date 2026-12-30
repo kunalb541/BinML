@@ -134,7 +134,10 @@ application from a single scheduled ingestion worker. The web process uses
 `BINML_LSST_AUTO_POLL_MINUTES=0`. The worker waits 25 seconds after a cycle
 finishes. It polls ANTARES and Fink, checks recent intervals and retrieves
 older observations when scan capacity remains. The [sync code](../broker/lsst_sync.py)
-checks that capacity after the fast polls.
+checks that capacity after the fast polls. The scans pause at the configured number
+of stored objects and when less than 5 GB of disk is free. Each finished night is
+then compared with the objects that ANTARES lists. Solar System objects are stored
+in a separate table and reach no model.
 
 The initial v2.1 ONNX score and Stage B v9.1 refinement have different inputs
 and can differ in freshness. A current plot, a current refinement and an
