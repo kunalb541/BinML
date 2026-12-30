@@ -1,0 +1,225 @@
+{
+ "cut": 1.9892407655715942,
+ "simulated lenses": {
+  "all": 3394,
+  "flagged %": 80.44,
+  "with later points %": 43.9,
+  "kept at 30 days": {
+   "n": 2730,
+   "kept": 97.8,
+   "interval": [
+    97.4,
+    98.9
+   ]
+  },
+  "kept at 60 days": {
+   "n": 2730,
+   "kept": 97.3,
+   "interval": [
+    96.6,
+    98.8
+   ]
+  },
+  "kept at 90 days": {
+   "n": 2730,
+   "kept": 97.1,
+   "interval": [
+    96.3,
+    98.8
+   ]
+  },
+  "kept at 90 days, only with later points": {
+   "n": 1199,
+   "kept": 96.9,
+   "interval": [
+    95.9,
+    99.3
+   ]
+  }
+ },
+ "simulated single": {
+  "all": 2249,
+  "flagged %": 80.61,
+  "with later points %": 44.5,
+  "kept at 30 days": {
+   "n": 1813,
+   "kept": 99.7,
+   "interval": [
+    99.6,
+    99.8
+   ]
+  },
+  "kept at 60 days": {
+   "n": 1813,
+   "kept": 99.6,
+   "interval": [
+    99.5,
+    99.8
+   ]
+  },
+  "kept at 90 days": {
+   "n": 1813,
+   "kept": 99.7,
+   "interval": [
+    99.6,
+    99.8
+   ]
+  },
+  "kept at 90 days, only with later points": {
+   "n": 807,
+   "kept": 99.8,
+   "interval": [
+    99.6,
+    100.0
+   ]
+  }
+ },
+ "simulated binary": {
+  "all": 1145,
+  "flagged %": 80.09,
+  "with later points %": 42.7,
+  "kept at 30 days": {
+   "n": 917,
+   "kept": 94.1,
+   "interval": [
+    93.0,
+    97.4
+   ]
+  },
+  "kept at 60 days": {
+   "n": 917,
+   "kept": 92.7,
+   "interval": [
+    90.9,
+    97.1
+   ]
+  },
+  "kept at 90 days": {
+   "n": 917,
+   "kept": 92.1,
+   "interval": [
+    89.9,
+    97.1
+   ]
+  },
+  "kept at 90 days, only with later points": {
+   "n": 392,
+   "kept": 91.1,
+   "interval": [
+    88.1,
+    97.8
+   ]
+  }
+ },
+ "simulated, not lenses": {
+  "all": 10157,
+  "flagged %": 1.23,
+  "with later points %": 20.8,
+  "kept at 30 days": {
+   "n": 125,
+   "kept": 98.4,
+   "interval": [
+    97.3,
+    100.0
+   ]
+  },
+  "kept at 60 days": {
+   "n": 125,
+   "kept": 97.6,
+   "interval": [
+    96.2,
+    100.0
+   ]
+  },
+  "kept at 90 days": {
+   "n": 125,
+   "kept": 95.2,
+   "interval": [
+    92.8,
+    98.8
+   ]
+  },
+  "kept at 90 days, only with later points": {
+   "n": 26,
+   "kept": 80.8,
+   "interval": [
+    75.0,
+    100.0
+   ]
+  }
+ },
+ "real": {
+  "all": 4008,
+  "flagged %": 1.0,
+  "with later points %": 32.5,
+  "kept at 30 days": {
+   "n": 40,
+   "kept": 100.0,
+   "interval": [
+    100.0,
+    100.0
+   ]
+  },
+  "kept at 60 days": {
+   "n": 40,
+   "kept": 97.5,
+   "interval": [
+    84.6,
+    100.0
+   ]
+  },
+  "kept at 90 days": {
+   "n": 40,
+   "kept": 97.5,
+   "interval": [
+    84.6,
+    100.0
+   ]
+  },
+  "kept at 90 days, only with later points": {
+   "n": 13,
+   "kept": 92.3,
+   "interval": [
+    0.0,
+    100.0
+   ]
+  }
+ },
+ "real transients": {
+  "all": 241,
+  "flagged %": 3.73,
+  "with later points %": 22.2,
+  "kept at 30 days": {
+   "n": 9,
+   "kept": 100.0,
+   "interval": [
+    100.0,
+    100.0
+   ]
+  },
+  "kept at 60 days": {
+   "n": 9,
+   "kept": 100.0,
+   "interval": [
+    100.0,
+    100.0
+   ]
+  },
+  "kept at 90 days": {
+   "n": 9,
+   "kept": 100.0,
+   "interval": [
+    100.0,
+    100.0
+   ]
+  },
+  "kept at 90 days, only with later points": {
+   "n": 2,
+   "kept": 100.0,
+   "interval": [
+    100.0,
+    100.0
+   ]
+  }
+ }
+}

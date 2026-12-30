@@ -6,12 +6,15 @@ shape, repeat history) to check the original prediction.
 Bramhaand includes an [opt-in broker preview](../../docs/rubin_second_opinion.md). It is disabled by default.
 The experimental result sits beside the stored score. The figures below describe an offline replay.
 
-## Result
+## Results on the 26 December snapshot
 
 The audit used 17,756 objects from the site on 26 December 2026. The stage was fitted on four fifths of the sky and judged on the
-last fifth, five times. Both columns are counted the same way. Intervals are 95% and come from resampling sky areas.
+last fifth, rotating through five folds. The baseline is the score stored on that date.
+Intervals are 95% and come from resampling sky areas. The broad transient group below
+includes eleven classes. The later supernova table counts six classes, so it excludes
+the two typed tidal disruption events among the 52 typed transients.
 
-| | Site now | With the stage | Change in points |
+| | Stored score | With the stage | Change in points |
 |---|---|---|---|
 | AGN found (1,760) | 75.3% | 90.5% | +15.1 (+9.3 to +27.0) |
 | AGN called transients | 5.7% | 1.2% | -4.5 (-6.4 to -3.4) |
@@ -20,7 +23,7 @@ last fifth, five times. Both columns are counted the same way. Intervals are 95%
 | Confirmed transients kept (52) | 96.2% | 96.2% | 0.0 (-4.4 to +7.0) |
 | Reported, unconfirmed transients kept (1,170) | 87.0% | 86.8% | -0.2 (-1.3 to +1.0) |
 
-The last two changes are within the noise.
+The intervals for the two transient comparisons include zero. These numbers use the original winning class as the baseline. Below we also compare the methods with family voting on both sides.
 
 ### More real stars (version 2)
 
@@ -108,23 +111,34 @@ Gaia names 1,075 of these stars, and VSX has the same type for 1,054 of them:
   call is doubtful, from the total brightness, and only when the object has brightened.
 
 False supernovae are mostly a problem of one field:
+**can we test that claim?** The available data only tell us where diagnostic flags
+concentrate. Most flagged calls in the stored scores come from COSMOS. Independent
+labels would be needed to compare false positive rates between fields.
 
-| Supernova calls that physics contradicts | Site now | With the stage |
+| Supernova calls with a diagnostic flag | Stored score | With the stage |
 |---|---|---|
 | COSMOS field | 71.7% of 2,619 | 0.4% of 514 |
 | All other fields | 2.6% of 3,786 | 1.4% of 2,814 |
 
-A call is contradicted when Gaia shows that the object is a star in our galaxy, or when it was clearly brighter than the
-reference image on some visits and clearly fainter on others. The stage uses both facts itself, but the drop does not
-depend on that: with Gaia hidden the share over all fields is 1.4% instead of 1.2%, and a stage fitted without the second
-fact does as well on it.
+A flag means a Gaia match within 0.7 arcsec with parallax above 5σ or motion above
+6σ, or significant difference flux of both signs with the minority sign accounting
+for at least 15% of significant points. These are review flags. Neither establishes
+a misclassification. The stage uses related evidence. The typed transient sample
+also excludes motion-flagged stars, which limits its value for testing that exclusion.
+See [reference selection](labels.py) and [feature definitions](../../broker/second_opinion/features.py).
 
-"Supernova" is therefore shown as one category first, with the type as a best guess below it. The table includes only calls with a reference, which can be an untyped report. The two lists have different denominators.
+With Gaia hidden, 1.4% of stage calls across fields have a flag, compared with 1.2%
+with Gaia included.
 
-| | Site now (2,966) | With the stage (1,092) |
+### Supernova calls with a reference
+
+The category groups SNIa, SNIa-91bg, SNIax, SNIbc, SNII and SLSN-I. The table includes only calls with a reference, which can be an untyped report. The two lists have different denominators.
+
+| | Stored score (2,966) | With the stage (1,092) |
 |---|---|---|
 | Typed or reported transients | 35.9% (16.9 to 93.7) | 97.5% (96.2 to 98.7) |
-| Unchanged stars | 60.5% | 0.3% |
+| Gaia stars without catalogued variability | 60.5% | 0.3% |
+| Variable stars | 0.5% | 0.2% |
 | AGN | 3.1% | 2.0% |
 
 Of 3,328 stage calls, 2,236 had no reference. The other 1,092 included 50 confirmed supernovae and
@@ -137,14 +151,19 @@ Of the 50 confirmed supernovae in the audit, the original model selected 49 and 
 Of the 1,170 untyped reports, they selected 86.9% and 86.8%, respectively. These are retrospective recovery
 fractions. The overlap with model development limits generalization.
 
-95% sets, with all transient classes counted as one answer on both sides:
+### What the 95% sets contain
 
-| | Site now | With the stage |
+For comparison, all transient classes count as one answer. The stored baseline uses
+a conformal set. The stage accumulates ranked probability mass to 95% after grouping
+the transients. That rule gives no conformal coverage guarantee. The denominators
+below count nonempty sets with a reference for that group.
+
+| | Stored score | With the stage |
 |---|---|---|
-| Hold the truth, AGN | 57.3% | 99.0% |
-| Hold the truth, transients | 99.8% | 96.1% |
-| Hold the truth, variable stars of the live classes | 93.5% | 97.3% |
-| Mean size, all objects | 2.09 | 1.38 |
+| Include the reference, AGN (1,665) | 57.3% | 99.0% |
+| Include the reference, transients (1,169) | 99.8% | 96.1% |
+| Include the reference, variable stars of the live classes (551) | 93.5% | 97.3% |
+| Mean size of nonempty sets | 2.09 | 1.38 |
 
 For other variable stars, which the live score has no class for, the sets hold the truth in only 62% of 99 cases.
 The stage passes 7 of the 8 checks in `scorecard.py`, the site 3. It still rejects one typed transient as a residual.
@@ -155,18 +174,22 @@ The stage passes 7 of the 8 checks in `scorecard.py`, the site 3. It still rejec
   the stage it still finds 88.5% of AGN and 93.7% of RR Lyrae. Eclipsing binaries fall to 66.1%.
 - **Chosen on the same list.** Several versions were compared on these objects, so the numbers are a little
   optimistic. New alerts are the real test.
-- **It loses some real transients.** The physics alone costs 1.5 points of the reported ones (0.6 to 2.3). The total
-  stays level only because all transient classes now vote together. The stage changes 1,260 supernova calls that nothing
-  contradicts. 87 of these have a label: 67 are AGN, 20 are real transients.
+- **Family voting changes the baseline.** Among the 1,170 untyped reports, the original
+  winning class retained 1,018, family voting on the original scores retained 1,032,
+  and the stage retained 1,016. With family voting on both sides, recovery fell from
+  88.2% to 86.8% (−1.4 percentage points, 95% interval −2.3 to −0.4). Separately,
+  the stage changed 1,260 supernova calls without either diagnostic flag. Of the 87
+  with a reference, 67 were AGN and 20 were transients.
+
 - **Few confirmed transients.** 48 of the 52 were used to develop the live model. One becomes "Residual": TDE 2018hyz,
   which flared eight years ago and is now close to the noise.
 - **Untested answers.** 743 "Residual" answers have no Gaia match. Only two of them have a label, and both are AGN.
 - **Weak classes.** "Other star" is found in 27 of 102 cases. The stage
   finds 166 of 192 SDSS quasars, the site 174. There are too few delta Scuti stars (15), dwarf novae (12) and
   Cepheids (2) to judge.
-- **Probabilities** are a little too high. Answers stated at 90 to 97% are right 91% of the time.
+- **Calibration.** Among 808 answers scored between 90% and 97%, the mean score was 94.5%. After grouping transients, 735 of 808 (91.0%) agreed with the reference.
 
-The numbers above are in `results_v2.json`. `results.json` keeps those of version 1. Those below come from separate checks.
+The [v2 scorecard](results_v2.json) records the main comparison. See [version 1](results.json) for the earlier run and the [real-star protocol](real_stars_protocol.md) for the sealed-sky results. The following checks use separate samples.
 
 **Supernova types are not improved, and they are weak.** The stage keeps the live order. On 98 confirmed transients
 that the live network was not trained on, it names the right type for 46%. Always answering "Ia" would give 54%.
@@ -230,14 +253,12 @@ network was retrained on Modal, once with the old and once with the new simulati
   than the live one.
 - So the retrained network is not used.
 
-A review after the run found errors in the simulator: lensed stars changed their colour, constant red stars counted as
-flare stars, most binary lenses looked like single ones, type IIb had the wrong class, and some transients faded too
-fast. They are fixed. The run was not repeated, because this test cannot show a small gain. It makes sense again
-with about a thousand confirmed transients outside the training set.
-
-The experimental simulator now models noise by band, two reference epochs and an empirical alert selection.
-The earlier simulation files and checkpoints predate these fixes. Exclude them from new training.
-See the [prospective evaluation protocol](lens_protocol.md) for the data and evidence needed before a fine-tune.
+The simulation used for this run had errors in lens colours, constant-star labels,
+binary-lens visibility, Type IIb mapping and transient fading. Exclude those files
+and checkpoints from new training. The later [hard-class study](hard_classes_protocol.md)
+tested corrected simulations on 96 Rubin and 1,356 dimmed ZTF objects. No tested
+transient method met both criteria. See the [lens protocol](lens_protocol.md)
+for the separate microlensing qualification criteria.
 
 ## Run it again
 
@@ -249,20 +270,12 @@ out=$(mktemp -d)
 python -m experimental.rubin_dr4.evaluate --data DIR --more STARS --out "$out/results.json"
 ```
 
-The following cloud commands are historical examples. They incur charges and are unnecessary for the preview.
+## Historical cloud work
 
-```bash
-
-# simulate on AWS spot machines, results go to a private S3 bucket
-export BINML_V2_BUCKET=<your private bucket>
-python -m experimental.rubin_dr4.cloud launch --run NAME --visits visits.parquet --patches patches.parquet
-python -m experimental.rubin_dr4.cloud status --run NAME
-
-# train on Modal straight from S3
-python -m experimental.rubin_dr4.cloud links --run NAME --out ~/links.json
-modal run experimental/rubin_dr4/modal_finetune.py --job JOB --out OUT --plan cv1 --links ~/links.json --sims new
-```
-
-AWS keys stay on your computer. Modal only gets links to single files. The links end with your AWS login, within 15
-minutes after `aws login`, so make them right before the training. `launch` prints the highest possible cost, and a
-timer switches every machine off. The full simulation had a ceiling of $0.30.
+The offline preview requires no cloud deployment. The [simulation launcher](cloud.py)
+and [training entry point](modal_finetune.py) are separate, billable workflows.
+The launcher reads `BINML_V2_BUCKET` from the environment. Its `links` subcommand
+requests six hours by default (`--hours`), subject to earlier credential expiry.
+Keep temporary download links and their files private. The historical budget estimate
+does not cap actual charges. Verify the dataset revision, plan, stop conditions
+and resource cleanup for any future run.

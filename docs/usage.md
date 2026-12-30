@@ -1,7 +1,7 @@
 # Using BinML (the 6-class inference API)
 
 Install from a checked-out repository with `pip install .` (or `pip install -e .` for development).
-The built wheel includes the trained weights. For live Rubin data and the synthetic Roman dashboard, see the [Bramhaand guide](broker.md).
+The built wheel includes the trained weights. See [Bramhaand](README.md) for live Rubin data, the read-only Roman commissioning archive and the separate synthetic Roman replay.
 The checkpoint is a synthetic benchmark trained on a legacy one-season Roman-like schedule, not
 on the current GBTDS cadence and photometric calibration.
 
@@ -9,7 +9,13 @@ on the current GBTDS cadence and photometric calibration.
 
 ```python
 import binml
-clf = binml.Classifier()          # device="cpu" by default; pass device="cuda"/"mps" if you have it
+import numpy as np
+clf = binml.Classifier(device="cpu")
+# Toy inputs for checking the interface. Times are days from the same origin.
+t146 = np.arange(0, 72, 1 / 96)
+m146 = 22.1 - 0.3 * np.exp(-0.5 * ((t146 - 25) / 2)**2)
+t087, m087 = t146[::24], m146[::24] + 0.6
+t213, m213 = t146[::24], m146[::24] - 0.2
 ```
 
 **Multi-band** — a dict of `{band: (time_days, magnitude)}`. F146 is required; F087/F213 are
@@ -67,6 +73,14 @@ days, probs = clf.predict_evolution({"F146": (t146, m146)}, m_base_ref=22.1, n_s
 # probs: (n_steps, 6); probs[:, 2] is P(NonPSPL) over time
 ```
 
+Each entry in `days` is elapsed time from `t_start`. A cut before the first usable
+in-window F146 measurement returns a row of `NaN` values. When `m_base_ref` is omitted,
+the routine estimates one baseline from the **entire supplied light curve** and reuses it
+at every cut. For a chronological test, supply a baseline and start time known before
+the first cut. If the baseline must evolve, call `predict` on each prefix using only
+measurements available by then. Rubin's [dashboard replay](../unified_streaming_plan.md)
+has a different time axis and model.
+
 ## Roman (RMDC26 / GULLS) light curves
 
 `binml.gulls` holds the logic needed to hand an event from the RGES-PIT RMDC26 release (an
@@ -110,11 +124,23 @@ binml --version
 
 ## Batch / advanced
 
-`clf.predict_tokens(tokens)` accepts one pre-binned `binml.Tokens` event (from
-`binml.to_tokens(...)`) if you want to control binning. Repeated calls can process multiple
-events; this public helper is not a batched-event API. The underlying model and binning are the exact
-research code (`pipeline.model`, `pipeline.cache`) — the package reproduces the training
-representation bit-for-bit (verified: package vs research-path predictions agree to <0.001).
+To score several light curves, pass one dictionary per event. Supply one baseline and
+one start time per event if known. Results preserve input order.
+
+```python
+events = [
+    {"F146": (t146, m146)},
+    {"F146": (t146, m146), "F087": (t087, m087), "F213": (t213, m213)},
+]
+predictions = clf.predict_batch(events, m_base_refs=[22.1, 22.1], t_starts=[0, 0])
+print([p.label for p in predictions])
+```
+
+If you already used `binml.to_tokens`, pass a single event to `predict_tokens`
+or a sequence to `predict_tokens_batch`. The same sequence works with
+`predict_probs_batch` for a probability matrix and `predict_diagnostics_batch`
+for additional model outputs. Batch methods default to 256 events per batch.
+The [input format](data_format.md) describes the binning and masks.
 
 ## Legacy 3-class model
 

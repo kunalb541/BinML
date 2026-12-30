@@ -5,17 +5,22 @@
 | Artifact | Current version | Where to check |
 |---|---|---|
 | Python distribution and six-class API | `binml==1.0.0` | [pyproject.toml](../pyproject.toml), [binml.__version__](../binml/__init__.py), [CITATION.cff](../CITATION.cff) |
-| Bramhaand broker | `2.47.5` | [broker.__version__](../broker/__init__.py) and the shared `roman-binml:v2.47.5` image for web and worker in the [Lightsail manifest](../deploy/lightsail-streaming.yml) |
+| Bramhaand broker | `2.47.6` | [broker.__version__](../broker/__init__.py) and the shared `roman-binml:v2.47.6` image for web and worker in the [Lightsail manifest](../deploy/lightsail-streaming.yml) |
 | Dashboard JavaScript | `5.22.0` | [index.html](../broker/web/index.html) loads `/static/app.js?v=5.22.0` |
 | Dashboard CSS | `4.16` | [index.html](../broker/web/index.html) loads `/static/styles.css?v=4.16` |
 
 For a broker release, update the broker version, image tag and [release notes](../CHANGELOG.md). Bump the asset query string when JavaScript changes. Verify that `broker_version` on `/api/v1/health`, `/api/v1/ready`, `/api/v1/status` and `/api/v1/lsst/status` matches `info.version` in `/openapi.json`. The [operations guide](operations_security_scaling.md) covers deployment and rollback.
 
+Documentation-only changes keep the existing versions. Before merging, check
+local links and examples, review any shared files against open branches and
+run the [repository tests](../CONTRIBUTING.md#running-tests). A documentation
+merge alone needs no deployment, tag or package publication.
+
 ## Preserve the paper record
 
 For [arXiv:2612.04300](https://arxiv.org/abs/2612.04300), the initial and revised journal submissions are archived at `submitted-ac-2026-08-15` (`08337ed`) and `resubmitted-ac-2026-09-15` (`fd29a01`). Keep those tags, `paper/` including its [results manifest](../paper/results/MANIFEST.json), `binml/weights/` and `pipeline/photometry.py` intact.
 
-Current `main` also packages the broker and later pipelines. The version string alone cannot identify a manuscript snapshot. Before publishing, verify the source commit and inspect the wheel and source distribution against [MANIFEST.in](../MANIFEST.in) and the package lists in `pyproject.toml`, including checkpoint files and web assets.
+The [revision notes](../paper/REVISION.md) on `main` include a later bibliography clarification. Current `main` also packages the broker and later pipelines. The version string alone cannot identify a manuscript snapshot. Before publishing, verify the source commit and inspect the wheel and source distribution against [MANIFEST.in](../MANIFEST.in) and the package lists in `pyproject.toml`, including checkpoint files and web assets.
 
 ## Verify the release
 
@@ -42,6 +47,6 @@ Configure Trusted Publishing for project `binml` on [TestPyPI](https://test.pypi
 | GitHub Release `published` | Uploads to PyPI after verification. The tag must exactly equal `v<project.version>`, currently `v1.0.0`. |
 | Branch or tag push alone | No upload. |
 
-Both paths require `binml.__version__` to match `pyproject.toml`. A published broker release tagged `v2.47.5` will trigger the workflow and fail the package tag check. The guard checks versions only, so verify the intended source commit separately.
+Both paths require `binml.__version__` to match `pyproject.toml`. A published broker release tagged `v2.47.6` will trigger the workflow and fail the package tag check. The guard checks versions only, so verify the intended source commit separately.
 
 The build job installs NumPy because the version check imports `binml`. It then builds both distributions, runs strict Twine checks, installs the wheel in a virtual environment and runs a classifier prediction and package API tests before upload.

@@ -1,5 +1,7 @@
 # Cheap CPU-First Simulation + Single-GPU Training Plan
 
+> **Historical plan from July 2026.** Paths, hardware assumptions and prices refer to the earlier project. For the released model see the [training walkthrough](../pipeline.md) and [legacy model history](../legacy_3class.md). For the live site use the [operations guide](../operations_security_scaling.md).
+
 Date: 2026-07-05
 
 ## Goal

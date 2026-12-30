@@ -1,0 +1,1223 @@
+{
+ "objects": {
+  "simulated lenses": 3600,
+  "simulated single": 2400,
+  "simulated binary": 1200,
+  "simulated, not lenses": 10600,
+  "real": 4008,
+  "real transients": 241
+ },
+ "pass_the_rule": {
+  "no rule": {
+   "simulated lenses": 100.0,
+   "simulated single": 100.0,
+   "simulated binary": 100.0,
+   "simulated, not lenses": 100.0,
+   "real": 100.0,
+   "real transients": 100.0
+  },
+  "fit without outburst": {
+   "simulated lenses": 51.61,
+   "simulated single": 52.75,
+   "simulated binary": 49.33,
+   "simulated, not lenses": 12.58,
+   "real": 4.87,
+   "real transients": 19.92
+  },
+  "full rule": {
+   "simulated lenses": 38.36,
+   "simulated single": 39.71,
+   "simulated binary": 35.67,
+   "simulated, not lenses": 5.64,
+   "real": 1.72,
+   "real transients": 7.47
+  }
+ },
+ "cuts": {
+  "1%": {
+   "live, no rule": {
+    "simulated lenses": {
+     "n": 3600,
+     "cells": 7,
+     "live": 28.333333333333332,
+     "new": 28.333333333333332,
+     "points": 0.0,
+     "interval": [
+      0.0,
+      0.0
+     ]
+    },
+    "simulated single": {
+     "n": 2400,
+     "cells": 7,
+     "live": 28.125,
+     "new": 28.125,
+     "points": 0.0,
+     "interval": [
+      0.0,
+      0.0
+     ]
+    },
+    "simulated binary": {
+     "n": 1200,
+     "cells": 7,
+     "live": 28.75,
+     "new": 28.75,
+     "points": 0.0,
+     "interval": [
+      0.0,
+      0.0
+     ]
+    },
+    "simulated, not lenses": {
+     "n": 10600,
+     "cells": 7,
+     "live": 0.6981132075471698,
+     "new": 0.6981132075471698,
+     "points": 0.0,
+     "interval": [
+      0.0,
+      0.0
+     ]
+    },
+    "real": {
+     "n": 4008,
+     "cells": 12,
+     "live": 0.998003992015968,
+     "new": 0.998003992015968,
+     "points": 0.0,
+     "interval": [
+      0.0,
+      0.0
+     ]
+    },
+    "real transients": {
+     "n": 241,
+     "cells": 8,
+     "live": 0.0,
+     "new": 0.0,
+     "points": 0.0,
+     "interval": [
+      0.0,
+      0.0
+     ]
+    },
+    "by kind": {
+     "real Delta-Scuti": 0.0,
+     "real Dwarf-Nova": 0.0,
+     "real EB": 1.52,
+     "real RRL": 0.0,
+     "real agn": 0.75,
+     "real other": 2.9,
+     "real static": 1.33,
+     "real transient": 0.0,
+     "sim AGN": 1.6,
+     "sim CART": 0.0,
+     "sim Cepheid": 1.0,
+     "sim Delta-Scuti": 0.6,
+     "sim Dwarf-Nova": 0.6,
+     "sim EB": 1.7,
+     "sim ILOT": 0.5,
+     "sim KN": 0.0,
+     "sim M-dwarf": 11.0,
+     "sim PISN": 1.0,
+     "sim RRL": 0.0,
+     "sim SLSN-I": 0.0,
+     "sim SNII": 0.0,
+     "sim SNIa": 0.0,
+     "sim SNIa-91bg": 0.0,
+     "sim SNIax": 0.0,
+     "sim SNIbc": 0.44,
+     "sim TDE": 0.0,
+     "sim uLens-Binary": 28.75,
+     "sim uLens-Single": 28.12
+    }
+   },
+   "live, fit without outburst": {
+    "simulated lenses": {
+     "n": 3600,
+     "cells": 7,
+     "live": 28.333333333333332,
+     "new": 39.333333333333336,
+     "points": 11.0,
+     "interval": [
+      0.8207070707070707,
+      14.87868457990776
+     ]
+    },
+    "simulated single": {
+     "n": 2400,
+     "cells": 7,
+     "live": 28.125,
+     "new": 40.666666666666664,
+     "points": 12.541666666666666,
+     "interval": [
+      0.7554945054945055,
+      16.977849137957932
+     ]
+    },
+    "simulated binary": {
+     "n": 1200,
+     "cells": 7,
+     "live": 28.75,
+     "new": 36.666666666666664,
+     "points": 7.916666666666667,
+     "interval": [
+      0.945179584120983,
+      10.680599649589656
+     ]
+    },
+    "simulated, not lenses": {
+     "n": 10600,
+     "cells": 7,
+     "live": 0.6981132075471698,
+     "new": 1.1603773584905661,
+     "points": 0.46226415094339623,
+     "interval": [
+      -0.24011433812289815,
+      0.6379594324098635
+     ]
+    },
+    "real": {
+     "n": 4008,
+     "cells": 12,
+     "live": 0.998003992015968,
+     "new": 0.998003992015968,
+     "points": 0.0,
+     "interval": [
+      -0.3568322288772779,
+      0.347750935077982
+     ]
+    },
+    "real transients": {
+     "n": 241,
+     "cells": 8,
+     "live": 0.0,
+     "new": 1.6597510373443984,
+     "points": 1.6597510373443984,
+     "interval": [
+      0.0,
+      2.2792564427545416
+     ]
+    },
+    "by kind": {
+     "real Delta-Scuti": 0.0,
+     "real Dwarf-Nova": 0.0,
+     "real EB": 1.52,
+     "real RRL": 1.82,
+     "real agn": 1.01,
+     "real other": 0.0,
+     "real static": 0.74,
+     "real transient": 1.66,
+     "sim AGN": 1.5,
+     "sim CART": 2.0,
+     "sim Cepheid": 0.67,
+     "sim Delta-Scuti": 0.0,
+     "sim Dwarf-Nova": 0.6,
+     "sim EB": 0.0,
+     "sim ILOT": 2.5,
+     "sim KN": 0.5,
+     "sim M-dwarf": 3.5,
+     "sim PISN": 3.0,
+     "sim RRL": 0.43,
+     "sim SLSN-I": 5.2,
+     "sim SNII": 0.33,
+     "sim SNIa": 1.5,
+     "sim SNIa-91bg": 3.0,
+     "sim SNIax": 0.33,
+     "sim SNIbc": 1.78,
+     "sim TDE": 0.0,
+     "sim uLens-Binary": 36.67,
+     "sim uLens-Single": 40.67
+    }
+   },
+   "live, full rule": {
+    "simulated lenses": {
+     "n": 3600,
+     "cells": 7,
+     "live": 28.333333333333332,
+     "new": 38.111111111111114,
+     "points": 9.777777777777779,
+     "interval": [
+      -1.3916969330104914,
+      15.913120567375886
+     ]
+    },
+    "simulated single": {
+     "n": 2400,
+     "cells": 7,
+     "live": 28.125,
+     "new": 39.5,
+     "points": 11.375,
+     "interval": [
+      -1.9980970504281637,
+      17.91767554479419
+     ]
+    },
+    "simulated binary": {
+     "n": 1200,
+     "cells": 7,
+     "live": 28.75,
+     "new": 35.333333333333336,
+     "points": 6.583333333333333,
+     "interval": [
+      -0.5384792626728108,
+      12.261904761904763
+     ]
+    },
+    "simulated, not lenses": {
+     "n": 10600,
+     "cells": 7,
+     "live": 0.6981132075471698,
+     "new": 3.9150943396226414,
+     "points": 3.2169811320754715,
+     "interval": [
+      0.9584664536741214,
+      3.9447429009976975
+     ]
+    },
+    "real": {
+     "n": 4008,
+     "cells": 12,
+     "live": 0.998003992015968,
+     "new": 0.998003992015968,
+     "points": 0.0,
+     "interval": [
+      -0.806484183646881,
+      0.303525366257366
+     ]
+    },
+    "real transients": {
+     "n": 241,
+     "cells": 8,
+     "live": 0.0,
+     "new": 2.4896265560165975,
+     "points": 2.4896265560165975,
+     "interval": [
+      0.0,
+      3.142329020332717
+     ]
+    },
+    "by kind": {
+     "real Delta-Scuti": 0.0,
+     "real Dwarf-Nova": 0.0,
+     "real EB": 0.76,
+     "real RRL": 1.82,
+     "real agn": 0.91,
+     "real other": 1.45,
+     "real static": 0.89,
+     "real transient": 2.49,
+     "sim AGN": 2.1,
+     "sim CART": 16.5,
+     "sim Cepheid": 1.0,
+     "sim Delta-Scuti": 0.0,
+     "sim Dwarf-Nova": 2.0,
+     "sim EB": 0.0,
+     "sim ILOT": 5.0,
+     "sim KN": 14.5,
+     "sim M-dwarf": 7.5,
+     "sim PISN": 8.5,
+     "sim RRL": 0.29,
+     "sim SLSN-I": 15.4,
+     "sim SNII": 1.33,
+     "sim SNIa": 3.92,
+     "sim SNIa-91bg": 7.33,
+     "sim SNIax": 10.33,
+     "sim SNIbc": 5.89,
+     "sim TDE": 2.71,
+     "sim uLens-Binary": 35.33,
+     "sim uLens-Single": 39.5
+    }
+   },
+   "retrained, no rule": {
+    "simulated lenses": {
+     "n": 3600,
+     "cells": 7,
+     "live": 28.333333333333332,
+     "new": 82.30555555555556,
+     "points": 53.97222222222222,
+     "interval": [
+      46.90176322418136,
+      64.25013835085778
+     ]
+    },
+    "simulated single": {
+     "n": 2400,
+     "cells": 7,
+     "live": 28.125,
+     "new": 82.29166666666667,
+     "points": 54.166666666666664,
+     "interval": [
+      47.12552742616034,
+      64.42671146577068
+     ]
+    },
+    "simulated binary": {
+     "n": 1200,
+     "cells": 7,
+     "live": 28.75,
+     "new": 82.33333333333333,
+     "points": 53.583333333333336,
+     "interval": [
+      46.29079508117797,
+      64.08450704225352
+     ]
+    },
+    "simulated, not lenses": {
+     "n": 10600,
+     "cells": 7,
+     "live": 0.6981132075471698,
+     "new": 1.3773584905660377,
+     "points": 0.6792452830188679,
+     "interval": [
+      0.2847682119205298,
+      2.4251436570494125
+     ]
+    },
+    "real": {
+     "n": 4008,
+     "cells": 12,
+     "live": 0.998003992015968,
+     "new": 0.998003992015968,
+     "points": 0.0,
+     "interval": [
+      -0.27399047624423106,
+      0.6083905065769505
+     ]
+    },
+    "real transients": {
+     "n": 241,
+     "cells": 8,
+     "live": 0.0,
+     "new": 3.7344398340248963,
+     "points": 3.7344398340248963,
+     "interval": [
+      1.4814814814814814,
+      10.526315789473685
+     ]
+    },
+    "by kind": {
+     "real Delta-Scuti": 0.0,
+     "real Dwarf-Nova": 0.0,
+     "real EB": 0.51,
+     "real RRL": 0.0,
+     "real agn": 1.17,
+     "real other": 0.0,
+     "real static": 0.52,
+     "real transient": 3.73,
+     "sim AGN": 4.2,
+     "sim CART": 1.0,
+     "sim Cepheid": 2.33,
+     "sim Delta-Scuti": 0.6,
+     "sim Dwarf-Nova": 0.4,
+     "sim EB": 1.2,
+     "sim ILOT": 4.0,
+     "sim KN": 0.0,
+     "sim M-dwarf": 1.0,
+     "sim PISN": 0.5,
+     "sim RRL": 0.0,
+     "sim SLSN-I": 2.0,
+     "sim SNII": 0.92,
+     "sim SNIa": 0.58,
+     "sim SNIa-91bg": 3.33,
+     "sim SNIax": 1.33,
+     "sim SNIbc": 2.56,
+     "sim TDE": 0.0,
+     "sim uLens-Binary": 82.33,
+     "sim uLens-Single": 82.29
+    }
+   },
+   "retrained, fit without outburst": {
+    "simulated lenses": {
+     "n": 3600,
+     "cells": 7,
+     "live": 28.333333333333332,
+     "new": 51.611111111111114,
+     "points": 23.27777777777778,
+     "interval": [
+      9.469696969696969,
+      27.19170607493634
+     ]
+    },
+    "simulated single": {
+     "n": 2400,
+     "cells": 7,
+     "live": 28.125,
+     "new": 52.75,
+     "points": 24.625,
+     "interval": [
+      8.78929349517585,
+      29.200283802299595
+     ]
+    },
+    "simulated binary": {
+     "n": 1200,
+     "cells": 7,
+     "live": 28.75,
+     "new": 49.333333333333336,
+     "points": 20.583333333333332,
+     "interval": [
+      10.964083175803403,
+      23.347465660980223
+     ]
+    },
+    "simulated, not lenses": {
+     "n": 10600,
+     "cells": 7,
+     "live": 0.6981132075471698,
+     "new": 4.39622641509434,
+     "points": 3.69811320754717,
+     "interval": [
+      2.934194283543823,
+      5.52
+     ]
+    },
+    "real": {
+     "n": 4008,
+     "cells": 12,
+     "live": 0.998003992015968,
+     "new": 0.998003992015968,
+     "points": 0.0,
+     "interval": [
+      -0.44248918303658924,
+      0.7110993647972402
+     ]
+    },
+    "real transients": {
+     "n": 241,
+     "cells": 8,
+     "live": 0.0,
+     "new": 6.224066390041494,
+     "points": 6.224066390041494,
+     "interval": [
+      4.0,
+      9.917355371900827
+     ]
+    },
+    "by kind": {
+     "real Delta-Scuti": 0.0,
+     "real Dwarf-Nova": 0.0,
+     "real EB": 0.76,
+     "real RRL": 0.0,
+     "real agn": 1.01,
+     "real other": 0.0,
+     "real static": 0.22,
+     "real transient": 6.22,
+     "sim AGN": 3.8,
+     "sim CART": 22.5,
+     "sim Cepheid": 2.33,
+     "sim Delta-Scuti": 0.0,
+     "sim Dwarf-Nova": 1.5,
+     "sim EB": 0.2,
+     "sim ILOT": 10.5,
+     "sim KN": 4.0,
+     "sim M-dwarf": 0.5,
+     "sim PISN": 4.0,
+     "sim RRL": 0.43,
+     "sim SLSN-I": 12.0,
+     "sim SNII": 2.17,
+     "sim SNIa": 6.75,
+     "sim SNIa-91bg": 12.0,
+     "sim SNIax": 8.67,
+     "sim SNIbc": 9.44,
+     "sim TDE": 0.57,
+     "sim uLens-Binary": 49.33,
+     "sim uLens-Single": 52.75
+    }
+   },
+   "retrained, full rule": {
+    "simulated lenses": {
+     "n": 3600,
+     "cells": 7,
+     "live": 28.333333333333332,
+     "new": 38.361111111111114,
+     "points": 10.027777777777779,
+     "interval": [
+      -1.3916969330104914,
+      16.09063441534256
+     ]
+    },
+    "simulated single": {
+     "n": 2400,
+     "cells": 7,
+     "live": 28.125,
+     "new": 39.708333333333336,
+     "points": 11.583333333333334,
+     "interval": [
+      -1.9980970504281637,
+      18.159806295399516
+     ]
+    },
+    "simulated binary": {
+     "n": 1200,
+     "cells": 7,
+     "live": 28.75,
+     "new": 35.666666666666664,
+     "points": 6.916666666666667,
+     "interval": [
+      -0.5384792626728108,
+      12.262493547554525
+     ]
+    },
+    "simulated, not lenses": {
+     "n": 10600,
+     "cells": 7,
+     "live": 0.6981132075471698,
+     "new": 4.377358490566038,
+     "points": 3.6792452830188678,
+     "interval": [
+      1.408,
+      4.449328246262739
+     ]
+    },
+    "real": {
+     "n": 4008,
+     "cells": 12,
+     "live": 0.998003992015968,
+     "new": 0.998003992015968,
+     "points": 0.0,
+     "interval": [
+      -0.6563643460458671,
+      0.4495576605017775
+     ]
+    },
+    "real transients": {
+     "n": 241,
+     "cells": 8,
+     "live": 0.0,
+     "new": 5.394190871369295,
+     "points": 5.394190871369295,
+     "interval": [
+      2.6666666666666665,
+      6.6115702479338845
+     ]
+    },
+    "by kind": {
+     "real Delta-Scuti": 0.0,
+     "real Dwarf-Nova": 0.0,
+     "real EB": 0.76,
+     "real RRL": 1.82,
+     "real agn": 0.75,
+     "real other": 0.0,
+     "real static": 0.67,
+     "real transient": 5.39,
+     "sim AGN": 3.5,
+     "sim CART": 16.5,
+     "sim Cepheid": 1.0,
+     "sim Delta-Scuti": 0.0,
+     "sim Dwarf-Nova": 2.1,
+     "sim EB": 0.0,
+     "sim ILOT": 6.5,
+     "sim KN": 16.0,
+     "sim M-dwarf": 4.0,
+     "sim PISN": 6.5,
+     "sim RRL": 0.29,
+     "sim SLSN-I": 14.4,
+     "sim SNII": 1.58,
+     "sim SNIa": 6.42,
+     "sim SNIa-91bg": 8.33,
+     "sim SNIax": 11.0,
+     "sim SNIbc": 7.11,
+     "sim TDE": 2.0,
+     "sim uLens-Binary": 35.67,
+     "sim uLens-Single": 39.71
+    }
+   }
+  },
+  "0.1%": {
+   "live, no rule": {
+    "simulated lenses": {
+     "n": 3600,
+     "cells": 7,
+     "live": 18.444444444444443,
+     "new": 18.444444444444443,
+     "points": 0.0,
+     "interval": [
+      0.0,
+      0.0
+     ]
+    },
+    "simulated single": {
+     "n": 2400,
+     "cells": 7,
+     "live": 18.583333333333332,
+     "new": 18.583333333333332,
+     "points": 0.0,
+     "interval": [
+      0.0,
+      0.0
+     ]
+    },
+    "simulated binary": {
+     "n": 1200,
+     "cells": 7,
+     "live": 18.166666666666668,
+     "new": 18.166666666666668,
+     "points": 0.0,
+     "interval": [
+      0.0,
+      0.0
+     ]
+    },
+    "simulated, not lenses": {
+     "n": 10600,
+     "cells": 7,
+     "live": 0.2641509433962264,
+     "new": 0.2641509433962264,
+     "points": 0.0,
+     "interval": [
+      0.0,
+      0.0
+     ]
+    },
+    "real": {
+     "n": 4008,
+     "cells": 12,
+     "live": 0.0998003992015968,
+     "new": 0.0998003992015968,
+     "points": 0.0,
+     "interval": [
+      0.0,
+      0.0
+     ]
+    },
+    "real transients": {
+     "n": 241,
+     "cells": 8,
+     "live": 0.0,
+     "new": 0.0,
+     "points": 0.0,
+     "interval": [
+      0.0,
+      0.0
+     ]
+    },
+    "by kind": {
+     "real Delta-Scuti": 0.0,
+     "real Dwarf-Nova": 0.0,
+     "real EB": 0.25,
+     "real RRL": 0.0,
+     "real agn": 0.05,
+     "real other": 1.45,
+     "real static": 0.07,
+     "real transient": 0.0,
+     "sim AGN": 0.4,
+     "sim CART": 0.0,
+     "sim Cepheid": 0.33,
+     "sim Delta-Scuti": 0.2,
+     "sim Dwarf-Nova": 0.4,
+     "sim EB": 0.6,
+     "sim ILOT": 0.5,
+     "sim KN": 0.0,
+     "sim M-dwarf": 5.0,
+     "sim PISN": 0.0,
+     "sim RRL": 0.0,
+     "sim SLSN-I": 0.0,
+     "sim SNII": 0.0,
+     "sim SNIa": 0.0,
+     "sim SNIa-91bg": 0.0,
+     "sim SNIax": 0.0,
+     "sim SNIbc": 0.11,
+     "sim TDE": 0.0,
+     "sim uLens-Binary": 18.17,
+     "sim uLens-Single": 18.58
+    }
+   },
+   "live, fit without outburst": {
+    "simulated lenses": {
+     "n": 3600,
+     "cells": 7,
+     "live": 18.444444444444443,
+     "new": 24.833333333333332,
+     "points": 6.388888888888889,
+     "interval": [
+      1.6684180813913654,
+      8.187147959408335
+     ]
+    },
+    "simulated single": {
+     "n": 2400,
+     "cells": 7,
+     "live": 18.583333333333332,
+     "new": 25.0,
+     "points": 6.416666666666667,
+     "interval": [
+      0.0,
+      8.474576271186441
+     ]
+    },
+    "simulated binary": {
+     "n": 1200,
+     "cells": 7,
+     "live": 18.166666666666668,
+     "new": 24.5,
+     "points": 6.333333333333333,
+     "interval": [
+      4.659498207885305,
+      8.130081300813009
+     ]
+    },
+    "simulated, not lenses": {
+     "n": 10600,
+     "cells": 7,
+     "live": 0.2641509433962264,
+     "new": 0.11320754716981132,
+     "points": -0.1509433962264151,
+     "interval": [
+      -0.2184837229626393,
+      0.03473943578847976
+     ]
+    },
+    "real": {
+     "n": 4008,
+     "cells": 12,
+     "live": 0.0998003992015968,
+     "new": 0.0998003992015968,
+     "points": 0.0,
+     "interval": [
+      -0.14663834742107987,
+      0.08064624581373961
+     ]
+    },
+    "real transients": {
+     "n": 241,
+     "cells": 8,
+     "live": 0.0,
+     "new": 0.0,
+     "points": 0.0,
+     "interval": [
+      0.0,
+      0.0
+     ]
+    },
+    "by kind": {
+     "real Delta-Scuti": 0.0,
+     "real Dwarf-Nova": 0.0,
+     "real EB": 0.25,
+     "real RRL": 0.0,
+     "real agn": 0.11,
+     "real other": 0.0,
+     "real static": 0.07,
+     "real transient": 0.0,
+     "sim AGN": 0.3,
+     "sim CART": 0.0,
+     "sim Cepheid": 0.33,
+     "sim Delta-Scuti": 0.0,
+     "sim Dwarf-Nova": 0.1,
+     "sim EB": 0.0,
+     "sim ILOT": 0.0,
+     "sim KN": 0.0,
+     "sim M-dwarf": 1.5,
+     "sim PISN": 0.0,
+     "sim RRL": 0.0,
+     "sim SLSN-I": 0.2,
+     "sim SNII": 0.08,
+     "sim SNIa": 0.0,
+     "sim SNIa-91bg": 0.0,
+     "sim SNIax": 0.0,
+     "sim SNIbc": 0.22,
+     "sim TDE": 0.0,
+     "sim uLens-Binary": 24.5,
+     "sim uLens-Single": 25.0
+    }
+   },
+   "live, full rule": {
+    "simulated lenses": {
+     "n": 3600,
+     "cells": 7,
+     "live": 18.444444444444443,
+     "new": 24.555555555555557,
+     "points": 6.111111111111111,
+     "interval": [
+      0.806637540793768,
+      10.720338983050848
+     ]
+    },
+    "simulated single": {
+     "n": 2400,
+     "cells": 7,
+     "live": 18.583333333333332,
+     "new": 25.5,
+     "points": 6.916666666666667,
+     "interval": [
+      0.0,
+      12.469733656174334
+     ]
+    },
+    "simulated binary": {
+     "n": 1200,
+     "cells": 7,
+     "live": 18.166666666666668,
+     "new": 22.666666666666668,
+     "points": 4.5,
+     "interval": [
+      1.622788459833136,
+      7.619047619047619
+     ]
+    },
+    "simulated, not lenses": {
+     "n": 10600,
+     "cells": 7,
+     "live": 0.2641509433962264,
+     "new": 0.2169811320754717,
+     "points": -0.04716981132075472,
+     "interval": [
+      -0.1029512697323267,
+      0.1388888888888889
+     ]
+    },
+    "real": {
+     "n": 4008,
+     "cells": 12,
+     "live": 0.0998003992015968,
+     "new": 0.0998003992015968,
+     "points": 0.0,
+     "interval": [
+      -0.10363772624586866,
+      0.136075374708405
+     ]
+    },
+    "real transients": {
+     "n": 241,
+     "cells": 8,
+     "live": 0.0,
+     "new": 0.0,
+     "points": 0.0,
+     "interval": [
+      0.0,
+      0.0
+     ]
+    },
+    "by kind": {
+     "real Delta-Scuti": 0.0,
+     "real Dwarf-Nova": 0.0,
+     "real EB": 0.25,
+     "real RRL": 1.82,
+     "real agn": 0.0,
+     "real other": 0.0,
+     "real static": 0.15,
+     "real transient": 0.0,
+     "sim AGN": 0.3,
+     "sim CART": 0.5,
+     "sim Cepheid": 0.33,
+     "sim Delta-Scuti": 0.0,
+     "sim Dwarf-Nova": 0.2,
+     "sim EB": 0.0,
+     "sim ILOT": 0.0,
+     "sim KN": 0.0,
+     "sim M-dwarf": 2.0,
+     "sim PISN": 0.5,
+     "sim RRL": 0.14,
+     "sim SLSN-I": 1.0,
+     "sim SNII": 0.08,
+     "sim SNIa": 0.0,
+     "sim SNIa-91bg": 0.33,
+     "sim SNIax": 0.0,
+     "sim SNIbc": 0.33,
+     "sim TDE": 0.0,
+     "sim uLens-Binary": 22.67,
+     "sim uLens-Single": 25.5
+    }
+   },
+   "retrained, no rule": {
+    "simulated lenses": {
+     "n": 3600,
+     "cells": 7,
+     "live": 18.444444444444443,
+     "new": 63.30555555555556,
+     "points": 44.861111111111114,
+     "interval": [
+      39.130434782608695,
+      53.791257805530776
+     ]
+    },
+    "simulated single": {
+     "n": 2400,
+     "cells": 7,
+     "live": 18.583333333333332,
+     "new": 63.583333333333336,
+     "points": 45.0,
+     "interval": [
+      39.30003645643456,
+      54.05569007263922
+     ]
+    },
+    "simulated binary": {
+     "n": 1200,
+     "cells": 7,
+     "live": 18.166666666666668,
+     "new": 62.75,
+     "points": 44.583333333333336,
+     "interval": [
+      38.52272727272727,
+      53.548704724778545
+     ]
+    },
+    "simulated, not lenses": {
+     "n": 10600,
+     "cells": 7,
+     "live": 0.2641509433962264,
+     "new": 0.07547169811320754,
+     "points": -0.18867924528301888,
+     "interval": [
+      -0.28579205225911813,
+      0.032035004127227325
+     ]
+    },
+    "real": {
+     "n": 4008,
+     "cells": 12,
+     "live": 0.0998003992015968,
+     "new": 0.0998003992015968,
+     "points": 0.0,
+     "interval": [
+      -0.15601233424336974,
+      0.03879013581082037
+     ]
+    },
+    "real transients": {
+     "n": 241,
+     "cells": 8,
+     "live": 0.0,
+     "new": 0.4149377593360996,
+     "points": 0.4149377593360996,
+     "interval": [
+      0.0,
+      0.5698141106886354
+     ]
+    },
+    "by kind": {
+     "real Delta-Scuti": 0.0,
+     "real Dwarf-Nova": 0.0,
+     "real EB": 0.25,
+     "real RRL": 0.0,
+     "real agn": 0.05,
+     "real other": 0.0,
+     "real static": 0.07,
+     "real transient": 0.41,
+     "sim AGN": 0.1,
+     "sim CART": 0.0,
+     "sim Cepheid": 0.67,
+     "sim Delta-Scuti": 0.0,
+     "sim Dwarf-Nova": 0.1,
+     "sim EB": 0.1,
+     "sim ILOT": 0.0,
+     "sim KN": 0.0,
+     "sim M-dwarf": 0.5,
+     "sim PISN": 0.0,
+     "sim RRL": 0.0,
+     "sim SLSN-I": 0.0,
+     "sim SNII": 0.0,
+     "sim SNIa": 0.0,
+     "sim SNIa-91bg": 0.0,
+     "sim SNIax": 0.0,
+     "sim SNIbc": 0.22,
+     "sim TDE": 0.0,
+     "sim uLens-Binary": 62.75,
+     "sim uLens-Single": 63.58
+    }
+   },
+   "retrained, fit without outburst": {
+    "simulated lenses": {
+     "n": 3600,
+     "cells": 7,
+     "live": 18.444444444444443,
+     "new": 48.666666666666664,
+     "points": 30.22222222222222,
+     "interval": [
+      18.330984781383364,
+      35.095477386934675
+     ]
+    },
+    "simulated single": {
+     "n": 2400,
+     "cells": 7,
+     "live": 18.583333333333332,
+     "new": 49.708333333333336,
+     "points": 31.125,
+     "interval": [
+      17.0313986679353,
+      36.92949139312271
+     ]
+    },
+    "simulated binary": {
+     "n": 1200,
+     "cells": 7,
+     "live": 18.166666666666668,
+     "new": 46.583333333333336,
+     "points": 28.416666666666668,
+     "interval": [
+      20.39660056657224,
+      31.45419602818706
+     ]
+    },
+    "simulated, not lenses": {
+     "n": 10600,
+     "cells": 7,
+     "live": 0.2641509433962264,
+     "new": 0.16981132075471697,
+     "points": -0.09433962264150944,
+     "interval": [
+      -0.22340841146894957,
+      0.3304524656837824
+     ]
+    },
+    "real": {
+     "n": 4008,
+     "cells": 12,
+     "live": 0.0998003992015968,
+     "new": 0.0998003992015968,
+     "points": 0.0,
+     "interval": [
+      -0.15601233424336974,
+      0.03879013581082037
+     ]
+    },
+    "real transients": {
+     "n": 241,
+     "cells": 8,
+     "live": 0.0,
+     "new": 0.8298755186721992,
+     "points": 0.8298755186721992,
+     "interval": [
+      0.0,
+      1.1396282213772708
+     ]
+    },
+    "by kind": {
+     "real Delta-Scuti": 0.0,
+     "real Dwarf-Nova": 0.0,
+     "real EB": 0.25,
+     "real RRL": 0.0,
+     "real agn": 0.05,
+     "real other": 0.0,
+     "real static": 0.0,
+     "real transient": 0.83,
+     "sim AGN": 0.5,
+     "sim CART": 0.5,
+     "sim Cepheid": 0.33,
+     "sim Delta-Scuti": 0.0,
+     "sim Dwarf-Nova": 0.1,
+     "sim EB": 0.0,
+     "sim ILOT": 1.5,
+     "sim KN": 0.0,
+     "sim M-dwarf": 0.0,
+     "sim PISN": 0.0,
+     "sim RRL": 0.0,
+     "sim SLSN-I": 0.2,
+     "sim SNII": 0.08,
+     "sim SNIa": 0.0,
+     "sim SNIa-91bg": 0.67,
+     "sim SNIax": 0.0,
+     "sim SNIbc": 0.33,
+     "sim TDE": 0.0,
+     "sim uLens-Binary": 46.58,
+     "sim uLens-Single": 49.71
+    }
+   },
+   "retrained, full rule": {
+    "simulated lenses": {
+     "n": 3600,
+     "cells": 7,
+     "live": 18.444444444444443,
+     "new": 38.30555555555556,
+     "points": 19.86111111111111,
+     "interval": [
+      9.477413640389726,
+      26.95035460992908
+     ]
+    },
+    "simulated single": {
+     "n": 2400,
+     "cells": 7,
+     "live": 18.583333333333332,
+     "new": 39.666666666666664,
+     "points": 21.083333333333332,
+     "interval": [
+      8.263305322128852,
+      28.958990536277604
+     ]
+    },
+    "simulated binary": {
+     "n": 1200,
+     "cells": 7,
+     "live": 18.166666666666668,
+     "new": 35.583333333333336,
+     "points": 17.416666666666668,
+     "interval": [
+      11.64874551971326,
+      23.21589882565492
+     ]
+    },
+    "simulated, not lenses": {
+     "n": 10600,
+     "cells": 7,
+     "live": 0.2641509433962264,
+     "new": 0.9811320754716981,
+     "points": 0.7169811320754716,
+     "interval": [
+      0.5391040242976461,
+      1.5662239600702552
+     ]
+    },
+    "real": {
+     "n": 4008,
+     "cells": 12,
+     "live": 0.0998003992015968,
+     "new": 0.0998003992015968,
+     "points": 0.0,
+     "interval": [
+      -0.14054375857600018,
+      0.17468396056867982
+     ]
+    },
+    "real transients": {
+     "n": 241,
+     "cells": 8,
+     "live": 0.0,
+     "new": 0.4149377593360996,
+     "points": 0.4149377593360996,
+     "interval": [
+      0.0,
+      2.5974025974025974
+     ]
+    },
+    "by kind": {
+     "real Delta-Scuti": 0.0,
+     "real Dwarf-Nova": 0.0,
+     "real EB": 0.25,
+     "real RRL": 0.0,
+     "real agn": 0.05,
+     "real other": 0.0,
+     "real static": 0.07,
+     "real transient": 0.41,
+     "sim AGN": 0.7,
+     "sim CART": 5.0,
+     "sim Cepheid": 1.0,
+     "sim Delta-Scuti": 0.0,
+     "sim Dwarf-Nova": 0.3,
+     "sim EB": 0.0,
+     "sim ILOT": 2.0,
+     "sim KN": 0.5,
+     "sim M-dwarf": 0.5,
+     "sim PISN": 1.0,
+     "sim RRL": 0.29,
+     "sim SLSN-I": 3.4,
+     "sim SNII": 0.5,
+     "sim SNIa": 0.75,
+     "sim SNIa-91bg": 3.33,
+     "sim SNIax": 2.33,
+     "sim SNIbc": 2.33,
+     "sim TDE": 0.14,
+     "sim uLens-Binary": 35.58,
+     "sim uLens-Single": 39.67
+    }
+   }
+  }
+ },
+ "worth_a_sealed_test": {
+  "more simulated lenses": false,
+  "simulated others not more often": false,
+  "real transients not more often": false
+ }
+}

@@ -716,6 +716,7 @@ def test_breaker12_all_regressions(tmp_path):
     assert [r["dia_object_id"] for r in by_obs] == ["171300002", "171300001"]
     known_ant = st.get_known_antares_loci()
     assert "ANT2026dense" in known_ant and "ANT2026xyz" in known_ant
+    assert "ANT2026other" not in known_ant and known_ant.get("ANT2026other") is None
     known_fink = st.get_known_fink_objects()
     assert "171300002" not in known_fink  # ANTARES-only row still eligible for Fink forced-phot/TNS enrichment!
     st.close()

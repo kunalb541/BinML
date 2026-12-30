@@ -1,6 +1,6 @@
 # Contributing to BinML
 
-This repository hosts the BinML light-curve classifiers and [Bramhaand](https://www.bramhaand.com/), which serves live Rubin alerts and synthetic Roman replay. Contributions can cover survey loaders, documentation, tests, models and the broker.
+This repository hosts the BinML light-curve classifiers and [Bramhaand](https://www.bramhaand.com/), which serves live Rubin alerts, a [Roman commissioning archive](docs/roman_archive.md) and a separate synthetic Roman replay. The [documentation index](docs/README.md) maps each data source to its guide. Contributions can cover survey loaders, documentation, tests, models and the broker.
 
 By participating you agree that your contributions will be released under the project's
 [MIT License](LICENSE). Please be respectful and constructive in all discussions.
@@ -11,7 +11,7 @@ By participating you agree that your contributions will be released under the pr
 - **`broker/`** runs the [Bramhaand dashboard and API](docs/broker.md), SQLite storage, ONNX scoring and an independent ingestion worker. See the [release guide](docs/releasing.md) for version checks. When changing the Rubin dashboard, run `node --test tests/test_rubin_cutouts.cjs` alongside the Python tests.
 - **`pipeline/`**, **`pipeline/v2/`** and **`pipeline/lsst/`** contain the original research pipeline, the ten-class Roman v2.2 pipeline and the Rubin models.
 - **`deploy/`** & **`scripts/`** — 2-stage Auto-ONNX Dockerfile, Nginx/Caddy configs, AWS Lightsail/Spot launchers, local SSD trainer (`scripts/train_v2_local_ssd.py`), and shard verification scripts.
-- **`validation/`** & **`paper/`** — frozen manuscript artifacts and fail-closed paper build. **Do not modify `paper/` or `binml/weights/`** while `ASCOM-D-26-00349` is under review!
+- **`validation/`** & **`paper/`** — frozen manuscript artifacts and fail-closed paper build. **Keep `paper/`, `validation/` and `binml/weights/` unchanged** while `ASCOM-D-26-00349` is under review!
 
 Supporting directories: `docs/`, `paper/`, `examples/`, `tests/`, `data/`, `results/`.
 
@@ -21,13 +21,18 @@ scale, it goes in `pipeline/`.
 
 ## Development setup
 
+Maintainers who already share a checkout should follow the
+[worktree and handoff guide](docs/agent_handoff.md) before starting a second task.
+The setup below is for a fresh checkout.
+
 BinML CI tests Python **3.10** and **3.11** (full suite) plus **3.12** and **3.14** (preflight). We recommend a fresh virtual environment.
 
 ```bash
 git clone https://github.com/kunalb541/BinML.git
 cd BinML
 python -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev,broker,onnx]"   # full test, broker, ONNX & packaging suite
+python -m pip install -e ".[dev,broker,onnx]"
+python -m pip install "onnx>=1.16,<2"   # exporter used by CI
 ```
 
 The `[all]` extra pulls in `matplotlib`, `h5py`, `scipy`, `scikit-learn`, and
@@ -41,7 +46,10 @@ The test suite lives in `tests/` and runs with `pytest`:
 
 ```bash
 python -m pytest tests/ -q
+node --test tests/test_rubin_cutouts.cjs
 ```
+
+The second command exercises the dashboard. The full paper rebuild needs a TeX installation. The network-dependent RMDC26 notebook runs only with `BINML_NETWORK_TESTS=1` and the Roman data dependencies.
 
 The suite covers the public API and CLI, numerical/input invariants, artifact integrity,
 deterministic reducers, and clean-build behaviour. Some clean-archive integration tests are marked
@@ -64,8 +72,8 @@ wheel and source distribution (`twine check --strict`) on Python 3.11.
 
 ## Reporting issues
 
-Please open issues at https://github.com/kunalb541/BinML/issues. A good bug report
-includes:
+For sensitive reports follow the [security policy](SECURITY.md). Use the
+[issue tracker](https://github.com/kunalb541/BinML/issues) for ordinary bugs. Include the following details.
 
 - What you expected to happen and what actually happened.
 - A minimal, self-contained example that reproduces the problem (ideally a short snippet
@@ -80,7 +88,7 @@ For feature requests, describe the use case and, where relevant, which part of t
 1. Fork the repository and create a branch from `main`. Keep the archived paper and weights unchanged.
 2. Make your change, keeping it scoped to a single concern.
 3. Add or update tests and documentation as needed.
-4. Run `python -m pytest tests/ -q` and confirm it passes.
+4. Run the Python suite and the dashboard tests for web changes. Record failures and skipped checks.
 5. Open a pull request with a clear description of the change and its motivation. Link any
    related issue.
 

@@ -576,6 +576,7 @@ def test_queue_pressure_limits_only_historical_import(monkeypatch):
     try:
         store.set_state(lsst_sync.CURSOR, dict(mjd_hi=61200, mjd_lo=61186, offset=10, done=False))
         monkeypatch.setattr(store, "pending_enrichment_count", lambda: 200)
+        monkeypatch.setattr(lsst_sync, "SCAN_SECONDS", 0)  # Look at one page.
         pages = MagicMock(side_effect=[{"scored": 3, "errors": 0},
                                       {"scored": 5, "by_tag": {"rubin_all": 5}, "next_offset": 17, "errors": 0}])
         monkeypatch.setattr(lsst_sync, "poll_live_antares_lsst", pages)
