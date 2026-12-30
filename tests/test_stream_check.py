@@ -231,8 +231,10 @@ def test_a_sync_cycle_checks_a_finished_night(store, monkeypatch):
     monkeypatch.setattr(sync, "enrich_batch_sync", lambda *_a, **_k: nothing)
     monkeypatch.setattr(sync, "retry_one", lambda *_a, **_k: None)
     store.set_state(sync.CURSOR, dict(mjd_lo=sync.MIN_MJD, mjd_hi=NIGHT, offset=0, done=True))
+    monkeypatch.setattr(sync, "sync_solar_system", lambda *_a: 7)
     cycle = sync.sync_once(store, SimpleNamespace(), None, Event(), 0)
     assert _numbers(cycle["stream_check"]) == (30, 29, 1, 0) and cycle["errors"] == 0 and _queue(store) == {"ANT0"}
+    assert cycle["solar_system"] == 7
 
 
 def test_lasting_loss_is_reported_and_not_read_forever(store, monkeypatch):
@@ -483,6 +485,7 @@ def test_a_known_object_with_a_newer_ztf_alert_is_not_counted_as_new(store, monk
     alerts = [sparse._alert(row) for row in _points(301)]
     monkeypatch.setattr(ant, "fetch_antares_lsst_loci", lambda *_a, **_k: [locus])
     monkeypatch.setattr(ant, "fetch_antares_locus_alerts_and_cats", lambda *_a, **_k: (alerts, []))
+    monkeypatch.setattr(sparse, "fetch_sparse_histories", lambda *_a: {})  # Fink has nothing, so ANTARES is asked.
     monkeypatch.setattr(store, "upsert_alert", lambda **_k: None)
     scorer, known = SimpleNamespace(is_v2=True, score_one=lambda _tok: {}), {}
     monkeypatch.setattr(store, "get_known_antares_loci", lambda: known)

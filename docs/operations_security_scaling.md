@@ -1,6 +1,6 @@
 # Operations, Security, Cost Ledger & Scaling Guide (`Bramhaand` · Rubin/LSST + Roman)
 
-The [Bramhaand dashboard](https://www.bramhaand.com) serves live Rubin alerts and a [Roman commissioning archive](roman_archive.md). The separate replay API serves 120 synthetic events. This runbook describes **broker v2.47.6 and dashboard v5.22.0 on 27 December 2026**. See the [streaming plan](../unified_streaming_plan.md) for the incident record, image validation and release history.
+The [Bramhaand dashboard](https://www.bramhaand.com) serves live Rubin alerts and a [Roman commissioning archive](roman_archive.md). The separate replay API serves 120 synthetic events. This runbook describes **broker v2.48.0 and dashboard v5.23.0, prepared on 30 December 2026**. See the [streaming plan](../unified_streaming_plan.md) for the incident record, image validation and release history.
 
 ## What the counters answer
 
@@ -31,7 +31,7 @@ df -h /srv/roman-binml/data
 
 | Signal | Interpretation and action |
 |---|---|
-| Release | Compare `broker_version` in health, readiness and status responses with `info.version` in `/openapi.json`. Expect `2.47.6` and image `roman-binml:v2.47.6` on both containers. |
+| Release | Compare `broker_version` in health, readiness and status responses with `info.version` in `/openapi.json`. Expect `2.48.0` and image `roman-binml:v2.48.0` on both containers. Until the rollout they report `2.47.6`. |
 | `/ready` and `online` | Readiness covers the web app and Roman database. Rubin `online` indicates that the scorer loaded. Check `load_error` and the shared model mount if it is false. |
 | `alerts.last_poll_utc` | The dashboard uses this timestamp for the last Rubin check. A recent poll can occur while a scheduled cycle is still running. |
 | `alerts.last_sync_cycle` | Compare `finished_utc`, `elapsed_seconds` and `errors` across cycles. The worker touches `/tmp/binml-lsst-cycle` after a completed cycle, even if a source failed. The worker health check allows 10 minutes for startup and checks for a completion within 15 minutes. For stale cycles inspect `docker logs --since 15m --tail 100 roman-binml-ingestor`. |
@@ -69,7 +69,7 @@ No Rubin object is left out. Objects with fewer than four usable points are stor
 
 Recent and historical scans alternate in pages of up to 60 objects. After the first page a cycle keeps reading for `BINML_LSST_SCAN_SECONDS` (default 180, 0 means one page per cycle). It stops early when a search fails or when more objects of a page fail than succeed. With v9.1 enabled and at least 100 eligible records pending, a page is limited to 2–10 objects and refinement runs between pages. Lower the setting if the host runs out of burst credit.
 
-Scans pause at `BINML_LSST_MAX_OBJECTS` stored objects (0 means no limit) and when less than 5 GB of disk is free, while the fast polls continue. `last_sync_cycle.scan_paused` in `/api/v1/lsst/status` then names the reason. Check it before investigating a stalled scan. A completed interval can still have unresolved IDs. They stay in the recovery queue.
+Scans pause at `BINML_LSST_MAX_OBJECTS` stored objects (500,000 in the Lightsail manifest, 250,000 if unset, 0 means no limit) and when less than 5 GB of disk is free, while the fast polls continue. `last_sync_cycle.scan_paused` in `/api/v1/lsst/status` then names the reason. Check it before investigating a stalled scan. A completed interval can still have unresolved IDs. They stay in the recovery queue.
 
 ANTARES lets a query page to its first 9,950 results. The scans halve a time interval until it fits. All alerts of one exposure share one time, so a crowded exposure is divided by right ascension instead. An object observed again leaves the interval, and the rows behind it move up past the saved position. An interval of several pages is therefore read again, up to three times, until nothing new turns up.
 
@@ -85,7 +85,11 @@ A search that fails three times while ANTARES answers others is read in halves. 
 
 Every edit of `broker/lsst_api.py` discards all prepared replays, because `replay_cache.scorer_key` includes the file. Put status and ingestion code elsewhere.
 
-Two kinds of alerts are still not stored: Solar System objects, and objects whose points all carry an artifact flag.
+An object whose points all carry an artifact flag (saturated, trailed or off the image) is stored as `Flat` with `n_valid_obs` 0. Its points are kept under `flagged` in the light curve, apart from the usable ones, so no model reads them. The first usable point replaces the entry, and flagged points never replace usable ones. This applies to light curves from ANTARES. The reader of Fink's light curves (`pipeline/lsst/features_lsst_v2.py`) drops trailed and off-image points but keeps saturated ones, so there the models do read them.
+
+Solar System objects have a table of their own, `lsst_solar_system`, and are not classified. ANTARES files an alert by its position, so one asteroid is spread over many of its records. The worker therefore takes only the Solar System IDs of each night from ANTARES, newest night first, and reads the whole light curve of each object from Fink, up to 20 objects per request. A step aims for about 40 seconds of each cycle: the first half for ANTARES and the remaining time for Fink. Before each request the network timeouts are set from the time that is left. They apply to connecting and to waiting separately, so a request that is under way can end later. After a failure ANTARES or Fink is left alone for ten minutes, while the other one is still used. An object is read again when a later night lists it. An object that Fink does not return stays in the queue and is asked for again, at least weekly. These objects do not count towards `BINML_LSST_MAX_OBJECTS`, but the 5 GB disk limit applies. Points are merged by their detection ID, so an old or incomplete answer never removes a stored point. Fink refuses a whole request if it does not know one of the names. Such an object is found by halving and then asked for alone, in turn with the others, so neither kind waits for the other.
+
+`alerts.backfill_audit.solar_system` in `/api/v1/lsst/status` holds the number of stored objects and alerts, the objects still waiting, `behind` (the newest listed detection is still missing after three tries, which can also be that of a star at the same position), `unreadable` (values in the lists that could not be read, and searches that always fail), the nights listed so far, and `fink_alerts`, Fink's own total. The stored number should reach Fink's once `waiting` is 0. `/api/v1/lsst/solar-system` lists the objects, and `/api/v1/lsst/solar-system/{ss_object_id}` with `/lightcurve`, `/photometry.csv` and `/cutout` returns one of them. In the dashboard they are the entry "Solar System" of the class menu.
 
 The counts in `/api/v1/lsst/status` read every stored object. When that takes longer than half a second, visits within the next 30 seconds share the result.
 
@@ -95,7 +99,7 @@ A previous connection leak exhausted file descriptors and filled the disk with r
 
 Version 2.43.2 adds a nullable `base_score_json` column to `lsst_alerts`. Start the web process first so it can complete this additive migration before the worker opens the database. Preserve the column and database when rolling back. Older software ignores this column and cannot keep the base scores current. Recheck any records written by an older worker before resuming refinement. Avoid bulk rescoring the live database from rounded curves. Keep the original scoring metadata and a verified backup.
 
-The host runs Docker directly. [Lightsail Compose settings](../deploy/lightsail-streaming.yml) describe the deployed layout. Both containers use `roman-binml:v2.47.6` and the existing `/srv/roman-binml/data:/data` mount. The generic Compose file uses a different volume.
+The host runs Docker directly. [Lightsail Compose settings](../deploy/lightsail-streaming.yml) describe the deployed layout. Both containers use `roman-binml:v2.48.0` and the existing `/srv/roman-binml/data:/data` mount. The generic Compose file uses a different volume.
 
 1. Verify the database backups and record the active image, mount and worker scan positions. Stop the worker before the web app. Preserve the data mount.
 2. Recreate the web app with the selected image, the original admin environment file, polling disabled and port `127.0.0.1:8080`. For rollback use the prior image and its matching configuration. Check readiness and the Rubin model.

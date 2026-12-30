@@ -2121,3 +2121,78 @@ test('the night check names exact numbers and says all only when every object is
   assert.equal(text({ stored: 3099, missing: 1, unreadable: 1 }), ` · 28 Dec night: 1 of ${(3100).toLocaleString()} objects missing, 1 unreadable`);
   for (const none of [undefined, {}, { nights: [] }, { nights: [{ night: '2026-12-28', listed: 0 }] }]) assert.equal(ctx.rubinNightCheck(none), '');
 });
+
+const asteroid = '21163611744579928';  // The letters K01X31X
+const solarRow = { ss_object_id: asteroid, name: '2001 XX31', ra_deg: 10, dec_deg: -5, first_mjd: 61300, latest_mjd: 61380,
+  n_points: 2, updated_at: '2026-12-29T08:00:00Z' };
+
+test('a Solar System ID goes to its own endpoints and no other Rubin ID does', async () => {
+  const { ctx, requests, img } = fixture();
+  assert.ok([asteroid, '20892062319851866', '4848469374965657904'].every(ctx.solarSystemId));  // The last one is CI95O010.
+  assert.ok(![oid, '171777777777777777', '123', 'ANT2026abc', '', null, undefined].some(ctx.solarSystemId));
+  await ctx.loadLsstStamp(img, 'science', asteroid, {}, point);
+  assert.equal(requests[0], `/api/v1/lsst/solar-system/${asteroid}/cutout?kind=science&dia_source_id=${point.dsid}`);
+});
+
+test('the Solar System entry lists stored objects without a class score or a Flat label', async () => {
+  const { ctx } = fixture();
+  ctx.URLSearchParams = URLSearchParams;
+  const lsst = vm.runInNewContext('state.lsst', ctx);
+  const calls = [], hidden = {}, queue = { innerHTML: '', querySelectorAll: () => [] };
+  const button = id => ({ classList: { toggle: (_name, on) => { hidden[id] = on; } } });
+  const fields = { lsstTableBody: queue, btnLsstExportCsv: button('csv'), btnLsstAtomFeed: button('atom') };
+  ctx.document.getElementById = id => fields[id] || null;
+  ctx.updateRubinFilters = ctx.selectLsstObject = () => {};
+  ctx.apiJson = async url => { calls.push(url); return { total: 9, count: 1, objects: [solarRow] }; };
+  Object.assign(lsst, { classFilter: 'Solar System', sort: 'n_alerts', limit: 200, search: 'xx31' });
+  await ctx.refreshLsstAlerts({ skipAutoSelect: true });
+  assert.deepEqual(calls, ['/api/v1/lsst/solar-system?sort=n_points&limit=200&search=xx31']);
+  assert.match(queue.innerHTML, /data-loid="21163611744579928"[\s\S]*Solar System[\s\S]*2001 XX31[\s\S]*2 alerts/);
+  assert.doesNotMatch(queue.innerHTML, /%|Flat|New observations|undefined|NaN/);
+  assert.deepEqual([lsst.total, hidden.csv, hidden.atom], [9, true, true]);
+});
+
+function detailFixture() {
+  const { ctx, requests } = fixture();
+  const lsst = vm.runInNewContext('state.lsst', ctx), fields = {}, text = {}, drawn = [], called = [];
+  ctx.document.getElementById = id => fields[id] ??= { innerHTML: '', style: {}, classList: {
+    toggle(name, on) { fields[id][name] = on; }, add(name) { fields[id][name] = true; }, remove(name) { fields[id][name] = false; } } };
+  ctx.setText = (id, value) => { text[id] = value; };
+  ctx.renderLsstCutout = ctx.clearLsstVisitReview = ctx.resetLsstEpochCutout = ctx.renderRubinOpinion = () => {};
+  ctx.renderLsstKnownCatalogs = () => called.push('catalogs');
+  ctx.renderLsstLocalTns = () => called.push('tns');
+  ctx.renderLsstActiveGraph = () => {};
+  ctx.drawRubinPhotometry = (_item, data) => drawn.push(data);
+  ctx.apiJson = async url => { called.push(url); throw Error('offline'); };
+  const show = async (item, phot) => {
+    Object.assign(lsst, { currentItem: item, currentPhot: phot, selectedOid: item.dia_object_id, antaresCache: {} });
+    ctx.renderLsstInspector(item, phot);
+    await ctx.renderLsstAntaresGraph(item);
+  };
+  return { ctx, lsst, fields, text, drawn, called, show, requests };
+}
+
+test('a Solar System object shows its stored light curve, no score and no catalog of fixed positions', async () => {
+  const { ctx, fields, text, drawn, called, show } = detailFixture();
+  const item = ctx.solarItem(solarRow);
+  await show(item, { mjd: [61300, 61380], band: ['r', 'g'], flux_fluxcal: [100, null], flux_err_fluxcal: [1, 1],
+    detected: [true, true], dia_source_id: ['11', '12'], flagged: [false, true] });
+  assert.equal(text.lsstVerdictHeadline, 'Solar System · 2001 XX31');
+  assert.match(text.lsstVerdictDetail, /does not classify/);
+  assert.deepEqual([fields.lsstPredictionSection.hidden, fields.lsstProbCurveSection.hidden, fields.lsstXmatchGrid.hidden], [true, true, true]);
+  assert.equal(fields.btnLsstPhotCsv.href, `/api/v1/lsst/solar-system/${asteroid}/photometry.csv`);
+  assert.deepEqual(called, []);
+  assert.deepEqual([drawn.length, drawn[0].dia_source_id.join()], [1, '11']);
+  assert.match(ctx.rubinReportScore(item), /^Solar System/);
+});
+
+test('an object with only flagged points is Flat, says why and shows those points', async () => {
+  const { fields, text, drawn, called, show } = detailFixture();
+  const item = { dia_object_id: oid, top_class: 'Flat', n_valid_obs: 0, n_dia_sources: 2, probabilities: { Flat: .99, Active: .01 } };
+  const flagged = { mjd: [61300, 61301], band: ['r', 'r'], flux_fluxcal: [900, 950], flux_err_fluxcal: [3, 3], detected: [true, true], dia_source_id: ['11', '12'] };
+  await show(item, { mjd: [], band: [], flux_fluxcal: [], flux_err_fluxcal: [], detected: [], flagged });
+  assert.equal(text.lsstVerdictHeadline, 'Flat · no usable measurement');
+  assert.match(text.lsstVerdictDetail, /saturated, trailed or off the image \(2\)/);
+  assert.equal(drawn[0].dia_source_id.join(), '11,12');
+  assert.deepEqual([called.join(), fields.lsstXmatchGrid.hidden], ['catalogs,tns', false]);
+});

@@ -11,6 +11,7 @@ from .ingest.fink_lsst import DEFAULT_FINK_LSST_TAGS, poll_live_fink_lsst
 from .lsst_coverage import RECENT_KEY, record_backfill_page
 from .lsst_enrichment import enrich_batch_sync
 from .lsst_recovery import retry_one
+from .solar_system import sync_solar_system
 from .stream_check import check_stream, next_gap
 
 LOG = logging.getLogger(__name__)
@@ -259,6 +260,12 @@ def sync_once(store, scorer, matcher, stop, cap):
     except Exception:
         stats["errors"] += 1
         LOG.exception("Rubin stream check failed")
+    try:
+        if not _disk_full(store):
+            stats["solar_system"] = sync_solar_system(store, stop)
+    except Exception:
+        stats["errors"] += 1
+        LOG.exception("Solar System step failed")
     if not stop.is_set():
         if getattr(scorer, "v91_physics_fusion", None):
             stats["pending_after"] = store.pending_enrichment_count()

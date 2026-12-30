@@ -99,6 +99,7 @@ def _setup(db, monkeypatch, done=True):
     monkeypatch.setattr(sync, "SCAN_SECONDS", 0)  # One page per cycle, so that each step can be checked.
     # The night check asks ANTARES. tests/test_stream_check.py covers it without the network.
     monkeypatch.setattr(sync, "check_stream", lambda *_a, **_k: None)
+    monkeypatch.setattr(sync, "sync_solar_system", lambda *_a: None)  # tests/test_solar_system.py
     db.set_state(sync.CURSOR, dict(mjd_lo=60980, mjd_hi=60994, offset=70, done=done))
     db.set_state("antares_head_mjd_watermark", 61000.0)
     monkeypatch.setattr(sync, "poll_live_fink_lsst", lambda *a, **k: {"scored": 0})
