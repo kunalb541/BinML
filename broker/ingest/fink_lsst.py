@@ -24,7 +24,7 @@ import httpx
 
 from pipeline.lsst.broker_adapter import from_fink_lsst_api
 from pipeline.lsst.features_lsst import NJY_TO_FLUXCAL
-from pipeline.lsst.features_lsst_v2 import _is_true_flag, from_fink_lsst_api_v2
+from pipeline.lsst.features_lsst_v2 import _first, _is_true_flag, from_fink_lsst_api_v2
 from ..db import utc_now_iso
 from ..lsst_db import LSSTAlertStore
 from ..lsst_scorer import OnnxLSSTEnsembleScorer
@@ -77,13 +77,18 @@ def _fink_photometry(rows: Sequence[Dict[str, Any]], oid: str) -> List[Dict[str,
     return [row for row in rows if _fink_object_id(row) == oid]
 
 
-def _flag(row: Dict[str, Any], name: str) -> bool:
-    return _is_true_flag(row.get("r:" + name, row.get(name)))
+def is_saturated(row: Dict[str, Any]) -> bool:
+    return _is_true_flag(_first(row, "r:pixelFlags_saturated", "pixelFlags_saturated"))
+
+
+def _time(row: Dict[str, Any]) -> Optional[float]:
+    # The names that the adapter reads, in the same order.
+    return _valid_float(_first(row, "r:midpointMjdTai", "midpointMjdTai", "midPointMjdTai", "mjd"), 40000.0, 90000.0)
 
 
 def _visit(row: Dict[str, Any]) -> Optional[Tuple[str, float]]:
-    day = _valid_float(row.get("r:midpointMjdTai", row.get("midpointMjdTai", row.get("mjd"))), 40000.0, 90000.0)
-    return None if day is None else (str(row.get("r:band", row.get("band"))).strip().lower(), round(day, 4))
+    day, band = _time(row), _first(row, "r:band", "band", "filterName")
+    return None if day is None or band is None else (str(band).strip().lower(), round(day, 4))
 
 
 def _split_saturated(src_rows, fp_rows):
@@ -92,23 +97,24 @@ def _split_saturated(src_rows, fp_rows):
     The forced measurement of a saturated visit reads the same pixels, so it goes too. Returns the rows for the
     models, and every point that no model may read, for the archive. The adapter itself drops glints and off-image
     points. Its file is part of `replay_cache.scorer_key`, so this step stands here: prepared replays stay valid."""
-    saturated = {_visit(r) for r in src_rows if _flag(r, "pixelFlags_saturated")} - {None}
-    sources = [r for r in src_rows if not _flag(r, "pixelFlags_saturated")]
+    saturated = {_visit(r) for r in src_rows if is_saturated(r)} - {None}
+    sources = [r for r in src_rows if not is_saturated(r)]
     forced = [r for r in fp_rows if _visit(r) not in saturated]
-    apart = [(r, True) for r in src_rows if any(_flag(r, n) for n in ("pixelFlags_saturated", "pixelFlags_offimage", "glint_trail"))]
+    apart = [(r, True) for r in src_rows if is_saturated(r) or any(
+        _is_true_flag(r.get(name)) for name in ("r:pixelFlags_offimage", "r:glint_trail"))]
     apart += [(r, False) for r in fp_rows if _visit(r) in saturated]
     apart = sorted(((_visit(r), r, detected) for r, detected in apart if _visit(r)), key=lambda x: (x[0][1], x[0][0], not x[2]))
 
     def flux(row, name):
-        value = _valid_float(row.get("r:" + name, row.get(name)))
+        value = _valid_float(_first(row, "r:" + name, name))
         return None if value is None else round(value * NJY_TO_FLUXCAL, 4)
 
     return sources, forced, {
-        "mjd": [_valid_float(r.get("r:midpointMjdTai", r.get("midpointMjdTai", r.get("mjd")))) for _, r, _ in apart],
+        "mjd": [_time(r) for _, r, _ in apart],
         "band": [visit[0] for visit, _, _ in apart],
         "flux_fluxcal": [flux(r, "psfFlux") for _, r, _ in apart], "flux_err_fluxcal": [flux(r, "psfFluxErr") for _, r, _ in apart],
         "detected": [detected for _, _, detected in apart],
-        "dia_source_id": [_exact_rubin_id(r.get("r:diaSourceId", r.get("diaSourceId"))) if detected else None for _, r, detected in apart],
+        "dia_source_id": [_exact_rubin_id(_first(r, "r:diaSourceId", "diaSourceId")) if detected else None for _, r, detected in apart],
     }
 
 
@@ -254,8 +260,13 @@ def score_fink_object_payload(
         obj_row = None
     if not src_rows and not fp_rows:
         raise ValueError(f"No Rubin photometry returned by Fink LSST for diaObjectId={dia_object_id}")
-    n_detections = len(src_rows)
+    all_rows = src_rows
     src_rows, fp_rows, flagged = _split_saturated(src_rows, fp_rows)
+    if all_rows and not src_rows:
+        # The position is good even if the brightness is not. Fink's object row can be missing.
+        newest = max(all_rows, key=lambda r: _time(r) or 0.0)
+        obj_row = {"r:diaObjectId": oid, **{k: newest.get(k) for k in ("r:ra", "r:dec", "ra", "dec")},
+                   **{k: v for k, v in (obj_row or {}).items() if v is not None}}
     adapter = from_fink_lsst_api_v2 if getattr(scorer, "is_v2", False) else from_fink_lsst_api
     tok = adapter(
         src_rows,
@@ -267,7 +278,7 @@ def score_fink_object_payload(
     detected = [t for t, d in zip(flagged["mjd"], flagged["detected"]) if d]
     if detected:
         tok["raw_photometry"]["flagged"] = flagged
-        tok["live_meta"]["n_filtered_artifacts"] = tok["live_meta"].get("n_filtered_artifacts", 0) + n_detections - len(src_rows)
+        tok["live_meta"]["n_filtered_artifacts"] = tok["live_meta"].get("n_filtered_artifacts", 0) + len(all_rows) - len(src_rows)
     if int(tok.get("n_valid", 0)) == 0:
         if not detected:
             raise ValueError(f"No valid finite Rubin photometry parsed for diaObjectId={dia_object_id}")
