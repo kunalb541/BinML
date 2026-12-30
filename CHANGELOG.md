@@ -1,5 +1,14 @@
 # Changelog
 
+## Bramhaand v2.49.0 · prepared 31 December 2026
+
+- Scan the newest Rubin night first and keep every unread part of the days before in a list until it is read. Older history and unread parts keep a fixed share of the pages, also across restarts. A search that keeps failing does not hold up the others.
+- Check finished nights while the scan is behind. Repairs of several nights can wait at once and survive a restart or an upgrade. Report how far the scan is, what is unread and what is still missing after a second reading.
+- Keep scanning when some ANTARES histories lag behind their search results, and wait as long as ANTARES asks after a rate limit.
+- Answer the public counts from indexes. Database change: eight new indexes, built at the first start.
+- Leave saturated points out of the Rubin models. Name RR Lyrae and eclipsing binaries from Gaia DR4 in the optional second opinion, which stays off.
+- Keep the model, thresholds, labels and prepared replays unchanged.
+
 ## Bramhaand v2.48.0 · prepared 30 December 2026
 
 - Read Rubin exposures with more than 10,000 objects, which had stopped the scan of recent nights. Read sparse histories from Fink in groups and check them against ANTARES. Raise the object limit in the Lightsail manifest to 500,000 as a first step.

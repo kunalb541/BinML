@@ -2,9 +2,9 @@
 
 [Dashboard](https://www.bramhaand.com/) · [API explorer](https://www.bramhaand.com/docs) · [OpenAPI schema](https://www.bramhaand.com/openapi.json) · [Operations](docs/operations_security_scaling.md)
 
-## Release 2.48.0, prepared on 30 December 2026
+## Release 2.49.0, prepared on 31 December 2026
 
-The deployed version is the one that `broker_version` reports. Version 2.47.6 has run since 27 December 2026. Broker v2.48.0 reports its version in the OpenAPI schema and as `broker_version` on the health, readiness and status endpoints. Dashboard v5.23.0 displays this separately from the classification model. The research package remains at 1.0.0.
+The deployed version is the one that `broker_version` reports. Version 2.48.0 has run since 30 December 2026. Broker v2.49.0 reports its version in the OpenAPI schema and as `broker_version` on the health, readiness and status endpoints. Dashboard v5.24.0 displays this separately from the classification model. The research package remains at 1.0.0.
 
 See [Rubin status](https://www.bramhaand.com/api/v1/lsst/status) for the last check and the number of objects with photometry. The TNS timestamp marks the end of uninterrupted catalog coverage. Missing hourly updates can persist even when later ones have arrived.
 
@@ -12,8 +12,8 @@ The public [Rubin status endpoint](https://www.bramhaand.com/api/v1/lsst/status)
 
 | Component | Live behavior |
 | --- | --- |
-| Web | `roman-binml:v2.48.0`, container `roman-binml`, loopback port 8080 behind nginx. The web process prepares Rubin plots locally. The [Roman archive](docs/roman_archive.md) is independent of the 120 synthetic replay events. Interactive cross-match reads shared storage on every request and checks the observation date. |
-| Worker | Worker image `roman-binml:v2.48.0`, container `roman-binml-ingestor`. Launches `binml-broker ingest-daemon --poll-seconds 25`. Up to half a CPU and 700 MiB. The delay starts after a cycle finishes. |
+| Web | `roman-binml:v2.49.0`, container `roman-binml`, loopback port 8080 behind nginx. The web process prepares Rubin plots locally. The [Roman archive](docs/roman_archive.md) is independent of the 120 synthetic replay events. Interactive cross-match reads shared storage on every request and checks the observation date. |
+| Worker | Worker image `roman-binml:v2.49.0`, container `roman-binml-ingestor`. Launches `binml-broker ingest-daemon --poll-seconds 25`. Up to half a CPU and 700 MiB. The delay starts after a cycle finishes. |
 | Rubin | ANTARES and Fink HTTP polling, adaptive time slices, and Stage B in batches of 20. Solar System objects are read into a table of their own and are not classified. Known ANTARES loci skipped when unchanged. New observations invalidate stale enrichments. |
 | Optional streams | Kafka requires a configured source, credentials where applicable, and the Kafka-capable worker image. The ten-class Roman v2.2 sidecar needs its own validated ONNX bundle and calibration metadata. Neither is active here. |
 
@@ -21,7 +21,7 @@ The public [Rubin status endpoint](https://www.bramhaand.com/api/v1/lsst/status)
 
 1. **Alert ingestion.** [The worker](broker/lsst_sync.py) runs fast ANTARES and
    Fink polls before checking capacity for the recent and historical scans.
-   With the [manifest](deploy/lightsail-streaming.yml) limit of 250,000 stored
+   With the [manifest](deploy/lightsail-streaming.yml) limit of 500,000 stored
    objects, both scans and targeted recovery pause at capacity. The fast polls
    can still add new objects. Check the running configuration before diagnosing a stall.
 2. **Catalog recovery and refinement.** External lookups can retry after ingestion.
@@ -35,6 +35,16 @@ The public [Rubin status endpoint](https://www.bramhaand.com/api/v1/lsst/status)
 
 The [Roman archive](docs/roman_archive.md) and the synthetic Roman replay API
 are independent of those Rubin queues.
+
+## New alerts first in v2.49.0
+
+After the upgrade to 2.48.0 the scan of new alerts was more than four days behind, because it shared its pages equally with older history and read one interval of any length. Now eight of ten pages go to the newest half day, one to unread parts of the days before and one to older history. What is still unread when the next night begins goes to a list, from which it leaves only when it has been read. Every second page for that list goes to the oldest part. A search that keeps failing does not hold up the others.
+
+The nightly check runs while the scan is behind, for every night that both scans have passed and that holds no unread part. It had never run on the live site before. `alerts.backfill_audit.progress` shows how far the scan is. See the [operations guide](docs/operations_security_scaling.md#if-cpu-or-disk-usage-rises).
+
+Indexes for the public counts keep the status fast with more objects. The first start builds them. Saturated points no longer reach the Rubin models when an object is stored or refined. Objects stored earlier are not changed. The optional second opinion can name RR Lyrae and eclipsing binaries from Gaia DR4 and stays off. The model, thresholds, labels and prepared replays stay unchanged.
+
+Measured beforehand on a copy of the live database and on a made-up sky, not on the production host: the time to build the indexes, a whole nightly check and how fast the backlog shrinks.
 
 ## Every Rubin alert in v2.48.0
 
@@ -252,7 +262,7 @@ The old ANTARES cursor could move beyond the part of a page actually consumed. T
 The running host uses Docker directly. [Lightsail Compose settings](deploy/lightsail-streaming.yml) record the equivalent split layout for recreation with the existing image and bind mount. The generic Compose file uses a different volume. Only one scheduled ingestion process should write to the live feed. The web process needs its existing admin env file. The polling worker does not need that token.
 
 - Inspect `alerts.last_sync_cycle` for finished time, source results, errors and Stage B counts. A process heartbeat means a loop completed, even if a source had errors. Check `alerts.enrichment` for score coverage. The worker health check allows 10 minutes for startup and checks for a completed cycle within 15 minutes.
-- Image v2.48.0 retains the deployed ONNX bundles and the split worker configuration. To roll back, stop both containers and preserve their data mount. Restore the previous web and worker containers with their original environment and cursor. Start the web container before the worker. Only one ingestion worker should run at a time.
+- Image v2.49.0 retains the deployed ONNX bundles and the split worker configuration. To roll back, stop both containers and preserve their data mount. Restore the previous web and worker containers with their original environment and cursor. Start the web container before the worker. Only one ingestion worker should run at a time.
 
 ## Next engineering priorities
 

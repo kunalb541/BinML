@@ -1,6 +1,6 @@
 # Operations, Security, Cost Ledger & Scaling Guide (`Bramhaand` · Rubin/LSST + Roman)
 
-The [Bramhaand dashboard](https://www.bramhaand.com) serves live Rubin alerts and a [Roman commissioning archive](roman_archive.md). The separate replay API serves 120 synthetic events. This runbook describes **broker v2.48.0 and dashboard v5.23.0, prepared on 30 December 2026**. See the [streaming plan](../unified_streaming_plan.md) for the incident record, image validation and release history.
+The [Bramhaand dashboard](https://www.bramhaand.com) serves live Rubin alerts and a [Roman commissioning archive](roman_archive.md). The separate replay API serves 120 synthetic events. This runbook describes **broker v2.49.0 and dashboard v5.24.0, prepared on 31 December 2026**. See the [streaming plan](../unified_streaming_plan.md) for the incident record, image validation and release history.
 
 ## What the counters answer
 
@@ -31,7 +31,7 @@ df -h /srv/roman-binml/data
 
 | Signal | Interpretation and action |
 |---|---|
-| Release | Compare `broker_version` in health, readiness and status responses with `info.version` in `/openapi.json`. Expect `2.48.0` and image `roman-binml:v2.48.0` on both containers. Until the rollout they report `2.47.6`. |
+| Release | Compare `broker_version` in health, readiness and status responses with `info.version` in `/openapi.json`. Expect `2.49.0` and image `roman-binml:v2.49.0` on both containers. Until the rollout they report `2.48.0`. |
 | `/ready` and `online` | Readiness covers the web app and Roman database. Rubin `online` indicates that the scorer loaded. Check `load_error` and the shared model mount if it is false. |
 | `alerts.last_poll_utc` | The dashboard uses this timestamp for the last Rubin check. A recent poll can occur while a scheduled cycle is still running. |
 | `alerts.last_sync_cycle` | Compare `finished_utc`, `elapsed_seconds` and `errors` across cycles. The worker touches `/tmp/binml-lsst-cycle` after a completed cycle, even if a source failed. The worker health check allows 10 minutes for startup and checks for a completion within 15 minutes. For stale cycles inspect `docker logs --since 15m --tail 100 roman-binml-ingestor`. |
@@ -98,7 +98,9 @@ Solar System objects have a table of their own, `lsst_solar_system`, and are not
 
 `alerts.backfill_audit.solar_system` in `/api/v1/lsst/status` holds the number of stored objects and alerts, the objects still waiting, `behind` (the newest listed detection is still missing after three tries, which can also be that of a star at the same position), `unreadable` (values in the lists that could not be read, and searches that always fail), the nights listed so far, and `fink_alerts`, Fink's own total. The stored number should reach Fink's once `waiting` is 0. `/api/v1/lsst/solar-system` lists the objects, and `/api/v1/lsst/solar-system/{ss_object_id}` with `/lightcurve`, `/photometry.csv` and `/cutout` returns one of them. In the dashboard they are the entry "Solar System" of the class menu.
 
-The counts in `/api/v1/lsst/status` read every stored object. When that takes longer than half a second, visits within the next 30 seconds share the result.
+The counts in `/api/v1/lsst/status` and the worker's own counts read indexes (`_COUNT_INDEXES` in `broker/lsst_db.py`) and not the whole `lsst_alerts` table. When the status counts take longer than half a second, visits within the next 30 seconds share the result.
+
+The first start of a release with these indexes builds them. The table is read once for each of the eight, and other writers wait during that time, for at most 30 seconds before they fail. Do this while the table still fits in memory, before a higher object limit. An older release ignores the indexes and SQLite keeps them up to date, so a rollback needs no extra step.
 
 A previous connection leak exhausted file descriptors and filled the disk with repeated errors. Current SQLite readers close with their threads. Each container rotates three 10 MB log files. If disk space falls, check Docker logs, database sizes and local backup retention before intervening. Preserve the databases, their WAL files and the saved scan positions.
 
@@ -106,7 +108,7 @@ A previous connection leak exhausted file descriptors and filled the disk with r
 
 Version 2.43.2 adds a nullable `base_score_json` column to `lsst_alerts`. Start the web process first so it can complete this additive migration before the worker opens the database. Preserve the column and database when rolling back. Older software ignores this column and cannot keep the base scores current. Recheck any records written by an older worker before resuming refinement. Avoid bulk rescoring the live database from rounded curves. Keep the original scoring metadata and a verified backup.
 
-The host runs Docker directly. [Lightsail Compose settings](../deploy/lightsail-streaming.yml) describe the deployed layout. Both containers use `roman-binml:v2.48.0` and the existing `/srv/roman-binml/data:/data` mount. The generic Compose file uses a different volume.
+The host runs Docker directly. [Lightsail Compose settings](../deploy/lightsail-streaming.yml) describe the deployed layout. Both containers use `roman-binml:v2.49.0` and the existing `/srv/roman-binml/data:/data` mount. The generic Compose file uses a different volume.
 
 1. Verify the database backups and record the active image, mount and worker scan positions. Stop the worker before the web app. Preserve the data mount.
 2. Recreate the web app with the selected image, the original admin environment file, polling disabled and port `127.0.0.1:8080`. For rollback use the prior image and its matching configuration. Check readiness and the Rubin model.
