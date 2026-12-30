@@ -72,7 +72,8 @@ def _job(folder, blind, extra, k):
 
 
 def truth(labels: pd.DataFrame) -> pd.Series:
-    """What a 95% set must contain. Objects used to develop the live model count only when they are transients."""
+    """What a 95% set must contain. AGN and variable stars that were used to develop the live model do not count.
+    Transients and unchanged stars count in any case."""
     t = labels.cls.where(labels.domain.isin(["agn", "variable"]) & ~labels.dev.astype(bool))
     return t.mask(t == "other", "Other star").mask(labels.domain == "static", "Residual").mask((labels.domain == "transient") | labels.weak_transient.astype(bool), "Transient")
 

@@ -17,7 +17,7 @@ from ..gaia_dr4 import GaiaLookup, Unavailable
 from ..ingest.antares_lsst import _exact_rubin_id
 from ..ingest.fink_lsst import FINK_LSST_API_BASE, MAX_FINK_RESPONSE_BYTES, _fink_object_id
 from . import VERSION
-from .score import GAIA_COLUMNS, MAY_BE_ABSENT, SOURCE_COLUMNS, PhysicsStage
+from .score import GAIA_COLUMNS, GAIA_TYPE, MAY_BE_ABSENT, SOURCE_COLUMNS, PhysicsStage
 from .stage import LIVE
 
 LOG = logging.getLogger(__name__)
@@ -38,7 +38,7 @@ def _flag(v):
 def _saved_gaia(text):
     """A saved match, or None when an older version saved it without the columns that are needed now."""
     match = json.loads(text) if text is not None else {}
-    return text if match is None or set(GAIA_COLUMNS) <= set(match) else None
+    return text if match is None or {*GAIA_COLUMNS, GAIA_TYPE} <= set(match) else None
 
 
 async def _fink(client, oids):
@@ -106,7 +106,7 @@ def _judge(stage, row, points):
             # The provider may still be missing a visit that would enable a score.
             raise ValueError("Incomplete Fink history")
         return dict(state="not_possible", model=VERSION, reason="insufficient_detections", latest_mjd=last)
-    result = stage.score(json.loads(row["live"]), good, json.loads(row["gaia"]))
+    result = stage.score(json.loads(row["live"]), good, json.loads(row["gaia"]), (row["ra"], row["dec"]))
     if result is None:
         raise ValueError("The stage could not score the supplied class")
     json.dumps(result, allow_nan=False)

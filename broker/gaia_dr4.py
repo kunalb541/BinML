@@ -20,7 +20,7 @@ from .gaia_batch import _point
 
 COLUMNS = ("source_id", "ra", "dec", "parallax", "parallax_error", "pmra", "pmra_error", "pmdec", "pmdec_error",
            "phot_g_mean_mag", "bp_rp", "classprob_dsc_combmod_quasar", "classprob_dsc_combmod_galaxy",
-           "ruwe", "phot_g_n_obs", "phot_g_mean_flux_over_error")
+           "ruwe", "phot_g_n_obs", "phot_g_mean_flux_over_error", "phot_variable_best_class")
 RADIUS = 1.5  # arcseconds searched. The scoring rule uses 0.7 arcseconds.
 LIMIT = 500
 MAX_AGE = 300.0
@@ -56,8 +56,10 @@ def _nearest(payload, targets) -> list[Optional[dict]]:
             raise ValueError("Invalid or duplicate DR4 source ID")
         seen.add(int(sid))
         pos = _point(row[1], row[2])
-        if any(v is not None and (isinstance(v, bool) or not math.isfinite(float(v))) for v in row[3:]):
+        if any(v is not None and (isinstance(v, bool) or not math.isfinite(float(v))) for v in row[3:-1]):
             raise ValueError("Invalid DR4 measurement")
+        if row[-1] is not None and not isinstance(row[-1], str):
+            raise ValueError("Invalid DR4 variability type")
         source = {**dict(zip(COLUMNS, row)), "source_id": sid}
         for key in ("parallax_error", "pmra_error", "pmdec_error"):
             if source[key] is not None and float(source[key]) <= 0:

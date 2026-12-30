@@ -7,7 +7,9 @@ through host catalogues. This stage takes the score as the site stores it and
 
   1. adds two outputs, "Residual" and "Other star" (a real stellar variable outside the 20 classes),
   2. splits AGN from transients with alert physics and the live score together,
-  3. re-ranks AGN and the four variable classes that have enough independent labels.
+  3. re-ranks AGN and the four variable classes that have enough independent labels,
+  4. names the type of a variable star that Gaia DR4 has already classified, and never calls a sure Gaia quasar a residual.
+     The catalogue type stays apart from the probabilities, which remain the model's own.
 
 Fixed by construction, not learned:
 
@@ -35,6 +37,14 @@ CATEGORY = {c: "Supernova" if c in SUPERNOVA else "Microlensing" if c in MICROLE
 CATEGORIES = tuple(dict.fromkeys(CATEGORY.values()))
 RANKED = ("AGN", "RRL", "EB", "Delta-Scuti", "Dwarf-Nova")
 RANK_LABELS = RANKED + ("other",)
+# Star types of Gaia DR4 (`phot_variable_best_class`) that answer the question on their own. AGN is not one of them, because a
+# supernova or a tidal disruption can happen in an active galaxy. Solar-like and other weak variability does not explain an alert.
+LISTED = {"RR": "RRL", "ECL": "EB"}
+# Shown as a note only. Gaia's cataclysmic variables are of every kind, and dwarf novae are one of them. Its delta Scuti stars and
+# Cepheids could be compared with VSX for only five and six stars.
+NOTED = {"CV": "cataclysmic variable", "DSCT|SXPHE": "Delta-Scuti", "CEP": "Cepheid"}
+QUASAR = 0.9  # Gaia's quasar probability from which on the source is taken for one
+OUTBURST_MV = 5.5  # absolute magnitude of the faintest dwarf novae at the peak of an outburst
 MATCH_ARCSEC = 0.7
 PARALLAX_SIGMA = 5.0
 MOTION_SIGMA = 6.0
@@ -143,6 +153,40 @@ def combine(live: np.ndarray, static: np.ndarray, rank: np.ndarray, star: np.nda
     out *= (1 - static)[:, None]
     out[:, RESIDUAL] = static
     return out / out.sum(1, keepdims=True)
+
+
+def listed_type(gaia: pd.DataFrame) -> pd.Series:
+    """The class that Gaia DR4 lists for a matched variable star, None for everything else."""
+    near = gaia.sep <= MATCH_ARCSEC
+    return pd.Series([LISTED.get(v) if ok else None for v, ok in zip(gaia["phot_variable_best_class"], near)], index=gaia.index, dtype=object)
+
+
+def keep_quasars(p: np.ndarray, gaia: pd.DataFrame) -> np.ndarray:
+    """A source that Gaia knows as a quasar is not an unchanged star. Its residual probability goes to AGN, transients keep theirs."""
+    out = np.array(p, dtype=float)
+    sure = ((gaia.sep <= MATCH_ARCSEC) & (gaia.classprob_dsc_combmod_quasar > QUASAR) & ~star_flag(gaia)).to_numpy(bool)
+    out[sure, _AGN] += out[sure, RESIDUAL]
+    out[sure, RESIDUAL] = 0.0
+    return out
+
+
+def disc_height(peak_mag, ra, dec) -> np.ndarray:
+    """Height in kpc above the Galactic plane of a dwarf nova that peaks at this total brightness (degrees, J2000).
+
+    Only a note for the reader. The peak may have been missed or lie in the reference image, and the nova is then nearer."""
+    ra, dec, pole = np.radians(ra), np.radians(dec), np.radians(27.12825)
+    sin_b = np.sin(dec) * np.sin(pole) + np.cos(dec) * np.cos(pole) * np.cos(ra - np.radians(192.85948))
+    return 10 ** ((np.asarray(peak_mag, dtype=float) - OUTBURST_MV + 5) / 5) / 1000 * np.abs(sin_b)
+
+
+def final(p: np.ndarray, gaia: pd.DataFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """What the broker reports: the model's probabilities, the called class, and whether Gaia's catalogue made the call.
+
+    The offline report calls this too, so that it judges the answers the broker would give."""
+    p = keep_quasars(p, gaia)
+    listed = listed_type(gaia).to_numpy(object)
+    from_catalog = np.array([name is not None for name in listed], dtype=bool)
+    return p, np.where(from_catalog, listed, decide(p)), from_catalog
 
 
 def by_category(p: np.ndarray) -> np.ndarray:

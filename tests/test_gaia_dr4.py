@@ -18,7 +18,7 @@ def payload(*rows):
 
 
 def source(oid=SID, ra=12.0):
-    return [oid, ra, 5.0, 1.0, .1, None, None, None, None, 18.0, 1.0, None, None, 1.0, 300, None]
+    return [oid, ra, 5.0, 1.0, .1, None, None, None, None, 18.0, 1.0, None, None, 1.0, 300, None, None]
 
 
 def test_empty_cone_and_shared_source_are_distinct():
@@ -35,12 +35,17 @@ def test_empty_cone_and_shared_source_are_distinct():
     dict(payload(), overflow=True), dict(payload(), error="failed"),
     dict(payload(), QUERY_STATUS="ERROR"), payload(source(), source()),
     payload(source(float(SID))), payload(source(0)), payload(source(SID, 50)),
-    payload(source(SID, 400)), payload(source()[:-1]), payload([*source()[:-1], "NaN"]),
+    payload(source(SID, 400)), payload(source()[:-1]), payload([*source()[:-2], "NaN", None]), payload([*source()[:-1], 7]),
     payload(*[source(SID + i) for i in range(dr4.LIMIT + 1)]),
 ])
 def test_incomplete_replies_cannot_create_nonmatches(body):
     with pytest.raises(ValueError):
         dr4._nearest(body, [(12, 5)])
+
+
+def test_the_listed_variable_type_is_text():
+    assert dr4._nearest(payload([*source()[:-1], "DSCT|SXPHE"]), [(12, 5)])[0]["phot_variable_best_class"] == "DSCT|SXPHE"
+    assert dr4._nearest(payload(source()), [(12, 5)])[0]["phot_variable_best_class"] is None
 
 
 @pytest.mark.parametrize("coords", [[], [(10, 0)] * 101, [(True, 12)], [(0, -91)], [(float("nan"), 0)]])
