@@ -485,6 +485,7 @@ def test_a_known_object_with_a_newer_ztf_alert_is_not_counted_as_new(store, monk
     alerts = [sparse._alert(row) for row in _points(301)]
     monkeypatch.setattr(ant, "fetch_antares_lsst_loci", lambda *_a, **_k: [locus])
     monkeypatch.setattr(ant, "fetch_antares_locus_alerts_and_cats", lambda *_a, **_k: (alerts, []))
+    monkeypatch.setattr(sparse, "fetch_sparse_histories", lambda *_a: {})  # Fink has nothing, so ANTARES is asked.
     monkeypatch.setattr(store, "upsert_alert", lambda **_k: None)
     scorer, known = SimpleNamespace(is_v2=True, score_one=lambda _tok: {}), {}
     monkeypatch.setattr(store, "get_known_antares_loci", lambda: known)
