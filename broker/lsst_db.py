@@ -135,6 +135,39 @@ def _dashboard_class_sql(column: str) -> str:
             f"WHEN enriched_mjd < latest_mjd THEN 'Earlier score' ELSE {column} END")
 
 
+# Some counts have an index of their own, so they do not read the whole table. SQLite uses a partial
+# index only for a query with the same condition, so both take it from here. If a condition or an index
+# changes, give the index a new name: a database keeps the old index under the old name.
+
+# The TNS filter of the list is worded differently on purpose. With this index, objects that tie in a
+# sort would come in another order.
+_TNS_NAMED = "COALESCE(tns_name, '') != ''"
+_TNS_TYPED = "tns_type IS NOT NULL AND tns_type != ''"
+_FROM_FINK = ("source_broker = 'fink' OR (COALESCE(source_broker, '') = '' "
+              "AND COALESCE(fink_tag, '') NOT LIKE 'antares:%' AND COALESCE(fink_tag, '') != '')")
+_REFINED = ("lc_blob IS NOT NULL AND model_stage LIKE 'v9%' AND enriched_mjd IS NOT NULL "
+            "AND (latest_mjd IS NULL OR latest_mjd <= enriched_mjd)")
+# COALESCE, because SQLite removes "model_stage IS NULL" from a query and then misses the index.
+_PENDING = """lc_blob IS NOT NULL AND top_class_sky <> 'Flat'
+              AND ra_deg IS NOT NULL AND dec_deg IS NOT NULL
+              AND (COALESCE(model_stage, 'v2.1') = 'v2.1' OR base_score_json IS NOT NULL)
+              AND (COALESCE(model_stage, '') NOT LIKE 'v9%'
+                   OR enriched_mjd IS NULL OR latest_mjd > enriched_mjd)"""
+_COUNT_INDEXES = {
+    # Every column that the dashboard counts need.
+    "idx_lsst_active": "(n_valid_obs, top_class_sky, top_class_pl, enriched_mjd, latest_mjd, "
+                       "is_class99_anomaly) WHERE n_valid_obs > 3",
+    "idx_lsst_source": "(source_broker)",
+    "idx_lsst_tns_named": f"(tns_name) WHERE {_TNS_NAMED}",
+    # Equal times keep the order that idx_lsst_latest_mjd gives them.
+    "idx_lsst_tns_typed": f"(latest_mjd DESC) WHERE {_TNS_TYPED}",
+    "idx_lsst_pending": f"(latest_mjd DESC) WHERE {_PENDING}",
+    "idx_lsst_from_fink": f"(dia_object_id) WHERE {_FROM_FINK}",
+    "idx_lsst_refined": f"(model_stage) WHERE {_REFINED}",
+    "idx_lsst_no_curve": "(latest_mjd) WHERE lc_blob IS NULL",
+}
+
+
 # The physics stage only understands the current v9.1 sky vector. Keep
 # the same fence for jobs, compare-and-save, reads and agreement filters.
 _OPINION_ELIGIBLE = """model_stage = 'v9.1' AND enriched_mjd = latest_mjd
@@ -442,6 +475,8 @@ class LSSTAlertStore:
                     WHERE vsx_type IS NOT NULL AND top_prob_sky >= 0.90
                     AND enrich_json IS NOT NULL AND latest_mjd = enriched_mjd""")
                 con.execute("CREATE INDEX IF NOT EXISTS idx_lsst_enrich ON lsst_alerts(model_stage, latest_mjd DESC)")
+                for name, spec in _COUNT_INDEXES.items():
+                    con.execute(f"CREATE INDEX IF NOT EXISTS {name} ON lsst_alerts{spec}")
                 con.commit()
             finally:
                 if not self._is_memory:
@@ -927,16 +962,9 @@ class LSSTAlertStore:
             WHERE model<>excluded.model OR answer IS NULL
         """, params).rowcount == 1, opportunistic=True)
 
-    _PENDING = """lc_blob IS NOT NULL AND top_class_sky <> 'Flat'
-                  AND ra_deg IS NOT NULL AND dec_deg IS NOT NULL
-                  AND (COALESCE(model_stage, 'v2.1') = 'v2.1' OR base_score_json IS NOT NULL)
-                  AND (model_stage IS NULL OR model_stage NOT LIKE ?
-                       OR enriched_mjd IS NULL OR latest_mjd > enriched_mjd)"""
-
     def pending_enrichment_count(self) -> int:
         return self._exec_read(lambda con: con.execute(
-            f"SELECT count(*) FROM lsst_alerts WHERE {self._PENDING}", ("v9%",)
-        ).fetchone()[0])
+            f"SELECT count(*) FROM lsst_alerts WHERE {_PENDING}").fetchone()[0])
 
     def list_alerts_needing_enrichment(
         self,
@@ -945,7 +973,10 @@ class LSSTAlertStore:
     ) -> List[Dict[str, Any]]:
         """Return rows with stored photometry needing Stage-B enrichment or re-enrichment after new epochs."""
         cap = max(1, min(int(limit), 500))
-        like_pat = f"{target_stage_prefix}%"
+        # The index of _PENDING is for v9, the stage in use. Any other prefix reads the table.
+        pending, params = _PENDING, []
+        if target_stage_prefix != "v9":
+            pending, params = _PENDING.replace("'v9%'", "?"), [f"{target_stage_prefix}%"]
         def _q(con: sqlite3.Connection) -> List[Dict[str, Any]]:
             # The Flat/Active guard emits no class vector for the fusion models.
             # Keep these objects searchable and reconsider on the next observation.
@@ -953,9 +984,9 @@ class LSSTAlertStore:
                 return con.execute(
                     f"""
                     SELECT {_ALERT_META_COLS}, base_score_json FROM lsst_alerts
-                    WHERE {self._PENDING}
+                    WHERE {pending}
                     ORDER BY latest_mjd {direction} LIMIT ?
-                    """, (like_pat, n),
+                    """, (*params, n),
                 ).fetchall()
 
             # Read both ends of the observation-time index. No unbounded sort.
@@ -1401,7 +1432,7 @@ class LSSTAlertStore:
             return con.execute(
                 "SELECT dia_object_id, tns_name, tns_type, top_class_sky, top_prob_sky, conformal_set_sky_json, "
                 f"model_stage, {_dashboard_class_sql('top_class_sky')} AS display_class "
-                "FROM lsst_alerts WHERE tns_type IS NOT NULL AND tns_type != '' ORDER BY latest_mjd DESC"
+                f"FROM lsst_alerts WHERE {_TNS_TYPED} ORDER BY latest_mjd DESC"
             ).fetchall()
 
         rows = self._exec_read(_q)
@@ -1450,11 +1481,7 @@ class LSSTAlertStore:
     def get_known_fink_objects(self) -> set[str]:
         """Return `dia_object_id`s already fetched from Fink (still allows Fink to enrich ANTARES-only rows)."""
         def _q(con: sqlite3.Connection) -> set[str]:
-            rows = con.execute(
-                "SELECT dia_object_id FROM lsst_alerts "
-                "WHERE source_broker = 'fink' "
-                "OR (COALESCE(source_broker, '') = '' AND COALESCE(fink_tag, '') NOT LIKE 'antares:%' AND COALESCE(fink_tag, '') != '')"
-            ).fetchall()
+            rows = con.execute(f"SELECT dia_object_id FROM lsst_alerts WHERE {_FROM_FINK}").fetchall()
             return {str(r[0]) for r in rows}
         return self._exec_read(_q)
 
@@ -1520,7 +1547,7 @@ class LSSTAlertStore:
                     elif label in exg_set:
                         counts["extragalactic_count"] += n
             c99 = int(con.execute("SELECT COUNT(*) FROM lsst_alerts WHERE is_class99_anomaly = 1").fetchone()[0])
-            tns = int(con.execute("SELECT COUNT(*) FROM lsst_alerts WHERE tns_name IS NOT NULL AND tns_name != ''").fetchone()[0])
+            tns = int(con.execute(f"SELECT COUNT(*) FROM lsst_alerts WHERE {_TNS_NAMED}").fetchone()[0])
             max_mjd = con.execute("SELECT MAX(latest_mjd) FROM lsst_alerts").fetchone()[0]
             by_cls = {
                 r[0]: int(r[1])
@@ -1531,15 +1558,13 @@ class LSSTAlertStore:
                 for r in con.execute("SELECT COALESCE(model_stage, 'v2.1'), COUNT(*) FROM lsst_alerts GROUP BY model_stage").fetchall()
             }
             # v9.1-base and v9.1-v5 record a completed attempt, not a physics score.
+            # One statement, so that the four numbers belong together while the worker writes.
             progress = con.execute(f"""
-                SELECT COUNT(*),
-                    COUNT(CASE WHEN model_stage = 'v9.1' AND enriched_mjd IS NOT NULL
-                          AND (latest_mjd IS NULL OR latest_mjd <= enriched_mjd) THEN 1 END),
-                    COUNT(CASE WHEN model_stage LIKE 'v9%' AND enriched_mjd IS NOT NULL
-                          AND (latest_mjd IS NULL OR latest_mjd <= enriched_mjd) THEN 1 END),
-                    COUNT(CASE WHEN {self._PENDING} THEN 1 END)
-                FROM lsst_alerts WHERE lc_blob IS NOT NULL
-            """, ("v9%",)).fetchone()
+                SELECT (SELECT COUNT(*) FROM lsst_alerts) - (SELECT COUNT(*) FROM lsst_alerts WHERE lc_blob IS NULL),
+                    COUNT(CASE WHEN model_stage = 'v9.1' THEN 1 END), COUNT(*),
+                    (SELECT COUNT(*) FROM lsst_alerts WHERE {_PENDING})
+                FROM lsst_alerts WHERE {_REFINED}
+            """).fetchone()
             by_broker = {
                 (r[0] or "unknown"): int(r[1])
                 for r in con.execute("SELECT COALESCE(source_broker, ''), COUNT(*) FROM lsst_alerts GROUP BY source_broker").fetchall()
