@@ -20,6 +20,7 @@ MIN_MJD = 60500.0
 CURSOR = "antares_mjd_slice_cursor"
 # Time per cycle for further scan pages after the first one.
 SCAN_SECONDS = float(os.environ.get("BINML_LSST_SCAN_SECONDS", "180"))
+FEW_ERRORS = 5
 # The database shares its disk with the site.
 MIN_FREE_BYTES = 5e9
 # Objects whose first reading failed, tried again in one cycle.
@@ -177,8 +178,9 @@ def _scan_page(store, scorer, stop, cap, stats, recent, watermark):
                 store.set_state("antares_backfill_phase", "live" if nxt.get("done") else "mjd_sweep")
                 store.set_state("antares_backfill_offset", nxt["offset"])
                 stats["advanced"] = bool(page.get("by_tag")) and nxt != cur
-        # Leave a failing service alone until the next cycle.
-        return bool(page.get("by_tag")) and page["errors"] <= page["scored"]
+        # Leave a failing service alone until the next cycle. A few refused objects on a page of known ones
+        # are no sign of that. They wait in the recovery queue.
+        return bool(page.get("by_tag")) and page["errors"] <= max(page["scored"], FEW_ERRORS)
     except Exception:
         stats["errors"] += 1
         LOG.exception("ANTARES page processing failed")

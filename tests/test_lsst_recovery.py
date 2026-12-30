@@ -248,6 +248,21 @@ def test_failing_search_and_full_disk_end_the_pass(store, monkeypatch):
     assert cycle["scan_paused"] == "disk" and calls.call_count == 3
 
 
+@pytest.mark.parametrize("failed, scored, goes_on", [(1, 0, True), (5, 0, True), (6, 0, False), (6, 6, True), (30, 29, False)])
+def test_a_few_refused_objects_do_not_end_the_pass(store, monkeypatch, failed, scored, goes_on):
+    """On 30 December 2026 one refused object among 599 known ones ended the scan of a whole cycle."""
+    _setup(store, monkeypatch, done=False)
+    monkeypatch.setattr(sync, "SCAN_SECONDS", 60)
+    monkeypatch.setattr(sync, "retry_one", lambda *_a, **_k: None)
+    lids = [f"ANT{i}" for i in range(failed)]
+    first = _page(lids, done=False, offset=670) | dict(scored=scored)
+    calls = MagicMock(side_effect=[dict(newest_mjd_seen=None, scored=0, errors=0), first, _page(errors=1, offset=670)])
+    monkeypatch.setattr(sync, "poll_live_antares_lsst", calls)
+    assert _cycle(store)["scan_pages"] == (2 if goes_on else 1)
+    # The first page belongs to the recent interval. Its position moves on, and the refused objects wait in the queue.
+    assert store.get_state(sync.RECENT_KEY)["cursor"]["offset"] == 670 and sorted(r[0] for r in _rows(store)) == sorted(lids)
+
+
 @pytest.mark.parametrize("done", [True, False])
 def test_a_search_that_keeps_failing_is_read_in_halves(store, monkeypatch, done):
     """The provider answers other searches, but never the page at the saved position."""
