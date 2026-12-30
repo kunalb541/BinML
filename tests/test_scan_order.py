@@ -336,6 +336,48 @@ def test_repairs_come_before_unread_days_and_the_newest_day_before_older_ones():
     assert [(gap["mjd_lo"], gap["mjd_hi"]) for gap in state["gaps"]] == [(5, 6), (9, 9.5), (8, 9), (7, 8)]
 
 
+def test_a_repair_joins_the_unread_parts(store, monkeypatch):
+    """A night with many lost objects is found while other nights are still unread. Both stay in the list."""
+    monkeypatch.setattr(check, "FIRST_NIGHT", NIGHT)
+    sky = Sky(monkeypatch)
+    sky.add([NIGHT + .1 + n * .3 / 900 for n in range(900)])
+    other = dict(mjd_lo=NIGHT + 2, mjd_hi=NIGHT + 2.9, cursor=dict(mjd_hi=NIGHT + 2.8, mjd_lo=NIGHT + 2.7, offset=60, done=False))
+    store.set_state(sync.RECENT_KEY, dict(through_mjd=NIGHT + 3.4, cursor=None, gaps=[other], turn=7))
+    store.set_state("antares_head_mjd_watermark", NIGHT + 3.4)
+    store.set_state(check.STATE, dict(nights={str(NIGHT + 1): dict(listed=0, stored=0, missing=0, older=0)}))
+    while not (record := check.check_stream(store, Event(), history=dict(done=True))):
+        pass
+    state = store.get_state(sync.RECENT_KEY)
+    *repairs, last = state["gaps"]
+    assert record["missing"] == 900 and last == other and state["turn"] == 7
+    assert repairs and all(gap["night"] == NIGHT for gap in repairs)
+    assert repairs[0]["mjd_lo"] <= NIGHT + .1 and repairs[-1]["mjd_hi"] >= NIGHT + .4
+    # The repairs do not move the boundary back.
+    assert coverage.scan_progress(store) == dict(complete_to_mjd=NIGHT + 2, behind_days=1.4, unread_parts=1,
+                                                 unread_days=.9, repairs=len(repairs))
+
+
+@pytest.mark.parametrize("outage", [True, False])
+def test_failing_gaps(store, monkeypatch, outage):
+    """An outage of the whole service changes nothing. If one place alone never answers and cannot be divided any
+    more, it moves behind the other gaps and is asked again later."""
+    place = dict(mjd_lo=NIGHT, mjd_hi=NIGHT + 1, cursor=dict(
+        mjd_hi=NIGHT + .5, mjd_lo=NIGHT + .5 - 1e-9, ra=[10., 10. + 1e-7], offset=0, done=False, failed=2))
+    other = dict(mjd_lo=NIGHT - 1, mjd_hi=NIGHT)
+    before = dict(through_mjd=NIGHT + 1, cursor=None, gaps=[place, other], turn=4)
+    store.set_state(sync.RECENT_KEY, before)
+    sky, stats = Sky(monkeypatch), dict(errors=0, antares_head_errors=int(outage))
+    sky.add([NIGHT + .5])
+    sky.failing = lambda _lo, _hi: True
+    assert not sync._scan_page(store, SimpleNamespace(), Event(), 0, stats, store.get_state(sync.RECENT_KEY), NIGHT + 1)
+    gaps = store.get_state(sync.RECENT_KEY)["gaps"]
+    assert stats["errors"] == 1 and sky.pages
+    if outage:
+        assert gaps == before["gaps"]
+    else:
+        assert gaps == [other, dict(place, cursor=dict(place["cursor"], failed=3))]
+
+
 def test_how_long_the_worst_retry_waits(store, monkeypatch):
     clock = [1_000_000]
     monkeypatch.setattr(retry.time, "time", lambda: clock[0])
