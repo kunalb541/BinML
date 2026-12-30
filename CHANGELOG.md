@@ -1,5 +1,13 @@
 # Changelog
 
+## Bramhaand v2.48.0 · prepared 30 December 2026
+
+- Read Rubin exposures with more than 10,000 objects, which had stopped the scan of recent nights. Read sparse histories from Fink in groups and check them against ANTARES. Raise the object limit in the Lightsail manifest to 500,000 as a first step.
+- Look up every Rubin object that ANTARES lists for a finished night, fetch the lost ones and look again three days later. The dashboard shows the latest night.
+- Store Solar System objects in a separate table, with light curves, images and CSV in the dashboard and the API. They are not classified. Database change: one new table.
+- Store objects whose points all carry an artifact flag as Flat and keep those points apart from the usable ones.
+- Keep the model, thresholds, labels and prepared replays unchanged.
+
 ## Bramhaand v2.47.6 · 27 December 2026
 
 - Check for new Rubin IDs and recent changes between full archive scans. Share the existing replay CPU budget by processing time so an expensive history cannot consume the short queue's turn.
