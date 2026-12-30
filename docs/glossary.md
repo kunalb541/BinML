@@ -2,6 +2,17 @@
 
 Terms used across BinML's docs and API, for readers new to microlensing or to the pipeline.
 
+## Reading Bramhaand
+
+- **Rubin object** groups observations under a `diaObjectId`. A `diaSourceId` identifies a particular detection. Keep both as strings to avoid rounding long identifiers.
+- **Alert count** counts reported DIA detections in the available history. Forced measurements are excluded. The **model input count** refers to the valid measurements in the base model sequence.
+- **Replay epoch** groups usable measurements at one observing time. A replay shows what a model computes on successive prefixes of the stored curve. It cannot establish when the site first reported a class.
+- **Flat** on the Rubin dashboard includes objects with at most three valid inputs. A deferred classification says little about whether the source varies. The Roman simulation has a separate detectability rule.
+- **Difference flux** measures change relative to the template. A negative sign means the object is fainter than its reference. An absolute difference magnitude alone hides the sign.
+- **Catalog match** gives information about a nearby or associated source. Check separation, identity and any published classification before using it as a label.
+
+See the [integration guide](../deploy/brahmaand-integration.md) for status checks and the [Roman archive](roman_archive.md) for its time convention.
+
 ## Microlensing physics
 - **Microlensing** — transient brightening of a background star as a foreground mass (the lens)
   passes near the line of sight and gravitationally focuses its light.

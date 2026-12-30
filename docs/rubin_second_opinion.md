@@ -2,6 +2,14 @@
 
 The dashboard groups the winning BinML class under Supernova or Microlensing when applicable. Its category score adds the probabilities of the subtypes in that family. The leading subtype remains the BinML best guess. A different family can have a higher sum, in which case the detail view explains the discrepancy. Sorting by class score, filtering on a minimum probability, and the 80% unmatched supernova filter still use the original leading class score. The display change leaves the underlying scores intact.
 
+The optional stage uses a different rule. It compares the sum over eleven transient
+classes with the strongest competing nontransient category. If transients win,
+it selects a category and subtype within that group. Six of those eleven classes
+form the supernova category. The [offline evaluation](../experimental/rubin_dr4/README.md)
+reports both groupings. Its stage sets accumulate 95% probability mass after
+grouping transients. Their empirical coverage must be measured separately from
+the base model’s conformal sets.
+
 The experimental check combines that same sky-prior result with Fink detections and Gaia DR4 evidence. Agreement is **correlated evidence**. It does not confirm a transient, establish a subtype, or imply two independent measurements. Check the date of the latest usable Fink detection before comparing the two. The input histories can differ.
 
 ## What changes when enabled
@@ -17,14 +25,14 @@ The feature defaults to off. For an isolated preview, set `BINML_LSST_SECOND_OPI
 
 Under `/api/v1/lsst`, inspect `status` for `second_opinion_enabled`. On an eligible `alerts/{dia_object_id}` response, `second_opinion.state` can be `waiting`, `not_possible` with a reason, or `ready` with a category, score, evidence and Fink epoch. The field is absent when disabled or ineligible. Preserve integer identifiers as strings.
 
-Request `alerts?dashboard=true&compact=true&sn_agreement=true` for objects where both results currently indicate a supernova. The same selection works on `alerts.csv` and `feeds/alerts.atom`. It returns HTTP 422 with the alternate prior or feature disabled. Compare the filtered count with the number of eligible objects with ready answers. Absence from this list can mean missing coverage. Dashboard lists and CSV distinguish `display_category_prob` from `top_prob` and can include `second_opinion_category` on the sky prior.
+Request `alerts?dashboard=true&compact=true&sn_agreement=true` for objects where both results currently indicate a supernova. The same selection works on `alerts.csv` and `feeds/alerts.atom`. It returns HTTP 422 with the alternate prior or feature disabled. Compare the filtered count with the number of eligible objects with ready answers. Absence from this list can mean missing coverage. Agreement alone imposes no minimum score. With `dashboard=true`, lists and CSV distinguish `display_category_prob` from `top_prob` and can include `second_opinion_category` on the sky prior.
 
 ## Verification before any rollout
 
 Run the local checks with isolated databases. The worker tests supply recorded shapes and synthetic network failures. They require no archive access.
 
 ```sh
-python -m pytest -q tests/test_gaia_dr4.py tests/test_second_opinion_store.py tests/test_second_opinion_worker.py
+python -m pytest -q tests/test_gaia_dr4.py tests/test_rubin_dr4.py tests/test_second_opinion_store.py tests/test_second_opinion_worker.py
 node --test tests/test_rubin_cutouts.cjs
 ```
 

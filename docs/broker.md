@@ -1,22 +1,23 @@
-# Bramhaand live Rubin alerts and Roman replay
+# Bramhaand guide for Rubin and Roman
 
 [Live dashboard](https://www.bramhaand.com) · [Rubin status](https://www.bramhaand.com/api/v1/lsst/status) · [Streaming plan and release history](../unified_streaming_plan.md)
 
-**Broker v2.47.2 · Dashboard v5.20.0 · 27 December 2026.** Rubin receives live observations from ANTARES and Fink over HTTPS. Roman runs a synthetic replay of 120 events. One Lightsail host runs the web app and a separate ingestion worker. The release number identifies the application. Each prediction has its own model version.
+**Broker 2.47.6 · Dashboard 5.22.0.** These versions identify the application.
+Check the model recorded for each prediction separately.
 
-1. **Vera C. Rubin Observatory / LSST Live Track (`BinML-LSST v2`, `/api/v1/lsst/*`):**
-   - Polls new six-band (`ugrizy`) objects, checks recent intervals for missed observations and works backward through older ANTARES data. Counts include historical objects. See [Rubin status](https://www.bramhaand.com/api/v1/lsst/status) for scan progress and outstanding retries.
-   - Uses the three-seed **BinML-LSST v2.1** ensemble for initial scores. The 20-class **ELAsTiCC v2** model runs in ONNX and supports the v2 class hierarchy (splitting `uLens` into `uLens-Single` & `uLens-Binary`, 15-D strictly observation-time metadata, dual `Rubin-Sky` / `Balanced` priors, 5-broad & 2-top hierarchies, finite 95% Mondrian conformal sets, and 128-D Mahalanobis + 3-seed epistemic JSD Class-99 OOD detection). See [`docs/lsst_architecture.md`](lsst_architecture.md).
-2. **Nancy Grace Roman Space Telescope Track (`GBTDS / HLTDS / HLWAS / GAS`, `/api/v1/*`):**
-   - Powered by the frozen **BinML 1.0.0** gap-aware checkpoint (`binml-gapaware.pt` auto-exported to ONNX, `505,479` params, `2.0 MB`, `GAPAWARE_THRESHOLD = 0.9563422799110413`; methods paper [arXiv:2612.04300](https://arxiv.org/abs/2612.04300)) for high-cadence Galactic Bulge Time-Domain Survey (**GBTDS**) 6-class stellar monitoring (`NonPSPL`, `PSPL`, `Eruptive`, `PeriodicVar`, `LongPeriodVar`, `Flat`) + Logit Energy `OOD_NOVELTY` (`E > -5.5`).
-   - Supports universal Roman alert packets across **all Roman surveys (`GBTDS`, `HLTDS`, `HLWAS`, `GAS`, Commissioning)** and all 8 WFI imaging filters (`F062`–`F213`) via `POST /api/v1/classify/roman`, plus survey-agnostic auto-routing of any Rubin/LSST or Roman packet via `POST /api/v1/classify/alert`, and **14 interactive simulator presets** (10 GBTDS Galactic Bulge + 4 non-GBTDS `HLTDS`/`HLWAS`).
+| What you want to see | Where to look | What it means |
+| --- | --- | --- |
+| Live Rubin observations | [Dashboard](https://www.bramhaand.com/) and `/api/v1/lsst/alerts` | The ingestor polls ANTARES and Fink. The archive also includes historical observations. |
+| Observed Roman stars | [Roman archive](roman_archive.md) | A fixed selection of 9,839 sources from program 1054, detector WFI01. The viewer displays measurements without scoring stars. |
+| Synthetic Roman events | `/api/v1/alerts` and `/api/v1/status` | The deployed replay uses 120 simulated events. The six-class [BinML model](https://arxiv.org/abs/2612.04300) runs independently of the archive. |
 
----
+For read-only examples see the [integration guide](../deploy/brahmaand-integration.md).
+Use the [release table](releasing.md) to match package, broker and asset versions.
 
 ## 1. Co-Hosted Multi-Survey Architecture & Operational Timelines
 
 ### A. Live Vera C. Rubin Observatory / LSST Stream (Active Today)
-1. **NOIRLab ANTARES v2 (`broker/ingest/antares_lsst.py`):** Queries the public REST API (`https://api.antares.noirlab.edu/v2`, zero login required) across both **Extragalactic** (`young_rubin_transients`) and **Galactic** (`rubin_galactic_vsx`: `properties.survey.lsst` + `vsx` catalog; `rubin_dwarf_novae`: `properties.survey.lsst` + `dwarf_nova_outburst`) Elasticsearch streams using `offset`/`limit` pagination (up to 100 loci/page, guarded at Elasticsearch's `9,950` result window), strictly keeping Rubin/LSST (`ant_survey == 4` / `lsst_diaSource_psfFlux`) photometry even on multi-survey Galactic VSX loci. Filters `lsst_diaSource_glint_trail`, `pixelFlags_offimage`, and `pixelFlags_saturated` artifacts, converts `psfFlux` (`nJy`, AB ZP `31.4`) to exact `FLUXCAL` (ZP `27.5`), and fetches `/v2/loci/{locus_id}/catalog-matches` (`sdss_gals`, `legacy`, `glade`, `ned`, `milliquas`, `gaia_dr3_variability`, `vsx`, `tns`) concurrently (`ThreadPoolExecutor`) to populate all **15 observation-time metadata features**.
+1. **NOIRLab ANTARES.** The [adapter](../broker/ingest/antares_lsst.py) supports `young_rubin_transients`, `rubin_galactic_vsx`, `rubin_dwarf_novae`, `rubin_quality` and `rubin_all`. A tag describes how a source entered the sample. A catalog association or quality tag alone cannot establish its class. The v2.1 ONNX ensemble supplies the initial Rubin score.
 2. **Fink LSST** supplies additional alerts, forced photometry and Rubin cutouts. The worker tracks failed tag requests across restarts. A temporary outage can delay Fink results while ANTARES and scoring continue.
 3. **Recent observations and historical retrieval.** The fast ANTARES poll can fill its batch midway through a set of objects sharing a timestamp. A second `rubin_all` scan includes that boundary and the preceding 15 minutes. Its upper bound stays fixed while pages are read. During quiet periods the worker revisits the interval after an hour. Recent and historical scans alternate, save their positions independently and split dense intervals. Failed ANTARES loci go into a persistent retry queue. Late arrivals outside the overlap, revised histories with unchanged observation times and changing upstream page order can still cause gaps.
    A locus can contain both Solar System and stationary detections. The worker checks the shared history against the locus count, source identifiers, times and object membership. Only verified stationary visits contribute to the saved object position, epoch and fluxes. A newer moving detection alone does not trigger rescoring.
@@ -24,7 +25,7 @@
 
 ### B. Roman GBTDS planning timeline (STScI / IPAC / ROTAC)
 
-The schedule below records the original planning assumptions. Check the configured data source before interpreting Roman events as live observations.
+The dates below are historical planning assumptions. The [archive](roman_archive.md) records the observations actually displayed. The [Roman proposal](proposal.md) describes the work needed for a live feed.
 
 | Milestone | Date | Broker Status |
 |---|---|---|
@@ -41,33 +42,44 @@ The schedule below records the original planning assumptions. Check the configur
 
 ---
 
-## 2. Quick Start (Local Multi-Survey Observatory Dashboard)
+## 2. Run a local replay
 
-Install with broker and ONNX extras:
+Use a fresh environment in a development checkout. Choose an unused port and separate
+SQLite files for each run. The following setup disables scheduled web polling.
+For an optional, separately exported Rubin bundle, set `BINML_LSST_ONNX_DIR` to
+the directory containing the ensemble manifest. The Roman replay works without it.
+
 ```bash
-pip install -e ".[broker,onnx]"
+python -m pip install -e ".[broker,onnx]"
+run=$(mktemp -d "$PWD/.replay.XXXXXX")
+export BINML_BROKER_DB="$run/roman.db" BINML_LSST_DB="$run/rubin.db"
+export BINML_LSST_AUTO_POLL_MINUTES=0 BINML_BROKER_MODE=replay
 ```
 
-### Option A: Run Rubin polling and Roman replay in one local process
-Place the exported `BinML-LSST v2` ONNX bundle in `models/lsst_v2_onnx/` (auto-discovered by `resolve_default_lsst_bundle_dir()`, preferring `v2` over `v1`; Roman works even if LSST weights are omitted) and launch:
+### Option A. Synthetic events
+
 ```bash
-BINML_LSST_AUTO_POLL_MINUTES=15 \
-  binml-broker serve --source synthetic --n-events 120 --bootstrap-days 24 --port 8080
+binml-broker serve --source synthetic --n-events 120 --bootstrap-days 24 \
+  --host 127.0.0.1 --port 8082
 ```
-Open [the local dashboard](http://127.0.0.1:8080). This example schedules polling inside the web app. Set `BINML_LSST_AUTO_POLL_MINUTES=0` when using the dedicated worker.
+
+Inspect [local status](http://127.0.0.1:8082/api/v1/status) and
+[replay events](http://127.0.0.1:8082/api/v1/alerts). The Roman tab opens the
+commissioning archive. Stop the process and create fresh database paths before
+switching sources. The RMDC26 option downloads simulation data.
 
 ### Option B: RGES-PIT RMDC26 (GULLS) simulated Roman replay
 Fetches stratified Season 1 events from the pinned Hugging Face revision (`binml.gulls.REVISION`), computes **strictly causal Season 0 F146 median baselines** (zero lookahead), caches them locally as Parquet, and replays Season 1 in 2-day increments:
 ```bash
-binml-broker serve --source rmdc26 --n-events 60 --bootstrap-days 24 --port 8080
+binml-broker serve --source rmdc26 --n-events 60 --bootstrap-days 24 --host 127.0.0.1 --port 8082
 ```
 Use `--source hybrid` to combine simulated RMDC26 microlensing events with Galactic Bulge variable/eruptive/flat stars.
 
 ### Option C: Export the Roman model for ONNX deployment
 ```bash
-pip install onnx onnxruntime
-binml-broker export-onnx --weights gapaware --out deploy/binml-gapaware.onnx
-binml-broker serve --weights deploy/binml-gapaware.onnx --backend onnx --port 8080
+python -m pip install "onnx>=1.16,<2" onnxruntime
+binml-broker export-onnx --weights gapaware --out "$run/binml-gapaware.onnx"
+binml-broker serve --weights "$run/binml-gapaware.onnx" --backend onnx --host 127.0.0.1 --port 8082
 ```
 
 ---
@@ -82,12 +94,12 @@ Every run records exact scientific provenance in SQLite (`meta_state` + `ingest_
 - **Roman Time-Gated Persistence & Guardrails (`broker/alerts.py`):**
   - `ANOMALY_CONFIRMED`: `P(NonPSPL) >= 0.9563` for ≥ 2 consecutive updates spaced **≥ 1.5 days apart** (`persistence_required = 2`, `min_persistence_gap_days = 1.5`)
   - `ANOMALY_CANDIDATE`: 1st crossing of `0.9563`, or `P(NonPSPL) >= 0.65` with rising `ΔP >= +0.15`
-  - `OOD_NOVELTY`: active non-Flat star with Logit Energy `E(x) > -5.5` (isolates impulsive M-dwarf flares & unmodeled rapid events)
+  - **OOD flag and tier.** By default energy above −5.5 and `P(Flat) < 0.65` set the flag. For non-faint sources, `P(NonPSPL) ≥ 0.50` or epistemic scatter ≥ 0.25 routes flagged events to `OOD_NOVELTY` first. Other flagged events can receive a higher-priority science tier before the novelty fallback. A flag cannot identify a specific kind of source.
   - `ERUPTIVE_OUTBURST`: `P(Eruptive) >= 0.85` (dwarf novae, Be outbursts)
   - `MICROLENSING`: `P(PSPL) + P(NonPSPL) >= 0.80` (persisted or `>= 0.90`)
   - `VARIABLE_ACTIVE`: `max(P(PeriodicVar), P(LongPeriodVar)) >= 0.85`
-  - `WATCH`: elevated activity or faint low-SNR guard (`m_base_ref > 24.5`, tag `faint_source_caution`)
-- **100k-Star Storage & Streaming Scale:** Isolated SQLite WAL stores (`/data/roman_broker.db` and `/data/lsst_broker.db`) with dip+spike-preserving zlib columnar blobs (`lc_blobs`, `1 MB` zip-bomb cap), 256-star micro-batches (< 80 MB peak RAM), per-thread read-only WAL pools (`?mode=ro`, `cache_size = -2000`), and $O(1)$ causal baseline shifts (`IncrementalEventBins.shift_baseline()`).
+  - **Faint sources.** The faint-source guard takes precedence. It assigns `WATCH` for elevated activity or an OOD flag and `NONE` otherwise. See [the ordered tier rules](../broker/alerts.py).
+- **Storage.** Separate Roman and Rubin databases hold events. A derived cache stores Rubin replay results. See [how to interpret the queue](operations_security_scaling.md#rubin-replay-backfill).
 
 ### Rubin domain checks
 
@@ -98,7 +110,7 @@ The Galactic and extragalactic filters follow the leading class under the select
 - Catalog reviews require the current object, coordinates and epoch, a successful match and exactly one neighbor reported within the search radius. The displayed separation must be at most 1″ for selected VSX and SIMBAD types. The Gaia review looks for a star within 0.5″ with positive parallax at least ten times its uncertainty, total proper motion at least 5 mas/yr and RUWE in (0, 1.4]. These exploratory thresholds limit review volume. A foreground object could be unrelated. A catalog may already contribute features to the score or become available later.
 - A v2 simulation or uploaded light curve with host features also returns `without_host` for a visible class. This repeats the base classification with only host redshift, association and host photometry removed. Sky coordinates, extinction and visits are unchanged. The comparison cannot validate a host or reproduce live v9.1 refinement.
 
-### Observatory dashboard v5.20.0 (`broker/web/`)
+### Observatory dashboard (`broker/web/`)
 
 **Class and category.** The inspector reports the family of the highest-scoring class and its summed probability for supernovae and microlensing. The original leading subtype is shown separately. If another family has a larger sum, the inspector says so. Sorting by class score and the 80% unmatched supernova filter use the leading individual score. Dashboard exports separate `display_category_prob` from `top_prob`. Three or fewer valid model inputs still display Flat. The chart explains plotted detections and upper limits separately from stored alerts and the model sequence.
 
@@ -125,36 +137,34 @@ The Galactic and extragalactic filters follow the leading class under the select
   - **Science, Template and Difference.** Science shows the exposure, Template shows the reference and Difference shows the signed residual after subtraction. Each image has its own display stretch. A negative residual can occur when the source was brighter in the reference. A missing or ambiguous observation leaves its image unavailable. Sky imagery appears only in Sky mode.
   - **Which observation?** The upper preview shows the latest verified observation and keeps its ID when switching image types. The three panels below the light curve show the clicked detection. Each panel has its own brightness scale. The plotted AB magnitude uses the absolute difference flux. When a model uses image features, it selects the detection with the highest absolute signal-to-noise ratio. The model panel identifies the source when available.
   - **Object list.** The first row after the queue header is a Rubin object when results are available. Select a row to inspect the object's photometry and catalog matches. The [status endpoint](https://www.bramhaand.com/api/v1/lsst/status) provides stream coverage and catalog review data.
-- **Roman Observatory (`Coming Soon`):**
-  - Clean muted gray **`Coming Soon`** stage (GBTDS Season 1 opens Feb 12, 2027) with shortcuts to the **Roman Simulator** and live **Rubin / LSST Stream**. The map shows Rubin positions only.
-- **Dual-Survey Event Simulator Lab & Custom Upload (`Test & Upload`):**
-  - Simulate **15 Rubin / LSST 6-band `ugrizy` templates** — **9 Multi-Season (2–3 yr)** events with realistic ~180-day solar-conjunction gaps (`agn`, `slsn`, `pisn`, `tde`, `dwarf_nova`, `ulens_long`, `cepheid`, `rrl`, `eb`) and **6 Single-Season** events (`snia`, `snii`, `kn`, `ulens_single`, `ulens_binary`, `mdwarf_flare`), all supporting `1–3` observing seasons with `All | Multi-Season | Single-Season` filter tabs, shaded solar gaps, MJD axes, and quantile-spaced post-trigger probability evolution scored live by 20-class `BinML-LSST v2` — **OR 14 Roman WFI time-series families**, OR upload any Roman WFI or Rubin/LSST 6-band `ugrizy` CSV (`flux/flux_err` or `mag/mag_err`, auto-routed to the matching model!).
-- **10-Class `BinML v2.2` Upgrade Path:** The completed 10-class `BinML v2.2` 3-seed ensemble (`5.04M` corpus, `3.6M` unseen stress test, 5-dataset zero-shot Roman/WFIRST validation across `149,997` star-seasons) is documented in [`docs/scientific_verification_v2.md`](scientific_verification_v2.md).
+- **Roman archive.** Select a star by source number or coordinates. Compare filters at their recorded times and check exposure-level offsets before interpreting a change. The [observing notes](roman_archive.md) explain the selection, uncertainties and download.
+- **Test & Upload.** The simulator offers 16 Rubin presets (nine multi-season and seven single-season) and 14 Roman presets. Retrieve the current lists with the two `simulate/presets` endpoints below. Synthetic scores depend on the chosen simulation and sampling.
+- **Roman research models.** The [ten-class study](scientific_verification_v2.md) is separate from the deployed six-class replay.
 
 ### Scientific Scope & Honest Caveats
 1. **Triage and monitoring.** Use the predictions to prioritize follow-up, modeling and human review. Confirm the identification independently before acting on an alert.
-2. **Simulation-trained weights & Year-1 Rubin cadence shift:** Both `BinML-LSST v2` (trained on ELAsTiCC v2 with Year-1 pre-trigger cropping & `1..5`-band dropout) and `BinML 1.0.0` (`binml-gapaware.pt`, validated on 56,975 RMDC26 events) are simulation-trained; thresholds and calibration must continue to be validated against live Rubin Year-1 alerts and real Roman Season 1 photometry (Feb–Apr 2027).
+2. **Survey transfer.** The Rubin v2.1 model adapts an ELAsTiCC-trained model using selected real observations. The Roman gap-aware checkpoint was evaluated on simulations. Performance on either test set cannot establish calibration for a new cadence or sky population.
 3. **Coverage.** The worker processes bounded batches on a single host. Object totals combine multiple sources and observation periods. See the [operations guide](operations_security_scaling.md) for queue monitoring and capacity estimates.
 
 ---
 
-## 4. Complete REST API Reference (Rubin/LSST, Roman & Universal)
+## 4. API reference
 
-Most endpoints return JSON. Exports, feeds and cutouts return CSV, Atom XML or PNG. The [Swagger interface](https://www.bramhaand.com/docs) and [ReDoc reference](https://www.bramhaand.com/redoc) use the same [OpenAPI schema](https://www.bramhaand.com/openapi.json). In this release the schema’s `info.version` and the `broker_version` field on health, readiness and status responses report `2.47.2`.
+Most endpoints return JSON. Exports, feeds and cutouts return CSV, Atom XML or PNG. The [Swagger interface](https://www.bramhaand.com/docs) and [ReDoc reference](https://www.bramhaand.com/redoc) use the same [OpenAPI schema](https://www.bramhaand.com/openapi.json). In this release the schema’s `info.version` and the `broker_version` field on health, readiness and status responses report `2.47.6`. Send JSON request bodies. For packet routes, place the decoded object in the `packet` field. File upload routes take the data as a string in `text`.
 
 ### A. Core Health, Universal & Roman Endpoints (`/api/v1/*`)
 | Endpoint | Purpose |
 |---|---|
 | `GET /api/v1/health` | Fast liveness check (`status: ok`, UTC timestamp, active mode) |
 | `GET /api/v1/ready` | Web and Roman database readiness. Check `/api/v1/lsst/status` separately for the Rubin worker. |
-| `GET /api/v1/status` | Live health, Roman season day, `lsst_online`, model SHA-256, alert/OOD/vetting counts, verified Roman timeline, ingest latencies |
+| `GET /api/v1/status` | Roman mode, season and model information. The timeline records configured dates. Check the completed Rubin polling cycle separately. |
 | `GET /api/v1/alerts` | Filterable Roman stream (`tier`, `label`, `vetting=UNVETTED\|VETTED`, `min_p_nonpspl`, `min_p_micro`, `search`, spherical cone `ra,dec,radius`, `sort=priority\|n_obs\|...`) |
-| `GET /api/v1/alerts.csv` | Bulk Roman CSV export honoring active filters + `#` provenance headers + CSV formula-injection neutralization |
+| `GET /api/v1/alerts.csv` | Roman CSV with provenance headers. Defaults to `tier=ALERTS` and 5,000 rows, with a maximum of 20,000. The JSON list also supports `offset` and `min_persistence`. |
 | `GET /api/v1/feeds/alerts.atom` | Native Atom 1.0 subscription feed honoring active tier, probability, and cone filters |
 | `GET /api/v1/alerts/{oid}` | Event summary, 6-class probs, Energy/OOD/epistemic diagnostics, evolution, catalog matches, vetting log, Brahmaand link |
 | `GET /api/v1/alerts/{oid}/lightcurve` | Dip+spike-preserving multi-band photometry (`F146`, `F087`, `F213`) |
 | `GET /api/v1/alerts/{oid}/periodogram` | Generalized Lomb–Scargle periodogram, analytic Baluev 1%/0.1% FAP thresholds, and top-5 peaks |
-| `GET /api/v1/alerts/{oid}/probabilities` | `ClassProb[]` (`?format=brahmaand` drop-in array) + Energy/OOD + streaming `evolution` |
+| `GET /api/v1/alerts/{oid}/probabilities` | Default response includes classes, diagnostics and evolution. Use `?format=brahmaand` for the class array alone. |
 | `GET /api/v1/alerts/{oid}/catalogs` | Read cached SIMBAD / AAVSO VSX / ESA Gaia DR3 cross-match records |
 | `POST /api/v1/alerts/{oid}/xmatch` | Rate-limited cached cross-match against **SIMBAD TAP**, **AAVSO VSX**, and **ESA Gaia DR3 TAP** (`BINML_ADMIN_TOKEN` for live mode & `?force=true`) |
 | `GET / POST /api/v1/alerts/{oid}/vetting` | Read/record collaborator dispositions + notes stamped with model SHA-256 (`BINML_ADMIN_TOKEN` guarded when set) |
@@ -167,9 +177,9 @@ Most endpoints return JSON. Exports, feeds and cutouts return CSV, Atom XML or P
 | `POST /api/v1/simulate/preview` | Stateless 72-day multi-band simulation + BinML streaming evolution + OOD diagnostics |
 | `POST /api/v1/simulate/periodogram` | Stateless Generalized Lomb–Scargle periodogram on custom/simulated arrays |
 | `POST /api/v1/simulate/inject` | Inject a custom simulated star into the live replay stream (replay mode only; `BINML_ADMIN_TOKEN` guarded) |
-| `POST /api/v1/classify/upload` | Stateless drag-and-drop Roman / OGLE / KMTNet / TESS CSV/TSV/ASCII light-curve classifier + 72-day evolution + OOD diagnostics |
-| `POST /api/v1/classify/roman` | **Universal Roman alert classifier** across **GBTDS, HLTDS, HLWAS, GAS & Commissioning** (all 8 WFI filters `F062`–`F213`, `mag`/`flux_uJy`/`psfFlux` nJy, auto-anchored 72-d window; optional admin-guarded `save=true`) |
-| `POST /api/v1/classify/alert` | **Universal survey-agnostic alert endpoint** auto-detecting and routing ANY Rubin/LSST (Fink, ANTARES v2, Rubin DIA) OR Roman (GBTDS, HLTDS, HLWAS, GAS, RAPID) alert packet (optional `survey` override; optional admin-guarded `save=true`) |
+| `POST /api/v1/classify/upload` | Roman light curve in a JSON `text` field. Inspect the 72-day evolution and diagnostics. |
+| `POST /api/v1/classify/roman` | A decoded Roman `packet`. A supported filter or packet structure alone does not establish scientific validity. Saving requires authorization. |
+| `POST /api/v1/classify/alert` | Route a supported Roman or Rubin `packet` with an optional `survey` override. Saving requires authorization. |
 
 ### B. Live Vera C. Rubin Observatory / LSST Endpoints (`/api/v1/lsst/*`)
 | Endpoint | Purpose |
@@ -181,7 +191,7 @@ Most endpoints return JSON. Exports, feeds and cutouts return CSV, Atom XML or P
 | `GET /api/v1/lsst/alerts.csv` | Streaming CSV export of matching live Rubin alerts (formula-injection neutralized, supports the same filters, `sort=n_obs`, `sort=n_alerts` and `offset`) |
 | `GET /api/v1/lsst/alerts/{dia_object_id}` | Full 20-class `Rubin-Sky` & `Balanced` posteriors, 5-broad & 2-top marginals, 95% Mondrian conformal set, 128-D Mahalanobis + JSD OOD, and TNS/SIMBAD/VSX/Gaia metadata. Check `tns_local` for a separate positional comparison with the staged TNS catalog. |
 | `GET /api/v1/lsst/alerts/{dia_object_id}/lightcurve` | Stored 6-band `ugrizy` signed DIA flux (`FLUXCAL`) + forced photometry light curve. Use `summary=true` to validate the stored curve and return only the object ID. |
-| `GET /api/v1/lsst/alerts/{dia_object_id}/antares-lightcurve` | Rubin magnitudes and signed difference flux. The aligned fields flux_njy and flux_err_njy use null for limits or unavailable values. Each row includes `dia_source_id`, `is_negative` and `is_upper_limit` per point. Use `?refresh=1` to bypass the cache. |
+| `GET /api/v1/lsst/alerts/{dia_object_id}/antares-lightcurve` | Aligned arrays include `dia_source_id`, `is_negative`, `is_upper_limit` and signed flux where available. Check `source` for the stored fallback (`rubin_converted`). Use `?refresh=1` to request a fresh lookup. |
 | `GET /api/v1/lsst/alerts/{dia_object_id}/photometry.csv` | Reusable in Test & Upload. Includes signed flux, error, band, detection flag and MJD (TAI). UTC is blank outside the verified conversion range. Ordinary AB magnitude is blank for negative flux. |
 | `GET /api/v1/lsst/alerts/{dia_object_id}/prob-curve` | Start at page zero. Request each non-null `next_page` as `page` with the same `revision`, then sort by zero-based `epoch`. Start over on HTTP 409. The default order starts with up to 64 consecutive epochs and a preview. Set `progressive=true` on every request for the faster dashboard order on histories longer than 120 epochs. Responses can combine cached pages from `page` to `through_page` inclusive. Always follow `next_page`. To inspect a single epoch of a progressive history longer than 120 epochs, pass its revision and zero-based `focus_epoch` with `progressive=true` and no page number. Read `point` separately. By default page zero includes TNS context. Clients can request `defer_timeline=true` at page zero and then `timeline_only=true` separately with the revision and same progressive setting. The initial page still returns `time_gaps` measured from the full valid history. Each gap identifies the zero-based `after_epoch` and both endpoints in UTC and MJD. Paged responses include an opaque `replay_scope` for the loaded scorer. The optional `max_points` parameter retains the earlier single-page sampling mode (3–20). |
 | `GET /api/v1/lsst/alerts/{dia_object_id}/cutout` | PNG for `kind=science\|template\|difference`. Pass `dia_source_id` as an exact decimal string to select an observation. Response headers identify `X-DiaSourceId`, `X-Band`, `X-Mjd-Tai` and `X-Cutout-Kind`. An unverified match returns 404. Provider errors return 502. |
@@ -189,14 +199,14 @@ Most endpoints return JSON. Exports, feeds and cutouts return CSV, Atom XML or P
 | `GET /api/v1/lsst/solar-system` | Asteroids and comets that Rubin recognised, without a classification. `sort=latest_mjd\|n_points`, `search` by name or ID, `limit`, `offset`. |
 | `GET /api/v1/lsst/solar-system/{ss_object_id}` | One object. Add `/lightcurve` for every point with its position and artifact flag, `/photometry.csv`, or `/cutout` with the same parameters as above. |
 | `GET /api/v1/lsst/feeds/alerts.atom` | Rubin alert feed. |
-| `GET /api/v1/lsst/simulate/presets` & `POST /api/v1/lsst/simulate/preview` | Interactive **15-preset** 6-band `ugrizy` Rubin/LSST simulator (**9 multi-season 2–3 yr** + **6 single-season**, all supporting `1–3` seasons with solar-conjunction gaps) scored live with `BinML-LSST v2` |
+| `GET /api/v1/lsst/simulate/presets` and `POST /api/v1/lsst/simulate/preview` | List or preview the 16 six-band Rubin templates, including the Flat control. |
 | `POST /api/v1/lsst/refresh` | The public **Sync** button requests a quick ANTARES poll with a 45-second cooldown. The worker retains control of both scan positions. |
 | `GET /api/v1/lsst/snapshot/tonight-lsst.json` | `Brahmaand`-compatible live Rubin sky-map snapshot (`schema: brahmaand-lsst-v1`) |
-| `POST /api/v1/lsst/classify/fink` | Stateless classification of a raw Fink LSST AVRO/JSON packet |
-| `POST /api/v1/lsst/classify/fink-api` | Stateless classification of Fink `/sources` + `/fp` + `/objects` JSON arrays (`from_fink_lsst_api_v2` on `v2`) |
-| `POST /api/v1/lsst/classify/antares` | Stateless classification of a NOIRLab ANTARES locus JSON packet |
-| `POST /api/v1/lsst/classify/dia` | Stateless classification of a Rubin DP1 / Alert Packet v7+ DIA JSON (`diaSources` + `forcedSources` in `nJy`) |
-| `POST /api/v1/lsst/classify/upload` | Stateless classification of user-uploaded 6-band `ugrizy` CSV/TSV/ASCII photometry (`flux`/`psfFlux` + `flux_err`, or `mag` + `mag_err`) + optional 15-D host metadata |
+| `POST /api/v1/lsst/classify/fink` | Send a decoded Fink object in `packet`. Decode binary Avro before sending JSON. |
+| `POST /api/v1/lsst/classify/fink-api` | Send `sources` and `forced_sources` arrays and an optional `dia_object` object. |
+| `POST /api/v1/lsst/classify/antares` | Send an ANTARES locus in `packet`. |
+| `POST /api/v1/lsst/classify/dia` | Send a decoded Rubin DIA object in `packet`. |
+| `POST /api/v1/lsst/classify/upload` | Send CSV or TSV in the JSON `text` field with MJD, band, flux and uncertainty. |
 | `POST /api/v1/lsst/classify/fink-live/{dia_object_id}` | Fetch & classify ANY live Vera C. Rubin object from Fink on demand (`save=true` admin-guarded) |
 | `POST /api/v1/lsst/classify/antares-live/{locus_id}` | For a mixed locus, returns `dia_object_ids` as strings. Repeat with `?dia_object_id=…` to classify one history. The worker alone saves mixed groups. Single-object `save=true` requires admin authorization. |
 | `POST /api/v1/lsst/ingest/poll` | Admin-guarded live poll (`source: "antares" \| "fink" \| "both"`, `tags`, `per_tag`, `max_total`, `include_fp`, `skip_existing`) |
@@ -207,7 +217,7 @@ See [`deploy/brahmaand-integration.md`](../deploy/brahmaand-integration.md) for 
 
 ## 5. Production Deployment on AWS Lightsail (`us-east-1`) — `www.bramhaand.com`
 
-The production host runs two containers from `roman-binml:v2.47.2`. Nginx forwards requests to the web app on `127.0.0.1:8080`. Only `roman-binml-ingestor` schedules polling. Both use `/srv/roman-binml/data:/data`, including the existing databases and model bundles.
+The production host runs two containers from `roman-binml:v2.47.6`. Nginx forwards requests to the web app on `127.0.0.1:8080`. Only `roman-binml-ingestor` schedules polling. Both use `/srv/roman-binml/data:/data`, including the existing databases and model bundles.
 
 The host uses Docker directly. [Lightsail Compose settings](../deploy/lightsail-streaming.yml) describe the equivalent layout for recovery. The generic [Compose example](../deploy/docker-compose.yml) uses a separate volume and a Kafka-capable worker. Preserve the production mount and run only one scheduled worker. See the [operations guide](operations_security_scaling.md) for checks and rollback.
 
@@ -218,6 +228,6 @@ The host uses Docker directly. [Lightsail Compose settings](../deploy/lightsail-
 | Dimension | All-Sky Community Brokers (ANTARES / Fink / ALeRCE / Lasair) | Bramhaand (`www.bramhaand.com`, Powered by BinML) |
 |---|---|---|
 | **Primary role** | Ingest large alert streams, match catalogs and distribute science tags | Classify selected Rubin alerts from ANTARES and Fink, provide Roman replay and accept individual survey packets |
-| **Infrastructure** | Distributed streaming, database and compute services | One Lightsail host with separate web and worker containers and two SQLite WAL databases |
+| **Infrastructure** | Distributed streaming, database and compute services | Separate web and ingestion containers, two event databases, a replay cache and optional local TNS catalog |
 | **Uncertainty & OOD** | Broker-specific ML scores and science filters | Calibrated dual-prior posteriors, **finite-sample 95% Mondrian conformal sets**, **128-D Mahalanobis OOD**, and **3-seed epistemic JSD** |
-| **Interoperability** | Upstream alert providers & partner ecosystems | Complementary **downstream micro-broker & drop-in ONNX scorer** (`21.43 MB` LSST v2 + `2.0 MB` Roman) exposing stateless `/api/v1/classify/alert` & `/api/v1/lsst/classify/*` APIs |
+| **Interoperability** | Upstream alert providers and consumers | Read-only data exports and classification requests. Some routes support authorized saves. |

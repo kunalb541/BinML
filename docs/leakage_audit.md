@@ -11,9 +11,12 @@ The v5 data (`pipeline/`) makes leakage structurally hard:
 - **Separate stress streams.** The 10.4M targeted arms (8.7M in enriched regimes, 1.7M in out-of-range sweeps) use seed bases
   **≥900M**, at least 1M apart per regime, versus training's base `20260720`; the 4.5M same-prior
   arm is also generated separately. `--seed-base` exposes this protocol.
-- **The network never sees the labels' inputs.** The model forward (`model.py`) consumes only
-  the `feat`/`frac` tokens + per-band presence. The `params` table (including `q, s, dchi2_*`,
-  and `t_anom`) is used for **labelling and post-hoc analysis only**, never fed to the network.
+- **Inputs to the six-class model.** The network sees the binned features, observed
+  fractions and masks. The `params` table contains `q`, `s` and `t_anom`. The two
+  statistics `dchi2_event` and `dchi2_anomaly` are separate top-level datasets.
+  These quantities support labelling and analysis and stay outside the model inputs.
+  See the [shard layout](data_format.md).
+
 - **No fit-before-split statistic.** v5 uses a fixed input scale (`MAG_SCALE = 1.0`), so the
   normalization-leak class below (a 3-class-pipeline issue) does not exist in v5.
 

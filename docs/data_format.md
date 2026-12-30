@@ -2,10 +2,9 @@
 
 BinML has **two on-disk representations**: a **raw shard** (full-resolution multi-band light curves,
 written by `run_shard.py` via `writer.py`) and a **compact cache shard** (binned tokens the model
-consumes, written by `cache.py`). Rows are row-aligned across every dataset within a file:
-index `i` is the same event everywhere.
+consumes, written by `cache.py`). Event index `i` selects the same event in each per-event dataset within a file. Each band has one shared time grid in the raw file.
 
-Format version string: `5.0.0` (in each file's `attrs`).
+Read `f.attrs["format_version"]` on raw shards and `f.attrs["cache_version"]` on cache shards. Both formats currently use `5.0.0`. The [training memmap](../pipeline/to_memmap.py) is a derived directory with its own metadata.
 
 ---
 
@@ -37,10 +36,15 @@ just the mean), so a narrow caustic spike survives binning:
 | `frac/<band>` | (N, L) | fraction of the token's bin actually observed (fp16) |
 | `n_kept/<band>`, `f_s/<band>` | (N,) | bookkeeping |
 
-Token counts `L`: F146 = 864, F087 = 96, F213 = 96. The model's conv stem downsamples these to
-108 / 24 / 24 = **156 tokens** and forms the 5-channel input `[mean, min, max, frac, mask]` (the
-`mask` is derived from finiteness at load time). Plus the same per-event scalars and `params` as
-the raw shard.
+The three bands have 864, 96 and 96 bins. At load time, the three features,
+observed fraction and a mask derived from finite data form five input channels per
+bin. The [convolutional stem](architecture.md) reduces the 1,056 input bins to
+108 + 24 + 24 = **156 transformer tokens**.
+
+The cache also contains the per-event scalars and `params`. Shards generated with
+`--truth-bins` can include `truth/vis_amp`, `truth/event_chi2`, `truth/anom_amp` and
+`truth/anom_chi2`. These are simulation diagnostics for labelling. Keep shards with
+and without truth arrays separate when building caches.
 
 ## 3. The `params` table (`PARAM_FIELDS`)
 
@@ -54,11 +58,11 @@ t_start, rise, decay, plateau, recur,   # eruptive
 t_anom                             # truth-informed noise-free anomaly-onset proxy
 ```
 
-`t_anom` is **new in BinML 1.0** and only finite for events labelled NonPSPL under the adopted
-synthetic policy. It is computed from the injected noise-free binary curve and its best-fit PSPL
-counterpart, so a live broker cannot observe it directly. It drives the partial-season training
-labels (see [`evaluation.md`](evaluation.md) §3): under truncation a binary is labelled PSPL until
-`t_anom`, then NonPSPL.
+`t_anom` records an anomaly onset estimated from an injected noise-free binary
+curve and its PSPL comparison. A live broker cannot observe this quantity. Under
+the partial-season training policy the event may still be Flat at an early cut.
+A detectable lens can receive PSPL before the anomaly and NonPSPL after onset.
+See [evaluation](evaluation.md) for the limits of this proxy.
 
 ## 4. Labels
 
@@ -77,15 +81,15 @@ The byproduct-subsampling weight. NonPSPL rows have `keep_prob = 1`; demoted PSP
 rows carry the subsampling fraction. **Recall is not reweighted; precision/purity are** — see
 [`evaluation.md`](evaluation.md) §1.
 
-## 6. Reading a shard
+## 6. Reading a cache shard
 
 ```python
-import h5py, numpy as np
+import h5py
 with h5py.File("shard_00000.h5") as f:
     feat = f["feat/F146"][:]          # (N, 864, 3)
     y    = f["label"][:]              # observable class
     par  = f["params"][:]             # (N, 16)
-    fields = [x.decode() for x in f.attrs["param_fields"]]
+    fields = [x.decode() if isinstance(x, bytes) else str(x) for x in f.attrs["param_fields"]]
     t_anom = par[:, fields.index("t_anom")]
 ```
 

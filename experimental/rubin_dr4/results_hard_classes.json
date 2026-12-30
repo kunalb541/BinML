@@ -1,0 +1,2108 @@
+{
+ "easy": {
+  "lookup": {
+   "what": "open cells, stars with a specific VSX type, share of right types",
+   "RRL": {
+    "n": 941,
+    "current": 93.4,
+    "gaia_type_first": 97.0
+   },
+   "EB": {
+    "n": 140,
+    "current": 87.1,
+    "gaia_type_first": 96.4
+   },
+   "Dwarf-Nova": {
+    "n": 44,
+    "current": 81.8,
+    "gaia_type_first": 84.1
+   },
+   "Cepheid": {
+    "n": 6,
+    "current": 0.0,
+    "gaia_type_first": 83.3
+   },
+   "Delta-Scuti": {
+    "n": 4,
+    "current": 75.0,
+    "gaia_type_first": 100.0
+   }
+  },
+  "lookup_reach": {
+   "objects": 17756,
+   "with_a_gaia_type": 3179,
+   "site_disagrees": 705
+  },
+  "moving_stars": {
+   "objects": 17756,
+   "moving_stars": 4903,
+   "transient_calls": 6432,
+   "transient_calls_on_moving_stars": 1806,
+   "typed_transients_on_moving_stars": [
+    0,
+    57
+   ],
+   "reported_transients_on_moving_stars": [
+    35,
+    1294
+   ],
+   "of_these_known_variable_stars": 33
+  }
+ },
+ "stars": {
+  "Gaia visible": {
+   "n": {
+    "pick": {
+     "AGN": 3921,
+     "RRL": 325,
+     "EB": 563,
+     "Delta-Scuti": 23,
+     "Dwarf-Nova": 31,
+     "other": 67
+    },
+    "confirm": {
+     "AGN": 1876,
+     "RRL": 263,
+     "EB": 631,
+     "Delta-Scuti": 24,
+     "Dwarf-Nova": 15,
+     "other": 134
+    }
+   },
+   "cells": [
+    26,
+    11
+   ],
+   "methods": {
+    "current": {
+     "pick": {
+      "score": 82.3,
+      "found": {
+       "AGN": 100.0,
+       "RRL": 98.5,
+       "EB": 93.6,
+       "Delta-Scuti": 65.2,
+       "Dwarf-Nova": 83.9,
+       "other": 70.1
+      },
+      "change": [
+       0.0,
+       0.0,
+       0.0
+      ]
+     },
+     "confirm": {
+      "score": 79.4,
+      "found": {
+       "AGN": 99.6,
+       "RRL": 97.0,
+       "EB": 95.9,
+       "Delta-Scuti": 33.3,
+       "Dwarf-Nova": 93.3,
+       "other": 77.6
+      },
+      "change": [
+       0.0,
+       0.0,
+       0.0
+      ]
+     }
+    },
+    "balance": {
+     "pick": {
+      "score": 83.9,
+      "found": {
+       "AGN": 99.9,
+       "RRL": 98.2,
+       "EB": 92.0,
+       "Delta-Scuti": 73.9,
+       "Dwarf-Nova": 83.9,
+       "other": 71.6
+      },
+      "change": [
+       1.7,
+       -1.1,
+       3.8
+      ]
+     },
+     "confirm": {
+      "score": 81.0,
+      "found": {
+       "AGN": 99.1,
+       "RRL": 95.4,
+       "EB": 94.5,
+       "Delta-Scuti": 37.5,
+       "Dwarf-Nova": 93.3,
+       "other": 84.3
+      },
+      "change": [
+       1.6,
+       0.5,
+       4.6
+      ]
+     }
+    },
+    "more Gaia columns": {
+     "pick": {
+      "score": 85.7,
+      "found": {
+       "AGN": 100.0,
+       "RRL": 98.2,
+       "EB": 95.7,
+       "Delta-Scuti": 82.6,
+       "Dwarf-Nova": 77.4,
+       "other": 74.6
+      },
+      "change": [
+       3.4,
+       -1.2,
+       9.3
+      ]
+     },
+     "confirm": {
+      "score": 87.1,
+      "found": {
+       "AGN": 99.6,
+       "RRL": 96.6,
+       "EB": 97.5,
+       "Delta-Scuti": 62.5,
+       "Dwarf-Nova": 93.3,
+       "other": 85.8
+      },
+      "change": [
+       7.7,
+       2.2,
+       11.8
+      ]
+     }
+    },
+    "network summary": {
+     "pick": {
+      "score": 78.8,
+      "found": {
+       "AGN": 100.0,
+       "RRL": 99.1,
+       "EB": 94.0,
+       "Delta-Scuti": 56.5,
+       "Dwarf-Nova": 77.4,
+       "other": 67.2
+      },
+      "change": [
+       -3.4,
+       -5.8,
+       -1.0
+      ]
+     },
+     "confirm": {
+      "score": 75.5,
+      "found": {
+       "AGN": 99.6,
+       "RRL": 96.6,
+       "EB": 95.6,
+       "Delta-Scuti": 16.7,
+       "Dwarf-Nova": 93.3,
+       "other": 75.4
+      },
+      "change": [
+       -3.9,
+       -6.5,
+       -0.0
+      ]
+     }
+    },
+    "CatBoost": {
+     "pick": {
+      "score": 83.1,
+      "found": {
+       "AGN": 99.9,
+       "RRL": 99.4,
+       "EB": 91.7,
+       "Delta-Scuti": 73.9,
+       "Dwarf-Nova": 80.6,
+       "other": 70.1
+      },
+      "change": [
+       0.9,
+       -4.6,
+       7.0
+      ]
+     },
+     "confirm": {
+      "score": 77.5,
+      "found": {
+       "AGN": 99.4,
+       "RRL": 96.2,
+       "EB": 93.8,
+       "Delta-Scuti": 37.5,
+       "Dwarf-Nova": 80.0,
+       "other": 79.9
+      },
+      "change": [
+       -1.9,
+       -10.1,
+       5.3
+      ]
+     }
+    },
+    "XGBoost": {
+     "pick": {
+      "score": 80.0,
+      "found": {
+       "AGN": 100.0,
+       "RRL": 98.8,
+       "EB": 94.3,
+       "Delta-Scuti": 65.2,
+       "Dwarf-Nova": 80.6,
+       "other": 61.2
+      },
+      "change": [
+       -2.2,
+       -4.2,
+       -0.4
+      ]
+     },
+     "confirm": {
+      "score": 74.6,
+      "found": {
+       "AGN": 99.5,
+       "RRL": 97.3,
+       "EB": 95.4,
+       "Delta-Scuti": 16.7,
+       "Dwarf-Nova": 86.7,
+       "other": 76.9
+      },
+      "change": [
+       -4.8,
+       -9.9,
+       -1.5
+      ]
+     }
+    },
+    "extra trees": {
+     "pick": {
+      "score": 73.9,
+      "found": {
+       "AGN": 99.8,
+       "RRL": 98.5,
+       "EB": 91.8,
+       "Delta-Scuti": 47.8,
+       "Dwarf-Nova": 61.3,
+       "other": 70.1
+      },
+      "change": [
+       -8.3,
+       -14.7,
+       -3.1
+      ]
+     },
+     "confirm": {
+      "score": 69.3,
+      "found": {
+       "AGN": 98.6,
+       "RRL": 93.2,
+       "EB": 94.8,
+       "Delta-Scuti": 8.3,
+       "Dwarf-Nova": 80.0,
+       "other": 70.1
+      },
+      "change": [
+       -10.1,
+       -17.5,
+       -4.6
+      ]
+     }
+    },
+    "mean of four learners": {
+     "pick": {
+      "score": 81.8,
+      "found": {
+       "AGN": 100.0,
+       "RRL": 98.8,
+       "EB": 93.6,
+       "Delta-Scuti": 60.9,
+       "Dwarf-Nova": 87.1,
+       "other": 68.7
+      },
+      "change": [
+       -0.5,
+       -3.2,
+       2.0
+      ]
+     },
+     "confirm": {
+      "score": 77.8,
+      "found": {
+       "AGN": 99.6,
+       "RRL": 96.2,
+       "EB": 95.6,
+       "Delta-Scuti": 25.0,
+       "Dwarf-Nova": 93.3,
+       "other": 79.1
+      },
+      "change": [
+       -1.6,
+       -5.1,
+       0.1
+      ]
+     }
+    },
+    "fine-tuned network": {
+     "pick": {
+      "score": 49.1,
+      "found": {
+       "AGN": 97.1,
+       "RRL": 56.9,
+       "EB": 66.8,
+       "Delta-Scuti": 17.4,
+       "Dwarf-Nova": 41.9,
+       "other": 62.7
+      },
+      "change": [
+       -33.1,
+       -44.9,
+       -22.8
+      ]
+     },
+     "confirm": {
+      "score": 44.9,
+      "found": {
+       "AGN": 94.9,
+       "RRL": 47.9,
+       "EB": 65.8,
+       "Delta-Scuti": 4.2,
+       "Dwarf-Nova": 46.7,
+       "other": 59.7
+      },
+      "change": [
+       -34.6,
+       -42.1,
+       -25.0
+      ]
+     }
+    },
+    "current + fine-tuned network": {
+     "pick": {
+      "score": 77.5,
+      "found": {
+       "AGN": 100.0,
+       "RRL": 98.2,
+       "EB": 93.3,
+       "Delta-Scuti": 39.1,
+       "Dwarf-Nova": 83.9,
+       "other": 73.1
+      },
+      "change": [
+       -4.8,
+       -13.3,
+       1.3
+      ]
+     },
+     "confirm": {
+      "score": 73.3,
+      "found": {
+       "AGN": 99.9,
+       "RRL": 95.8,
+       "EB": 95.9,
+       "Delta-Scuti": 8.3,
+       "Dwarf-Nova": 93.3,
+       "other": 73.1
+      },
+      "change": [
+       -6.1,
+       -11.7,
+       -2.7
+      ]
+     }
+    },
+    "four learners + fine-tuned network": {
+     "pick": {
+      "score": 72.3,
+      "found": {
+       "AGN": 99.9,
+       "RRL": 96.0,
+       "EB": 91.3,
+       "Delta-Scuti": 34.8,
+       "Dwarf-Nova": 67.7,
+       "other": 71.6
+      },
+      "change": [
+       -10.0,
+       -20.3,
+       -0.1
+      ]
+     },
+     "confirm": {
+      "score": 66.2,
+      "found": {
+       "AGN": 99.8,
+       "RRL": 87.1,
+       "EB": 93.8,
+       "Delta-Scuti": 4.2,
+       "Dwarf-Nova": 73.3,
+       "other": 72.4
+      },
+      "change": [
+       -13.3,
+       -17.5,
+       -7.6
+      ]
+     }
+    }
+   },
+   "precision_all": {
+    "current": {
+     "AGN": 99.9,
+     "RRL": 92.7,
+     "EB": 94.6,
+     "Delta-Scuti": 52.3,
+     "Dwarf-Nova": 83.3,
+     "other": 89.3
+    },
+    "balance": {
+     "AGN": 99.9,
+     "RRL": 94.8,
+     "EB": 95.0,
+     "Delta-Scuti": 45.6,
+     "Dwarf-Nova": 66.7,
+     "other": 81.7
+    },
+    "more Gaia columns": {
+     "AGN": 99.8,
+     "RRL": 97.6,
+     "EB": 96.2,
+     "Delta-Scuti": 59.6,
+     "Dwarf-Nova": 80.9,
+     "other": 89.2
+    },
+    "network summary": {
+     "AGN": 99.8,
+     "RRL": 92.8,
+     "EB": 94.0,
+     "Delta-Scuti": 50.0,
+     "Dwarf-Nova": 80.9,
+     "other": 86.4
+    },
+    "CatBoost": {
+     "AGN": 99.8,
+     "RRL": 90.6,
+     "EB": 95.7,
+     "Delta-Scuti": 45.6,
+     "Dwarf-Nova": 77.1,
+     "other": 86.0
+    },
+    "XGBoost": {
+     "AGN": 99.9,
+     "RRL": 92.8,
+     "EB": 94.0,
+     "Delta-Scuti": 50.0,
+     "Dwarf-Nova": 76.0,
+     "other": 86.7
+    },
+    "extra trees": {
+     "AGN": 99.9,
+     "RRL": 86.1,
+     "EB": 91.5,
+     "Delta-Scuti": 54.2,
+     "Dwarf-Nova": 73.8,
+     "other": 87.6
+    },
+    "mean of four learners": {
+     "AGN": 99.9,
+     "RRL": 91.5,
+     "EB": 95.0,
+     "Delta-Scuti": 50.0,
+     "Dwarf-Nova": 82.0,
+     "other": 88.9
+    },
+    "fine-tuned network": {
+     "AGN": 97.5,
+     "RRL": 57.1,
+     "EB": 67.5,
+     "Delta-Scuti": 9.4,
+     "Dwarf-Nova": 18.0,
+     "other": 46.9
+    },
+    "current + fine-tuned network": {
+     "AGN": 99.8,
+     "RRL": 94.1,
+     "EB": 93.3,
+     "Delta-Scuti": 68.8,
+     "Dwarf-Nova": 93.0,
+     "other": 77.0
+    },
+    "four learners + fine-tuned network": {
+     "AGN": 99.6,
+     "RRL": 91.4,
+     "EB": 90.9,
+     "Delta-Scuti": 60.0,
+     "Dwarf-Nova": 84.2,
+     "other": 73.6
+    }
+   }
+  },
+  "Gaia hidden": {
+   "n": {
+    "pick": {
+     "AGN": 3947,
+     "RRL": 325,
+     "EB": 563,
+     "Delta-Scuti": 23,
+     "Dwarf-Nova": 35,
+     "other": 67
+    },
+    "confirm": {
+     "AGN": 2110,
+     "RRL": 263,
+     "EB": 631,
+     "Delta-Scuti": 24,
+     "Dwarf-Nova": 18,
+     "other": 134
+    }
+   },
+   "cells": [
+    26,
+    11
+   ],
+   "methods": {
+    "current": {
+     "pick": {
+      "score": 48.5,
+      "found": {
+       "AGN": 95.8,
+       "RRL": 86.2,
+       "EB": 54.9,
+       "Delta-Scuti": 8.7,
+       "Dwarf-Nova": 34.3,
+       "other": 58.2
+      },
+      "change": [
+       0.0,
+       0.0,
+       0.0
+      ]
+     },
+     "confirm": {
+      "score": 45.6,
+      "found": {
+       "AGN": 96.4,
+       "RRL": 67.3,
+       "EB": 63.7,
+       "Delta-Scuti": 0.0,
+       "Dwarf-Nova": 27.8,
+       "other": 69.4
+      },
+      "change": [
+       0.0,
+       0.0,
+       0.0
+      ]
+     }
+    },
+    "balance": {
+     "pick": {
+      "score": 53.0,
+      "found": {
+       "AGN": 96.1,
+       "RRL": 78.5,
+       "EB": 62.0,
+       "Delta-Scuti": 21.7,
+       "Dwarf-Nova": 37.1,
+       "other": 65.7
+      },
+      "change": [
+       4.6,
+       2.1,
+       7.4
+      ]
+     },
+     "confirm": {
+      "score": 49.5,
+      "found": {
+       "AGN": 95.5,
+       "RRL": 57.8,
+       "EB": 71.9,
+       "Delta-Scuti": 4.2,
+       "Dwarf-Nova": 38.9,
+       "other": 74.6
+      },
+      "change": [
+       3.8,
+       1.6,
+       7.1
+      ]
+     }
+    },
+    "network summary": {
+     "pick": {
+      "score": 51.4,
+      "found": {
+       "AGN": 96.9,
+       "RRL": 81.5,
+       "EB": 63.2,
+       "Delta-Scuti": 13.0,
+       "Dwarf-Nova": 48.6,
+       "other": 50.7
+      },
+      "change": [
+       3.0,
+       -1.6,
+       9.1
+      ]
+     },
+     "confirm": {
+      "score": 48.5,
+      "found": {
+       "AGN": 97.1,
+       "RRL": 66.5,
+       "EB": 71.3,
+       "Delta-Scuti": 0.0,
+       "Dwarf-Nova": 33.3,
+       "other": 71.6
+      },
+      "change": [
+       2.9,
+       2.0,
+       3.9
+      ]
+     }
+    },
+    "CatBoost": {
+     "pick": {
+      "score": 44.8,
+      "found": {
+       "AGN": 94.8,
+       "RRL": 87.4,
+       "EB": 46.9,
+       "Delta-Scuti": 4.3,
+       "Dwarf-Nova": 28.6,
+       "other": 56.7
+      },
+      "change": [
+       -3.7,
+       -6.8,
+       -0.8
+      ]
+     },
+     "confirm": {
+      "score": 45.6,
+      "found": {
+       "AGN": 93.6,
+       "RRL": 71.5,
+       "EB": 63.7,
+       "Delta-Scuti": 0.0,
+       "Dwarf-Nova": 27.8,
+       "other": 64.9
+      },
+      "change": [
+       -0.1,
+       -4.5,
+       3.0
+      ]
+     }
+    },
+    "XGBoost": {
+     "pick": {
+      "score": 45.2,
+      "found": {
+       "AGN": 96.1,
+       "RRL": 83.7,
+       "EB": 57.0,
+       "Delta-Scuti": 4.3,
+       "Dwarf-Nova": 25.7,
+       "other": 55.2
+      },
+      "change": [
+       -3.2,
+       -5.4,
+       -1.0
+      ]
+     },
+     "confirm": {
+      "score": 46.0,
+      "found": {
+       "AGN": 96.8,
+       "RRL": 65.0,
+       "EB": 67.0,
+       "Delta-Scuti": 0.0,
+       "Dwarf-Nova": 27.8,
+       "other": 70.1
+      },
+      "change": [
+       0.4,
+       -3.0,
+       3.6
+      ]
+     }
+    },
+    "extra trees": {
+     "pick": {
+      "score": 41.8,
+      "found": {
+       "AGN": 95.0,
+       "RRL": 76.0,
+       "EB": 59.5,
+       "Delta-Scuti": 0.0,
+       "Dwarf-Nova": 22.9,
+       "other": 50.7
+      },
+      "change": [
+       -6.6,
+       -9.8,
+       -3.2
+      ]
+     },
+     "confirm": {
+      "score": 42.4,
+      "found": {
+       "AGN": 94.5,
+       "RRL": 60.8,
+       "EB": 65.9,
+       "Delta-Scuti": 0.0,
+       "Dwarf-Nova": 27.8,
+       "other": 57.5
+      },
+      "change": [
+       -3.2,
+       -8.1,
+       0.1
+      ]
+     }
+    },
+    "mean of four learners": {
+     "pick": {
+      "score": 46.0,
+      "found": {
+       "AGN": 96.2,
+       "RRL": 85.5,
+       "EB": 53.8,
+       "Delta-Scuti": 4.3,
+       "Dwarf-Nova": 31.4,
+       "other": 55.2
+      },
+      "change": [
+       -2.4,
+       -4.5,
+       -0.3
+      ]
+     },
+     "confirm": {
+      "score": 46.3,
+      "found": {
+       "AGN": 96.7,
+       "RRL": 66.5,
+       "EB": 66.4,
+       "Delta-Scuti": 0.0,
+       "Dwarf-Nova": 27.8,
+       "other": 70.9
+      },
+      "change": [
+       0.7,
+       -2.3,
+       3.5
+      ]
+     }
+    },
+    "fine-tuned network": {
+     "pick": {
+      "score": 49.3,
+      "found": {
+       "AGN": 97.1,
+       "RRL": 56.9,
+       "EB": 66.8,
+       "Delta-Scuti": 17.4,
+       "Dwarf-Nova": 42.9,
+       "other": 62.7
+      },
+      "change": [
+       0.9,
+       -6.5,
+       10.8
+      ]
+     },
+     "confirm": {
+      "score": 45.5,
+      "found": {
+       "AGN": 95.4,
+       "RRL": 47.9,
+       "EB": 65.8,
+       "Delta-Scuti": 4.2,
+       "Dwarf-Nova": 50.0,
+       "other": 59.7
+      },
+      "change": [
+       -0.1,
+       -5.2,
+       10.0
+      ]
+     }
+    },
+    "current + fine-tuned network": {
+     "pick": {
+      "score": 51.6,
+      "found": {
+       "AGN": 98.2,
+       "RRL": 76.0,
+       "EB": 67.7,
+       "Delta-Scuti": 13.0,
+       "Dwarf-Nova": 40.0,
+       "other": 61.2
+      },
+      "change": [
+       3.1,
+       -1.3,
+       8.7
+      ]
+     },
+     "confirm": {
+      "score": 47.3,
+      "found": {
+       "AGN": 98.2,
+       "RRL": 59.3,
+       "EB": 74.3,
+       "Delta-Scuti": 0.0,
+       "Dwarf-Nova": 33.3,
+       "other": 69.4
+      },
+      "change": [
+       1.6,
+       -0.9,
+       4.2
+      ]
+     }
+    },
+    "four learners + fine-tuned network": {
+     "pick": {
+      "score": 52.2,
+      "found": {
+       "AGN": 98.1,
+       "RRL": 73.2,
+       "EB": 69.3,
+       "Delta-Scuti": 17.4,
+       "Dwarf-Nova": 37.1,
+       "other": 64.2
+      },
+      "change": [
+       3.8,
+       -2.2,
+       11.2
+      ]
+     },
+     "confirm": {
+      "score": 47.7,
+      "found": {
+       "AGN": 98.1,
+       "RRL": 58.6,
+       "EB": 73.9,
+       "Delta-Scuti": 0.0,
+       "Dwarf-Nova": 38.9,
+       "other": 67.2
+      },
+      "change": [
+       2.1,
+       -1.9,
+       5.8
+      ]
+     }
+    }
+   },
+   "precision_all": {
+    "current": {
+     "AGN": 97.9,
+     "RRL": 45.0,
+     "EB": 79.5,
+     "Delta-Scuti": 10.0,
+     "Dwarf-Nova": 43.6,
+     "other": 57.1
+    },
+    "balance": {
+     "AGN": 97.7,
+     "RRL": 54.0,
+     "EB": 78.3,
+     "Delta-Scuti": 12.5,
+     "Dwarf-Nova": 35.7,
+     "other": 46.3
+    },
+    "network summary": {
+     "AGN": 98.3,
+     "RRL": 50.7,
+     "EB": 78.2,
+     "Delta-Scuti": 18.8,
+     "Dwarf-Nova": 57.5,
+     "other": 60.5
+    },
+    "CatBoost": {
+     "AGN": 97.7,
+     "RRL": 41.8,
+     "EB": 79.3,
+     "Delta-Scuti": 5.0,
+     "Dwarf-Nova": 33.3,
+     "other": 49.2
+    },
+    "XGBoost": {
+     "AGN": 97.7,
+     "RRL": 47.3,
+     "EB": 78.3,
+     "Delta-Scuti": 6.2,
+     "Dwarf-Nova": 48.3,
+     "other": 56.2
+    },
+    "extra trees": {
+     "AGN": 97.0,
+     "RRL": 46.4,
+     "EB": 71.4,
+     "Delta-Scuti": 0.0,
+     "Dwarf-Nova": 50.0,
+     "other": 43.0
+    },
+    "mean of four learners": {
+     "AGN": 97.7,
+     "RRL": 45.9,
+     "EB": 79.9,
+     "Delta-Scuti": 11.1,
+     "Dwarf-Nova": 50.0,
+     "other": 56.7
+    },
+    "fine-tuned network": {
+     "AGN": 97.5,
+     "RRL": 57.1,
+     "EB": 67.5,
+     "Delta-Scuti": 9.4,
+     "Dwarf-Nova": 20.3,
+     "other": 46.9
+    },
+    "current + fine-tuned network": {
+     "AGN": 98.1,
+     "RRL": 57.2,
+     "EB": 77.1,
+     "Delta-Scuti": 21.4,
+     "Dwarf-Nova": 57.1,
+     "other": 60.9
+    },
+    "four learners + fine-tuned network": {
+     "AGN": 97.9,
+     "RRL": 58.5,
+     "EB": 75.4,
+     "Delta-Scuti": 25.0,
+     "Dwarf-Nova": 55.6,
+     "other": 62.1
+    }
+   }
+  }
+ },
+ "types": {
+  "learner sizes": {
+   "real": 4730,
+   "simulated": 20000
+  },
+  "Rubin, never trained on by the live network": {
+   "n": {
+    "Ia": 51,
+    "II": 27,
+    "Ibc": 11,
+    "SLSN": 4,
+    "TDE": 3
+   },
+   "methods": {
+    "live network": {
+     "right": 54.2,
+     "change": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "mean_over_types": 39.1,
+     "change_mean_over_types": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "found": {
+      "Ia": 80.4,
+      "II": 37.0,
+      "Ibc": 0.0,
+      "SLSN": 25.0,
+      "TDE": 0.0
+     },
+     "missing": 0
+    },
+    "trees, real only": {
+     "right": 52.6,
+     "change": [
+      -1.6,
+      -11.5,
+      8.3
+     ],
+     "mean_over_types": 44.7,
+     "change_mean_over_types": [
+      5.6,
+      -5.7,
+      17.5
+     ],
+     "found": {
+      "Ia": 73.5,
+      "II": 33.3,
+      "Ibc": 27.3,
+      "SLSN": 25.0,
+      "TDE": 0.0
+     },
+     "missing": 0
+    },
+    "trees, real and simulated": {
+     "right": 49.0,
+     "change": [
+      -5.2,
+      -14.6,
+      4.2
+     ],
+     "mean_over_types": 43.6,
+     "change_mean_over_types": [
+      4.4,
+      -7.8,
+      16.7
+     ],
+     "found": {
+      "Ia": 64.7,
+      "II": 29.6,
+      "Ibc": 36.4,
+      "SLSN": 50.0,
+      "TDE": 0.0
+     },
+     "missing": 0
+    },
+    "logistic, real only": {
+     "right": 49.5,
+     "change": [
+      -4.7,
+      -15.6,
+      6.2
+     ],
+     "mean_over_types": 45.1,
+     "change_mean_over_types": [
+      5.9,
+      -7.0,
+      19.2
+     ],
+     "found": {
+      "Ia": 61.8,
+      "II": 37.0,
+      "Ibc": 36.4,
+      "SLSN": 50.0,
+      "TDE": 0.0
+     },
+     "missing": 0
+    },
+    "earlier recipe": {
+     "right": 45.3,
+     "change": [
+      -8.9,
+      -17.2,
+      -0.5
+     ],
+     "mean_over_types": 34.8,
+     "change_mean_over_types": [
+      -4.3,
+      -10.4,
+      1.9
+     ],
+     "found": {
+      "Ia": 63.7,
+      "II": 40.7,
+      "Ibc": 0.0,
+      "SLSN": 0.0,
+      "TDE": 0.0
+     },
+     "missing": 0
+    },
+    "live + earlier recipe": {
+     "right": 52.1,
+     "change": [
+      -2.1,
+      -8.3,
+      4.2
+     ],
+     "mean_over_types": 38.5,
+     "change_mean_over_types": [
+      -0.7,
+      -5.3,
+      4.3
+     ],
+     "found": {
+      "Ia": 78.4,
+      "II": 37.0,
+      "Ibc": 0.0,
+      "SLSN": 0.0,
+      "TDE": 0.0
+     },
+     "missing": 0
+    },
+    "corrected simulations": {
+     "right": 54.7,
+     "change": [
+      0.5,
+      -6.2,
+      7.8
+     ],
+     "mean_over_types": 43.0,
+     "change_mean_over_types": [
+      3.9,
+      -3.9,
+      13.5
+     ],
+     "found": {
+      "Ia": 75.5,
+      "II": 44.4,
+      "Ibc": 9.1,
+      "SLSN": 25.0,
+      "TDE": 0.0
+     },
+     "missing": 0
+    },
+    "live + corrected simulations": {
+     "right": 56.8,
+     "change": [
+      2.6,
+      -2.1,
+      7.8
+     ],
+     "mean_over_types": 42.5,
+     "change_mean_over_types": [
+      3.4,
+      -1.0,
+      8.7
+     ],
+     "found": {
+      "Ia": 82.4,
+      "II": 40.7,
+      "Ibc": 4.5,
+      "SLSN": 25.0,
+      "TDE": 0.0
+     },
+     "missing": 0
+    },
+    "corrected simulations, more ZTF": {
+     "right": 51.6,
+     "change": [
+      -2.6,
+      -10.4,
+      5.2
+     ],
+     "mean_over_types": 40.5,
+     "change_mean_over_types": [
+      1.3,
+      -6.2,
+      10.8
+     ],
+     "found": {
+      "Ia": 71.6,
+      "II": 40.7,
+      "Ibc": 9.1,
+      "SLSN": 25.0,
+      "TDE": 0.0
+     },
+     "missing": 0
+    },
+    "live + corrected simulations, more ZTF": {
+     "right": 54.2,
+     "change": [
+      0.0,
+      -6.2,
+      6.2
+     ],
+     "mean_over_types": 42.1,
+     "change_mean_over_types": [
+      3.0,
+      -3.4,
+      11.6
+     ],
+     "found": {
+      "Ia": 76.5,
+      "II": 40.7,
+      "Ibc": 9.1,
+      "SLSN": 25.0,
+      "TDE": 0.0
+     },
+     "missing": 0
+    },
+    "types only": {
+     "right": 38.5,
+     "change": [
+      -15.6,
+      -26.0,
+      -5.2
+     ],
+     "mean_over_types": 29.9,
+     "change_mean_over_types": [
+      -9.3,
+      -19.5,
+      1.8
+     ],
+     "found": {
+      "Ia": 52.9,
+      "II": 18.5,
+      "Ibc": 18.2,
+      "SLSN": 75.0,
+      "TDE": 0.0
+     },
+     "missing": 0
+    },
+    "live + types only": {
+     "right": 50.0,
+     "change": [
+      -4.2,
+      -11.5,
+      3.1
+     ],
+     "mean_over_types": 35.9,
+     "change_mean_over_types": [
+      -3.3,
+      -8.5,
+      1.7
+     ],
+     "found": {
+      "Ia": 70.6,
+      "II": 37.0,
+      "Ibc": 0.0,
+      "SLSN": 50.0,
+      "TDE": 0.0
+     },
+     "missing": 0
+    },
+    "always Ia": {
+     "right": 53.1,
+     "change": [
+      -1.0,
+      -10.4,
+      8.3
+     ],
+     "mean_over_types": 33.3,
+     "change_mean_over_types": [
+      -5.8,
+      -12.9,
+      1.7
+     ],
+     "found": {
+      "Ia": 100.0,
+      "II": 0.0,
+      "Ibc": 0.0,
+      "SLSN": 0.0,
+      "TDE": 0.0
+     },
+     "missing": 0
+    }
+   }
+  },
+  "ZTF, as faint as Rubin": {
+   "n": {
+    "Ia": 486,
+    "II": 485,
+    "Ibc": 385,
+    "SLSN": 0,
+    "TDE": 0
+   },
+   "methods": {
+    "live network": {
+     "right": 57.5,
+     "change": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "mean_over_types": 56.2,
+     "change_mean_over_types": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "found": {
+      "Ia": 83.3,
+      "II": 46.2,
+      "Ibc": 39.2
+     },
+     "missing": 0
+    },
+    "trees, real only": {
+     "right": 71.5,
+     "change": [
+      14.0,
+      11.4,
+      16.5
+     ],
+     "mean_over_types": 71.2,
+     "change_mean_over_types": [
+      15.0,
+      12.6,
+      17.3
+     ],
+     "found": {
+      "Ia": 74.7,
+      "II": 72.2,
+      "Ibc": 66.8
+     },
+     "missing": 0
+    },
+    "trees, real and simulated": {
+     "right": 68.4,
+     "change": [
+      10.9,
+      8.3,
+      13.6
+     ],
+     "mean_over_types": 68.2,
+     "change_mean_over_types": [
+      12.0,
+      9.5,
+      14.3
+     ],
+     "found": {
+      "Ia": 69.5,
+      "II": 69.9,
+      "Ibc": 65.2
+     },
+     "missing": 0
+    },
+    "logistic, real only": {
+     "right": 69.6,
+     "change": [
+      12.1,
+      9.5,
+      14.6
+     ],
+     "mean_over_types": 69.4,
+     "change_mean_over_types": [
+      13.2,
+      10.7,
+      15.5
+     ],
+     "found": {
+      "Ia": 74.1,
+      "II": 67.4,
+      "Ibc": 66.8
+     },
+     "missing": 0
+    },
+    "earlier recipe": {
+     "right": 59.5,
+     "change": [
+      2.0,
+      -0.2,
+      4.1
+     ],
+     "mean_over_types": 57.7,
+     "change_mean_over_types": [
+      1.4,
+      -0.8,
+      3.6
+     ],
+     "found": {
+      "Ia": 86.0,
+      "II": 54.2,
+      "Ibc": 32.7
+     },
+     "missing": 0
+    },
+    "live + earlier recipe": {
+     "right": 59.2,
+     "change": [
+      1.7,
+      -0.0,
+      3.4
+     ],
+     "mean_over_types": 57.6,
+     "change_mean_over_types": [
+      1.3,
+      -0.4,
+      3.0
+     ],
+     "found": {
+      "Ia": 85.6,
+      "II": 51.5,
+      "Ibc": 35.6
+     },
+     "missing": 0
+    },
+    "corrected simulations": {
+     "right": 54.9,
+     "change": [
+      -2.6,
+      -4.9,
+      -0.3
+     ],
+     "mean_over_types": 53.2,
+     "change_mean_over_types": [
+      -3.1,
+      -5.4,
+      -0.9
+     ],
+     "found": {
+      "Ia": 81.9,
+      "II": 48.2,
+      "Ibc": 29.4
+     },
+     "missing": 0
+    },
+    "live + corrected simulations": {
+     "right": 57.8,
+     "change": [
+      0.3,
+      -1.4,
+      2.0
+     ],
+     "mean_over_types": 56.3,
+     "change_mean_over_types": [
+      0.0,
+      -1.7,
+      1.7
+     ],
+     "found": {
+      "Ia": 84.8,
+      "II": 48.2,
+      "Ibc": 35.8
+     },
+     "missing": 0
+    },
+    "corrected simulations, more ZTF": {
+     "right": 55.3,
+     "change": [
+      -2.2,
+      -4.6,
+      0.1
+     ],
+     "mean_over_types": 53.6,
+     "change_mean_over_types": [
+      -2.7,
+      -5.1,
+      -0.3
+     ],
+     "found": {
+      "Ia": 82.9,
+      "II": 47.4,
+      "Ibc": 30.4
+     },
+     "missing": 0
+    },
+    "live + corrected simulations, more ZTF": {
+     "right": 58.3,
+     "change": [
+      0.7,
+      -1.0,
+      2.5
+     ],
+     "mean_over_types": 56.7,
+     "change_mean_over_types": [
+      0.5,
+      -1.2,
+      2.2
+     ],
+     "found": {
+      "Ia": 86.0,
+      "II": 47.8,
+      "Ibc": 36.4
+     },
+     "missing": 0
+    },
+    "types only": {
+     "right": 72.2,
+     "change": [
+      14.7,
+      12.0,
+      17.5
+     ],
+     "mean_over_types": 72.0,
+     "change_mean_over_types": [
+      15.7,
+      13.0,
+      18.3
+     ],
+     "found": {
+      "Ia": 74.3,
+      "II": 72.8,
+      "Ibc": 68.8
+     },
+     "missing": 0
+    },
+    "live + types only": {
+     "right": 68.9,
+     "change": [
+      11.4,
+      9.3,
+      13.5
+     ],
+     "mean_over_types": 68.2,
+     "change_mean_over_types": [
+      12.0,
+      9.8,
+      14.1
+     ],
+     "found": {
+      "Ia": 79.8,
+      "II": 65.6,
+      "Ibc": 59.2
+     },
+     "missing": 0
+    },
+    "always Ia": {
+     "right": 35.8,
+     "change": [
+      -21.7,
+      -24.6,
+      -18.9
+     ],
+     "mean_over_types": 33.3,
+     "change_mean_over_types": [
+      -22.9,
+      -25.5,
+      -20.6
+     ],
+     "found": {
+      "Ia": 100.0,
+      "II": 0.0,
+      "Ibc": 0.0
+     },
+     "missing": 0
+    }
+   }
+  },
+  "ZTF, at most 8 detections": {
+   "n": {
+    "Ia": 486,
+    "II": 485,
+    "Ibc": 385,
+    "SLSN": 0,
+    "TDE": 0
+   },
+   "methods": {
+    "live network": {
+     "right": 18.6,
+     "change": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "mean_over_types": 17.3,
+     "change_mean_over_types": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "found": {
+      "Ia": 46.5,
+      "II": 5.4,
+      "Ibc": 0.0
+     },
+     "missing": 0
+    },
+    "trees, real only": {
+     "right": 58.1,
+     "change": [
+      39.5,
+      36.4,
+      42.8
+     ],
+     "mean_over_types": 58.3,
+     "change_mean_over_types": [
+      41.0,
+      37.9,
+      44.0
+     ],
+     "found": {
+      "Ia": 60.1,
+      "II": 53.8,
+      "Ibc": 61.0
+     },
+     "missing": 0
+    },
+    "trees, real and simulated": {
+     "right": 54.6,
+     "change": [
+      36.0,
+      32.5,
+      39.7
+     ],
+     "mean_over_types": 55.5,
+     "change_mean_over_types": [
+      38.2,
+      35.2,
+      41.3
+     ],
+     "found": {
+      "Ia": 43.6,
+      "II": 55.1,
+      "Ibc": 67.8
+     },
+     "missing": 0
+    },
+    "logistic, real only": {
+     "right": 51.0,
+     "change": [
+      32.4,
+      29.0,
+      35.9
+     ],
+     "mean_over_types": 52.3,
+     "change_mean_over_types": [
+      35.0,
+      32.1,
+      38.0
+     ],
+     "found": {
+      "Ia": 31.9,
+      "II": 55.5,
+      "Ibc": 69.6
+     },
+     "missing": 0
+    },
+    "earlier recipe": {
+     "right": 69.2,
+     "change": [
+      50.7,
+      47.8,
+      53.7
+     ],
+     "mean_over_types": 69.0,
+     "change_mean_over_types": [
+      51.7,
+      48.8,
+      54.7
+     ],
+     "found": {
+      "Ia": 85.0,
+      "II": 56.5,
+      "Ibc": 65.5
+     },
+     "missing": 0
+    },
+    "live + earlier recipe": {
+     "right": 66.8,
+     "change": [
+      48.2,
+      45.4,
+      51.1
+     ],
+     "mean_over_types": 65.6,
+     "change_mean_over_types": [
+      48.3,
+      45.4,
+      51.1
+     ],
+     "found": {
+      "Ia": 90.3,
+      "II": 57.5,
+      "Ibc": 48.8
+     },
+     "missing": 0
+    },
+    "corrected simulations": {
+     "right": 69.3,
+     "change": [
+      50.7,
+      47.7,
+      53.8
+     ],
+     "mean_over_types": 69.1,
+     "change_mean_over_types": [
+      51.8,
+      48.9,
+      54.7
+     ],
+     "found": {
+      "Ia": 84.0,
+      "II": 57.1,
+      "Ibc": 66.2
+     },
+     "missing": 0
+    },
+    "live + corrected simulations": {
+     "right": 68.8,
+     "change": [
+      50.2,
+      47.4,
+      53.1
+     ],
+     "mean_over_types": 67.8,
+     "change_mean_over_types": [
+      50.5,
+      47.6,
+      53.3
+     ],
+     "found": {
+      "Ia": 89.9,
+      "II": 59.2,
+      "Ibc": 54.3
+     },
+     "missing": 0
+    },
+    "corrected simulations, more ZTF": {
+     "right": 74.1,
+     "change": [
+      55.5,
+      52.5,
+      58.3
+     ],
+     "mean_over_types": 73.8,
+     "change_mean_over_types": [
+      56.5,
+      53.6,
+      59.3
+     ],
+     "found": {
+      "Ia": 85.8,
+      "II": 66.0,
+      "Ibc": 69.6
+     },
+     "missing": 0
+    },
+    "live + corrected simulations, more ZTF": {
+     "right": 73.0,
+     "change": [
+      54.4,
+      51.5,
+      57.2
+     ],
+     "mean_over_types": 72.0,
+     "change_mean_over_types": [
+      54.8,
+      51.8,
+      57.6
+     ],
+     "found": {
+      "Ia": 90.3,
+      "II": 66.6,
+      "Ibc": 59.2
+     },
+     "missing": 0
+    },
+    "types only": {
+     "right": 74.5,
+     "change": [
+      55.9,
+      52.9,
+      58.8
+     ],
+     "mean_over_types": 74.4,
+     "change_mean_over_types": [
+      57.1,
+      54.3,
+      59.9
+     ],
+     "found": {
+      "Ia": 82.1,
+      "II": 67.6,
+      "Ibc": 73.5
+     },
+     "missing": 0
+    },
+    "live + types only": {
+     "right": 73.8,
+     "change": [
+      55.2,
+      52.4,
+      58.2
+     ],
+     "mean_over_types": 73.1,
+     "change_mean_over_types": [
+      55.8,
+      53.0,
+      58.6
+     ],
+     "found": {
+      "Ia": 87.7,
+      "II": 68.5,
+      "Ibc": 63.1
+     },
+     "missing": 0
+    },
+    "always Ia": {
+     "right": 35.8,
+     "change": [
+      17.3,
+      15.0,
+      19.5
+     ],
+     "mean_over_types": 33.3,
+     "change_mean_over_types": [
+      16.0,
+      14.4,
+      17.7
+     ],
+     "found": {
+      "Ia": 100.0,
+      "II": 0.0,
+      "Ibc": 0.0
+     },
+     "missing": 0
+    }
+   }
+  },
+  "ZTF, whole light curve": {
+   "n": {
+    "Ia": 496,
+    "II": 494,
+    "Ibc": 388,
+    "SLSN": 0,
+    "TDE": 0
+   },
+   "methods": {
+    "live network": {
+     "right": 20.3,
+     "change": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "mean_over_types": 18.8,
+     "change_mean_over_types": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "found": {
+      "Ia": 40.3,
+      "II": 16.2,
+      "Ibc": 0.0
+     },
+     "missing": 0
+    },
+    "trees, real only": {
+     "right": 63.6,
+     "change": [
+      43.3,
+      40.1,
+      46.5
+     ],
+     "mean_over_types": 63.5,
+     "change_mean_over_types": [
+      44.6,
+      41.3,
+      47.8
+     ],
+     "found": {
+      "Ia": 70.0,
+      "II": 59.1,
+      "Ibc": 61.3
+     },
+     "missing": 0
+    },
+    "trees, real and simulated": {
+     "right": 62.3,
+     "change": [
+      41.9,
+      38.7,
+      45.2
+     ],
+     "mean_over_types": 62.7,
+     "change_mean_over_types": [
+      43.9,
+      40.8,
+      47.0
+     ],
+     "found": {
+      "Ia": 62.7,
+      "II": 56.7,
+      "Ibc": 68.8
+     },
+     "missing": 0
+    },
+    "logistic, real only": {
+     "right": 58.6,
+     "change": [
+      38.3,
+      35.3,
+      41.4
+     ],
+     "mean_over_types": 58.2,
+     "change_mean_over_types": [
+      39.3,
+      36.4,
+      42.3
+     ],
+     "found": {
+      "Ia": 62.5,
+      "II": 59.7,
+      "Ibc": 52.3
+     },
+     "missing": 0
+    },
+    "earlier recipe": {
+     "right": 75.3,
+     "change": [
+      54.9,
+      52.0,
+      57.8
+     ],
+     "mean_over_types": 74.5,
+     "change_mean_over_types": [
+      55.7,
+      52.8,
+      58.5
+     ],
+     "found": {
+      "Ia": 81.2,
+      "II": 77.3,
+      "Ibc": 64.9
+     },
+     "missing": 0
+    },
+    "live + earlier recipe": {
+     "right": 73.2,
+     "change": [
+      52.9,
+      50.1,
+      55.7
+     ],
+     "mean_over_types": 71.7,
+     "change_mean_over_types": [
+      52.9,
+      50.1,
+      55.6
+     ],
+     "found": {
+      "Ia": 86.5,
+      "II": 76.3,
+      "Ibc": 52.3
+     },
+     "missing": 0
+    },
+    "corrected simulations": {
+     "right": 77.1,
+     "change": [
+      56.7,
+      53.9,
+      59.7
+     ],
+     "mean_over_types": 76.4,
+     "change_mean_over_types": [
+      57.6,
+      54.8,
+      60.4
+     ],
+     "found": {
+      "Ia": 81.0,
+      "II": 80.2,
+      "Ibc": 68.0
+     },
+     "missing": 0
+    },
+    "live + corrected simulations": {
+     "right": 75.2,
+     "change": [
+      54.9,
+      52.2,
+      57.5
+     ],
+     "mean_over_types": 73.9,
+     "change_mean_over_types": [
+      55.0,
+      52.3,
+      57.7
+     ],
+     "found": {
+      "Ia": 86.5,
+      "II": 78.1,
+      "Ibc": 57.0
+     },
+     "missing": 0
+    },
+    "corrected simulations, more ZTF": {
+     "right": 80.9,
+     "change": [
+      60.6,
+      57.8,
+      63.5
+     ],
+     "mean_over_types": 80.3,
+     "change_mean_over_types": [
+      61.5,
+      58.8,
+      64.2
+     ],
+     "found": {
+      "Ia": 85.1,
+      "II": 83.0,
+      "Ibc": 72.9
+     },
+     "missing": 0
+    },
+    "live + corrected simulations, more ZTF": {
+     "right": 80.4,
+     "change": [
+      60.1,
+      57.4,
+      62.8
+     ],
+     "mean_over_types": 79.3,
+     "change_mean_over_types": [
+      60.5,
+      57.9,
+      63.2
+     ],
+     "found": {
+      "Ia": 90.5,
+      "II": 81.8,
+      "Ibc": 65.7
+     },
+     "missing": 0
+    },
+    "types only": {
+     "right": 81.9,
+     "change": [
+      61.6,
+      58.7,
+      64.6
+     ],
+     "mean_over_types": 81.6,
+     "change_mean_over_types": [
+      62.8,
+      59.8,
+      65.5
+     ],
+     "found": {
+      "Ia": 84.3,
+      "II": 83.2,
+      "Ibc": 77.3
+     },
+     "missing": 0
+    },
+    "live + types only": {
+     "right": 81.1,
+     "change": [
+      60.7,
+      58.0,
+      63.5
+     ],
+     "mean_over_types": 80.3,
+     "change_mean_over_types": [
+      61.5,
+      58.7,
+      64.2
+     ],
+     "found": {
+      "Ia": 88.7,
+      "II": 81.6,
+      "Ibc": 70.6
+     },
+     "missing": 0
+    },
+    "always Ia": {
+     "right": 36.0,
+     "change": [
+      15.7,
+      13.0,
+      18.3
+     ],
+     "mean_over_types": 33.3,
+     "change_mean_over_types": [
+      14.5,
+      12.7,
+      16.3
+     ],
+     "found": {
+      "Ia": 100.0,
+      "II": 0.0,
+      "Ibc": 0.0
+     },
+     "missing": 0
+    }
+   }
+  }
+ }
+}

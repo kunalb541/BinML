@@ -1,9 +1,10 @@
 # BinML v5 — Generic N-Band, Extensible Multi-Class — Design
 
-> **Status: design proposal (not yet implemented).** Drafted 2026-07-10 as the plan for
-> evolving BinML from a single-band 3-class classifier into a configurable N-band,
-> extensible multi-class classifier. Reviewed against the v4 code
-> (`binml/model.py`, `binml/preprocess.py`, `pipeline/simulate.py`).
+> **Design proposal from 10 July 2026.** This document records alternatives
+> considered before implementation. The [released architecture](../architecture.md)
+> uses separate fixed grids for three bands and a six-class head. The interleaved
+> representation and generic class registry below were proposals. Paths refer to
+> the [earlier codebase](../legacy_3class.md).
 
 ## Design rationale (why these choices)
 
