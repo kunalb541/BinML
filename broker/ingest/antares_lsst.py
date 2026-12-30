@@ -23,6 +23,7 @@ import logging
 import math
 import re
 import threading
+import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import quote
 
@@ -313,6 +314,19 @@ def fetch_antares_lsst_loci(
             cli.close()
 
 
+class HistoryMismatch(ValueError):
+    """ANTARES answered in full, but the history does not match the search result yet. A later request does."""
+
+
+def _asked_to_wait(exc: Exception) -> int:
+    """Seconds until ANTARES may be asked again, at most an hour. 0 unless it answered 429 or 503."""
+    if not isinstance(exc, httpx.HTTPStatusError) or exc.response.status_code not in (429, 503):
+        return 0
+    from .fink_lsst import _retry_after
+
+    return min(3600, max(60, _retry_after(exc.response.headers.get("Retry-After", ""), time.time())))
+
+
 def fetch_antares_locus_alerts_and_cats(
     locus_id: str,
     *,
@@ -337,7 +351,7 @@ def fetch_antares_locus_alerts_and_cats(
             alerts = _checked_antares_data(r_al, lid, collection=True)
             expected = audit_properties.get("num_alerts", len(alerts))
             if type(expected) is not int or expected != len(alerts):
-                raise ValueError("ANTARES history count differs from the search snapshot")
+                raise HistoryMismatch("ANTARES history count differs from the search snapshot")
 
         cat_matches = fetch_antares_catalog_matches(lid, api_base=base, client=cli)
         return alerts, cat_matches
@@ -1151,7 +1165,7 @@ def poll_live_antares_lsst(
     if audit_backfill and tuple(tags) != ("rubin_all",):
         raise ValueError("Backfill auditing requires a single rubin_all page")
     failed_loci: List[str] = []
-    extra_objects = already_saved = 0
+    extra_objects = already_saved = mismatched = retry_after = 0
     seen_lids = set()
     by_tag: Dict[str, int] = {}
     known_loci = store.get_known_antares_loci() if skip_existing else {}
@@ -1205,6 +1219,7 @@ def poll_live_antares_lsst(
             except Exception as exc:
                 log.warning("ANTARES LSST tag poll failed for %s: %s", tag, exc)
                 errors += 1
+                retry_after = max(retry_after, _asked_to_wait(exc))
                 continue
 
             todo: List[Tuple[str, Dict[str, Any]]] = []
@@ -1234,7 +1249,9 @@ def poll_live_antares_lsst(
                         raise ValueError("Mixed locus exceeds current scoring budget")
                     _mixed_snapshot(props)
                     url = f"{api_base.rstrip('/')}/loci/{quote(lid_i, safe='')}/alerts"
-                    al_i = _checked_antares_data(cli.get(url), lid_i, collection=True)
+                    reply = cli.get(url)
+                    reply.raise_for_status()
+                    al_i = _checked_antares_data(reply, lid_i, collection=True)
                     return lid_i, loc_i, al_i, []
                 if lid_i in ready:
                     if not has_used_catalog(loc_i):
@@ -1305,6 +1322,8 @@ def poll_live_antares_lsst(
                             if audit_backfill:
                                 failed_loci.append(lid_cur)
                             errors += 1
+                            mismatched += isinstance(exc, HistoryMismatch)
+                            retry_after = max(retry_after, _asked_to_wait(exc))
             by_tag[tag] = tag_cnt
 
     now = utc_now_iso()
@@ -1323,6 +1342,7 @@ def poll_live_antares_lsst(
         "oldest_mjd_seen": oldest_mjd_seen,
         "es_total_hits": es_total_hits,
         "polled_at": now,
+        **({"retry_after": retry_after} if retry_after else {}),
     }
     if audit_backfill:
         result["audit"] = {
@@ -1331,6 +1351,7 @@ def poll_live_antares_lsst(
             "duplicates": meta_out.get("duplicates", 0) + already_saved,
             **({"extra_objects": extra_objects} if extra_objects else {}),
             "failed": len(failed_loci),
+            **({"mismatched": mismatched} if mismatched else {}),
             "fetch_errors": errors - len(failed_loci),
             "failed_locus_ids": sorted(lid for lid in failed_loci
                                        if _SAFE_LOCUS_ID_RE.fullmatch(lid)

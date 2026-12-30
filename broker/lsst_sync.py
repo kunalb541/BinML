@@ -20,7 +20,10 @@ MIN_MJD = 60500.0
 CURSOR = "antares_mjd_slice_cursor"
 # Time per cycle for further scan pages after the first one.
 SCAN_SECONDS = float(os.environ.get("BINML_LSST_SCAN_SECONDS", "180"))
-FEW_ERRORS = 5
+# Objects on one page whose history may lag behind the search result without ending the scan.
+FEW_MISMATCHES = 5
+# ANTARES answered 429 or 503. Nothing is asked of it before this time.
+WAIT_KEY = "antares_wait_until"
 # The database shares its disk with the site.
 MIN_FREE_BYTES = 5e9
 # Objects whose first reading failed, tried again in one cycle.
@@ -121,6 +124,27 @@ def _advance_recent(store, state, page, audit, healthy=False):
     store.set_state(RECENT_KEY, state)
 
 
+def _antares_waits(store, page=None):
+    """Remember a request of ANTARES to wait. True until that time."""
+    if page and page.get("retry_after"):
+        store.set_state(WAIT_KEY, int(time.time()) + page["retry_after"])
+    return time.time() < store.get_state(WAIT_KEY, 0)
+
+
+def _keep_reading(page):
+    """Leave a failing service alone until the next cycle.
+
+    A few histories that lag behind the search result are no sign of that if
+    the page also holds saved objects. They wait in the recovery queue.
+    """
+    if not page.get("by_tag") or page.get("retry_after"):
+        return False
+    audit = page.get("audit") or {}
+    progress = page["scored"] + audit.get("duplicates", 0)
+    lagging = min(FEW_MISMATCHES, audit.get("mismatched", 0)) if progress else 0
+    return page["errors"] - lagging <= page["scored"]
+
+
 def _disk_full(store):
     return store.db_path != ":memory:" and shutil.disk_usage(
         os.path.dirname(os.path.abspath(store.db_path))).free < MIN_FREE_BYTES
@@ -133,6 +157,9 @@ def _scan_page(store, scorer, stop, cap, stats, recent, watermark):
     remaining = cap - store.count_alerts() if cap else 60
     if _disk_full(store):
         stats["scan_paused"] = "disk"
+        return False
+    if _antares_waits(store):
+        stats["scan_paused"] = "ANTARES rate limit"
         return False
     # Alternate work on the recent interval with older history. Neither can
     # starve the other.
@@ -178,9 +205,8 @@ def _scan_page(store, scorer, stop, cap, stats, recent, watermark):
                 store.set_state("antares_backfill_phase", "live" if nxt.get("done") else "mjd_sweep")
                 store.set_state("antares_backfill_offset", nxt["offset"])
                 stats["advanced"] = bool(page.get("by_tag")) and nxt != cur
-        # Leave a failing service alone until the next cycle. A few refused objects on a page of known ones
-        # are no sign of that. They wait in the recovery queue.
-        return bool(page.get("by_tag")) and page["errors"] <= max(page["scored"], FEW_ERRORS)
+        _antares_waits(store, page)
+        return _keep_reading(page)
     except Exception:
         stats["errors"] += 1
         LOG.exception("ANTARES page processing failed")
@@ -208,21 +234,25 @@ def sync_once(store, scorer, matcher, stop, cap):
     recent = {}
     newest = None
     try:
-        head = poll_live_antares_lsst(
-            store, scorer, tags=ALL_ANTARES_LSST_TAGS, per_tag=30, max_total=90,
-            start_offset=0, max_scan=1000, sort_field="-properties.newest_alert_observation_time",
-            mjd_lo=float(watermark) if watermark is not None else None,
-            mjd_lo_exclusive=watermark is not None, skip_solar_system=True,
-            stop_event=stop, skip_existing=True, max_workers=4,
-        )
-        stats["antares_head"], stats["antares_head_errors"] = head["scored"], head["errors"]
-        stats["errors"] += head["errors"]
-        newest = head.get("newest_mjd_seen")
-        if not stop.is_set():
-            recent = _recent_window(store, watermark, newest)
-            if newest is not None and not head["errors"]:
-                watermark = max(float(watermark or 0), float(newest))
-                store.set_state("antares_head_mjd_watermark", watermark)
+        if _antares_waits(store):
+            stats["antares_paused"] = "rate limit"
+        else:
+            head = poll_live_antares_lsst(
+                store, scorer, tags=ALL_ANTARES_LSST_TAGS, per_tag=30, max_total=90,
+                start_offset=0, max_scan=1000, sort_field="-properties.newest_alert_observation_time",
+                mjd_lo=float(watermark) if watermark is not None else None,
+                mjd_lo_exclusive=watermark is not None, skip_solar_system=True,
+                stop_event=stop, skip_existing=True, max_workers=4,
+            )
+            stats["antares_head"], stats["antares_head_errors"] = head["scored"], head["errors"]
+            stats["errors"] += head["errors"]
+            _antares_waits(store, head)
+            newest = head.get("newest_mjd_seen")
+            if not stop.is_set():
+                recent = _recent_window(store, watermark, newest)
+                if newest is not None and not head["errors"]:
+                    watermark = max(float(watermark or 0), float(newest))
+                    store.set_state("antares_head_mjd_watermark", watermark)
     except Exception:
         stats["errors"] += 1
         LOG.exception("ANTARES head poll failed")
@@ -253,12 +283,13 @@ def sync_once(store, scorer, matcher, stop, cap):
         if not more or stop.is_set() or time.monotonic() >= scan_until:
             break
     try:
-        for _ in range(RETRIES):
-            if retry_one(store, scorer, stop, cap=cap, timeout=10.0) in (None, "failed"):
-                break
-        checked = check_stream(store, stop, history=store.get_state(CURSOR))
-        if checked:
-            stats["stream_check"] = checked
+        if not _antares_waits(store):
+            for _ in range(RETRIES):
+                if retry_one(store, scorer, stop, cap=cap, timeout=10.0) in (None, "failed"):
+                    break
+            checked = check_stream(store, stop, history=store.get_state(CURSOR))
+            if checked:
+                stats["stream_check"] = checked
     except Exception:
         stats["errors"] += 1
         LOG.exception("Rubin stream check failed")
