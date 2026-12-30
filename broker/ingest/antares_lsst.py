@@ -322,23 +322,35 @@ class HistoryMismatch(ValueError):
     """ANTARES answered in full, but the history does not match the search result yet. A later request does."""
 
 
+class AntaresWait(httpx.RequestError):
+    """ANTARES asked for a pause. This says nothing about the object or the interval of the request."""
+
+
 def antares_waits(store: LSSTAlertStore) -> bool:
     """True after HTTP 429 until the time that ANTARES asked for, at most an hour."""
     return 0 < (store.get_state(WAIT_KEY) or 0) - time.time() <= 3600
 
 
 def note_rate_limit(store: LSSTAlertStore) -> Dict[str, Any]:
-    """Hooks for a client that asks ANTARES. They store the end of the wait after HTTP 429, also across a restart."""
+    """Hooks for a client that asks ANTARES. They store the end of the wait after HTTP 429, also across a restart,
+    and let no further request start before it. Both raise AntaresWait. Other hosts are not affected."""
+    host = httpx.URL(ANTARES_V2_API_BASE).host
+
+    def check(request):
+        if request.url.host == host and antares_waits(store):
+            raise AntaresWait("ANTARES asked for a pause", request=request)
+
     def note(response):
-        if response.status_code == 429 and response.request.url.host == httpx.URL(ANTARES_V2_API_BASE).host:
+        if response.status_code == 429 and response.request.url.host == host:
             from .fink_lsst import _retry_after
 
             seconds = _retry_after(response.headers.get("Retry-After", ""), time.time())
             until = time.time() + min(3600, max(60, seconds))
             with _WAIT_LOCK:  # Several answers can arrive together. The longest wait counts.
                 store.set_state(WAIT_KEY, max(until, store.get_state(WAIT_KEY)) if antares_waits(store) else until)
+            raise AntaresWait("ANTARES asked for a pause", request=response.request)
 
-    return {"response": [note]}
+    return {"request": [check], "response": [note]}
 
 
 def fetch_antares_locus_alerts_and_cats(

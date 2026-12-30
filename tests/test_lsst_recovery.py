@@ -1,10 +1,10 @@
 """Live-head overflow, restart safety and targeted recovery without external services."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, nullcontext
 import json
 import sqlite3
 import time
-from threading import Barrier, Event
+from threading import Barrier, Event, Lock
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -330,7 +330,8 @@ def test_a_page_without_progress_ends_the_pass(store, monkeypatch, answer):
     monkeypatch.setattr(sync, "poll_live_antares_lsst", lambda *a, **k: poll(*a, **k) if k.get("audit_backfill")
                         else dict(newest_mjd_seen=61001.0, scored=8, errors=0))
     cycle = sync.sync_once(store, SimpleNamespace(v91_physics_fusion=True), None, Event(), 250000)
-    assert cycle["scan_pages"] == 1 and len(asked) == 2 and {row[0] for row in _rows(store)} == set(asked)
+    assert cycle["scan_pages"] == 1 and {row[0] for row in _rows(store)} == {"ANTR0", "ANTR1"}
+    assert len(asked) == 2 or answer is LIMITED and len(asked) == 1  # The second request can come after the first answer.
 
 
 def test_a_refused_page_goes_to_the_queue_after_one_wave(store, monkeypatch):
@@ -338,7 +339,7 @@ def test_a_refused_page_goes_to_the_queue_after_one_wave(store, monkeypatch):
     store.set_state(sync.CURSOR, dict(mjd_lo=60980, mjd_hi=60994, offset=0, done=False))
     stats = dict(errors=0, antares_head_errors=0)
     assert not sync._scan_page(store, SimpleNamespace(), Event(), 250000, stats, {}, 61000)
-    assert len(asked) == 8 and stats["errors"] == 60 and store.get_state(sync.CURSOR)["offset"] == 60
+    assert 1 <= len(asked) <= 8 and stats["errors"] == 60 and store.get_state(sync.CURSOR)["offset"] == 60
     assert {row[0] for row in _rows(store)} == {f"ANTH{i}" for i in range(60)}
 
 
@@ -462,7 +463,8 @@ def test_how_long_antares_is_left_alone(store, monkeypatch, status, header, seco
     with httpx.Client(transport=httpx.MockTransport(lambda _r: reply), event_hooks=ant.note_rate_limit(store)) as client:
         client.get("https://api.lsst.fink-portal.org/api/v1/sources")
         assert not ant.antares_waits(store)
-        client.get(ant.ANTARES_V2_API_BASE + "/loci")
+        with pytest.raises(ant.AntaresWait) if seconds else nullcontext():
+            client.get(ant.ANTARES_V2_API_BASE + "/loci")
     assert ant.antares_waits(store) is bool(seconds)
     clock[0] += seconds
     assert not ant.antares_waits(store)
@@ -478,11 +480,14 @@ def test_the_longest_wait_counts(store, monkeypatch):
         together.wait(5)
         return httpx.Response(429, headers={"Retry-After": request.url.params["wait"]})
 
+    def ask(wait):
+        with pytest.raises(ant.AntaresWait):
+            client.get(ant.ANTARES_V2_API_BASE + "/loci", params=dict(wait=wait))
+
     with httpx.Client(transport=httpx.MockTransport(reply), event_hooks=ant.note_rate_limit(store)) as client:
         for _ in range(10):
             with ThreadPoolExecutor(8) as pool:
-                list(pool.map(lambda wait: client.get(ant.ANTARES_V2_API_BASE + "/loci", params=dict(wait=wait)),
-                              [60, 60, 60, 1800, 60, 60, 60, 60]))
+                list(pool.map(ask, [60, 60, 60, 1800, 60, 60, 60, 60]))
             clock[0] += 1799
             assert ant.antares_waits(store)
             clock[0] += 1
@@ -500,6 +505,132 @@ def test_the_smaller_steps_note_a_rate_limit(store, monkeypatch, step):
     else:
         solar_system.sync_solar_system(store, Event())
     assert searched and ant.antares_waits(store)
+
+
+def test_no_request_starts_during_a_wait(store, monkeypatch):
+    """Not even on a client that is already open. Other services are not affected."""
+    clock, asked = _clock(monkeypatch), []
+
+    def reply(request):
+        asked.append(request.url.host)
+        return httpx.Response(200)
+
+    with httpx.Client(transport=httpx.MockTransport(reply), event_hooks=ant.note_rate_limit(store)) as client:
+        store.set_state(ant.WAIT_KEY, clock[0] + 60)
+        with pytest.raises(ant.AntaresWait):
+            client.get(ant.ANTARES_V2_API_BASE + "/loci")
+        client.get("https://api.lsst.fink-portal.org/api/v1/sources")
+        clock[0] += 60
+        client.get(ant.ANTARES_V2_API_BASE + "/loci")
+    assert asked == ["api.lsst.fink-portal.org", httpx.URL(ant.ANTARES_V2_API_BASE).host]
+
+
+def _together(db, n, limited, others):
+    """The first `n` requests start together. One is refused, and the others are answered after that."""
+    gate, lock, asked = Barrier(n), Lock(), []
+
+    def reply(request):
+        with lock:
+            number, waits = len(asked), ant.antares_waits(db())
+            asked.append((request, waits))
+        if number < n:
+            gate.wait(5)
+            if limited(request, number):
+                return httpx.Response(429, headers={"Retry-After": "600"})
+            for _ in range(500):
+                if ant.antares_waits(db()):
+                    break
+                time.sleep(.002)
+            else:
+                raise AssertionError("no wait was stored")
+        return others(request, number)
+
+    return asked, reply
+
+
+@pytest.mark.parametrize("peer", ["empty", "second query", "timeout"])
+@pytest.mark.parametrize("step", ["check_stream", "sync_solar_system"])
+def test_a_pause_keeps_the_pieces_of_a_night(tmp_path, monkeypatch, step, peer):
+    """One of three requests is refused while its two peers are answered. What was put off has not failed."""
+    from broker import solar_system, stream_check
+
+    clock, real, path, db = _clock(monkeypatch), httpx.Client, tmp_path / "night.db", None
+
+    def others(request, number):
+        if number == 0 and peer == "timeout":
+            raise httpx.ReadTimeout("no answer")
+        count = 2 if number == 0 and peer == "second query" else 0
+        return httpx.Response(200, json=dict(meta=dict(count=count), data=[dict(locus_id="ANT1", properties={})][:count]))
+
+    asked, reply = _together(lambda: db, 3, lambda _request, number: number == 2, others)
+    monkeypatch.setattr(httpx, "Client", lambda **k: real(transport=httpx.MockTransport(
+        lambda r: reply(r) if r.url.host == httpx.URL(ant.ANTARES_V2_API_BASE).host else httpx.Response(200, json=[])),
+        event_hooks=k.get("event_hooks")))
+    module = stream_check if step == "check_stream" else solar_system
+
+    def run():
+        if module is stream_check:
+            module.check_stream(db, Event(), history=dict(done=True))
+        else:
+            module.sync_solar_system(db, Event())
+        return (db.get_state(module.STATE).get("job") or {}).get("todo", [])
+
+    with closing(LSSTAlertStore(path)) as db:
+        db.set_state(sync.RECENT_KEY, dict(through_mjd=stream_check.FIRST_NIGHT + 1, cursor=None))
+        if module is solar_system:
+            db.set_state(module.STATE, dict(read_after=clock[0] + 5000))
+        run()
+    with closing(LSSTAlertStore(path)) as db:
+        todo = db.get_state(module.STATE)["job"]["todo"]
+        assert len(asked) == 3 and not any(waits for _, waits in asked) and ant.antares_waits(db)
+        assert len(todo) == (10 if peer == "empty" else 11)
+        assert [piece[3] for piece in todo if len(piece) > 3 and piece[3]] == ([1] if peer == "timeout" else [])
+        clock[0] += 601
+        assert not run() and len(asked) == 3 + len(todo)
+
+
+@pytest.mark.parametrize("step", ["check_stream", "sync_solar_system"])
+def test_repeated_rate_limits_do_not_divide_a_night(store, monkeypatch, step):
+    from broker import solar_system, stream_check
+
+    clock, module = _clock(monkeypatch), stream_check if step == "check_stream" else solar_system
+    _, searched = _antares(monkeypatch, search=LIMITED)
+    store.set_state(sync.RECENT_KEY, dict(through_mjd=stream_check.FIRST_NIGHT + 1, cursor=None))
+    if module is solar_system:
+        store.set_state(module.STATE, dict(read_after=clock[0] + 50000))
+    for turn in range(1, 13):
+        before = len(searched)
+        if module is stream_check:
+            module.check_stream(store, Event(), history=dict(done=True))
+        else:
+            module.sync_solar_system(store, Event())
+        todo = store.get_state(module.STATE)["job"]["todo"]
+        assert 1 <= len(searched) - before <= 3 and len(todo) == 12, turn
+        assert all(round(hi - lo, 6) == round(1 / 12, 6) and not failures for lo, hi, _, failures in
+                   ([*piece, 0][:4] for piece in todo))
+        clock[0] += 610
+
+
+def test_no_catalog_is_asked_after_a_refused_history(store, monkeypatch):
+    """Eight histories are under way and one is refused. The other seven objects are saved, and 53 wait in the queue."""
+    real, saved, props = httpx.Client, [], dict(
+        num_alerts=4, newest_alert_id="lsst:123", newest_alert_observation_time=60990.0)
+    histories, reply = _together(
+        lambda: store, 8, lambda request, _n: request.url.path.endswith("/ANT0/alerts"),
+        lambda request, _n: httpx.Response(200, json=dict(meta=dict(count=4), data=[dict(properties={})] * 4)))
+    page = dict(meta=dict(count=600), data=[dict(locus_id=f"ANT{i}", properties=props) for i in range(60)])
+    monkeypatch.setattr(httpx, "Client", lambda **k: real(event_hooks=k.get("event_hooks"), transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, json=page) if r.url.path.endswith("/loci") else reply(r))))
+    monkeypatch.setattr("broker.ingest.sparse_lsst.fetch_sparse_histories", lambda *_a: {})
+    monkeypatch.setattr(ant, "tokenize_antares_v2_lsst_locus", lambda loc, *_a, **_k: dict(
+        n_valid=1, live_meta=dict(dia_object_id=loc["locus_id"], latest_mjd=60990.0), raw_photometry={}))
+    monkeypatch.setattr(store, "upsert_alert", lambda **kw: saved.append(kw["dia_object_id"]))
+    store.set_state(sync.CURSOR, dict(mjd_lo=60980, mjd_hi=60994, offset=0, done=False))
+    sync._scan_page(store, SimpleNamespace(score_one=lambda _tok: {}), Event(), 250000,
+                    dict(errors=0, antares_head_errors=0), {}, 61000)
+    assert len(histories) == 8 and not any(waits for _, waits in histories)
+    assert sorted(saved) == [f"ANT{i}" for i in range(1, 8)]
+    assert {row[0] for row in _rows(store)} == {f"ANT{i}" for i in range(60)} - set(saved)
 
 
 @pytest.mark.parametrize("done", [True, False])

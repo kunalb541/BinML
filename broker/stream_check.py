@@ -22,7 +22,7 @@ import httpx
 
 from .db import utc_now_iso
 from .ingest.antares_lsst import (
-    ANTARES_V2_API_BASE, _build_antares_es_query, _exact_rubin_id, _safe_json_obj, _valid_float, note_rate_limit,
+    ANTARES_V2_API_BASE, AntaresWait, _build_antares_es_query, _exact_rubin_id, _safe_json_obj, _valid_float, note_rate_limit,
 )
 from .ingest.fink_lsst import FINK_LSST_API_BASE
 from .lsst_coverage import RECENT_KEY
@@ -75,8 +75,9 @@ def within(until, longest=20.0, store=None):
     def answer(response):
         response.stream = _Timed(response.stream, until)
 
-    notes = note_rate_limit(store)["response"] if store is not None else []
-    return httpx.Client(follow_redirects=True, event_hooks={"request": [start], "response": [answer, *notes]})
+    limit = note_rate_limit(store) if store is not None else {"request": [], "response": []}
+    return httpx.Client(follow_redirects=True, event_hooks={
+        "request": [*limit["request"], start], "response": [answer, *limit["response"]]})
 
 
 def _ask(client, piece, limit, ids):
@@ -127,11 +128,12 @@ def _listed(client, piece, ids="dia_object_id"):
 
 def read_pieces(client, pool, todo, end=None, ids="dia_object_id"):
     """Read the first three pieces of a night. Returns (piece, records) of each one that was read, what is left
-    to do, and the last error if none could be read.
+    to do, and the error that ends the step: a pause that ANTARES asked for, or the last error if none could be read.
 
     A piece that fails three times is read in halves, so one bad record cannot hold up the night. If it cannot be
     halved any more, its records are None. A request that had less than its full time, because the step was over at
-    `end`, has not failed. The first requests of a step have no `end`: they had enough time."""
+    `end`, has not failed. The first requests of a step have no `end`: they had enough time. A piece that a pause
+    put off has not failed either."""
     def read(piece):
         try:
             return _listed(client, piece, ids)
@@ -145,7 +147,7 @@ def read_pieces(client, pool, todo, end=None, ids="dia_object_id"):
     for (lo, hi, ra, failures), records in zip(pieces, found):
         piece = [lo, hi, ra, failures]
         if isinstance(records, Exception):
-            if over:
+            if over or isinstance(records, AntaresWait):
                 first.append(piece)
                 continue
             error = records
@@ -160,7 +162,8 @@ def read_pieces(client, pool, todo, end=None, ids="dia_object_id"):
         except ValueError:
             done.append((piece, None))
     answered = any(not isinstance(records, Exception) for records in found)
-    return done, first + todo[3:] + last, None if answered or over else error
+    pause = next((records for records in found if isinstance(records, AntaresWait)), None)
+    return done, first + todo[3:] + last, pause or (None if answered or over else error)
 
 
 def _compare(store, rows, seen):
@@ -239,7 +242,7 @@ def next_gap(store):
 
 
 def _check(store, job, seen, client, pool, end):
-    """Compare the next pieces of a night. Returns the error if ANTARES answered none of them."""
+    """Compare the next pieces of a night. Returns the error that ends the step, if any."""
     done, todo, error = read_pieces(client, pool, job["todo"], end)
     for piece, rows in done:
         if rows is None:
