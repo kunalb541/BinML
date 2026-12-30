@@ -247,6 +247,24 @@ def test_a_search_that_always_fails_leaves_the_others_their_pages(tmp_path, monk
     assert sky.saved == {n: mjd for n, (mjd, _) in sky.objects.items()}
 
 
+def test_a_page_that_raises_leaves_the_others_their_pages(tmp_path, monkeypatch):
+    """The turn is saved before the page is read."""
+    monkeypatch.setattr(sync, "MIN_MJD", NIGHT - 3.)
+    sky, path = Sky(monkeypatch), tmp_path / "sky.db"
+    for night in range(-3, 4):
+        sky.add([NIGHT + night + n * .4 / 200 for n in range(200)])
+    _start(sky, path, through=NIGHT + 1.45, swept=NIGHT)
+
+    def broken(lo, _hi):
+        if lo > NIGHT + 2.5:
+            raise ValueError("The newest interval cannot be read")
+        return False
+
+    sky.failing = broken
+    errors = sum(sky.cycle(path)[0]["errors"] for _ in range(150))
+    assert errors > 50 and {n for n, (mjd, _) in sky.objects.items() if mjd < NIGHT + 2.5} == set(sky.saved)
+
+
 @pytest.fixture
 def store():
     with closing(LSSTAlertStore(":memory:")) as db:
