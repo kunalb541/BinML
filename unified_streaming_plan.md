@@ -21,7 +21,7 @@ The public [Rubin status endpoint](https://www.bramhaand.com/api/v1/lsst/status)
 
 1. **Alert ingestion.** [The worker](broker/lsst_sync.py) runs fast ANTARES and
    Fink polls before checking capacity for the recent and historical scans.
-   With the [manifest](deploy/lightsail-streaming.yml) limit of 500,000 stored
+   With the [manifest](deploy/lightsail-streaming.yml) limit of 1,000,000 stored
    objects, both scans and targeted recovery pause at capacity. The fast polls
    can still add new objects. Check the running configuration before diagnosing a stall.
 2. **Catalog recovery and refinement.** External lookups can retry after ingestion.
@@ -45,6 +45,8 @@ The nightly check runs while the scan is behind, for every night that both scans
 Indexes for the public counts keep the status fast with more objects. The first start builds them. Saturated points no longer reach the Rubin models when an object is stored or refined. Objects stored earlier are not changed. The optional second opinion can name RR Lyrae and eclipsing binaries from Gaia DR4 and stays off. The model, thresholds, labels and prepared replays stay unchanged.
 
 Measured beforehand on a copy of the live database and on a made-up sky, not on the production host: the time to build the indexes, a whole nightly check and how fast the backlog shrinks.
+
+The manifest raises the object limit to 1,000,000 as the second step of the catch-up. At the rates of 30 December 2026 that number is reached about three days later, with a Rubin database of 2.9 GB and 1.5 GB of prepared replays. Both are projections. The next step depends on the CPU credit, the free disk and the time of the status answer after this one.
 
 ## Every Rubin alert in v2.48.0
 
