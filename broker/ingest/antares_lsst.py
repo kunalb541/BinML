@@ -132,6 +132,7 @@ def _build_antares_es_query(
     mjd_lo: Optional[float] = None,
     mjd_hi: Optional[float] = None,
     mjd_lo_exclusive: bool = False,
+    ra: Optional[Sequence[float]] = None,
 ) -> Dict[str, Any]:
     base_spec = _ANTARES_LSST_QUERY_SPECS.get(tag) or {"query": {"term": {"tags": tag}}}
     if mjd_lo is None and mjd_hi is None:
@@ -142,12 +143,15 @@ def _build_antares_es_query(
     if mjd_hi is not None:
         range_cond["lt"] = float(mjd_hi)
     base_q = base_spec.get("query") or {"match_all": {}}
+    # The outer edges stay open, so no position can fall outside every part.
+    ra_cond = {k: float(v) for k, v, edge in zip(("gte", "lt"), ra or (), (0, 360)) if v != edge}
     return {
         "query": {
             "bool": {
                 "must": [
                     base_q,
                     {"range": {"properties.newest_alert_observation_time": range_cond}},
+                    *([{"range": {"ra": ra_cond}}] if ra_cond else []),
                 ]
             }
         }
@@ -169,6 +173,7 @@ def fetch_antares_lsst_loci(
     mjd_lo: Optional[float] = None,
     mjd_hi: Optional[float] = None,
     mjd_lo_exclusive: bool = False,
+    ra: Optional[Sequence[float]] = None,
     skip_solar_system: bool = True,
     stop_event: Optional[threading.Event] = None,
     out_meta: Optional[Dict[str, Any]] = None,
@@ -177,7 +182,7 @@ def fetch_antares_lsst_loci(
     own = client is None
     cli = client or httpx.Client(timeout=20.0, follow_redirects=True)
     base = api_base.rstrip("/")
-    es_q = _build_antares_es_query(tag, mjd_lo=mjd_lo, mjd_hi=mjd_hi, mjd_lo_exclusive=mjd_lo_exclusive)
+    es_q = _build_antares_es_query(tag, mjd_lo=mjd_lo, mjd_hi=mjd_hi, mjd_lo_exclusive=mjd_lo_exclusive, ra=ra)
     out: List[Dict[str, Any]] = []
     seen = set()
     duplicates = 0
@@ -269,8 +274,8 @@ def fetch_antares_lsst_loci(
                     if snapshot and mixed_complete and mixed_complete(lid, snapshot):
                         duplicates += 1
                         continue
-                elif skip_known and lid in skip_known:
-                    if row_mjd is None or row_mjd <= skip_known[lid] + 1e-4:
+                elif skip_known and (saved_mjd := skip_known.get(lid)) is not None:
+                    if row_mjd is None or row_mjd <= saved_mjd + 1e-4:
                         duplicates += 1
                         continue
                 if remaining is not None:
@@ -333,17 +338,24 @@ def fetch_antares_locus_alerts_and_cats(
             if type(expected) is not int or expected != len(alerts):
                 raise ValueError("ANTARES history count differs from the search snapshot")
 
-        cat_matches: List[Dict[str, Any]] = []
-        try:
-            r_cat = cli.get(f"{base}/loci/{lid_q}/catalog-matches")
-            if r_cat.status_code == 200:
-                cat_matches = [c for c in (_safe_json_obj(r_cat).get("data") or []) if isinstance(c, dict)]
-        except Exception as exc:
-            log.debug("ANTARES catalog-matches skipped for %s: %s", lid, exc)
+        cat_matches = fetch_antares_catalog_matches(lid, api_base=base, client=cli)
         return alerts, cat_matches
     finally:
         if own:
             cli.close()
+
+
+def fetch_antares_catalog_matches(locus_id: str, *, api_base: str, client: httpx.Client) -> List[Dict[str, Any]]:
+    """Catalog cross-matches of one locus. They are optional: a failure leaves them out."""
+    if not _SAFE_LOCUS_ID_RE.match(locus_id) or ".." in locus_id or locus_id.startswith("."):
+        raise ValueError(f"Invalid ANTARES locus_id: {locus_id!r}")
+    try:
+        reply = client.get(f"{api_base.rstrip('/')}/loci/{quote(locus_id, safe='')}/catalog-matches")
+        if reply.status_code == 200:
+            return [c for c in (_safe_json_obj(reply).get("data") or []) if isinstance(c, dict)]
+    except Exception as exc:
+        log.debug("ANTARES catalog-matches skipped for %s: %s", locus_id, exc)
+    return []
 
 
 def fetch_antares_locus_bundle(
@@ -1095,6 +1107,7 @@ def poll_live_antares_lsst(
     mjd_lo: Optional[float] = None,
     mjd_hi: Optional[float] = None,
     mjd_lo_exclusive: bool = False,
+    ra: Optional[Sequence[float]] = None,
     skip_solar_system: bool = True,
     audit_backfill: bool = False,
 ) -> Dict[str, Any]:
@@ -1141,6 +1154,7 @@ def poll_live_antares_lsst(
                     mjd_lo=mjd_lo,
                     mjd_hi=mjd_hi,
                     mjd_lo_exclusive=mjd_lo_exclusive,
+                    ra=ra,
                     skip_solar_system=skip_solar_system,
                     stop_event=stop_event,
                     out_meta=meta_out,
@@ -1171,6 +1185,11 @@ def poll_live_antares_lsst(
                     break
 
             tag_cnt = 0
+            # Scan pages hold many objects with few alerts. One request to Fink covers them.
+            ready: Dict[str, List[Dict[str, Any]]] = {}
+            if audit_backfill and todo and not (stop_event is not None and stop_event.is_set()):
+                from .sparse_lsst import fetch_sparse_histories, has_used_catalog
+                ready = fetch_sparse_histories([loc for _, loc in todo], cli)
 
             def _fetch_one(pair: Tuple[str, Dict[str, Any]]) -> Tuple[str, Dict[str, Any], List[Dict[str, Any]], List[Dict[str, Any]]]:
                 lid_i, loc_i = pair
@@ -1184,6 +1203,10 @@ def poll_live_antares_lsst(
                     url = f"{api_base.rstrip('/')}/loci/{quote(lid_i, safe='')}/alerts"
                     al_i = _checked_antares_data(cli.get(url), lid_i, collection=True)
                     return lid_i, loc_i, al_i, []
+                if lid_i in ready:
+                    if not has_used_catalog(loc_i):
+                        return lid_i, loc_i, ready[lid_i], []
+                    return lid_i, loc_i, ready[lid_i], fetch_antares_catalog_matches(lid_i, api_base=api_base, client=cli)
                 al_i, cats_i = fetch_antares_locus_alerts_and_cats(
                     lid_i, api_base=api_base, client=cli,
                     audit_properties=loc_i.get("properties", {}) if audit_backfill else None,
@@ -1228,6 +1251,7 @@ def poll_live_antares_lsst(
                             score = scorer.score_one(tok)
                             if stop_event is not None and stop_event.is_set():
                                 break
+                            known = known_loci.get(lid_cur) if skip_existing else None
                             store.upsert_alert(
                                 dia_object_id=tok["live_meta"]["dia_object_id"],
                                 score=score,
@@ -1236,6 +1260,11 @@ def poll_live_antares_lsst(
                                 fink_tag=f"antares:{tag}",
                                 source_broker="antares",
                             )
+                            if known is not None and known >= tok["live_meta"]["latest_mjd"] - 1e-4:
+                                # The newest alert is from ZTF or carries an artifact flag. Nothing new was found,
+                                # so the interval need not be read again.
+                                already_saved += 1
+                                continue
                             scored += 1
                             tag_cnt += 1
                         except Exception as exc:

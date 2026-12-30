@@ -2089,3 +2089,19 @@ test('Roman field pages validate every source against the compact index, keeping
   page[0][1][0][4] = -1;
   assert.throws(() => ctx.readPage(data, index, 0, page));
 });
+
+test('the night check names exact numbers and says all only when every object is stored', () => {
+  const { ctx } = fixture();
+  const text = night => ctx.rubinNightCheck({ nights: [{ night: '2026-12-28', listed: 3100, stored: 3100, missing: 0, ...night }] });
+  assert.equal(text({}), ` · 28 Dec night: all ${(3100).toLocaleString()} objects stored`);
+  assert.equal(text({ stored: 3099, missing: 1 }), ` · 28 Dec night: 1 of ${(3100).toLocaleString()} objects missing`);
+  assert.equal(text({ stored: 0, missing: 3100 }), ` · 28 Dec night: ${(3100).toLocaleString()} of ${(3100).toLocaleString()} objects missing`);
+  assert.equal(text({ listed: 0, stored: 0, fink_objects: 290000 }), ` · 28 Dec night: ANTARES lists no objects, Fink has ${(290000).toLocaleString()}`);
+  assert.equal(text({ listed: 1, stored: 1 }), ' · 28 Dec night: 1 object stored');
+  assert.equal(text({ listed: 1, stored: 0, missing: 1 }), ' · 28 Dec night: 1 of 1 object missing');
+  assert.equal(text({ fink_objects: 290000 }), ` · 28 Dec night: all ${(3100).toLocaleString()} objects stored, Fink has ${(290000).toLocaleString()}`);
+  assert.equal(text({ fink_objects: 5000 }), ` · 28 Dec night: all ${(3100).toLocaleString()} objects stored`);
+  assert.equal(text({ unreadable: 2 }), ` · 28 Dec night: ${(3100).toLocaleString()} objects stored, 2 unreadable`);
+  assert.equal(text({ stored: 3099, missing: 1, unreadable: 1 }), ` · 28 Dec night: 1 of ${(3100).toLocaleString()} objects missing, 1 unreadable`);
+  for (const none of [undefined, {}, { nights: [] }, { nights: [{ night: '2026-12-28', listed: 0 }] }]) assert.equal(ctx.rubinNightCheck(none), '');
+});

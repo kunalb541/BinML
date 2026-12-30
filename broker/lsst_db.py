@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import sqlite3
 import threading
+import time
 from typing import Any, Dict, List, Optional, Tuple
 import zlib
 
@@ -244,6 +245,27 @@ def _verified_legacy_curve(phot, points):
     return True
 
 
+class _KnownLoci:
+    """Look each locus up when asked. A complete list would outgrow the worker's memory."""
+
+    def __init__(self, store):
+        self._store = store
+
+    def get(self, locus_id: str) -> Optional[float]:
+        return self._store._exec_read(lambda con: con.execute(
+            "SELECT MAX(COALESCE(latest_mjd, 0.0)) FROM lsst_alerts WHERE fink_main_label = ?",
+            (f"ANTARES:{locus_id}",)).fetchone()[0])
+
+    def __contains__(self, locus_id: str) -> bool:
+        return self.get(locus_id) is not None
+
+    def __getitem__(self, locus_id: str) -> float:
+        mjd = self.get(locus_id)
+        if mjd is None:
+            raise KeyError(locus_id)
+        return mjd
+
+
 class LSSTAlertStore:
     """Thread-safe SQLite WAL store for scored live Rubin/LSST alerts."""
 
@@ -253,6 +275,8 @@ class LSSTAlertStore:
         if not self._is_memory:
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self._write_lock = threading.RLock()
+        self._stats_lock = threading.Lock()
+        self._stats: Tuple[float, Dict[str, Any]] = (0., {})
         self._readers = _ThreadReaders(self.db_path, timeout=30.0)
         self._mem_con: Optional[sqlite3.Connection] = None
         if self._is_memory:
@@ -1397,19 +1421,9 @@ class LSSTAlertStore:
             "recent": items[:20],
         }
 
-    def get_known_antares_loci(self) -> Dict[str, float]:
-        """Return `{antares_locus_id: latest_mjd}` for fast incremental deduplication during ANTARES polling."""
-        def _q(con: sqlite3.Connection) -> Dict[str, float]:
-            rows = con.execute(
-                "SELECT fink_main_label, latest_mjd FROM lsst_alerts WHERE fink_main_label LIKE 'ANTARES:%'"
-            ).fetchall()
-            out: Dict[str, float] = {}
-            for lbl, mjd in rows:
-                lid = str(lbl or "")[8:].strip()
-                if lid:
-                    out[lid] = max(out.get(lid, 0.0), float(mjd or 0.0))
-            return out
-        return self._exec_read(_q)
+    def get_known_antares_loci(self) -> "_KnownLoci":
+        """Latest saved time by ANTARES locus ID, for fast incremental deduplication during polling."""
+        return _KnownLoci(self)
 
     def get_known_fink_objects(self) -> set[str]:
         """Return `dia_object_id`s already fetched from Fink (still allows Fink to enrich ANTARES-only rows)."""
@@ -1441,6 +1455,17 @@ class LSSTAlertStore:
                     con.close()
 
     def summary_stats(self) -> Dict[str, Any]:
+        """The public counts. They read every stored object, so concurrent visits share one result."""
+        with self._stats_lock:
+            if self._stats[0] <= time.monotonic():
+                started = time.monotonic()
+                counts = self._summary_stats()
+                took = time.monotonic() - started
+                # A quick count stays live. A slow one is kept for up to 30 seconds.
+                self._stats = (time.monotonic() + (30 if took > .5 else 0), counts)
+            return dict(self._stats[1])
+
+    def _summary_stats(self) -> Dict[str, Any]:
         gal_set = set(LSST_GALACTIC_CLASSES)
         exg_set = set(LSST_EXTRAGALACTIC_CLASSES)
 

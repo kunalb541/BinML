@@ -428,3 +428,30 @@ def test_append_reuses_only_compatible_pages_and_matches_cold_replay(tmp_path, m
     result.pop("replay_scope")
     reference.pop("replay_scope")
     assert result == reference
+
+
+def test_only_scoring_inputs_discard_prepared_replays(tmp_path, monkeypatch):
+    """Status and ingestion code may change without computing every stored replay again."""
+    pytest.importorskip("onnxruntime")
+    from pathlib import Path
+    from broker import lsst_coverage, lsst_db, lsst_scorer, lsst_sync, stream_check, tns_match
+    from pipeline.lsst import features_lsst_v2
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "model.onnx").write_bytes(b"weights")
+    scorer = SimpleNamespace(bundle_dir=bundle, info=lambda: {"bundle": "v1"})
+    before = replay_cache.scorer_key(scorer, 1)
+
+    def edited(module):
+        copy = tmp_path / Path(module.__file__).name
+        copy.write_bytes(Path(module.__file__).read_bytes() + b"# edited")
+        with monkeypatch.context() as patch:
+            patch.setattr(module, "__file__", str(copy))
+            return replay_cache.scorer_key(scorer, 1)
+
+    for module in (stream_check, lsst_coverage, lsst_db, lsst_sync):
+        assert edited(module) == before
+    for module in (lsst_api, lsst_scorer, tns_match, features_lsst_v2):
+        assert edited(module) != before
+    (bundle / "model.onnx").write_bytes(b"other weights")
+    assert replay_cache.scorer_key(scorer, 1) != before
