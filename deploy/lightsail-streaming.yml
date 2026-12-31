@@ -26,7 +26,7 @@ services:
       BINML_LSST_AUTO_POLL_MINUTES: "0"
       BINML_REPLAY_CACHE_DIR: /data/replay-cache
       BINML_REPLAY_PREWARM: "1"
-      BINML_LSST_MAX_OBJECTS: "500000"
+      BINML_LSST_MAX_OBJECTS: "1000000"
   ingestor:
     <<: *runtime
     container_name: roman-binml-ingestor
@@ -36,7 +36,7 @@ services:
     mem_limit: 700m
     environment:
       BINML_BROKER_MODE: replay
-      BINML_LSST_MAX_OBJECTS: "500000"
+      BINML_LSST_MAX_OBJECTS: "1000000"
       OPENBLAS_NUM_THREADS: "1"
       OMP_NUM_THREADS: "1"
     healthcheck:
