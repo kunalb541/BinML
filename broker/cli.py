@@ -44,13 +44,15 @@ def _build_engine_from_args(args) -> BrokerEngine:
             cache_path=cfg.replay_cache_path,
         )
     elif cfg.mode == "live":
-        if cfg.live_source == "rapid_kafka" and cfg.kafka_bootstrap:
+        if cfg.live_source == "rapid_kafka" and (cfg.rapid_properties or cfg.kafka_bootstrap):
             topics = [t.strip() for t in cfg.kafka_topics.split(",") if t.strip()]
             ingestor = RapidKafkaIngestor(
                 bootstrap_servers=cfg.kafka_bootstrap,
                 topics=topics,
                 group_id=cfg.kafka_group_id,
                 season_start_mjd=cfg.season_start_mjd,
+                properties_path=cfg.rapid_properties or None,
+                accept_simulated=cfg.rapid_accept_simulated,
             )
         elif cfg.live_source == "mast_s3" and cfg.mast_lc_uri and cfg.mast_fiducial_uri:
             ingestor = MastS3ParquetIngestor(
@@ -74,7 +76,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_serve.add_argument("--weights", default=None, help="'gapaware', 'gapaware_ensemble', 'shipped', or .pt/.onnx path")
     p_serve.add_argument("--backend", default=None, choices=["auto", "torch", "onnx"])
     p_serve.add_argument("--mode", default=None, choices=["replay", "live"])
-    p_serve.add_argument("--source", default=None, choices=["synthetic", "rmdc26", "hybrid"])
+    p_serve.add_argument("--source", default=None, choices=["synthetic", "rmdc26", "hybrid", "commissioning"])
     p_serve.add_argument("--n-events", type=int, default=None)
     p_serve.add_argument("--seed", type=int, default=None)
     p_serve.add_argument("--replay-cache", default=None)
@@ -87,7 +89,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_step.add_argument("--weights", default=None)
     p_step.add_argument("--backend", default=None, choices=["auto", "torch", "onnx"])
     p_step.add_argument("--mode", default=None, choices=["replay", "live"])
-    p_step.add_argument("--source", default=None, choices=["synthetic", "rmdc26", "hybrid"])
+    p_step.add_argument("--source", default=None, choices=["synthetic", "rmdc26", "hybrid", "commissioning"])
     p_step.add_argument("--n-events", type=int, default=None)
     p_step.add_argument("--seed", type=int, default=None)
     p_step.add_argument("--replay-cache", default=None)

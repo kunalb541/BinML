@@ -1,6 +1,6 @@
 """Reproducible 2-day live-replay ingestor for Roman GBTDS (RMDC26 + 6-class Galactic Bulge).
 
-Supports three modes:
+Supports four modes:
   - ``"synthetic"``: Deterministic, offline 6-class Galactic Bulge GBTDS simulation across
     the 6 real Roman WFI bulge fields with 12.1-min F146, 6-h F087/F213, and RMDC26-style
     ~6.2-h intra-season F146 pauses. Instant startup (< 2 s) for local dev, demos, and CI.
@@ -10,6 +10,8 @@ Supports three modes:
     cached locally as Parquet for instant reproducible replay.
   - ``"hybrid"``: Real RMDC26 microlensing events combined with bulge variable-star & flat
     contaminants so the full 6-class triage workflow is exercised on real RMDC26 curves.
+  - ``"commissioning"``: Real stars that Roman observed on 2026-09-29/30, from the public MAST
+    catalogs (see ``roman_commissioning``). They have no truth labels.
 """
 from __future__ import annotations
 
@@ -56,7 +58,7 @@ class _StoredEvent:
     m_base_ref: float
     baseline_source: str
     t_start_mjd: float
-    sim_truth: str
+    sim_truth: Optional[str]
     # band -> (rel_days, mag, mag_err)
     bands: Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]]
 
@@ -402,7 +404,7 @@ def _load_or_fetch_rmdc26_events(
 
 
 class BulgeReplayIngestor(BaseIngestor):
-    """Causal 2-day live replay ingestor for Roman GBTDS (synthetic / rmdc26 / hybrid)."""
+    """Causal 2-day live replay ingestor for Roman GBTDS (synthetic / rmdc26 / hybrid / commissioning)."""
 
     def __init__(
         self,
@@ -411,8 +413,8 @@ class BulgeReplayIngestor(BaseIngestor):
         seed: int = 20261210,
         cache_path: str = "data/rmdc26_replay.parquet",
     ):
-        if source not in ("synthetic", "rmdc26", "hybrid"):
-            raise ValueError(f"replay source must be 'synthetic', 'rmdc26', or 'hybrid', got {source!r}")
+        if source not in ("synthetic", "rmdc26", "hybrid", "commissioning"):
+            raise ValueError(f"replay source must be 'synthetic', 'rmdc26', 'hybrid', or 'commissioning', got {source!r}")
         self.replay_source = source
         self.source_name = f"replay_{source}"
         self.seed = int(seed)
@@ -428,6 +430,11 @@ class BulgeReplayIngestor(BaseIngestor):
             self._events, self.season_start_mjd = _load_or_fetch_rmdc26_events(
                 cache_path=cache_path, n_events=n_events, seed=seed
             )
+        elif source == "commissioning":
+            from .roman_commissioning import commissioning_events
+
+            real, self.season_start_mjd = commissioning_events(cache_path, n_events, seed)
+            self._events = [_StoredEvent(**ev) for ev in real]
         else:  # hybrid
             n_rmdc = max(1, n_events // 2)
             n_syn = max(0, n_events - n_rmdc)

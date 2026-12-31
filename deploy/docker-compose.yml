@@ -20,7 +20,7 @@ services:
       BINML_BROKER_WEIGHTS: /app/models/binml-gapaware.onnx
       BINML_BROKER_BACKEND: onnx
       BINML_BROKER_MODE: replay              # switch to "live" when Roman Season 1 begins (Feb 2027)
-      BINML_BROKER_REPLAY_SOURCE: synthetic  # "synthetic" | "rmdc26" | "hybrid"
+      BINML_BROKER_REPLAY_SOURCE: synthetic  # "synthetic" | "rmdc26" | "hybrid" | "commissioning"
       BINML_BROKER_REPLAY_N: "120"
       BINML_BROKER_PUBLIC_URL: https://www.bramhaand.com
       BINML_BROKER_BRAHMAAND_URL: https://kunalb541.github.io/Brahmaand/
@@ -59,7 +59,8 @@ services:
       BINML_BROKER_MODE: "${BINML_BROKER_MODE:-replay}"
       BINML_BROKER_LIVE_SOURCE: "${BINML_BROKER_LIVE_SOURCE:-none}"
       BINML_KAFKA_BOOTSTRAP: "${BINML_KAFKA_BOOTSTRAP:-}"
-      BINML_KAFKA_TOPICS: "${BINML_KAFKA_TOPICS:-rapid.roman.alerts}"
+      BINML_KAFKA_TOPICS: "${BINML_KAFKA_TOPICS:-}"
+      BINML_RAPID_PROPERTIES: "${BINML_RAPID_PROPERTIES:-}"
       BINML_MAST_LC_URI: "${BINML_MAST_LC_URI:-}"
       BINML_MAST_FIDUCIAL_URI: "${BINML_MAST_FIDUCIAL_URI:-}"
       BINML_LSST_DB: /data/lsst_broker.db

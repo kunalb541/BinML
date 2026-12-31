@@ -43,7 +43,7 @@ class BrokerConfig:
     calibration_bias: Optional[List[float]] = None # optional 6-class prior log-bias vector
     step_days: float = 2.0                         # Roman ~48h L2 photometry cadence
     mode: str = "replay"                           # "replay" | "live"
-    replay_source: str = "synthetic"               # "synthetic" | "rmdc26" | "hybrid"
+    replay_source: str = "synthetic"               # "synthetic" | "rmdc26" | "hybrid" | "commissioning"
     replay_n_events: int = 120
     replay_seed: int = 20261210
     cors_origins: str = "*"
@@ -64,8 +64,10 @@ class BrokerConfig:
     # Live Roman ingestion settings (for Jan-Feb 2027 operations)
     live_source: str = "none"                      # "none" | "rapid_kafka" | "mast_s3"
     kafka_bootstrap: str = ""
-    kafka_topics: str = "rapid.roman.alerts"
-    kafka_group_id: str = "binml-roman-broker"
+    rapid_properties: str = ""                     # path to the personal rapid.properties file RAPID issues
+    rapid_accept_simulated: bool = False           # keep alerts RAPID marks as simulated (negative program)
+    kafka_topics: str = ""                         # RAPID sends the topic names with access
+    kafka_group_id: str = ""                       # default: the group in rapid.properties
     mast_lc_uri: str = ""
     mast_fiducial_uri: str = ""
     aws_region: str = "us-east-1"
@@ -143,6 +145,8 @@ class BrokerConfig:
             lsst_auto_poll_minutes=_env_int("BINML_LSST_AUTO_POLL_MINUTES", cls.lsst_auto_poll_minutes),
             live_source=os.environ.get("BINML_BROKER_LIVE_SOURCE", cls.live_source),
             kafka_bootstrap=os.environ.get("BINML_KAFKA_BOOTSTRAP", cls.kafka_bootstrap),
+            rapid_properties=os.environ.get("BINML_RAPID_PROPERTIES", cls.rapid_properties).strip(),
+            rapid_accept_simulated=os.environ.get("BINML_RAPID_ACCEPT_SIMULATED", "0").strip().lower() in ("1", "true", "yes"),
             kafka_topics=os.environ.get("BINML_KAFKA_TOPICS", cls.kafka_topics),
             kafka_group_id=os.environ.get("BINML_KAFKA_GROUP_ID", cls.kafka_group_id),
             mast_lc_uri=os.environ.get("BINML_MAST_LC_URI", cls.mast_lc_uri),

@@ -386,19 +386,28 @@ class BrokerEngine:
             dt = float(step_days if step_days is not None else self.config.step_days)
             cur = float(self.db.get_meta("current_day", 0.0))
             nxt = min(72.0, cur + dt)
-            chunks = self.ingestor.fetch_window(cur, nxt)
-            # In live mode, prefer true elapsed season day from latest observed MJD when available
-            if chunks:
-                max_mjd = max(
-                    float(np.max(t))
-                    for ch in chunks
-                    for (t, _m, _e) in ch.bands.values()
-                    if t.size > 0
-                )
-                live_day = max(0.0, min(72.0, max_mjd - float(self.config.season_start_mjd)))
-                if live_day > cur:
-                    nxt = live_day
-            res = self.ingest_chunks(chunks, day_lo=cur, day_hi=nxt, source_name=self.ingestor.source_name)
+            try:
+                chunks = self.ingestor.fetch_window(cur, nxt)
+                if hasattr(self.ingestor, "commit"):
+                    nxt = cur  # a stream is polled every minute: only observations move the season clock
+                # In live mode, prefer true elapsed season day from latest observed MJD when available
+                if chunks:
+                    max_mjd = max(
+                        float(np.max(t))
+                        for ch in chunks
+                        for (t, _m, _e) in ch.bands.values()
+                        if t.size > 0
+                    )
+                    live_day = max(0.0, min(72.0, max_mjd - float(self.config.season_start_mjd)))
+                    if live_day > cur:
+                        nxt = live_day
+                res = self._ingest_chunks_locked(chunks, day_lo=cur, day_hi=nxt, source_name=self.ingestor.source_name)
+            except Exception:
+                # Drop the consumer so the next cycle rereads this batch instead of committing past it. A poll that
+                # fails halfway has already moved past the alerts before it, so fetching belongs in here as well.
+                if hasattr(self.ingestor, "close"):
+                    self.ingestor.close()
+                raise
             if hasattr(self.ingestor, "commit"):
                 self.ingestor.commit()
             return res
