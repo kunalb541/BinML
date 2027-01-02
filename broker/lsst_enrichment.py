@@ -24,7 +24,7 @@ import numpy as np
 from pipeline.lsst.classes_lsst_v2 import broad5_prob_dict
 from .catalogs import gaia_match, summarize_xmatch
 from .db import angular_sep_deg
-from .ingest.antares_lsst import ANTARES_V2_API_BASE, _exact_rubin_id
+from .ingest.antares_lsst import ANTARES_V2_API_BASE, AntaresWait, _exact_rubin_id, antares_waits, note_rate_limit
 from .ingest.fink_lsst import (
     FINK_LSST_API_BASE, _fink_object_id, _fink_object_row, _safe_json_list, fetch_fink_objects_batch, is_saturated,
 )
@@ -253,6 +253,8 @@ def fetch_antares_catalog_matches(
             return []
         items = r.json().get("data") or []
         return parse_antares_catalog_items(items, coords)
+    except AntaresWait:  # Only from a client with the hooks of `note_rate_limit`.
+        raise
     except Exception:
         return []
     finally:
@@ -669,7 +671,8 @@ def enrich_batch_sync(
     target_prefix = "v9" if getattr(scorer, "v91_physics_fusion", None) else ("v5" if getattr(scorer, "v5_cutout_fusion", None) else "v3")
     # This store method supplies the saved base for the accepted photometry,
     # including when a previous classification is still visible in the API.
-    rows = store.list_alerts_needing_enrichment(limit=batch_size, target_stage_prefix=target_prefix)
+    rows = store.list_alerts_needing_enrichment(limit=batch_size, target_stage_prefix=target_prefix,
+                                                antares=not antares_waits(store))
     scheduled = getattr(cat_matcher, "scheduled_bulk", False) is True
     if not rows and not scheduled:
         return {"checked": 0, "upgraded": 0, "errors": 0}
@@ -705,16 +708,9 @@ def enrich_batch_sync(
                 log.debug("Stage-B batch /objects failed: %s", exc)
         return results, seconds, objects
 
-    cat_results, catalog_seconds, fink_objs = asyncio.run(_inputs())
     unavailable, deferred = Counter(), Counter()
     recovered = Counter()
     partial = 0
-    for matches, _ in cat_results:
-        missing = [m for m in matches if m.get("status") == "error"]
-        partial += int(bool(missing))
-        unavailable.update(m["catalog"] for m in missing)
-        deferred.update(m["catalog"] for m in missing if m.get("raw", {}).get("deferred"))
-
     upgraded = 0
     errors = 0
     checked = 0
@@ -723,8 +719,8 @@ def enrich_batch_sync(
     retry_budget = threading.Semaphore(3)
     cutouts_used = 0
 
-    def _enrich_one(idx_row):
-        idx, row = idx_row
+    def _fetch_one(row):
+        """What ANTARES and Fink hold on this object."""
         if stop_event is not None and stop_event.is_set():
             return None
         oid = str(row["dia_object_id"])
@@ -733,13 +729,21 @@ def enrich_batch_sync(
         if ra is None or dec is None:
             return None
         ra_f, dec_f = float(ra), float(dec)
-        matches, summary = cat_results[idx]
         locus_id = resolve_antares_locus_id(row)
         antares_cats = fetch_antares_catalog_matches(locus_id, client=cli, coords=(ra_f, dec_f)) if locus_id else []
         cutout_arrs = fetch_fink_cutouts_and_sources_sync(
             oid, scorer, client=cli, retry_budget=retry_budget,
         ) if oid.isdigit() else None
+        return ra_f, dec_f, antares_cats, cutout_arrs
 
+    def _enrich_one(idx_row):
+        idx, row = idx_row
+        own = fetched[idx].result()
+        if own is None or stop_event is not None and stop_event.is_set():
+            return None
+        ra_f, dec_f, antares_cats, cutout_arrs = own
+        oid = str(row["dia_object_id"])
+        matches, summary = cat_results[idx]
         matches, summary = _merge_alternatives(matches, summary, antares_cats)
         phot = store.get_lightcurve(oid)
         res = apply_multimodal_refinement(
@@ -787,7 +791,16 @@ def enrich_batch_sync(
     workers = max(1, min(int(max_workers), 4))
     # HTTPX clients are thread-safe. Reuse connections within this batch
     # only, closing the pool after the last worker finishes on shutdown.
-    with httpx.Client(timeout=6.0, follow_redirects=True) as cli, ThreadPoolExecutor(max_workers=workers) as pool:
+    hooks = note_rate_limit(store)
+    with httpx.Client(timeout=6.0, follow_redirects=True, event_hooks=hooks) as cli, ThreadPoolExecutor(max_workers=workers) as pool:
+        # The star catalogs and the objects' own data take about as long, and neither needs the other.
+        fetched = [pool.submit(_fetch_one, r) for r in rows]
+        cat_results, catalog_seconds, fink_objs = asyncio.run(_inputs())
+        for matches, _ in cat_results:
+            missing = [m for m in matches if m.get("status") == "error"]
+            partial += int(bool(missing))
+            unavailable.update(m["catalog"] for m in missing)
+            deferred.update(m["catalog"] for m in missing if m.get("raw", {}).get("deferred"))
         futs = {pool.submit(_enrich_one, (i, r)): r["dia_object_id"] for i, r in enumerate(rows)}
         for fut in as_completed(futs):
             if stop_event is not None and stop_event.is_set():
@@ -843,6 +856,8 @@ def enrich_batch_sync(
                         enrich_payload=payload,
                         catalog_meta=res["catalog_meta"],
                     )
+            except AntaresWait:
+                continue  # Without its ANTARES catalogs it is not refined. It stays in the queue.
             except Exception as exc:
                 log.warning("Stage-B enrichment failed for %s: %s", futs[fut], exc)
                 errors += 1

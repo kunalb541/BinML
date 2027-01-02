@@ -1,5 +1,12 @@
 # Changelog
 
+## Bramhaand v2.49.1 · prepared 2 January 2027
+
+- Refine Rubin objects beside the scan instead of between its pages, and ask the star catalogs, ANTARES and Fink at the same time. In a simulation the scan stores about twice as many new objects per hour.
+- Give objects whose first reading failed up to 60 seconds per cycle instead of ten attempts.
+- Respect a pause that ANTARES asks for in refinement too. Objects that need its catalogs wait and are refined afterwards.
+- Keep the model, thresholds, labels, database tables and prepared replays unchanged.
+
 ## Bramhaand v2.49.0 · prepared 31 December 2026
 
 - Scan the newest Rubin night first and keep every unread part of the days before in a list until it is read. Older history and unread parts keep a fixed share of the pages, also across restarts. A failed fast poll preserves interrupted scan positions.
