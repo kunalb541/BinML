@@ -970,13 +970,18 @@ class LSSTAlertStore:
         self,
         limit: int = 30,
         target_stage_prefix: str = "v9",
+        antares: bool = True,
     ) -> List[Dict[str, Any]]:
-        """Return rows with stored photometry needing Stage-B enrichment or re-enrichment after new epochs."""
+        """Return rows with stored photometry needing Stage-B enrichment or re-enrichment after new epochs.
+
+        Without `antares`, only those whose refinement asks ANTARES for nothing."""
         cap = max(1, min(int(limit), 500))
         # The index of _PENDING is for v9, the stage in use. Any other prefix reads the table.
         pending, params = _PENDING, []
         if target_stage_prefix != "v9":
             pending, params = _PENDING.replace("'v9%'", "?"), [f"{target_stage_prefix}%"]
+        if not antares:
+            pending += " AND COALESCE(fink_main_label, '') NOT LIKE 'ANTARES:%'"
         def _q(con: sqlite3.Connection) -> List[Dict[str, Any]]:
             # The Flat/Active guard emits no class vector for the fusion models.
             # Keep these objects searchable and reconsider on the next observation.
