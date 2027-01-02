@@ -4,7 +4,9 @@ import math
 import os
 import shutil
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from threading import Event
 
 from .db import utc_now_iso
 from .ingest.antares_lsst import ALL_ANTARES_LSST_TAGS, WAIT_KEY, antares_waits, poll_live_antares_lsst
@@ -351,6 +353,26 @@ def _advance_history(store, recent, cursor, page, healthy):
     return bool(page.get("by_tag")) and after != cursor
 
 
+def _refine_beside(store, scorer, matcher, stop, due, over):
+    """Refine stored objects in batches while the same cycle reads new ones. Both mostly wait for other services.
+
+    A batch starts when enough objects wait for it. `due` asks for one more, however few they are. After `over` none
+    starts that was not asked for before."""
+    stats = dict(errors=0)
+    while not stop.is_set():
+        ending = over.is_set()
+        ready = due.is_set() or (not ending and getattr(scorer, "v91_physics_fusion", None)
+                                 and store.pending_enrichment_count() >= BATCH_SIZE)
+        if ready and not antares_waits(store):  # Each batch asks ANTARES for its catalogs.
+            due.clear()
+            _refine(store, scorer, matcher, stop, stats)
+        elif ending:
+            break
+        else:
+            over.wait(1)
+    return stats
+
+
 def _refine(store, scorer, matcher, stop, stats):
     try:
         batch = enrich_batch_sync(store, scorer, matcher, batch_size=BATCH_SIZE, stop_event=stop, max_workers=3)
@@ -368,6 +390,34 @@ def sync_once(store, scorer, matcher, stop, cap):
     """One bounded pass. A failed source must not stop enrichment of saved alerts."""
     stats = dict(started_utc=utc_now_iso(), errors=0)
     started = time.monotonic()
+    due, over = Event(), Event()
+    with ThreadPoolExecutor(1, thread_name_prefix="refine") as pool:
+        beside = pool.submit(_refine_beside, store, scorer, matcher, stop, due, over)
+        try:
+            _read(store, scorer, stop, cap, stats, due)
+        finally:
+            over.set()
+        try:
+            refined = beside.result()
+            stats["errors"] += refined.pop("errors")
+            stats.update(refined)
+        except Exception:
+            stats["errors"] += 1
+            LOG.exception("Refinement failed")
+    if not stop.is_set():
+        if getattr(scorer, "v91_physics_fusion", None):
+            stats["pending_after"] = store.pending_enrichment_count()
+        stats["elapsed_seconds"] = round(time.monotonic() - started, 2)
+        if antares_waits(store):
+            stats.setdefault("scan_paused", "ANTARES rate limit")
+        stats["finished_utc"] = utc_now_iso()
+        store.set_state("last_sync_cycle", stats)
+        LOG.info("Rubin sync %s", stats)
+    return stats
+
+
+def _read(store, scorer, stop, cap, stats, due):
+    """Everything in a cycle that reads alerts: the polls, the scan, the retries and the checks."""
     watermark = store.get_state("antares_head_mjd_watermark")
     # The watermark stays where it is while one search fails. What lies before the scan's own boundary is the scan's.
     begin = max((float(mjd) for mjd in (watermark, store.get_state(RECENT_KEY, {}).get("through_mjd")) if mjd), default=None)
@@ -396,7 +446,7 @@ def sync_once(store, scorer, matcher, stop, cap):
         stats["errors"] += 1
         LOG.exception("ANTARES head poll failed")
     if stop.is_set():
-        return stats
+        return
     try:
         fink = poll_live_fink_lsst(
             store, scorer, tags=DEFAULT_FINK_LSST_TAGS, per_tag=15, max_total=30,
@@ -409,18 +459,14 @@ def sync_once(store, scorer, matcher, stop, cap):
         stats["errors"] += 1
         LOG.exception("Fink poll failed")
     if stop.is_set():
-        return stats
+        return
     scan_until = time.monotonic() + SCAN_SECONDS
-    while True:
+    more = _scan_page(store, scorer, stop, cap, stats, recent, watermark)
+    due.set()  # One batch in every cycle, with the alerts of the polls and the first page.
+    while more and not stop.is_set() and time.monotonic() < scan_until:
         more = _scan_page(store, scorer, stop, cap, stats, recent, watermark)
-        if stop.is_set():
-            return stats
-        # Later passes refine only when a batch is waiting.
-        if "stage_b" not in stats or (getattr(scorer, "v91_physics_fusion", None)
-                                      and store.pending_enrichment_count() >= BATCH_SIZE):
-            _refine(store, scorer, matcher, stop, stats)
-        if not more or stop.is_set() or time.monotonic() >= scan_until:
-            break
+    if stop.is_set():
+        return
     try:
         for _ in range(RETRIES):
             if retry_one(store, scorer, stop, cap=cap, timeout=10.0) in (None, "failed"):
@@ -437,13 +483,3 @@ def sync_once(store, scorer, matcher, stop, cap):
     except Exception:
         stats["errors"] += 1
         LOG.exception("Solar System step failed")
-    if not stop.is_set():
-        if getattr(scorer, "v91_physics_fusion", None):
-            stats["pending_after"] = store.pending_enrichment_count()
-        stats["elapsed_seconds"] = round(time.monotonic() - started, 2)
-        if antares_waits(store):
-            stats.setdefault("scan_paused", "ANTARES rate limit")
-        stats["finished_utc"] = utc_now_iso()
-        store.set_state("last_sync_cycle", stats)
-        LOG.info("Rubin sync %s", stats)
-    return stats
