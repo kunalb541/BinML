@@ -24,7 +24,7 @@ import numpy as np
 from pipeline.lsst.classes_lsst_v2 import broad5_prob_dict
 from .catalogs import gaia_match, summarize_xmatch
 from .db import angular_sep_deg
-from .ingest.antares_lsst import ANTARES_V2_API_BASE, AntaresWait, _exact_rubin_id, note_rate_limit
+from .ingest.antares_lsst import ANTARES_V2_API_BASE, AntaresWait, _exact_rubin_id, antares_waits, note_rate_limit
 from .ingest.fink_lsst import (
     FINK_LSST_API_BASE, _fink_object_id, _fink_object_row, _safe_json_list, fetch_fink_objects_batch, is_saturated,
 )
@@ -671,7 +671,8 @@ def enrich_batch_sync(
     target_prefix = "v9" if getattr(scorer, "v91_physics_fusion", None) else ("v5" if getattr(scorer, "v5_cutout_fusion", None) else "v3")
     # This store method supplies the saved base for the accepted photometry,
     # including when a previous classification is still visible in the API.
-    rows = store.list_alerts_needing_enrichment(limit=batch_size, target_stage_prefix=target_prefix)
+    rows = store.list_alerts_needing_enrichment(limit=batch_size, target_stage_prefix=target_prefix,
+                                                antares=not antares_waits(store))
     scheduled = getattr(cat_matcher, "scheduled_bulk", False) is True
     if not rows and not scheduled:
         return {"checked": 0, "upgraded": 0, "errors": 0}

@@ -996,6 +996,7 @@ def test_independent_fink_batch_overlaps_catalogs_and_reuses_clients(monkeypatch
 
     ids = ["170019717277810782", "170019717277810783"]
     store = MagicMock()
+    store.get_state.return_value = None
     store.list_alerts_needing_enrichment.return_value = [
         dict(dia_object_id=oid, ra_deg=150.0, dec_deg=2.0, latest_mjd=61389.5) for oid in ids]
     barrier = threading.Barrier(2, timeout=5)

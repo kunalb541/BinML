@@ -1,7 +1,7 @@
 """Refinement runs beside the scan in one cycle, and a batch asks all its services at the same time."""
 from contextlib import closing
 import json
-from threading import Event, Lock, current_thread
+from threading import Event, Lock, current_thread, enumerate as enumerate_threads
 import time
 from types import SimpleNamespace
 
@@ -39,7 +39,8 @@ def cycle(store, monkeypatch):
                     reached_end=False, es_total_hits=5000, audit=dict(
                         scanned=60, filtered=0, duplicates=0, failed=0, fetch_errors=0, failed_locus_ids=[]))
 
-    def refine(*_a, **_k):
+    def refine(*_a, stop_event, **_k):
+        assert stop_event is run.stop
         run.batches += 1
         run.batch(run.batches)
         return dict(checked=2, upgraded=1, errors=0)
@@ -87,22 +88,48 @@ def test_refinement_waits_for_both_polls_and_the_first_page(cycle, monkeypatch):
 
 
 def test_batches_add_up_and_end_with_the_cycle(cycle):
+    third = Event()
+
     def batch(n):
-        cycle.waiting = 20 if n < 3 else 1
+        if n == 3:
+            cycle.waiting = 1
+            third.set()
     cycle.waiting = 20
     cycle.batch = batch
-    cycle.page = lambda _n: time.sleep(.2)
+    cycle.page = lambda n: third.wait(SOON) if n == 3 else None
     stats = cycle.go()
     assert cycle.batches == 3 and stats["stage_b"]["checked"] == 6
     time.sleep(.1)
     assert cycle.batches == 3
 
 
-def test_no_batch_starts_while_antares_has_asked_for_a_pause(cycle, store):
+def test_a_pause_of_antares_leaves_one_batch_per_cycle(cycle, store):
     cycle.waiting = 50
     store.set_state(ant.WAIT_KEY, time.time() + 600)
     stats = cycle.go()
-    assert cycle.batches == 0 and stats["scan_paused"] == "ANTARES rate limit" and stats["finished_utc"]
+    assert cycle.batches == 1 and stats["scan_paused"] == "ANTARES rate limit" and stats["finished_utc"]
+
+
+def test_no_further_batch_starts_when_antares_asks_for_a_pause(cycle, store, monkeypatch):
+    def check(*_a, **_k):
+        time.sleep(.2)
+    cycle.waiting = 50
+    cycle.batch = lambda _n: store.set_state(ant.WAIT_KEY, time.time() + 600)
+    monkeypatch.setattr(sync, "sync_solar_system", check)
+    cycle.go()
+    assert cycle.batches == 1
+
+
+def test_an_error_in_the_scan_ends_the_cycle_and_its_thread(cycle, store, monkeypatch):
+    """The error goes to the caller, as before. The worker must not wait for the thread for good."""
+    def count():
+        if cycle.pages and not current_thread().name.startswith("refine"):
+            raise OSError("locked")
+        return 20
+    monkeypatch.setattr(store, "pending_enrichment_count", count)
+    with pytest.raises(OSError):
+        cycle.go()
+    assert not [t for t in enumerate_threads() if t.name.startswith("refine")]
 
 
 def test_a_failed_batch_does_not_stop_the_scan(cycle):
@@ -164,15 +191,15 @@ def test_a_stuck_refinement_does_not_hold_up_the_scan(cycle, monkeypatch):
 
 def retries(monkeypatch, outcomes, seconds=0.):
     """The outcomes that one cycle takes from the queue of failed objects."""
-    left = list(outcomes)
-    clock = [0.]
+    left, clock, stop = list(outcomes), [0.], Event()
 
-    def one(*_a, **_k):
+    def one(_store, _scorer, stop_event, *, cap, **_k):
+        assert stop_event is stop and cap == 7
         clock[0] += seconds
         return left.pop(0) if left else None
     monkeypatch.setattr(sync, "retry_one", one)
     monkeypatch.setattr(sync, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-    sync._retry(None, None, Event(), 0)
+    sync._retry(None, None, stop, 7)
     return len(outcomes) - len(left)
 
 
@@ -270,6 +297,19 @@ def test_objects_keep_their_place_when_antares_asks_for_a_pause(batch, store):
     batch.refuse = lambda _path: None
     batch.go()
     assert store.pending_enrichment_count() == 0 and len(batch.seen) == 6
+
+
+def test_objects_of_fink_alone_are_refined_during_a_pause(batch, store):
+    """Otherwise new ones would keep their first score as long as ANTARES refuses."""
+    oid = "170000000000000099"
+    store.upsert_alert(oid, score("AGN", .6, 2), dict(ra=0.0, dec=1.0, latest_mjd=60990.0, first_mjd=60989.0, n_dia_sources=2),
+                       dict(mjd=[60989.0, 60990.0], band=["r"] * 2, flux_fluxcal=[20., 35.], flux_err_fluxcal=[2.] * 2,
+                            detected=[True] * 2), source_broker="fink")
+    store.set_state(ant.WAIT_KEY, time.time() + 600)
+    assert batch.go()["upgraded"] == 1 and batch.seen[0][1] == oid and "catalog-matches" not in batch.calls
+    assert store.pending_enrichment_count() == 6 and batch.go()["checked"] == 0
+    store.set_state(ant.WAIT_KEY, 0)
+    assert batch.go()["upgraded"] == 6 and store.pending_enrichment_count() == 0
 
 
 def test_an_object_without_an_answer_from_antares_is_refined_as_before(batch, store):

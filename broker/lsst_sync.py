@@ -380,13 +380,13 @@ def _refine(store, scorer, matcher, stop, stats):
 def _refine_beside(store, scorer, matcher, stop, over):
     """Refine stored objects in batches while the same cycle reads new ones. Both mostly wait for other services.
 
-    The first batch starts at once, however few objects wait, each further one when enough do. None starts after `over`."""
+    The first batch starts at once, however few objects wait, each further one when enough do. None starts after `over`.
+    While ANTARES has asked for a pause there is only the first, with objects that need nothing from ANTARES."""
     stats, first = dict(errors=0), True
     while not stop.is_set():
         ending = over.is_set()
-        ready = first or (not ending and getattr(scorer, "v91_physics_fusion", None)
-                          and store.pending_enrichment_count() >= BATCH_SIZE)
-        if ready and not antares_waits(store):  # Each batch asks ANTARES for its catalogs.
+        if first or (not ending and getattr(scorer, "v91_physics_fusion", None) and not antares_waits(store)
+                     and store.pending_enrichment_count() >= BATCH_SIZE):
             first = False
             if not _refine(store, scorer, matcher, stop, stats):
                 over.wait(30)
