@@ -66,32 +66,36 @@ def test_pages_are_read_while_a_batch_is_refined(cycle):
     assert overlap == [True] and stats["scan_pages"] == 3 and stats["errors"] == 0
 
 
-def test_every_cycle_refines_once_after_its_first_page_however_few_wait(cycle):
-    seen = []
+def test_every_cycle_refines_once_however_few_wait(cycle):
     cycle.waiting = 1
-    cycle.batch = lambda _n: seen.append(len(cycle.pages))
     stats = cycle.go()
-    assert len(seen) == 1 and seen[0] >= 1
-    assert stats["stage_b"] == dict(checked=2, upgraded=1, errors=0) and stats["pending_after"] == 1
+    assert cycle.batches == 1 and stats["pending_after"] == 1
+    assert stats["stage_b"] == dict(checked=2, upgraded=1, errors=0)
 
 
-def test_a_batch_that_was_asked_for_during_another_still_follows(cycle):
-    """The running batch does not hold the alerts of this cycle's polls."""
-    started, seen = Event(), []
-    cycle.waiting = 20
+def test_refinement_waits_for_both_polls_and_the_first_page(cycle, monkeypatch):
+    """A refined object no longer takes the same alert from the other broker."""
+    def slow(*_a, **_k):
+        time.sleep(.2)
+        assert cycle.batches == 0
+        return dict(scored=0, errors=0)
+    seen = []
+    cycle.waiting = 50
+    monkeypatch.setattr(sync, "poll_live_fink_lsst", slow)
+    cycle.page = lambda n: seen.append(cycle.batches) if n == 1 else None
+    assert cycle.go()["errors"] == 0 and seen == [0] and cycle.batches >= 1
 
+
+def test_batches_add_up_and_end_with_the_cycle(cycle):
     def batch(n):
-        seen.append(len(cycle.pages))
-        if n == 1:
-            started.set()
-            deadline = time.monotonic() + SOON
-            while len(cycle.pages) < 3 and time.monotonic() < deadline:
-                time.sleep(.01)
-            cycle.waiting = 1
+        cycle.waiting = 20 if n < 3 else 1
+    cycle.waiting = 20
     cycle.batch = batch
-    cycle.page = lambda n: started.wait(SOON) if n == 1 else None
+    cycle.page = lambda _n: time.sleep(.2)
     stats = cycle.go()
-    assert len(seen) == 2 and seen[1] == 3 and stats["stage_b"]["checked"] == 4
+    assert cycle.batches == 3 and stats["stage_b"]["checked"] == 6
+    time.sleep(.1)
+    assert cycle.batches == 3
 
 
 def test_no_batch_starts_while_antares_has_asked_for_a_pause(cycle, store):
@@ -102,11 +106,16 @@ def test_no_batch_starts_while_antares_has_asked_for_a_pause(cycle, store):
 
 
 def test_a_failed_batch_does_not_stop_the_scan(cycle):
+    """It may fail before its first request. Then the next one must not follow at once."""
     def broken(_n):
         raise OSError("no")
+    cycle.waiting = 50
     cycle.batch = broken
+    cycle.page = lambda _n: time.sleep(.1)
+    started = time.monotonic()
     stats = cycle.go()
-    assert stats["scan_pages"] == 3 and stats["errors"] == 1 and stats["finished_utc"]
+    assert stats["scan_pages"] == 3 and stats["finished_utc"] and time.monotonic() - started < SOON
+    assert cycle.batches == stats["errors"] == 1
 
 
 def test_a_failed_thread_does_not_stop_the_scan(cycle, store, monkeypatch):
@@ -118,7 +127,7 @@ def test_a_failed_thread_does_not_stop_the_scan(cycle, store, monkeypatch):
             raise OSError("no")
         return 0
     monkeypatch.setattr(store, "pending_enrichment_count", count)
-    cycle.page = lambda _n: failed.wait(SOON)
+    cycle.page = lambda n: failed.wait(SOON) if n > 1 else None
     stats = cycle.go()
     assert stats["scan_pages"] == 3 and stats["errors"] == 1 and stats["finished_utc"] and "stage_b" not in stats
 
@@ -135,13 +144,10 @@ def test_a_stop_ends_the_scan_and_the_refinement(cycle, store):
 
 def test_the_scan_waits_for_room_and_then_reads_a_full_page(cycle):
     """Small pages cost as many searches as full ones."""
-    page = Event()
     cycle.waiting = 100
     cycle.last = 2
-    cycle.page = lambda _n: page.set()
 
     def batch(_n):
-        page.wait(SOON)
         time.sleep(.3)
         cycle.waiting = 80
     cycle.batch = batch
@@ -154,6 +160,34 @@ def test_a_stuck_refinement_does_not_hold_up_the_scan(cycle, monkeypatch):
     cycle.waiting = 100
     cycle.go()
     assert cycle.pages == [10, 10, 10]
+
+
+def retries(monkeypatch, outcomes, seconds=0.):
+    """The outcomes that one cycle takes from the queue of failed objects."""
+    left = list(outcomes)
+    clock = [0.]
+
+    def one(*_a, **_k):
+        clock[0] += seconds
+        return left.pop(0) if left else None
+    monkeypatch.setattr(sync, "retry_one", one)
+    monkeypatch.setattr(sync, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    sync._retry(None, None, Event(), 0)
+    return len(outcomes) - len(left)
+
+
+def test_a_cycle_tries_all_failed_objects_again_that_are_due(monkeypatch):
+    """A fixed number per cycle would let the queue grow with the pace of the scan."""
+    assert retries(monkeypatch, ["scored"] * 45) == 45
+
+
+def test_single_failures_do_not_end_the_retries_but_an_outage_does(monkeypatch):
+    assert retries(monkeypatch, ["failed", "failed", "scored"] * 5) == 15
+    assert retries(monkeypatch, ["scored"] + ["failed"] * 20) == 4
+
+
+def test_retries_leave_time_for_the_rest_of_the_cycle(monkeypatch):
+    assert retries(monkeypatch, ["scored"] * 100, seconds=5.) == sync.RETRY_SECONDS / 5
 
 
 # One batch of refinement with the real requests.

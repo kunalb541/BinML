@@ -41,8 +41,10 @@ SCAN_LATER = 300
 SCAN_FROM = "antares_scan_from"
 # The database shares its disk with the site.
 MIN_FREE_BYTES = 5e9
-# Objects whose first reading failed, tried again in one cycle.
-RETRIES = 10
+# Time per cycle for objects whose first reading failed. The more the scan reads, the more of them there are.
+RETRY_SECONDS = 60
+# After so many failures in a row the cause may be ANTARES and not the object.
+RETRY_FAILURES = 3
 
 
 def next_slice(cursor, result, *, floor=MIN_MJD):
@@ -360,26 +362,6 @@ def _crowded(store, scorer):
     return bool(getattr(scorer, "v91_physics_fusion", None)) and store.pending_enrichment_count() >= BATCH_SIZE * 5
 
 
-def _refine_beside(store, scorer, matcher, stop, due, over):
-    """Refine stored objects in batches while the same cycle reads new ones. Both mostly wait for other services.
-
-    A batch starts when enough objects wait for it. `due` asks for one more, however few they are. After `over` none
-    starts that was not asked for before."""
-    stats = dict(errors=0)
-    while not stop.is_set():
-        ending = over.is_set()
-        ready = due.is_set() or (not ending and getattr(scorer, "v91_physics_fusion", None)
-                                 and store.pending_enrichment_count() >= BATCH_SIZE)
-        if ready and not antares_waits(store):  # Each batch asks ANTARES for its catalogs.
-            due.clear()
-            _refine(store, scorer, matcher, stop, stats)
-        elif ending:
-            break
-        else:
-            over.wait(1)
-    return stats
-
-
 def _refine(store, scorer, matcher, stop, stats):
     try:
         batch = enrich_batch_sync(store, scorer, matcher, batch_size=BATCH_SIZE, stop_event=stop, max_workers=3)
@@ -388,43 +370,47 @@ def _refine(store, scorer, matcher, stop, stats):
             if key in batch and key in stats.get("stage_b", {}):
                 batch[key] += stats["stage_b"][key]
         stats["stage_b"] = batch
+        return True
     except Exception:
         stats["errors"] += 1
         LOG.exception("Stage B failed")
+        return False
+
+
+def _refine_beside(store, scorer, matcher, stop, over):
+    """Refine stored objects in batches while the same cycle reads new ones. Both mostly wait for other services.
+
+    The first batch starts at once, however few objects wait, each further one when enough do. None starts after `over`."""
+    stats, first = dict(errors=0), True
+    while not stop.is_set():
+        ending = over.is_set()
+        ready = first or (not ending and getattr(scorer, "v91_physics_fusion", None)
+                          and store.pending_enrichment_count() >= BATCH_SIZE)
+        if ready and not antares_waits(store):  # Each batch asks ANTARES for its catalogs.
+            first = False
+            if not _refine(store, scorer, matcher, stop, stats):
+                over.wait(30)
+        elif ending:
+            break
+        else:
+            over.wait(1)
+    return stats
+
+
+def _retry(store, scorer, stop, cap):
+    """Read objects again whose first reading failed. Without an entry that is due, this takes no time."""
+    until, failed = time.monotonic() + RETRY_SECONDS, 0
+    while failed < RETRY_FAILURES and time.monotonic() < until:
+        outcome = retry_one(store, scorer, stop, cap=cap, timeout=10.0)
+        if outcome is None:
+            break
+        failed = failed + 1 if outcome == "failed" else 0
 
 
 def sync_once(store, scorer, matcher, stop, cap):
     """One bounded pass. A failed source must not stop enrichment of saved alerts."""
     stats = dict(started_utc=utc_now_iso(), errors=0)
     started = time.monotonic()
-    due, over = Event(), Event()
-    with ThreadPoolExecutor(1, thread_name_prefix="refine") as pool:
-        beside = pool.submit(_refine_beside, store, scorer, matcher, stop, due, over)
-        try:
-            _read(store, scorer, stop, cap, stats, due)
-        finally:
-            over.set()
-        try:
-            refined = beside.result()
-            stats["errors"] += refined.pop("errors")
-            stats.update(refined)
-        except Exception:
-            stats["errors"] += 1
-            LOG.exception("Refinement failed")
-    if not stop.is_set():
-        if getattr(scorer, "v91_physics_fusion", None):
-            stats["pending_after"] = store.pending_enrichment_count()
-        stats["elapsed_seconds"] = round(time.monotonic() - started, 2)
-        if antares_waits(store):
-            stats.setdefault("scan_paused", "ANTARES rate limit")
-        stats["finished_utc"] = utc_now_iso()
-        store.set_state("last_sync_cycle", stats)
-        LOG.info("Rubin sync %s", stats)
-    return stats
-
-
-def _read(store, scorer, stop, cap, stats, due):
-    """Everything in a cycle that reads alerts: the polls, the scan, the retries and the checks."""
     watermark = store.get_state("antares_head_mjd_watermark")
     # The watermark stays where it is while one search fails. What lies before the scan's own boundary is the scan's.
     begin = max((float(mjd) for mjd in (watermark, store.get_state(RECENT_KEY, {}).get("through_mjd")) if mjd), default=None)
@@ -453,7 +439,7 @@ def _read(store, scorer, stop, cap, stats, due):
         stats["errors"] += 1
         LOG.exception("ANTARES head poll failed")
     if stop.is_set():
-        return
+        return stats
     try:
         fink = poll_live_fink_lsst(
             store, scorer, tags=DEFAULT_FINK_LSST_TAGS, per_tag=15, max_total=30,
@@ -466,24 +452,54 @@ def _read(store, scorer, stop, cap, stats, due):
         stats["errors"] += 1
         LOG.exception("Fink poll failed")
     if stop.is_set():
-        return
+        return stats
     scan_until = time.monotonic() + SCAN_SECONDS
     more = _scan_page(store, scorer, stop, cap, stats, recent, watermark)
-    due.set()  # One batch in every cycle, with the alerts of the polls and the first page.
+    if stop.is_set():
+        return stats
+    # Not earlier: a refined object no longer takes the same alert from the other broker, and a batch that ends the
+    # process must not keep the scan from its first page.
+    over = Event()
+    with ThreadPoolExecutor(1, thread_name_prefix="refine") as pool:
+        beside = pool.submit(_refine_beside, store, scorer, matcher, stop, over)
+        try:
+            _go_on(store, scorer, stop, cap, stats, recent, watermark, scan_until if more else 0)
+        finally:
+            over.set()
+        try:
+            refined = beside.result()
+            stats["errors"] += refined.pop("errors")
+            stats.update(refined)
+        except Exception:
+            stats["errors"] += 1
+            LOG.exception("Refinement failed")
+    if not stop.is_set():
+        if getattr(scorer, "v91_physics_fusion", None):
+            stats["pending_after"] = store.pending_enrichment_count()
+        stats["elapsed_seconds"] = round(time.monotonic() - started, 2)
+        if antares_waits(store):
+            stats.setdefault("scan_paused", "ANTARES rate limit")
+        stats["finished_utc"] = utc_now_iso()
+        store.set_state("last_sync_cycle", stats)
+        LOG.info("Rubin sync %s", stats)
+    return stats
+
+
+def _go_on(store, scorer, stop, cap, stats, recent, watermark, scan_until):
+    """Further pages of the scan, then the smaller steps of the cycle."""
     waited = 0
-    while more and not stop.is_set() and time.monotonic() < scan_until:
+    while not stop.is_set() and time.monotonic() < scan_until:
         if waited < ROOM_SECONDS and _crowded(store, scorer):
             stop.wait(1)
             waited += 1
-        else:
-            waited = 0
-            more = _scan_page(store, scorer, stop, cap, stats, recent, watermark)
+            continue
+        waited = 0
+        if not _scan_page(store, scorer, stop, cap, stats, recent, watermark):
+            break
     if stop.is_set():
         return
     try:
-        for _ in range(RETRIES):
-            if retry_one(store, scorer, stop, cap=cap, timeout=10.0) in (None, "failed"):
-                break
+        _retry(store, scorer, stop, cap)
         checked = None if antares_waits(store) else check_stream(store, stop, history=store.get_state(CURSOR))
         if checked:
             stats["stream_check"] = checked
