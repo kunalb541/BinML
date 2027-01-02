@@ -2,9 +2,9 @@
 
 [Dashboard](https://www.bramhaand.com/) · [API explorer](https://www.bramhaand.com/docs) · [OpenAPI schema](https://www.bramhaand.com/openapi.json) · [Operations](docs/operations_security_scaling.md)
 
-## Release 2.49.0, prepared on 31 December 2026
+## Release 2.49.1, prepared on 2 January 2027
 
-The deployed version is the one that `broker_version` reports. Broker v2.49.0 reports its version in the OpenAPI schema and as `broker_version` on the health, readiness and status endpoints. Dashboard v5.24.0 displays this separately from the classification model. The research package remains at 1.0.0.
+The deployed version is the one that `broker_version` reports. Broker v2.49.1 reports its version in the OpenAPI schema and as `broker_version` on the health, readiness and status endpoints. Dashboard v5.24.0 displays this separately from the classification model. The research package remains at 1.0.0.
 
 See [Rubin status](https://www.bramhaand.com/api/v1/lsst/status) for the last check and the number of objects with photometry. The TNS timestamp marks the end of uninterrupted catalog coverage. Missing hourly updates can persist even when later ones have arrived.
 
@@ -12,9 +12,9 @@ The public [Rubin status endpoint](https://www.bramhaand.com/api/v1/lsst/status)
 
 | Component | Live behavior |
 | --- | --- |
-| Web | `roman-binml:v2.49.0`, container `roman-binml`, loopback port 8080 behind nginx. The web process prepares Rubin plots locally. The [Roman archive](docs/roman_archive.md) is independent of the 120 synthetic replay events. Interactive cross-match reads shared storage on every request and checks the observation date. |
-| Worker | Worker image `roman-binml:v2.49.0`, container `roman-binml-ingestor`. Launches `binml-broker ingest-daemon --poll-seconds 25`. Up to half a CPU and 700 MiB. The delay starts after a cycle finishes. |
-| Rubin | ANTARES and Fink HTTP polling, adaptive time slices, and Stage B in batches of 20. Solar System objects are read into a table of their own and are not classified. Known ANTARES loci skipped when unchanged. New observations invalidate stale enrichments. |
+| Web | `roman-binml:v2.49.1`, container `roman-binml`, loopback port 8080 behind nginx. The web process prepares Rubin plots locally. The [Roman archive](docs/roman_archive.md) is independent of the 120 synthetic replay events. Interactive cross-match reads shared storage on every request and checks the observation date. |
+| Worker | Worker image `roman-binml:v2.49.1`, container `roman-binml-ingestor`. Launches `binml-broker ingest-daemon --poll-seconds 25`. Up to half a CPU and 700 MiB. The delay starts after a cycle finishes. |
+| Rubin | ANTARES and Fink HTTP polling, adaptive time slices, and Stage B in batches of 20 beside the scan. Solar System objects are read into a table of their own and are not classified. Known ANTARES loci skipped when unchanged. New observations invalidate stale enrichments. |
 | Optional streams | Kafka requires a configured source, credentials where applicable, and the Kafka-capable worker image. The ten-class Roman v2.2 sidecar needs its own validated ONNX bundle and calibration metadata. Neither is active here. |
 
 ## Which backfill is running?
@@ -35,6 +35,12 @@ The public [Rubin status endpoint](https://www.bramhaand.com/api/v1/lsst/status)
 
 The [Roman archive](docs/roman_archive.md) and the synthetic Roman replay API
 are independent of those Rubin queues.
+
+## Refinement beside the scan in v2.49.1
+
+Version 2.49.0 stored about 79,000 new objects a day, while Fink counted about 139,000 (25 to 31 December 2026). About three quarters of the scan time went into refinement, which ran between two pages and mostly waited for other services. Now it runs beside the scan, and a batch asks the star catalogs, ANTARES and Fink at the same time. Objects whose first reading failed get up to 60 seconds per cycle instead of ten attempts.
+
+In a simulation with the measured delays the scan stores about twice as many new objects per hour, with the same refined results. The speed on the production host has not been measured. After the upgrade compare whole days of new objects, the entries in `alerts.backfill_audit.recovery`, `scan_paused` and the CPU credit, which can fall slowly at the higher pace. The model, thresholds, labels, database tables and prepared replays stay unchanged.
 
 ## New alerts first in v2.49.0
 
@@ -264,7 +270,7 @@ The old ANTARES cursor could move beyond the part of a page actually consumed. T
 The running host uses Docker directly. [Lightsail Compose settings](deploy/lightsail-streaming.yml) record the equivalent split layout for recreation with the existing image and bind mount. The generic Compose file uses a different volume. Only one scheduled ingestion process should write to the live feed. The web process needs its existing admin env file. The polling worker does not need that token.
 
 - Inspect `alerts.last_sync_cycle` for finished time, source results, errors and Stage B counts. A process heartbeat means a loop completed, even if a source had errors. Check `alerts.enrichment` for score coverage. The worker health check allows 10 minutes for startup and checks for a completed cycle within 15 minutes.
-- Image v2.49.0 retains the deployed ONNX bundles and the split worker configuration. To roll back, stop both containers and preserve their data mount. Restore the previous web and worker containers with their original environment. Keep the current database and scan positions. If only the object limit changed, restore the previous limit in both containers and keep every object already stored. Start the web container before the worker. Only one ingestion worker should run at a time.
+- Image v2.49.1 retains the deployed ONNX bundles and the split worker configuration. To roll back, stop both containers and preserve their data mount. Restore the previous web and worker containers with their original environment. Keep the current database and scan positions. If only the object limit changed, restore the previous limit in both containers and keep every object already stored. Start the web container before the worker. Only one ingestion worker should run at a time.
 
 ## Next engineering priorities
 
