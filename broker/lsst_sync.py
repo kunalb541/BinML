@@ -28,6 +28,8 @@ NIGHT = 0.5
 TURNS = ("recent",) * 4 + ("gap",) + ("recent",) * 4 + ("backfill",)
 # Time per cycle for further scan pages after the first one.
 SCAN_SECONDS = float(os.environ.get("BINML_LSST_SCAN_SECONDS", "180"))
+# One full page after the next refined batch is better than many small ones. If refinement is stuck, small ones go on.
+ROOM_SECONDS = 30
 # A search that fails this often while ANTARES answers others is divided.
 TRIES = 3
 # With this many unread parts in the list, none is split any more. What keeps failing then holds up the rest of its part.
@@ -294,7 +296,7 @@ def _scan_page(store, scorer, stop, cap, stats, recent, watermark):
         if kind == "backfill":
             store.set_state(CURSOR, cur)
         budget = 60
-        if getattr(scorer, "v91_physics_fusion", None) and store.pending_enrichment_count() >= BATCH_SIZE * 5:
+        if _crowded(store, scorer):
             live = stats.get("antares_head", 0) + stats.get("fink", 0)
             budget = max(2, BATCH_SIZE // 2 - live)
         stats[kind + "_limit"] = min(budget, remaining)
@@ -351,6 +353,11 @@ def _advance_history(store, recent, cursor, page, healthy):
     store.set_state("antares_backfill_phase", "live" if after.get("done") else "mjd_sweep")
     store.set_state("antares_backfill_offset", after["offset"])
     return bool(page.get("by_tag")) and after != cursor
+
+
+def _crowded(store, scorer):
+    """So many stored objects wait for their refinement that a page may add only a few."""
+    return bool(getattr(scorer, "v91_physics_fusion", None)) and store.pending_enrichment_count() >= BATCH_SIZE * 5
 
 
 def _refine_beside(store, scorer, matcher, stop, due, over):
@@ -463,8 +470,14 @@ def _read(store, scorer, stop, cap, stats, due):
     scan_until = time.monotonic() + SCAN_SECONDS
     more = _scan_page(store, scorer, stop, cap, stats, recent, watermark)
     due.set()  # One batch in every cycle, with the alerts of the polls and the first page.
+    waited = 0
     while more and not stop.is_set() and time.monotonic() < scan_until:
-        more = _scan_page(store, scorer, stop, cap, stats, recent, watermark)
+        if waited < ROOM_SECONDS and _crowded(store, scorer):
+            stop.wait(1)
+            waited += 1
+        else:
+            waited = 0
+            more = _scan_page(store, scorer, stop, cap, stats, recent, watermark)
     if stop.is_set():
         return
     try:
